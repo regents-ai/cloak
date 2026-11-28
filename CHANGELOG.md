@@ -2,7 +2,15 @@
 
 All notable changes to Cloak are documented in this file.
 
-## v0.3.0 (Beta) — Unreleased
+## v0.3.1 (Beta) — 2026-11-28
+
+### UI & Reliability Fixes
+- **Settings → Wallets layout fix:** Bounded `WalletTermsGateView` and `SettingsView`'s `NavigationSplitView` (`NSHostingController.sizingOptions = []`) so opening **Settings → Wallets** before accepting Wallet Terms never inflates the split view off-screen or blanks the sidebar.
+- **Settings sidebar & General polish:** Moved `.navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)` outside `.toolbar(...)` with `.navigationSplitViewStyle(.balanced)` so sidebar titles no longer truncate on macOS 27, and added a dedicated **Software Updates** section header in **Settings → General**.
+- **Smart Private Router & NEAR guarantees:** `SmartPrivateBar` in Chat now only highlights a preset when its target matches the active mode (avoiding a contradictory `Fast Private → NEAR TEE` banner in Token Inference and zkAPI), and NEAR AI Gateway's **Active Guarantees** now displays hardware TEE verification even before the first send.
+- **Credits layout:** Shortened `NEAR AI & Dstack` so all four inline links fit cleanly without ellipsis truncation.
+
+## v0.3.0 (Beta) — 2026-11-27 (`0.3.0-310`)
 
 ### Security Profiles (3-Tier Posture Enforcement)
 - Added a master **Security Profile** selector in **Settings → General** enforced across Chat, Connected Apps (`CloakDoor`), Wallets, Tor/VM controls, Menu Bar, Keyboard Shortcuts, Widgets, and Inference Serving:

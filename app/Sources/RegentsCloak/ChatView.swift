@@ -494,18 +494,34 @@ private struct ActiveGuaranteesView: View {
             ))
         }
 
-        if mode == .near, let proof = chat.nearMode.proof {
-            let everyMessage = settings.proofFreshness == .everyMessage
-            let age = now.timeIntervalSince(proof.passedAt)
-            let isFresh = everyMessage ? age < 300 : age < Double(settings.proofFreshness.rawValue)
-            if isFresh {
+        if mode == .near {
+            if let proof = chat.nearMode.proof {
+                let everyMessage = settings.proofFreshness == .everyMessage
+                let age = now.timeIntervalSince(proof.passedAt)
+                let isFresh = everyMessage ? age < 300 : age < Double(settings.proofFreshness.rawValue)
+                if isFresh {
+                    items.append(Item(
+                        id: "near-tee",
+                        symbol: "checkmark.shield",
+                        title: everyMessage ? "Hardware TEE (every message)" : "Hardware TEE verified",
+                        detail: everyMessage
+                            ? "Last enclave check passed; Cloak re-verifies Intel TDX and NVIDIA GPU attestation before every message."
+                            : "Intel TDX and NVIDIA GPU enclave attestation passed and is fresh."
+                    ))
+                } else {
+                    items.append(Item(
+                        id: "near-tee-pending",
+                        symbol: "cpu",
+                        title: "Hardware TEE verified on send",
+                        detail: "Cloak verifies Intel TDX and NVIDIA GPU attestation and seals your prompt end-to-end inside the enclave before sending."
+                    ))
+                }
+            } else {
                 items.append(Item(
-                    id: "near-tee",
-                    symbol: "checkmark.shield",
-                    title: everyMessage ? "Hardware TEE (every message)" : "Hardware TEE verified",
-                    detail: everyMessage
-                        ? "Last enclave check passed; Cloak re-verifies Intel TDX and NVIDIA GPU attestation before every message."
-                        : "Intel TDX and NVIDIA GPU enclave attestation passed and is fresh."
+                    id: "near-tee-pending",
+                    symbol: "cpu",
+                    title: "Hardware TEE verified on send",
+                    detail: "Cloak verifies Intel TDX and NVIDIA GPU attestation and seals your prompt end-to-end inside the enclave before sending."
                 ))
             }
         }
@@ -927,7 +943,7 @@ private struct Turns: View {
                                 provider: chat.activeProviderName(for: mode, conversation: conversation),
                                 model: chat.activeModelName(for: mode, conversation: conversation))
                             if mode != .llama, !agent, chat.settings.securityProfile == .privateCloud {
-                                SmartPrivateBar(chat: chat)
+                                SmartPrivateBar(chat: chat, mode: mode)
                             }
                             if let requirement = ModeSetupRequirement.evaluate(
                                 chat: chat, mode: mode, agent: agent, conversation: conversation)
@@ -2378,14 +2394,21 @@ private struct LocalComposeControls: View {
 /// hiding payment/provider plumbing while always surfacing the exact active rail.
 private struct SmartPrivateBar: View {
     let chat: Chat
+    let mode: Chat.Kind
 
     var body: some View {
         let activePreset = chat.settings.smartPrivatePreset
         let decision = chat.smartPrivateDecision(for: activePreset)
+        let targetMode: Chat.Kind = switch decision.rail {
+        case .near: .near
+        case .venice, .boundless: .token
+        case .zkapi: .v
+        }
+        let matchesActiveMode = targetMode == mode
         VStack(spacing: 8) {
             HStack(spacing: 6) {
                 ForEach(SmartPrivatePreset.allCases) { preset in
-                    let selected = preset == activePreset
+                    let selected = matchesActiveMode && preset == activePreset
                     Button {
                         chat.applySmartPrivate(preset)
                     } label: {
@@ -2413,12 +2436,21 @@ private struct SmartPrivateBar: View {
                 }
             }
             HStack(spacing: 5) {
-                Image(systemName: decision.ready ? "checkmark.shield.fill" : "sparkles")
-                    .font(.caption2)
-                    .foregroundStyle(decision.ready ? .green : .secondary)
-                Text(decision.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if matchesActiveMode {
+                    Image(systemName: decision.ready ? "checkmark.shield.fill" : "sparkles")
+                        .font(.caption2)
+                        .foregroundStyle(decision.ready ? .green : .secondary)
+                    Text(decision.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("Pick a preset to auto-route, or chat directly on \(mode.name)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .frame(maxWidth: .infinity)

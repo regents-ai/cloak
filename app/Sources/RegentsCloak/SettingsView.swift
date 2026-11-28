@@ -73,6 +73,7 @@ struct SettingsView: View {
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, darkbloom: darkbloom, selection: selection))
         content.sceneBridgingOptions = [.toolbars]
+        content.sizingOptions = []
         window.contentViewController = content
         window.contentMinSize = NSSize(width: 780, height: 480)
         window.setContentSize(NSSize(width: 860, height: 560))
@@ -98,6 +99,7 @@ struct SettingsView: View {
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, selection: selection))
         content.sceneBridgingOptions = [.toolbars]
+        content.sizingOptions = []
         window.contentViewController = content
         window.contentMinSize = NSSize(width: 780, height: 480)
         window.setContentSize(NSSize(width: 860, height: 560))
@@ -167,7 +169,6 @@ struct SettingsView: View {
                     .sidebarHover(selected: row == selection.pane)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 276, ideal: 296, max: 340)
             .toolbar(removing: .sidebarToggle)
             .toolbar {
                 ToolbarItem {
@@ -179,6 +180,7 @@ struct SettingsView: View {
                     .help("Back to Chat")
                 }
             }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
         } detail: {
             Group {
                 switch shown {
@@ -224,8 +226,11 @@ struct SettingsView: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .textSelection(.enabled)
             .navigationTitle(shown.pageTitle)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 780, minHeight: 480)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -273,7 +278,7 @@ private struct WalletsPane: View {
                     }
                 }
             } else if !settings.walletTermsAccepted {
-                WalletTermsGateView(settings: settings)
+                WalletTermsGateView(settings: settings, embeddedInForm: true)
             } else {
                 ScrollViewReader { proxy in
             Form {
@@ -590,9 +595,9 @@ private struct UpdatesSection: View {
     }
 
     var body: some View {
-        Section {
-            Row("Updates", note: "Checks the update server directly from this Mac — never shares chat data.") {
-                Switch("Updates", isOn: Binding(get: { checks }, set: { updates.checksAutomatically = $0; checks = $0 }))
+        Section("Software Updates") {
+            Row("Check automatically", note: "Checks the update server directly from this Mac — never shares chat data.") {
+                Switch("Check automatically", isOn: Binding(get: { checks }, set: { updates.checksAutomatically = $0; checks = $0 }))
             }
         }
         // Sparkle's own question about checking can be answered while the

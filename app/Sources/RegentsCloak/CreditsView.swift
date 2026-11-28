@@ -66,7 +66,7 @@ struct CreditsView: View {
             ]
         ),
         Entry(
-            name: "NEAR AI Cloud, Gateway & Dstack",
+            name: "NEAR AI & Dstack",
             summary: "Intel TDX and NVIDIA GPU hardware-attested enclaves and Trace Commons integration for NEAR AI Gateway mode.",
             license: nil,
             links: [
