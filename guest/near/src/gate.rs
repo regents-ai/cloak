@@ -32,7 +32,7 @@ use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 
-use crate::chat::send;
+use crate::chat::{send, send_with_policy};
 use crate::e2ee::{ReplyKey, SealKey};
 use crate::{GpuProof, IntelProof, Proof, Proxy, Route, SocksAddr, Stop, TcbStatus};
 
@@ -148,6 +148,50 @@ fn another_certificate_key_is_refused_before_any_request_byte() {
     assert!(
         seen.body.is_empty(),
         "{} bytes reached the stand-in",
+        seen.body.len()
+    );
+}
+
+#[test]
+fn strict_require_pq_succeeds_over_hybrid_mlkem_stand_in() {
+    let (addr, stand_in) = stand_in_with_config(Some(Answer::Sealed), server_config());
+    let route = Route::Tor(Proxy {
+        addr: SocksAddr::Tcp(addr),
+        user: "gate",
+        password: "check",
+    });
+    let body = serde_json::to_vec(&request()).unwrap();
+    let (reply, tls) = send_with_policy(&proof(pinned()), &route, &roots(), MODEL, API_KEY, &body, true)
+        .expect("hybrid ML-KEM stand-in must satisfy require_pq");
+    assert_eq!(reply, plain_reply());
+    assert!(
+        tls.is_hybrid_pqc(),
+        "expected hybrid ML-KEM key exchange, got {tls:?}"
+    );
+    let _seen = stand_in.join().unwrap();
+}
+
+#[test]
+fn strict_require_pq_refuses_classical_x25519_before_any_request_byte() {
+    let (addr, stand_in) = stand_in_with_config(None, classical_only_server_config());
+    let route = Route::Tor(Proxy {
+        addr: SocksAddr::Tcp(addr),
+        user: "gate",
+        password: "check",
+    });
+    let body = serde_json::to_vec(&request()).unwrap();
+    let result = send_with_policy(&proof(pinned()), &route, &roots(), MODEL, API_KEY, &body, true);
+    let stop = result.expect_err("classical-only X25519 server must be refused when require_pq=true");
+    assert!(!stop.sent(), "refusal must occur before any byte is sent: {stop:?}");
+    let message = stop.to_string();
+    assert!(
+        message.contains("post-quantum") && message.contains("X25519"),
+        "expected clear post-quantum TLS refusal message, got: {message}"
+    );
+    let seen = stand_in.join().unwrap();
+    assert!(
+        seen.body.is_empty(),
+        "{} prompt bytes reached the classical-only stand-in!",
         seen.body.len()
     );
 }
@@ -299,13 +343,20 @@ fn run(answer: Option<Answer>, pin: [u8; 32]) -> (Result<Value, Stop>, Seen) {
 }
 
 fn stand_in(answer: Option<Answer>) -> (SocketAddr, JoinHandle<Seen>) {
+    stand_in_with_config(answer, server_config())
+}
+
+fn stand_in_with_config(
+    answer: Option<Answer>,
+    config: Arc<ServerConfig>,
+) -> (SocketAddr, JoinHandle<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let stand_in = thread::spawn(move || {
         let (mut tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         socks(&mut tcp);
-        let mut tls = StreamOwned::new(ServerConnection::new(server_config()).unwrap(), tcp);
+        let mut tls = StreamOwned::new(ServerConnection::new(config).unwrap(), tcp);
         // A client that leaves at once may close before the handshake's
         // last write; what came after it is read below either way.
         while tls.conn.is_handshaking() && tls.conn.complete_io(&mut tls.sock).is_ok() {}
@@ -357,12 +408,21 @@ fn socks(tcp: &mut TcpStream) {
 }
 
 fn server_config() -> Arc<ServerConfig> {
+    build_server_config(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+fn classical_only_server_config() -> Arc<ServerConfig> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    build_server_config(provider)
+}
+
+fn build_server_config(provider: rustls::crypto::CryptoProvider) -> Arc<ServerConfig> {
     let certificate =
         CertificateDer::from(include_bytes!("../tests/fixtures/stand-in/server.der").to_vec());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
         include_bytes!("../tests/fixtures/stand-in/server-key.der").to_vec(),
     ));
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()

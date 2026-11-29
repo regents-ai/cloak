@@ -256,19 +256,38 @@ pub fn ask(
     kept: &mut Kept,
     proof_age: Duration,
 ) -> Result<Answered, Stop> {
+    ask_with_policy(routes, model, api_key, body, pins, kept, proof_age, false)
+}
+
+/// Same as [`ask`], with opt-in strict post-quantum TLS enforcement. When
+/// `require_pq` is `true`, both attestation and chat connections refuse to
+/// send any request bytes unless the gateway actually negotiated a hybrid
+/// ML-KEM key exchange group (such as `X25519MLKEM768`).
+#[allow(clippy::too_many_arguments)]
+pub fn ask_with_policy(
+    routes: &Routes,
+    model: &str,
+    api_key: &str,
+    body: &[u8],
+    pins: &Pins,
+    kept: &mut Kept,
+    proof_age: Duration,
+    require_pq: bool,
+) -> Result<Answered, Stop> {
     // The same check `send` makes, here so that a request that cannot go
     // costs no fetch.
     checked(body, model, api_key)?;
-    let passed = check(routes, model, pins, kept, proof_age)?;
+    let passed = check_with_policy(routes, model, pins, kept, proof_age, require_pq)?;
     let via_tor = Kept::route_uses_tor(routes);
     // Only now, holding a proof that passed, is the request sent.
-    let (reply, tls_session) = send(
+    let (reply, tls_session) = send_with_policy(
         &passed.proof,
         &routes.near,
         &mozilla(),
         model,
         api_key,
         body,
+        require_pq,
     )
     .inspect_err(|stop| {
         // Another TLS key, or a reply that did not open: the proof is not
@@ -299,16 +318,33 @@ pub fn check(
     kept: &mut Kept,
     proof_age: Duration,
 ) -> Result<Passed, Stop> {
+    check_with_policy(routes, model, pins, kept, proof_age, false)
+}
+
+/// Same as [`check`], refusing cached or fresh proofs whose gateway TLS
+/// connection did not negotiate a hybrid post-quantum key exchange when
+/// `require_pq` is `true`.
+pub fn check_with_policy(
+    routes: &Routes,
+    model: &str,
+    pins: &Pins,
+    kept: &mut Kept,
+    proof_age: Duration,
+    require_pq: bool,
+) -> Result<Passed, Stop> {
     if proof_age > HOUR {
         return Err(Stop::Request("the proof age is over an hour".into()));
     }
     let proof_age = proof_age.as_secs();
     let via_tor = Kept::route_uses_tor(routes);
     if let Some(passed) = kept.proof_for(via_tor, model, proof_age, seconds()?) {
-        return Ok(passed);
+        let pq_ok = !require_pq || passed.tls.as_ref().is_some_and(TlsSession::is_hybrid_pqc);
+        if pq_ok {
+            return Ok(passed);
+        }
     }
     kept.proofs.remove(&(via_tor, model.to_owned()));
-    let passed = prove(routes, model, pins, kept)?;
+    let passed = prove_with_policy(routes, model, pins, kept, require_pq)?;
     kept.keep(via_tor, model, &passed, proof_age);
     Ok(passed)
 }
@@ -320,8 +356,20 @@ pub fn check(
 /// nonce on the `near` route, and the keys Intel signs them with are reused
 /// from `kept` or fetched on the `intel` route; and the GPU side is checked.
 /// A proof with both halves, or the failed step's [`Stop`].
-fn prove(routes: &Routes, model: &str, pins: &Pins, kept: &mut Kept) -> Result<Passed, Stop> {
+fn prove_with_policy(
+    routes: &Routes,
+    model: &str,
+    pins: &Pins,
+    kept: &mut Kept,
+    require_pq: bool,
+) -> Result<Passed, Stop> {
     let fetched = fetch_report(&routes.near, model).map_err(Stop::Fetch)?;
+    if require_pq && !fetched.tls.is_hybrid_pqc() {
+        return Err(Stop::Connect(FetchError::Connect(format!(
+            "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
+            fetched.tls.key_exchange, fetched.tls.protocol
+        ))));
+    }
     let now = seconds()?;
     let collateral = kept.collateral_for(&routes.intel, &fetched.report, now)?;
     let intel = verify_intel(
@@ -363,6 +411,7 @@ fn seconds() -> Result<u64, Stop> {
 /// request once, and opens the reply with a key made for this request. Only
 /// [`ask`] calls it, with a proof that passed in the same call or that
 /// [`Kept`] held for the model within the proof age.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn send(
     proof: &Proof,
     route: &Route,
@@ -370,6 +419,21 @@ pub(crate) fn send(
     model: &str,
     api_key: &str,
     body: &[u8],
+) -> Result<(Value, TlsSession), Stop> {
+    send_with_policy(proof, route, roots, model, api_key, body, false)
+}
+
+/// Same as [`send`], failing closed with [`Stop::Connect`] (before any byte
+/// of the prompt or API key is written) when `require_pq` is `true` and the
+/// negotiated TLS key exchange is not a hybrid ML-KEM group.
+pub(crate) fn send_with_policy(
+    proof: &Proof,
+    route: &Route,
+    roots: &RootCertStore,
+    model: &str,
+    api_key: &str,
+    body: &[u8],
+    require_pq: bool,
 ) -> Result<(Value, TlsSession), Stop> {
     let mut body = checked(body, model, api_key)?;
     let model_key = SealKey::from_ed25519(&proof.intel.model_key).ok_or_else(|| {
@@ -390,6 +454,12 @@ pub(crate) fn send(
     // `connect` writes no byte of the request: a connection it cannot make
     // is tried again there, before anything of the request goes out.
     let (mut tls, spki_sha256, tls_session) = connect(route, NEAR, roots).map_err(Stop::Connect)?;
+    if require_pq && !tls_session.is_hybrid_pqc() {
+        return Err(Stop::Connect(FetchError::Connect(format!(
+            "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
+            tls_session.key_exchange, tls_session.protocol
+        ))));
+    }
     if spki_sha256 != proof.intel.gateway_tls_key {
         return Err(Stop::Pin);
     }

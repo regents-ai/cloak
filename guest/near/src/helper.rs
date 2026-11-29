@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
 use serde_json::Value;
 
-use crate::{ask, check, Kept, Pins, Proof, Proxy, Route, Routes, SocksAddr, Stop, TlsSession};
+use crate::{
+    ask_with_policy, check_with_policy, Kept, Pins, Proof, Proxy, Route, Routes, SocksAddr, Stop,
+    TlsSession,
+};
 
 /// The SOCKS password sent with each identity. Tor keeps circuits apart by
 /// the user name and password together; the identities alone tell them
@@ -27,6 +30,9 @@ enum Request {
         route: RouteLine,
         /// Seconds.
         proof_age: u64,
+        /// When true, fail closed unless gateway TLS negotiates hybrid ML-KEM.
+        #[serde(default)]
+        require_pq: bool,
     },
     Ask {
         model: String,
@@ -35,6 +41,9 @@ enum Request {
         proof_age: u64,
         key: String,
         body: Value,
+        /// When true, fail closed before sending any bytes unless gateway TLS negotiates hybrid ML-KEM.
+        #[serde(default)]
+        require_pq: bool,
     },
 }
 
@@ -163,12 +172,14 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
             model,
             route,
             proof_age,
-        } => match check(
+            require_pq,
+        } => match check_with_policy(
             &route.routes(),
             &model,
             pins,
             kept,
             Duration::from_secs(proof_age),
+            require_pq,
         ) {
             Ok(passed) => Answer::Passed {
                 sent: false,
@@ -182,7 +193,8 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
             proof_age,
             key,
             body,
-        } => match ask(
+            require_pq,
+        } => match ask_with_policy(
             &route.routes(),
             &model,
             &key,
@@ -190,6 +202,7 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
             pins,
             kept,
             Duration::from_secs(proof_age),
+            require_pq,
         ) {
             Ok(answered) => Answer::Replied {
                 sent: true,

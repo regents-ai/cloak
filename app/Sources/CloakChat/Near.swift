@@ -191,10 +191,23 @@ public actor Near {
     }
 
     /// Checks NEAR's hardware, or finds a check that passed within
-    /// `proofAge`; sends nothing to the model.
-    public func check(route: NearRoute, proofAge: ProofFreshness) throws(NearStop) -> NearProof {
+    /// `proofAge`; sends nothing to the model. When `requirePostQuantumTLS` is
+    /// `true`, the helper refuses unless the gateway negotiates a hybrid ML-KEM
+    /// key exchange group (`X25519MLKEM768`).
+    public func check(
+        route: NearRoute,
+        proofAge: ProofFreshness,
+        requirePostQuantumTLS: Bool = false
+    ) throws(NearStop) -> NearProof {
         let line = try exchange(asking: false) { () throws(NearStop) -> [String: Any] in
-            ["request": "check", "model": Self.model, "route": route.line, "proof_age": proofAge.rawValue]
+            var payload: [String: Any] = [
+                "request": "check",
+                "model": Self.model,
+                "route": route.line,
+                "proof_age": proofAge.rawValue,
+            ]
+            if requirePostQuantumTLS { payload["require_pq"] = true }
+            return payload
         }
         switch try answer(line, asking: false) {
         case .passed(let proof): return proof
@@ -209,7 +222,12 @@ public actor Near {
     /// the tokens NEAR counted for it: nil when the reply has no `usage`
     /// that reads, which stops nothing.
     public func ask(
-        route: NearRoute, proofAge: ProofFreshness, key: Key, turn: UUID, in conversation: Conversation
+        route: NearRoute,
+        proofAge: ProofFreshness,
+        key: Key,
+        turn: UUID,
+        in conversation: Conversation,
+        requirePostQuantumTLS: Bool = false
     ) throws(NearStop) -> (text: String, proof: NearProof, tokens: Tokens?) {
         guard let messages = Remote.messages(for: turn, in: conversation) else {
             throw NearStop(kind: .request, code: nil, sent: false, text: "the turn is not in the conversation")
@@ -217,10 +235,12 @@ public actor Near {
         let line = try exchange(asking: true) { () throws(NearStop) -> [String: Any] in
             let secret: String
             do { secret = try key() } catch { throw NearStop(kind: .key, code: nil, sent: false, text: "\(error)") }
-            return [
+            var payload: [String: Any] = [
                 "request": "ask", "model": Self.model, "route": route.line, "proof_age": proofAge.rawValue, "key": secret,
                 "body": ["model": Self.model, "messages": messages] as [String: Any],
             ]
+            if requirePostQuantumTLS { payload["require_pq"] = true }
+            return payload
         }
         switch try answer(line, asking: true) {
         case .replied(let proof):

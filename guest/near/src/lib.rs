@@ -50,7 +50,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub use chat::{ask, check, Answered, Kept, Passed, Stop};
+pub use chat::{ask, ask_with_policy, check, check_with_policy, Answered, Kept, Passed, Stop};
 pub use dcap_qvl::{QuoteCollateralV3, TcbStatus};
 pub use fetch::{
     fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_report, FetchError, Fetched,

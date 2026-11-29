@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.3.0 (Beta) — Unreleased
 
+### Post-Math Strict TLS Guard & CLI Diagnostics
+- Added opt-in `require_pq` enforcement to `cloak-near` (`check_with_policy`, `ask_with_policy`, `send_with_policy`, and `Near.swift` `requirePostQuantumTLS: Bool = false`) that fails closed before sending a single prompt byte or API key if the gateway negotiates classical key exchange instead of hybrid ML-KEM (`X25519MLKEM768`), verified offline against both hybrid ML-KEM and classical-only X25519 stand-in TLS servers.
+- Added `cloak crypto-status [--json]` CLI subcommand reporting live native macOS CryptoKit FIPS 204 `ML-DSA-65` availability, pinned release key SHA-256 status, `cloak-near` hybrid PQ TLS provider posture, and zero-telemetry posture.
+
 ### Security Profiles (3-Tier Posture Enforcement)
 - Added a master **Security Profile** selector in **Settings → General** enforced across Chat, Connected Apps (`CloakDoor`), Wallets, Tor/VM controls, Menu Bar, Keyboard Shortcuts, Widgets, and Inference Serving:
   - **Local Only + Downloads** — permits local inference, loopback `127.0.0.1` servers, Local Access, Local Voice, Saved Project Profiles, `CloakDoor` on `Local ($0)`, Darkbloom `Local Only`, and explicit model/offline-data downloads; hard-blocks all cloud chat modes, cloud `CloakDoor` rails (HTTP `403 security_profile_blocked`), cloud wallets/RPCs, Tor/VM startup, and account-linked Network Inference Serving.
