@@ -2,10 +2,15 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased (v0.4)
+## v0.4.0 (Beta) — 2026-11-29
+
+### Fail-Closed Privacy, Spend Guardrail & Local Only Hardening
+- **Neural PII fail-closed default + explicit degraded mode**: `NeuralPIIManager.detectSpans` and `PrivacyShield.protectRequestJSONWithPolicy` now distinguish model-unloaded and inference errors (`NeuralDetectionError`) from "nothing sensitive found." When Neural PII is enabled for cloud sends, inspection failures block transmission by default (`NeuralPIIFailurePolicy.block` → HTTP `503 neural_pii_unavailable` in `CloakDoor`, `.neuralPIIBlocked` stop in Chat, atomic `RedactionMap` rollback), with an explicit policy / per-turn opt-in for **Degraded (regex-only)** mode visibly marked in Chat (`Degraded · regex-only`), Connected Apps Activity, Diagnostic Reports, and HTTP response header `X-Cloak-Privacy-Mode: degraded-regex-only`. Local-only routes never block on cloud neural PII availability.
+- **Corrupt `SpendLedger` fail-closed quarantine & recovery**: Unreadable or malformed `spend-receipts.json` files are never silently reset into a fresh daily allowance. `SpendLedger` atomically quarantines the raw unreadable bytes into a `0o600` `.corrupt-<timestamp>-<id>.json` backup, leaves the original file untouched until explicit recovery, sets remaining daily allowance to `$0`, rejects paid authorizations (`SpendRejection.ledgerCorrupted` → HTTP `503 spend_ledger_corrupted`), and exposes explicit **Reveal Backup** and **Reset Ledger & Resume** controls in **Settings → Connected Apps** (`acknowledgeAndResetCorruptLedger` with optional carry-forward spend floor).
+- **Authoritative `Local Only` supervisor gate**: Added `Supervisor.allowStart` and `Refusal.localOnly` wired to `AppSettings.standard.securityProfile.allowsAnyCloud`, enforcing `Local Only` across `cloak start`/`resume` CLI, AppleScript `StartCommand`, widgets, auto-start, and every UI button.
 
 ### Post-Math Strict TLS Guard & CLI Diagnostics
-- Added opt-in `require_pq` enforcement to `cloak-near` (`check_with_policy`, `ask_with_policy`, `send_with_policy`, and `Near.swift` `requirePostQuantumTLS: Bool = false`) that fails closed before sending a single prompt byte or API key if the gateway negotiates classical key exchange instead of hybrid ML-KEM (`X25519MLKEM768`), verified offline against both hybrid ML-KEM and classical-only X25519 stand-in TLS servers.
+- Added opt-in `require_pq` enforcement to `cloak-near` (`check_with_policy`, `ask_with_policy`, `send_with_policy`, and `Near.swift` `requirePostQuantumTLS: Bool = false` across `check`, `ask`, and `complete`) that fails closed before sending a single prompt byte or API key if the gateway negotiates classical key exchange instead of hybrid ML-KEM (`X25519MLKEM768`), verified offline against both hybrid ML-KEM and classical-only X25519 stand-in TLS servers.
 - Added `cloak crypto-status [--json]` CLI subcommand reporting live native macOS CryptoKit FIPS 204 `ML-DSA-65` availability, pinned release key SHA-256 status, `cloak-near` hybrid PQ TLS provider posture, and zero-telemetry posture.
 
 ### Universal Privacy Shield & On-Device Neural PII
@@ -23,7 +28,7 @@ All notable changes to Cloak are documented in this file.
 ### High-Assurance Security, Fund-Safety & Property-Test Hardening
 - **Privacy & TEE hardening**: Pinned `cloak-near` to TLS 1.3 only (preventing TLS 1.2 downgrade from dropping hybrid PQ `X25519MLKEM768`), added clock-rollback protection and fail-closed nested allowlists in `guest/near/src/chat.rs`, closed GoJSON-vs-Foundation JSON parser differentials fail-closed in `PrivacyShield`, blocked zero-width Unicode/quoted-JSON/YAML/BIP-39/PGP/Bearer secret smuggling, re-masked multi-turn `reasoning_content`/`reasoning`, and closed `SecurityProfile` clearnet/guest-box bypasses.
 - **Fund-safety & file-permission hardening**: Eliminated the Venice double-top-up bypass on post-send HTTP timeouts, promoted stale persisted `.reserved` `SpendLedger` entries to `.ambiguous` fail-closed on crash recovery, validated non-zero EVM addresses, chain IDs, and x402 timeouts across Swift & Rust, eliminated all six `0o644` atomic-write TOCTOU permission windows via `Places.writeOwnerOnlyAtomically`, and scrubbed extended secret/header classes from `SessionLog` & `DiagnosticReport`.
-- **Permanent property & benchmark suites**: Added deterministic seeded property tests across Rust (`guest/sender` `28/28`, `guest/near` `34/34`) and Swift (`InvariantAndBenchmarkTests`, `136/136` total Swift tests passing).
+- **Permanent property, failure-mode & benchmark suites**: Added deterministic seeded property tests and fail-closed regression suites across Rust (`guest/sender` `28/28`, `guest/near` `37/37`) and Swift (`InvariantAndBenchmarkTests`, `PrivacyShieldTests`, `V03Tests`, `140/140` total Swift tests passing).
 
 ## v0.3.1 (Beta) — 2026-11-28
 
