@@ -1,5 +1,6 @@
 import ArgumentParser
 import CloakControl
+import CryptoKit
 import Foundation
 
 /// `cloak`: the terminal interface to the same supervisor the menu-bar app
@@ -10,7 +11,7 @@ struct Cloak: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "cloak",
         abstract: "Control Cloak.",
-        subcommands: [StatusCommand.self, Start.self, Pause.self, Resume.self, Stop.self, Verify.self, Doctor.self, VerifyRelease.self])
+        subcommands: [StatusCommand.self, Start.self, Pause.self, Resume.self, Stop.self, Verify.self, Doctor.self, VerifyRelease.self, CryptoStatus.self])
 }
 
 struct Output: ParsableArguments {
@@ -133,6 +134,88 @@ struct VerifyRelease: ParsableCommand {
             return explicit
         }
         // When run from Cloak.app/Contents/MacOS/cloak, look beside MacOS at ../Info.plist.
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let plistURL = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let embedded = dict["RegentsPQReleasePublicKey"] as? String
+        else { return nil }
+        let trimmed = embedded.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+struct CryptoStatus: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "crypto-status",
+        abstract: "Report Cloak's local Post-Math cryptographic readiness (hybrid PQ TLS and ML-DSA-65 release verification).")
+
+    @OptionGroup var output: Output
+
+    struct Document: Encodable {
+        let postMathPosture: String
+        let macOSCryptoKitMLDSA65Supported: Bool
+        let releaseSignatureAlgorithm: String
+        let releasePublicKeyPinned: Bool
+        let releaseKeyFingerprintSHA256: String?
+        let nearTlsProvider: String
+        let nearPreferredKeyExchange: String
+        let nearStrictRequirePQAvailable: Bool
+        let telemetry: String
+    }
+
+    func run() throws {
+        let mldsaSupported = Self.checkCryptoKitMLDSA65()
+        let embeddedKey = Self.readEmbeddedReleasePublicKey()
+        let fingerprint: String?
+        if let key = embeddedKey {
+            fingerprint = try? PostQuantumReleaseSignature.publicKeyFingerprint(publicKeyBase64: key)
+        } else {
+            fingerprint = nil
+        }
+
+        let doc = Document(
+            postMathPosture: mldsaSupported ? "ready" : "degraded",
+            macOSCryptoKitMLDSA65Supported: mldsaSupported,
+            releaseSignatureAlgorithm: "ML-DSA-65 (FIPS 204)",
+            releasePublicKeyPinned: fingerprint != nil,
+            releaseKeyFingerprintSHA256: fingerprint,
+            nearTlsProvider: "rustls + aws-lc-rs",
+            nearPreferredKeyExchange: "X25519MLKEM768",
+            nearStrictRequirePQAvailable: true,
+            telemetry: "none (local session logs only)"
+        )
+
+        if output.json {
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try enc.encode(doc)
+            print(String(decoding: data, as: UTF8.self))
+        } else {
+            print("Post-Math posture: \(doc.postMathPosture)")
+            print("macOS CryptoKit ML-DSA-65 (FIPS 204): \(doc.macOSCryptoKitMLDSA65Supported ? "available" : "unavailable")")
+            if let fp = doc.releaseKeyFingerprintSHA256 {
+                print("Pinned release key (SHA-256): \(fp)")
+            } else {
+                print("Pinned release key: not embedded (development build; pass --public-key to verify-release)")
+            }
+            print("NEAR TLS provider: \(doc.nearTlsProvider) (preferred KEX: \(doc.nearPreferredKeyExchange), strict require_pq opt-in available)")
+            print("Telemetry: \(doc.telemetry)")
+        }
+    }
+
+    private static func checkCryptoKitMLDSA65() -> Bool {
+        do {
+            let priv = try MLDSA65.PrivateKey()
+            let sample = Data("cloak-crypto-status-self-check".utf8)
+            let sig = try priv.signature(for: sample)
+            return priv.publicKey.isValidSignature(sig, for: sample)
+        } catch {
+            return false
+        }
+    }
+
+    private static func readEmbeddedReleasePublicKey() -> String? {
         let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         let plistURL = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
         guard let data = try? Data(contentsOf: plistURL),

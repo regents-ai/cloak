@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased (v0.4)
 
+### Post-Math Strict TLS Guard & CLI Diagnostics
+- Added opt-in `require_pq` enforcement to `cloak-near` (`check_with_policy`, `ask_with_policy`, `send_with_policy`, and `Near.swift` `requirePostQuantumTLS: Bool = false`) that fails closed before sending a single prompt byte or API key if the gateway negotiates classical key exchange instead of hybrid ML-KEM (`X25519MLKEM768`), verified offline against both hybrid ML-KEM and classical-only X25519 stand-in TLS servers.
+- Added `cloak crypto-status [--json]` CLI subcommand reporting live native macOS CryptoKit FIPS 204 `ML-DSA-65` availability, pinned release key SHA-256 status, `cloak-near` hybrid PQ TLS provider posture, and zero-telemetry posture.
+
 ### Universal Privacy Shield & On-Device Neural PII
 - **All 4 Cloak Chat cloud rails + Connected Apps + Local Agent Box**: Extended `PrivacyShield` (`ChatPrivacyProtector` + `RedactionMap` + `StreamingUnscrubber`) across Cloak Chat (`NEAR`, `Venice`, `Boundless`, `zkAPI`), Connected Apps (`CloakDoor`), and the built-in Guest Agent Box, with an Active Guarantees indicator, per-turn `"Shielded · N"` pill, and fail-closed `.secretBlocked` pre-send banner.
 - **On-device Neural PII Detector (`NewmeanPII`)**: Added opt-in local ONNX/CoreML neural PII detection (`12.1 MB`, SHA-256 verified) behind Privacy Shield for names, organizations, addresses, phone numbers, DOBs, and financial identifiers, keeping all rehydration strictly in-memory on this Mac.
