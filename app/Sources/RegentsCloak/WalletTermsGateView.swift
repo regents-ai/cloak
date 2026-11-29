@@ -20,13 +20,13 @@ struct WalletTermsGateView: View {
         "**Beta software (\"as is\"):** Regents Cloak is open-source beta software offered by Regents Labs without warranties or guarantees of any kind.",
         "**Funds are not guaranteed:** Regents Labs never custodies your keys, cannot recover lost keys or deposits, and does not guarantee the safety or availability of any funds you transfer.",
         "**Blockchains are not always safe:** Public blockchains, smart contracts, payment channels, RPC nodes, and bridges carry inherent technical and financial risks, including bugs, exploits, failed transactions, or permanent loss of funds.",
-        "**Unaudited contracts & bridging:** Neither Cloak's wallet integrations nor the underlying third-party smart contracts and bridges (Tempo / MPP, Base / x402 / USDC, Ethereum L1 / zkAPI) have been audited by Regents Labs.",
+        "**Unaudited contracts & bridging:** Neither Cloak's wallet integrations nor the underlying third-party smart contracts and bridges (Tempo / MPP, Base / x402 / USDC, Ethereum L1 / zkAPI, Arc / Circle Gateway & CCTP V2) have been audited by Regents Labs.",
         "**Self-custody & limits:** Keys stay strictly on this Mac and never sync to iCloud. Keep balances small ($5–$20), withdraw or back up before wiping or switching Macs, and note the 30-day protocol limit on untouched zkAPI deposits.",
     ]
 
     private static let privacyBullets: [LocalizedStringKey] = [
         "**Zero data sent to Regents Labs (local storage only):** Regents Labs has no servers in your chat or payment path and never collects, logs, stores, or sells your prompts, chats, wallet addresses, private keys, IP address, or telemetry. Cloak stores your saved chats (encrypted), settings, local spend receipts, and self-custodial wallet keys (in macOS Keychain, never synced to iCloud) **exclusively on this Mac**.",
-        "**Third-party integrations:** External services Cloak connects to (Boundless, Venice AI, NEAR AI Cloud, zkAPI, Tempo, Base, Ethereum RPCs, Hugging Face model hosts, and Darkbloom) are chosen to avoid storing or sharing data where possible, **but they are independent third parties** outside Regents Labs' control and governed by their own terms and privacy policies.",
+        "**Third-party integrations:** External services Cloak connects to (Boundless, Venice AI, NEAR AI Cloud, zkAPI, Tempo, Base, Ethereum, and Arc RPCs, Circle Gateway/IRIS, Hugging Face model hosts, and Darkbloom) are chosen to avoid storing or sharing data where possible, **but they are independent third parties** outside Regents Labs' control and governed by their own terms and privacy policies.",
         "**Tor vs. direct connections:** When Tor is enabled, your IP is masked through Tor relays. When you turn Tor off (direct NEAR or direct Token Inference), the selected provider and RPC see your Mac's IP address.",
         "**Opt-in NEAR AI Traces:** Trace export is off by default. If you enable **Share traces** and upload exported chats to NEAR AI Gateway / Trace Commons, those chats are shared with that entity under its terms.",
     ]
@@ -51,35 +51,56 @@ struct WalletTermsGateView: View {
             : "Review and sign before viewing Cloak's wallets and funding screens."
     }
 
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("Terms of Service & Privacy Policy")
+                        .font(.headline)
+                    BetaBadge()
+                }
+                Text(headerSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Link(destination: Self.walletGuideURL) {
+                HStack(spacing: 3) {
+                    Text("Wallet guide")
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption2)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var consentToggles: some View {
+        Toggle(isOn: $acceptedTerms) {
+            Text("I accept the Beta Terms of Service and understand that funds are not guaranteed and smart contracts/bridges have not been audited by Regents Labs.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.checkbox)
+
+        Toggle(isOn: $acceptedPrivacy) {
+            Text("I have read the Privacy Policy, including third-party integration boundaries and opt-in NEAR AI Traces sharing.")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .toggleStyle(.checkbox)
+    }
+
     private var embeddedFormBody: some View {
         Form {
             Section {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "doc.text.magnifyingglass")
-                        .font(.title2)
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 8) {
-                            Text("Terms of Service & Privacy Policy")
-                                .font(.headline)
-                            BetaBadge()
-                        }
-                        Text(headerSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Link(destination: Self.walletGuideURL) {
-                        HStack(spacing: 3) {
-                            Text("Wallet guide")
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption2)
-                        }
-                        .font(.caption)
-                    }
-                }
-                .padding(.vertical, 2)
+                headerRow
+                    .padding(.vertical, 2)
             }
 
             Section {
@@ -96,18 +117,7 @@ struct WalletTermsGateView: View {
 
             if !readOnly {
                 Section {
-                    Toggle(isOn: $acceptedTerms) {
-                        Text("I accept the Beta Terms of Service and understand that funds are not guaranteed and smart contracts/bridges have not been audited by Regents Labs.")
-                            .font(.callout)
-                    }
-                    .toggleStyle(.checkbox)
-
-                    Toggle(isOn: $acceptedPrivacy) {
-                        Text("I have read the Privacy Policy, including third-party integration boundaries and opt-in NEAR AI Traces sharing.")
-                            .font(.callout)
-                    }
-                    .toggleStyle(.checkbox)
-
+                    consentToggles
                     HStack(spacing: 10) {
                         Label("Signed locally on this Mac only — never sent anywhere.", systemImage: "lock.fill")
                             .font(.caption)
@@ -128,38 +138,12 @@ struct WalletTermsGateView: View {
 
     private var sheetBody: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.title2)
-                    .foregroundStyle(.orange)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("Terms of Service & Privacy Policy")
-                            .font(.headline)
-                        BetaBadge()
-                    }
-                    Text(headerSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Link(destination: Self.walletGuideURL) {
-                    HStack(spacing: 3) {
-                        Text("Wallet guide")
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2)
-                    }
-                    .font(.caption)
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
+            headerRow
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
 
             Divider()
 
-            // Scrollable Terms & Privacy body
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     TermsSection(
@@ -199,20 +183,7 @@ struct WalletTermsGateView: View {
                 .padding(.vertical, 14)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle(isOn: $acceptedTerms) {
-                        Text("I accept the Beta Terms of Service and understand that funds are not guaranteed and smart contracts/bridges have not been audited by Regents Labs.")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .toggleStyle(.checkbox)
-
-                    Toggle(isOn: $acceptedPrivacy) {
-                        Text("I have read the Privacy Policy, including third-party integration boundaries and opt-in NEAR AI Traces sharing.")
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .toggleStyle(.checkbox)
-
+                    consentToggles
                     HStack(spacing: 10) {
                         Label("Signed locally on this Mac only — never sent anywhere.", systemImage: "lock.fill")
                             .font(.caption)

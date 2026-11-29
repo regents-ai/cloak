@@ -208,11 +208,26 @@ public final class Supervisor {
         try Guest.removeBootFiles(in: layout.bootFiles)
     }
 
+    /// Policy gate enforced before starting, resuming, or restarting cloud/Tor routing.
+    /// Defaults to allowing start so headless tests work; the app wires this to
+    /// `AppSettings.standard.securityProfile.allowsAnyCloud` so CLI (`cloak start`),
+    /// AppleScript, widgets, and every UI button fail closed in Local Only mode.
+    public var allowStart: () -> Bool = { true }
+
     /// Applies `event`. A command that does not apply in this phase changes
     /// nothing and is refused; an event from work already being stopped is
     /// dropped.
     @discardableResult
     public func send(_ event: Phase.Event) -> Refusal? {
+        switch event {
+        case .start, .resume, .restart:
+            if !allowStart() {
+                logger.notice("refused \(String(describing: event), privacy: .public): security profile is Local Only")
+                return .localOnly
+            }
+        default:
+            break
+        }
         guard let next = phase.after(event) else { return phase.refusal(of: event) }
         let previous = phase
         phase = next

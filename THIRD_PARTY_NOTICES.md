@@ -13,6 +13,7 @@ Regents Cloak integrates with and bundles the following upstream projects, open-
 | **Tempo & Machine Payments Protocol (MPP)** | USDC.e payment channels & session vouchers (`mpp-rs` v0.20.0) | https://tempo.xyz · https://mpp.dev | https://github.com/tempoxyz/mpp-rs |
 | **NEAR AI Cloud & Dstack** | Private Cloud Intel TDX + NVIDIA GPU hardware-attested enclaves | https://cloud.near.ai | https://github.com/nearai · https://github.com/Dstack-TEE/dstack |
 | **Open Anonymity (zkAPI)** | Anon V unlinkable zero-knowledge ETH payments, inspired by Vitalik Buterin | https://zkapi.openanonymity.ai | https://github.com/ethereum/zkapi · https://github.com/vbuterin/zkapi |
+| **Arc & Circle CCTP V2 / Gateway** | Public-ledger USDC-gas operating wallet (Arc chainID `5042`, domain `26`) & instant USDC cross-chain bridge to Base (`8453`) | https://arc.network · https://circle.com | https://developers.circle.com/gateway · https://developers.circle.com/cctp |
 | **Darkbloom (Eigen Labs)** | Decentralized Apple Silicon inference serving runtime and network | https://darkbloom.dev | https://github.com/Layr-Labs/d-inference |
 
 ---
@@ -197,6 +198,12 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **Source:** https://github.com/apple/swift-argument-parser
 - **License:** Apache License, Version 2.0 (Copyright Apple Inc. and the Swift project authors)
 
+### 10. NewmeanPII (`v1.7.2`)
+- **Source:** https://github.com/newmean-ai/pii
+- **Pinned Revision:** `6e0d1376dbced7f1173eadd1cda3cbdeb5468a46`
+- **License:** Apache License, Version 2.0 (Copyright Newmean AI and contributors)
+- **Role:** Optional pure-C on-device neural PII NER detector behind CloakDoor's Privacy Shield.
+
 ---
 
 ## Optional Downloaded Open-Weight Local Models
@@ -210,5 +217,6 @@ Local model weights are downloaded directly from HuggingFace on user request and
 | **Inkling 2 Mini (GGUF tiers)** | Unsloth · Xylolabs · ggml-org | https://huggingface.co/unsloth/Inkling-2-Mini-GGUF · https://huggingface.co/Xylolabs/Inkling-2-Mini-GGUF | Apache-2.0 |
 | **Inkling 2 Mini Uncensored LoRA** | AtomicChat | https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF | Apache-2.0 |
 | **Qwen 3.5 9B (Prompt Rewriter)** | Qwen · Unsloth | https://huggingface.co/Qwen/Qwen3.5-9B · https://huggingface.co/unsloth/Qwen3.5-9B-GGUF | Apache-2.0 |
+| **Newmean PII Medium (`v1.1.0`)** | Newmean AI | https://huggingface.co/newmean-ai/pii-medium | Apache-2.0 |
 
 Full text of the Apache License, Version 2.0 is available at https://www.apache.org/licenses/LICENSE-2.0.

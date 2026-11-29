@@ -1,8 +1,10 @@
 import CloakChat
+import CloakDoor
 import CloakSupervisor
 import Foundation
 import Observation
 import os
+import Synchronization
 
 /// Venice inside Pay-Per-Prompt mode (Decisions N5.1b & R5b):
 /// - Uses a dedicated Keychain wallet (`VeniceWalletKeychain`, separate from
@@ -113,7 +115,25 @@ final class VeniceMode {
     }
 
     var running: Bool {
-        !settings.tokenTor || supervisor.phase == .running
+        settings.securityProfile.allowsTokenInference
+            && settings.walletTermsAccepted
+            && (!settings.tokenTor || supervisor.phase == .running)
+    }
+
+    /// Clears live network balances/models when switching to a stricter Security Profile.
+    func clearSensitiveState() {
+        modelsGeneration &+= 1
+        balancesGeneration &+= 1
+        models = nil
+        modelsFetchedAt = nil
+        keyAccount = nil
+        credit = nil
+        funds = nil
+        terms = nil
+        listStop = nil
+        keyAccountStop = nil
+        accountStop = nil
+        topUpStop = nil
     }
 
     var working: Int {
@@ -485,9 +505,10 @@ final class VeniceMode {
 
     func send(
         _ turn: UUID, in conversation: Conversation, identity: String,
+        restoreMap: RedactionMap? = nil,
         answered: @escaping (Result<VeniceAnswer, VeniceStop>) -> Void
     ) {
-        guard let chat = conversation.venice else { return }
+        guard running, let chat = conversation.venice else { return }
         presses += 1
         let press = presses
         stops[turn] = nil
@@ -520,9 +541,45 @@ final class VeniceMode {
                     }
                     auth = .wallet(signer)
                 }
+                struct StreamState {
+                    var unscrubber: StreamingUnscrubber
+                    var consumedUTF8Bytes = 0
+                    var emitted = ""
+                }
+                let initialStreamState: StreamState? = restoreMap.flatMap { map in
+                    map.isEmpty ? nil : StreamState(unscrubber: StreamingUnscrubber(map: map))
+                }
+                let streamState = Mutex<StreamState?>(initialStreamState)
                 let answer = try await Venice(auth: auth, transport: transport).ask(
                     chat, turn: turn, in: conversation, cachedModels: freshCache
-                ) { feed.yield($0) }
+                ) { raw in
+                    let next: String? = streamState.withLock { slot in
+                        guard var state = slot else { return raw }
+                        let utf8Count = raw.utf8.count
+                        guard utf8Count >= state.consumedUTF8Bytes else { return nil }
+                        let deltaStart = raw.utf8.index(raw.utf8.startIndex, offsetBy: state.consumedUTF8Bytes)
+                        let delta = String(raw[deltaStart...])
+                        state.consumedUTF8Bytes = utf8Count
+                        let chunk = state.unscrubber.push(delta)
+                        if !chunk.isEmpty {
+                            state.emitted += chunk
+                            slot = state
+                            return state.emitted
+                        }
+                        slot = state
+                        return nil
+                    }
+                    if let next { feed.yield(next) }
+                }
+                let finalText: String? = streamState.withLock { slot in
+                    guard var state = slot else { return nil }
+                    let tail = state.unscrubber.finish()
+                    guard !tail.isEmpty else { return nil }
+                    state.emitted += tail
+                    slot = state
+                    return state.emitted
+                }
+                if let finalText { feed.yield(finalText) }
                 result = .success(answer)
             } catch {
                 result = .failure(error)

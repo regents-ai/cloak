@@ -17,10 +17,20 @@ import Synchronization
 /// Its account is the wallet's address, so the address shows without the
 /// key being read. The key is read only when a request that signs is built,
 /// and goes to the sender in memory.
-public enum WalletKeychain {
-    static let service = KeychainStore.service("sh.regents.cloak.wallet")
+/// Parameterized device-only macOS Keychain storage for self-custodial 32-byte EVM
+/// wallet keys (Tempo/Boundless, Base/Venice, and Arc Mainnet). Serializes unique
+/// creation per service so concurrent creates can never store two keys under one wallet.
+public struct EVMWalletKeychain: Sendable {
+    public let service: String
+    public let label: String
+    private static let storeLock = NSLock()
 
-    private static var base: [String: Any] {
+    public init(serviceName: String, label: String) {
+        self.service = KeychainStore.service(serviceName)
+        self.label = label
+    }
+
+    private var base: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -29,7 +39,7 @@ public enum WalletKeychain {
 
     /// The wallet's address, or nil when there is none.
     @concurrent
-    public static func address() async throws(Keychain.Failure) -> String? {
+    public func address() async throws(Keychain.Failure) -> String? {
         let result = KeychainStore.readAttributes(matching: base)
         guard result.status != errSecItemNotFound else { return nil }
         guard result.status == errSecSuccess, let attributes = result.attributes,
@@ -38,62 +48,55 @@ public enum WalletKeychain {
         return address
     }
 
-    /// The wallet's key. Blocking: called while a request is built, off the
-    /// main thread.
-    public static func key() throws(Keychain.Failure) -> Data {
-        let result = KeychainStore.readData(matching: base, migrationLabel: "Regents Cloak wallet")
-        guard result.status == errSecSuccess, let key = result.data, key.count == 32 else { throw Keychain.Failure(status: result.status) }
+    /// The wallet's 32-byte key. Blocking: called off the main thread while building a signed request.
+    public func key() throws(Keychain.Failure) -> Data {
+        let result = KeychainStore.readData(matching: base, migrationLabel: label)
+        guard result.status == errSecSuccess, let key = result.data, key.count == 32 else {
+            throw Keychain.Failure(status: result.status)
+        }
         return key
     }
 
-    /// Stores a new wallet; never one beside a wallet already there.
+    /// Stores a new wallet atomically; never inserts beside an existing key for this service.
     @concurrent
-    public static func store(key: Data, address: String) async throws(Keychain.Failure) {
-        guard try await self.address() == nil else { throw Keychain.Failure(status: errSecDuplicateItem) }
-        var item = base
-        item[kSecAttrAccount as String] = address
-        let status = KeychainStore.addUnique(base: item, label: "Regents Cloak wallet", data: key)
+    public func store(key: Data, address: String) async throws(Keychain.Failure) {
+        let status: OSStatus = Self.storeLock.withLock {
+            let existing = KeychainStore.readAttributes(matching: base)
+            if existing.status == errSecSuccess { return errSecDuplicateItem }
+            if existing.status != errSecItemNotFound { return existing.status }
+            var item = base
+            item[kSecAttrAccount as String] = address
+            return KeychainStore.addUnique(base: item, label: label, data: key)
+        }
         guard status == errSecSuccess else { throw Keychain.Failure(status: status) }
     }
 }
 
-/// Dedicated Keychain storage for Venice's Base USDC wallet (Decision R5b):
-/// separate private key and Ethereum address from Boundless's Tempo wallet so
-/// Tempo and Base activity can never be correlated across providers.
+/// Boundless Tempo wallet Keychain storage.
+public enum WalletKeychain {
+    static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.wallet", label: "Regents Cloak wallet")
+    static var service: String { storage.service }
+    @concurrent public static func address() async throws(Keychain.Failure) -> String? { try await storage.address() }
+    public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
+    @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
+}
+
+/// Dedicated Venice Base USDC wallet Keychain storage (isolated from Tempo).
 public enum VeniceWalletKeychain {
-    static let service = KeychainStore.service("sh.regents.cloak.venice-wallet")
+    static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.venice-wallet", label: "Regents Cloak Venice wallet")
+    static var service: String { storage.service }
+    @concurrent public static func address() async throws(Keychain.Failure) -> String? { try await storage.address() }
+    public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
+    @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
+}
 
-    private static var base: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-    }
-
-    @concurrent
-    public static func address() async throws(Keychain.Failure) -> String? {
-        let result = KeychainStore.readAttributes(matching: base)
-        guard result.status != errSecItemNotFound else { return nil }
-        guard result.status == errSecSuccess, let attributes = result.attributes,
-            let address = attributes[kSecAttrAccount as String] as? String
-        else { throw Keychain.Failure(status: result.status) }
-        return address
-    }
-
-    public static func key() throws(Keychain.Failure) -> Data {
-        let result = KeychainStore.readData(matching: base, migrationLabel: "Regents Cloak Venice wallet")
-        guard result.status == errSecSuccess, let key = result.data, key.count == 32 else { throw Keychain.Failure(status: result.status) }
-        return key
-    }
-
-    @concurrent
-    public static func store(key: Data, address: String) async throws(Keychain.Failure) {
-        guard try await self.address() == nil else { throw Keychain.Failure(status: errSecDuplicateItem) }
-        var item = base
-        item[kSecAttrAccount as String] = address
-        let status = KeychainStore.addUnique(base: item, label: "Regents Cloak Venice wallet", data: key)
-        guard status == errSecSuccess else { throw Keychain.Failure(status: status) }
-    }
+/// Dedicated Arc Mainnet (`chainID: 5042`) & Circle wallet Keychain storage (isolated from Tempo/Base/zkAPI).
+public enum ArcWalletKeychain {
+    static let storage = EVMWalletKeychain(serviceName: "sh.regents.cloak.arc-wallet", label: "Regents Cloak Arc wallet")
+    static var service: String { storage.service }
+    @concurrent public static func address() async throws(Keychain.Failure) -> String? { try await storage.address() }
+    public static func key() throws(Keychain.Failure) -> Data { try storage.key() }
+    @concurrent public static func store(key: Data, address: String) async throws(Keychain.Failure) { try await storage.store(key: key, address: address) }
 }
 
 /// Whether this Mac holds the wallet, as the keychain last answered. A read
@@ -159,6 +162,9 @@ private actor TempoGate {
                 let next = waiters.removeFirst()
                 next.resume()
             }
+        }
+        guard !Task.isCancelled else {
+            throw RemoteStop(code: .failed, detail: "cancelled while queued for Tempo wallet")
         }
         return try await operation()
     }
@@ -244,6 +250,11 @@ public struct RemoteStop: Error, Equatable, Sendable {
     public let code: Code
     /// Technical detail for the log; never a key or a message's text.
     public let detail: String
+
+    public init(code: Code, detail: String) {
+        self.code = code
+        self.detail = detail
+    }
 }
 
 /// A token amount in its smallest units; USDC.e has six decimals.
@@ -615,14 +626,16 @@ public enum Remote {
         return try JSONSerialization.jsonObject(with: deposit)
     }
 
-    private static func hexKey(_ key: Key) throws -> String {
-        "0x" + (try key()).map { String(format: "%02x", $0) }.joined()
+    static func hexKey(_ key: Key) throws -> String {
+        var bytes = try key()
+        defer { Places.zeroize(&bytes) }
+        return "0x" + bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     /// One exchange: the request `build` makes when its turn comes, and the
     /// sender's answer, `{"ok": T}` or `{"stop": {"code", "detail"}}`.
-    private static func run<T: Decodable>(
-        _ exchange: Exchange, keep: @escaping @Sendable (Data) throws -> Void,
+    static func run<T: Decodable>(
+        _ exchange: Exchange, keep: @escaping @Sendable (Data) throws -> Void = { _ in },
         build: @escaping @Sendable () throws -> [String: Any]
     ) async throws(RemoteStop) -> T {
         let answer: Data

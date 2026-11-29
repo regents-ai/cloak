@@ -100,6 +100,10 @@ final class Chat {
             case zkapi(PayStop)
             /// Private Cloud (NEAR), with the owner's NEAR key.
             case near(NearStop)
+            /// Local Privacy Shield blocked credentials/private keys before leaving this Mac.
+            case secretBlocked(String)
+            /// Neural PII inspection failed or was unloaded while the fail-closed policy is active.
+            case neuralPIIBlocked(String)
 
             var code: String {
                 switch self {
@@ -107,6 +111,8 @@ final class Chat {
                 case .venice(let stop): stop.kind.rawValue
                 case .zkapi(let stop): stop.code.rawValue
                 case .near(let stop): stop.kind.rawValue
+                case .secretBlocked: "secret_blocked"
+                case .neuralPIIBlocked: "neural_pii_unavailable"
                 }
             }
 
@@ -116,6 +122,8 @@ final class Chat {
                 case .venice(let stop): stop.text
                 case .zkapi(let stop): stop.detail
                 case .near(let stop): stop.text
+                case .secretBlocked(let detail): detail
+                case .neuralPIIBlocked(let detail): detail
                 }
             }
 
@@ -128,6 +136,7 @@ final class Chat {
                 case .venice(let stop): stop.sent
                 case .zkapi(let stop): [.providerFailed, .answerRefused, .timedOut, .ended].contains(stop.code)
                 case .near(let stop): stop.sent
+                case .secretBlocked, .neuralPIIBlocked: false
                 }
             }
         }
@@ -208,6 +217,8 @@ final class Chat {
     let wallet: Wallet
     /// Venice (Base USDC / optional key), the default Pay-Per-Prompt provider (Decision N5.1b).
     let veniceMode: VeniceMode
+    /// Arc Mainnet (`chainID: 5042`) & Circle CCTP V2 / Gateway wallet controller.
+    let arcMode: ArcMode
     /// Paranoid (V) zkAPI payer.
     let payer: Payer
     let nearMode: NearMode
@@ -337,6 +348,14 @@ final class Chat {
     /// Each conversation's own Tor identity, so each has circuits of its
     /// own. In memory only: a conversation opened again gets a new one.
     @ObservationIgnored private var identities: [UUID: String] = [:]
+    /// Per-conversation in-memory reversible alias maps for cloud Privacy Shield
+    /// (Secret Tripwire + structured entities + Private Terms + optional NewmeanPII).
+    /// Strictly in memory only — wiped on conversation delete or app quit.
+    @ObservationIgnored private var privacyMaps: [UUID: RedactionMap] = [:]
+    /// Number of entities masked on each cloud turn (in memory only for UI badge).
+    private(set) var shieldedCounts: [UUID: Int] = [:]
+    /// Reason a cloud turn ran in explicit regex-only degraded mode after Neural PII inspection failed (in memory only).
+    private(set) var degradedPrivacyTurns: [UUID: String] = [:]
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "chat")
 
     init(
@@ -350,6 +369,8 @@ final class Chat {
         self.wallet = walletModel
         let veniceMode = VeniceMode(supervisor: supervisor, settings: settings)
         self.veniceMode = veniceMode
+        let arcMode = ArcMode(supervisor: supervisor, settings: settings, walletFolder: wallet)
+        self.arcMode = arcMode
         let payer = Payer(
             queue: queue, running: { supervisor.phase == .running }, expiry: settings.depositExpires,
             keep: { settings.depositExpires = $0 }, chosen: { settings.vModel })
@@ -367,17 +388,23 @@ final class Chat {
                 // earlier work.
                 if running {
                     agent.restarted()
-                    Task { await veniceMode.refresh() }
-                    Task { try? await payer.loadModels() }
+                    if settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted {
+                        Task { await veniceMode.refresh() }
+                    }
+                    if settings.securityProfile.allowsZkAPI && settings.walletTermsAccepted {
+                        Task { try? await payer.loadModels() }
+                    }
                 }
-                // V's deposit is read as Cloak starts, and forgotten as it
-                // stops.
-                payer.follow()
+                // V's deposit is read as Cloak starts (when allowed by profile & terms),
+                // and forgotten as it stops.
+                if !running || (settings.securityProfile.allowsZkAPI && settings.walletTermsAccepted) {
+                    payer.follow()
+                }
             }
         }
         Task {
             for await useTor in Observations({ settings.tokenTor }) {
-                if !useTor && settings.securityProfile.allowsTokenInference {
+                if !useTor && settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted {
                     Task { await walletModel.refresh() }
                     Task { await veniceMode.refresh() }
                 }
@@ -454,6 +481,7 @@ final class Chat {
             || supervisor.phase == .ready
             || supervisor.phase == .needsAttention(.modelMissing)
         return startable
+            && settings.securityProfile.allowsAnyCloud
             && rewordingDownload.state == .installed
             && autoStarting == nil
     }
@@ -861,7 +889,8 @@ final class Chat {
         guard settings.payProvider != provider else { return }
         settings.payProvider = provider
         pendingProviderSwitch = nil
-        guard supervisor.phase == .running else { return }
+        guard settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted else { return }
+        guard supervisor.phase == .running || !settings.tokenTor else { return }
         Task {
             switch provider {
             case .boundless:
@@ -953,12 +982,20 @@ final class Chat {
 
     func sendBlock(_ turn: Turn, in mode: Kind, for conversation: Conversation? = nil) -> String? {
         if let reworded = turn.reworded, Self.isBlank(reworded) { return "Reword it to send." }
-        return originalBlock(in: mode, for: conversation)
+        return baseSendBlock(in: mode, for: conversation)
     }
 
-    /// Why Send Original Text is off now, or nil when it is on: Send's
-    /// reasons but a blank reworded text, which it does not send.
+    /// Why Send Original Text is off now, or nil when it is on: enforces
+    /// `SecurityProfile.enforcesPromptRewriting` (Anon Private Cloud locks
+    /// rewriting ON so raw prompts can never bypass the local rewriter).
     func originalBlock(in mode: Kind, for conversation: Conversation? = nil) -> String? {
+        if settings.securityProfile.enforcesPromptRewriting {
+            return "Prompt rewriting is locked ON in \(settings.securityProfile.title) profile."
+        }
+        return baseSendBlock(in: mode, for: conversation)
+    }
+
+    private func baseSendBlock(in mode: Kind, for conversation: Conversation? = nil) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
         let target = conversation ?? selected
         if mode == .token, usesVenice(for: target) {
@@ -1121,6 +1158,7 @@ final class Chat {
         veniceMode.stop(in: conversation)
         agent.stop(id)
         identities[id] = nil
+        privacyMaps[id] = nil
         if !conversation.turns.isEmpty {
             do {
                 try store.delete(id)
@@ -1142,6 +1180,8 @@ final class Chat {
             sendStops[turn.id] = nil
             answerStops[turn.id] = nil
             turnLocalAttachments[turn.id] = nil
+            shieldedCounts[turn.id] = nil
+            degradedPrivacyTurns[turn.id] = nil
         }
         unsaved.remove(id)
         problem = nil
@@ -1480,23 +1520,76 @@ final class Chat {
     /// conversation's turn goes to NEAR only; a V conversation's through the
     /// payer only, in the owner's turn; a Token Inference conversation's to
     /// the Tempo wallet's provider only.
-    func send(_ turn: UUID, in id: UUID, approvedProvider: PayProvider? = nil) {
+    /// Applies `PrivacyShield` (Secret Tripwire + Reversible Alias Map + optional
+    /// on-device `NewmeanPII`) to a cloud-bound `Conversation` snapshot strictly in memory.
+    /// Returns `nil` and records a `.secretBlocked` or `.neuralPIIBlocked` stop if
+    /// credentials/keys were detected or Neural PII inspection failed under fail-closed policy.
+    private func protectCloudSend(
+        _ turn: UUID,
+        in conversation: Conversation,
+        allowDegradedNeural: Bool = false
+    ) -> (wire: Conversation, map: RedactionMap)? {
+        var policy = settings.doorPrivacyPolicy
+        if allowDegradedNeural {
+            policy.neuralPIIFailurePolicy = .allowDegradedRegexOnly
+        }
+        guard policy.isActive else {
+            degradedPrivacyTurns[turn] = nil
+            return (conversation, RedactionMap())
+        }
+        var map = privacyMaps[conversation.id] ?? RedactionMap()
+        let activeNeural: NeuralSpanDetector? = policy.neuralPII ? NeuralPIIManager.shared.detector : nil
+        switch ChatPrivacyProtector.prepareOutbound(
+            conversation,
+            targetTurn: turn,
+            map: &map,
+            policy: policy,
+            neuralDetector: activeNeural
+        ) {
+        case .blockedSecrets(let kinds):
+            let summary = kinds.joined(separator: ", ")
+            sendStops[turn] = SendStop(
+                reason: .secretBlocked(
+                    "Blocked before sending: detected \(summary). Remove the secret and try again — nothing left your Mac."))
+            return nil
+        case .blockedNeuralPII(let detail):
+            sendStops[turn] = SendStop(reason: .neuralPIIBlocked(detail))
+            return nil
+        case .ready(let wire, let maskedCount, let degradedNeuralReason):
+            if !map.isEmpty {
+                privacyMaps[conversation.id] = map
+            }
+            if maskedCount > 0 {
+                shieldedCounts[turn] = maskedCount
+            }
+            degradedPrivacyTurns[turn] = degradedNeuralReason
+            return (wire, map)
+        }
+    }
+
+    func send(_ turn: UUID, in id: UUID, approvedProvider: PayProvider? = nil, allowDegradedNeural: Bool = false) {
         guard sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
             let index = conversation.turns.firstIndex(where: { $0.id == turn })
         else { return }
         guard isModeAllowed(kind(of: conversation)) else { return }
         if conversation.isNear {
             if nearMode.route == nil, nearMode.hasKey == true, canAutoStart {
-                startThen(in: id) { [weak self] in self?.send(turn, in: id) }
+                startThen(in: id) { [weak self] in self?.send(turn, in: id, allowDegradedNeural: allowDegradedNeural) }
                 return
             }
             guard nearMode.sendBlock == nil, let route = nearMode.route else { return }
             press(turn, at: index, in: &conversation)
-            sendTasks[turn] = Task { [conversation] in
+            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+                sending[turn] = nil
+                return
+            }
+            let wireConversation = shielded.wire
+            let restoreMap = shielded.map
+            sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 do throws(NearStop) {
-                    let answer = try await nearMode.send(turn, in: conversation, route: route)
-                    finish(turn, in: id, .success(answer.text), tokens: answer.tokens)
+                    let answer = try await nearMode.send(turn, in: wireConversation, route: route)
+                    finish(turn, in: id, .success(restoreMap.restore(answer.text)), tokens: answer.tokens)
                 } catch {
                     finish(turn, in: id, .failure(.near(error)))
                 }
@@ -1522,7 +1615,9 @@ final class Chat {
         let needsRunning = mode == .v || settings.tokenTor
         if needsRunning {
             if supervisor.phase != .running, canAutoStart {
-                startThen(in: id) { [weak self] in self?.send(turn, in: id, approvedProvider: approvedProvider) }
+                startThen(in: id) { [weak self] in
+                    self?.send(turn, in: id, approvedProvider: approvedProvider, allowDegradedNeural: allowDegradedNeural)
+                }
                 return
             }
             guard supervisor.phase == .running else { return }
@@ -1539,6 +1634,10 @@ final class Chat {
                         // surface through `sendStops[turn]`.
                         guard sendTasks[turn] == nil else { return }
                         press(turn, at: index, in: &conversation)
+                        guard protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) != nil else {
+                            sending[turn] = nil
+                            return
+                        }
                         sendTasks[turn] = Task { [weak self] in
                             guard let self else { return }
                             await self.veniceMode.refreshModels()
@@ -1565,20 +1664,12 @@ final class Chat {
                             }
                             latest.tokenProvider = PayProvider.venice.rawValue
                             self.update(latest)
-                            let identity = self.identity(of: id)
-                            self.veniceMode.send(turn, in: latest, identity: identity) { [weak self] result in
-                                guard let self else { return }
-                                switch result {
-                                case .success(let answer):
-                                    let tokens: Tokens? =
-                                        if let i = answer.promptTokens, let o = answer.answerTokens {
-                                            Tokens(input: i, output: o)
-                                        } else { nil }
-                                    self.finish(turn, in: id, .success(answer.text), tokens: tokens)
-                                case .failure(let stop):
-                                    self.finish(turn, in: id, .failure(.venice(stop)))
-                                }
+                            guard let shielded = self.protectCloudSend(turn, in: latest, allowDegradedNeural: allowDegradedNeural) else {
+                                self.sending[turn] = nil
+                                return
                             }
+                            let restoreMap = shielded.map
+                            self.dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: restoreMap)
                         }
                         return
                     }
@@ -1590,20 +1681,11 @@ final class Chat {
                 conversation.tokenProvider = PayProvider.venice.rawValue
                 update(conversation)
                 press(turn, at: index, in: &conversation)
-                let identity = identity(of: id)
-                veniceMode.send(turn, in: conversation, identity: identity) { [weak self] result in
-                    guard let self else { return }
-                    switch result {
-                    case .success(let answer):
-                        let tokens: Tokens? =
-                            if let i = answer.promptTokens, let o = answer.answerTokens {
-                                Tokens(input: i, output: o)
-                            } else { nil }
-                        self.finish(turn, in: id, .success(answer.text), tokens: tokens)
-                    case .failure(let stop):
-                        self.finish(turn, in: id, .failure(.venice(stop)))
-                    }
+                guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+                    sending[turn] = nil
+                    return
                 }
+                dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
                 return
             }
             guard let deposits = wallet.deposits else { return }
@@ -1613,15 +1695,22 @@ final class Chat {
             conversation.tokenProvider = PayProvider.boundless.rawValue
             update(conversation)
             press(turn, at: index, in: &conversation)
+            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+                sending[turn] = nil
+                return
+            }
+            let wireConversation = shielded.wire
+            let restoreMap = shielded.map
             let identity = identity(of: id)
             let (model, exchange) = (wallet.model, wallet.exchange)
-            sendTasks[turn] = Task { [conversation] in
+            sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 let result: Result<String, SendStop.Reason>
                 do throws(RemoteStop) {
-                    result = .success(try await Remote.send(
-                        turn, in: conversation, model: model, identity: identity,
-                        key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange))
+                    let raw = try await Remote.send(
+                        turn, in: wireConversation, model: model, identity: identity,
+                        key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange)
+                    result = .success(restoreMap.restore(raw))
                 } catch {
                     result = .failure(.tempo(error))
                 }
@@ -1631,18 +1720,47 @@ final class Chat {
             return
         }
         press(turn, at: index, in: &conversation)
+        guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+            sending[turn] = nil
+            return
+        }
+        let wireConversation = shielded.wire
+        let restoreMap = shielded.map
         let identity = identity(of: id)
-        sendTasks[turn] = Task { [conversation] in
+        sendTasks[turn] = Task {
             defer { sendTasks[turn] = nil }
             let result: Result<String, SendStop.Reason>
             do throws(PayStop) {
-                result = .success(try await payer.send(turn, in: conversation, identity: identity))
+                let raw = try await payer.send(turn, in: wireConversation, identity: identity)
+                result = .success(restoreMap.restore(raw))
             } catch {
                 result = .failure(.zkapi(error))
             }
             finish(turn, in: id, result)
             // Its settlement, and the deposit's new balance.
             payer.follow()
+        }
+    }
+
+    private func dispatchVeniceSend(_ turn: UUID, in id: UUID, wire: Conversation, restoreMap: RedactionMap) {
+        let identity = identity(of: id)
+        veniceMode.send(
+            turn,
+            in: wire,
+            identity: identity,
+            restoreMap: restoreMap.isEmpty ? nil : restoreMap
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let answer):
+                let tokens: Tokens? =
+                    if let i = answer.promptTokens, let o = answer.answerTokens {
+                        Tokens(input: i, output: o)
+                    } else { nil }
+                self.finish(turn, in: id, .success(restoreMap.restore(answer.text)), tokens: tokens)
+            case .failure(let stop):
+                self.finish(turn, in: id, .failure(.venice(stop)))
+            }
         }
     }
 
@@ -1657,7 +1775,7 @@ final class Chat {
     /// answer, with the tokens NEAR counted for it.
     private func finish(_ turn: UUID, in id: UUID, _ result: Result<String, SendStop.Reason>, tokens: Tokens? = nil) {
         if case .failure(let reason) = result {
-            logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .public)")
+            logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .private)")
             if Self.shouldRotateTorIdentity(for: reason) {
                 identities[id] = Self.newIdentity()
             }
@@ -1678,7 +1796,7 @@ final class Chat {
             [.torDown, .torExitBlocked, .failed].contains(stop.code)
         case .zkapi(let stop):
             [.torDown, .providerFailed, .timedOut, .ended, .failed].contains(stop.code)
-        case .near:
+        case .near, .secretBlocked, .neuralPIIBlocked:
             false
         }
     }

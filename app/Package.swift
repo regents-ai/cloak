@@ -8,6 +8,7 @@ let package = Package(
         .package(path: "../host"),
         .package(url: "https://github.com/apple/swift-argument-parser", exact: "1.8.2"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.8.1"),
+        .package(url: "https://github.com/newmean-ai/pii", revision: "6e0d1376dbced7f1173eadd1cda3cbdeb5468a46"),
     ],
     targets: [
         .target(name: "CloakControl"),
@@ -16,7 +17,12 @@ let package = Package(
             dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")]),
         .target(name: "CloakChat", dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")]),
         .target(name: "CloakDarkbloom"),
-        .target(name: "CloakDoor", dependencies: ["CloakControl", "CloakSupervisor", "CloakChat"]),
+        .target(
+            name: "CloakDoor",
+            dependencies: [
+                "CloakControl", "CloakSupervisor", "CloakChat",
+                .product(name: "NewmeanPII", package: "pii"),
+            ]),
         .executableTarget(
             name: "RegentsCloak",
             dependencies: [
@@ -32,7 +38,9 @@ let package = Package(
         .testTarget(
             name: "CloakTests",
             dependencies: [
-                "CloakChat", "CloakDarkbloom", "CloakDoor", "CloakSupervisor", .product(name: "CloakHost", package: "host"),
+                "CloakChat", "CloakDarkbloom", "CloakDoor", "CloakSupervisor",
+                .product(name: "CloakHost", package: "host"),
+                .product(name: "NewmeanPII", package: "pii"),
             ]),
     ]
 )

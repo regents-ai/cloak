@@ -462,8 +462,9 @@ fn handshake(
     roots: &RootCertStore,
 ) -> Result<(Tls, [u8; 32], TlsSession), FetchError> {
     let provider = tls_provider();
+    // Pin TLS 1.3 so hybrid post-quantum X25519MLKEM768 cannot be downgraded to TLS 1.2.
     let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| FetchError::Connect(e.to_string()))?
         .with_root_certificates(roots.clone())
         .with_no_client_auth();

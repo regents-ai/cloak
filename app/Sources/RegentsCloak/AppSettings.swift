@@ -62,6 +62,8 @@ final class AppSettings {
         case doorModel
         case doorBlockSecrets
         case doorMaskEntities
+        case doorNeuralPII
+        case doorNeuralPIIFailurePolicy
         case doorPrivateTerms
         case localVoiceAutoSpeak
         case spendGuardEnabled
@@ -1019,6 +1021,46 @@ final class AppSettings {
         defaults.object(forKey: Key.doorMaskEntities.rawValue) as? Bool ?? true
     }
 
+    /// Whether `CloakDoor` also runs the optional on-device `NewmeanPII` neural NER model
+    /// (~12 MB) to mask natural-language people, organizations, phones, addresses, and IDs
+    /// into reversible aliases (`[PERSON_1]`, `[ORG_1]`, etc.) and rehydrate them in replies.
+    /// Off by default; never downloads model weights silently.
+    var doorNeuralPII: Bool {
+        get {
+            access(keyPath: \.doorNeuralPII)
+            return Self.doorNeuralPII(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.doorNeuralPII) {
+                defaults.set(newValue, forKey: Key.doorNeuralPII.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func doorNeuralPII(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.doorNeuralPII.rawValue)
+    }
+
+    /// Fail-closed policy when Neural PII inspection is enabled but the on-device
+    /// model is unloaded or fails inference on a cloud-bound request.
+    /// Defaults to `.block` so an inspection failure is never silently treated as "clean".
+    var doorNeuralPIIFailurePolicy: NeuralPIIFailurePolicy {
+        get {
+            access(keyPath: \.doorNeuralPIIFailurePolicy)
+            return Self.doorNeuralPIIFailurePolicy(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.doorNeuralPIIFailurePolicy) {
+                defaults.set(newValue.rawValue, forKey: Key.doorNeuralPIIFailurePolicy.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func doorNeuralPIIFailurePolicy(in defaults: UserDefaults) -> NeuralPIIFailurePolicy {
+        defaults.string(forKey: Key.doorNeuralPIIFailurePolicy.rawValue)
+            .flatMap(NeuralPIIFailurePolicy.init(rawValue:)) ?? .block
+    }
+
     /// Comma- or newline-separated private terms (names, organizations, repo slugs)
     /// masked locally by `CloakDoor`'s reversible alias map.
     var doorPrivateTerms: String {
@@ -1033,15 +1075,23 @@ final class AppSettings {
         }
     }
 
+    var doorPrivacyPolicy: PrivacyShieldPolicy {
+        Self.doorPrivacyPolicy(in: defaults)
+    }
+
     nonisolated static func doorPrivacyPolicy(in defaults: UserDefaults) -> PrivacyShieldPolicy {
         let blockSecrets = doorBlockSecrets(in: defaults)
         let maskEntities = doorMaskEntities(in: defaults)
+        let neuralPII = doorNeuralPII(in: defaults)
+        let neuralPIIFailurePolicy = doorNeuralPIIFailurePolicy(in: defaults)
         let rawTerms = ProjectProfileResolver.mergedPrivateTermsRaw(
             active: activeProjectProfile(in: defaults),
             globalTermsRaw: defaults.string(forKey: Key.doorPrivateTerms.rawValue) ?? "")
         return PrivacyShieldPolicy(
             blockSecrets: blockSecrets,
             maskEntities: maskEntities,
+            neuralPII: neuralPII,
+            neuralPIIFailurePolicy: neuralPIIFailurePolicy,
             privateTerms: PrivacyShieldPolicy.parsePrivateTerms(rawTerms))
     }
 
@@ -1120,10 +1170,18 @@ final class AppSettings {
 
     nonisolated static func spendPolicy(in defaults: UserDefaults) -> SpendPolicy {
         let enabled = defaults.bool(forKey: Key.spendGuardEnabled.rawValue)
-        let dailyStr = defaults.string(forKey: Key.spendDailyLimitUSD.rawValue) ?? "5.00"
-        let perCallStr = defaults.string(forKey: Key.spendPerCallLimitUSD.rawValue) ?? "0.50"
-        let daily = ArcUSDC.parseUSD(dailyStr)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD
-        let perCall = ArcUSDC.parseUSD(perCallStr)?.microUnits ?? SpendPolicy.defaultPerCallLimitMicroUSD
+        let daily: UInt64 =
+            if let raw = defaults.string(forKey: Key.spendDailyLimitUSD.rawValue) {
+                ArcUSDC.parseUSD(raw)?.microUnits ?? 0
+            } else {
+                SpendPolicy.defaultDailyLimitMicroUSD
+            }
+        let perCall: UInt64 =
+            if let raw = defaults.string(forKey: Key.spendPerCallLimitUSD.rawValue) {
+                ArcUSDC.parseUSD(raw)?.microUnits ?? 0
+            } else {
+                SpendPolicy.defaultPerCallLimitMicroUSD
+            }
         return SpendPolicy(
             enabled: enabled,
             dailyLimitMicroUSD: daily,
@@ -1166,6 +1224,8 @@ final class AppSettings {
             case .doorModel: withMutation(keyPath: \.doorModel, remove)
             case .doorBlockSecrets: withMutation(keyPath: \.doorBlockSecrets, remove)
             case .doorMaskEntities: withMutation(keyPath: \.doorMaskEntities, remove)
+            case .doorNeuralPII: withMutation(keyPath: \.doorNeuralPII, remove)
+            case .doorNeuralPIIFailurePolicy: withMutation(keyPath: \.doorNeuralPIIFailurePolicy, remove)
             case .doorPrivateTerms: withMutation(keyPath: \.doorPrivateTerms, remove)
             case .localVoiceAutoSpeak: withMutation(keyPath: \.localVoiceAutoSpeak, remove)
             case .spendGuardEnabled: withMutation(keyPath: \.spendGuardEnabled, remove)

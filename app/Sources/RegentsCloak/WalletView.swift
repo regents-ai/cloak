@@ -24,28 +24,41 @@ struct WalletView: View {
         case payPerPrompt
         case paranoid
         case privateCloud
+        case arcBridge
 
         var id: Self { self }
 
         var title: String {
             switch self {
             case .payPerPrompt: "Token Inference"
-            case .paranoid: "zkAPI Anon Inference"
-            case .privateCloud: "NEAR AI Gateway"
+            case .paranoid: "zkAPI Anon"
+            case .privateCloud: "NEAR AI"
+            case .arcBridge: "Arc · Circle"
             }
         }
 
-        init(kind: Chat.Kind) {
-            switch kind {
-            case .token, .llama: self = .payPerPrompt
-            case .v: self = .paranoid
-            case .near: self = .privateCloud
+        static func visibleTabs(for profile: SecurityProfile) -> [FundsTab] {
+            switch profile {
+            case .localOnly: []
+            case .anonCloud: [.paranoid]
+            case .privateCloud: [.payPerPrompt, .paranoid, .privateCloud, .arcBridge]
             }
+        }
+
+        init(kind: Chat.Kind, profile: SecurityProfile = .privateCloud) {
+            let preferred: FundsTab = switch kind {
+            case .token, .llama: .payPerPrompt
+            case .v: .paranoid
+            case .near: .privateCloud
+            }
+            let allowed = Self.visibleTabs(for: profile)
+            self = allowed.contains(preferred) ? preferred : (allowed.first ?? .paranoid)
         }
     }
 
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
+    let arcMode: ArcMode
     let payer: Payer
     @Bindable var settings: AppSettings
     let nearMode: NearMode
@@ -61,14 +74,16 @@ struct WalletView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var tab: FundsTab
     @State private var showingTerms = false
+    @State private var showingRecovery = false
 
     init(
-        wallet: Wallet, veniceMode: VeniceMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
+        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
         download: ModelDownload, kind: Chat.Kind, tokens: Tokens?,
         showDetails: @escaping () -> Void, showNearSettings: @escaping () -> Void
     ) {
         self.wallet = wallet
         self.veniceMode = veniceMode
+        self.arcMode = arcMode
         self.payer = payer
         self.settings = settings
         self.nearMode = nearMode
@@ -77,19 +92,61 @@ struct WalletView: View {
         self.tokens = tokens
         self.showDetails = showDetails
         self.showNearSettings = showNearSettings
-        _tab = State(initialValue: FundsTab(kind: kind))
+        _tab = State(initialValue: FundsTab(kind: kind, profile: settings.securityProfile))
     }
 
     var body: some View {
         let running = wallet.supervisor.phase == .running
         let tokenReady = !settings.tokenTor || running
+        let visibleTabs = FundsTab.visibleTabs(for: settings.securityProfile)
         Group {
-            if !settings.walletTermsAccepted {
+            if !settings.securityProfile.allowsAnyCloud {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Funds")
+                            .font(.headline)
+                        BetaBadge()
+                        Spacer()
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 14)
+                    Divider()
+                    Form {
+                        Section {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: settings.securityProfile.symbol)
+                                    .font(.title2)
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Wallets disabled in \(settings.securityProfile.title)")
+                                        .font(.headline)
+                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active in Local Only profile. Switch to Anon Private Cloud or Private Cloud AI in Settings → General to unlock wallets.")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Done") { dismiss() }
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+                }
+                .frame(width: 680)
+            } else if !settings.walletTermsAccepted {
                 WalletTermsGateView(settings: settings, onCancel: { dismiss() })
                     .frame(width: 680, height: 620)
             } else {
                 VStack(spacing: 0) {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 HStack(spacing: 6) {
                     Text("Funds")
                         .font(.headline)
@@ -97,14 +154,20 @@ struct WalletView: View {
                     BetaBadge()
                 }
                 .fixedSize()
-                Spacer(minLength: 16)
-                Picker("Mode", selection: $tab) {
-                    ForEach(FundsTab.allCases) { Text($0.title).tag($0) }
+                Spacer(minLength: 10)
+                if visibleTabs.count > 1 {
+                    Picker("Mode", selection: $tab) {
+                        ForEach(visibleTabs) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                } else if let only = visibleTabs.first {
+                    Text(only.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer(minLength: 12)
+                Spacer(minLength: 10)
                 WhyCryptoButton(tab: tab)
             }
             .padding(.horizontal, 24)
@@ -130,27 +193,7 @@ struct WalletView: View {
                         VWallet(payer: payer, settings: settings, running: running)
                     case .payPerPrompt:
                         Section {
-                            LabeledContent("Provider") {
-                                Picker("Provider", selection: $settings.payProvider) {
-                                    Text("Venice (Base)").tag(PayProvider.venice)
-                                    Text("Boundless + Tempo").tag(PayProvider.boundless)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .fixedSize()
-                            }
-                            Toggle(isOn: $settings.tokenTor) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Route through Tor")
-                                    Text(
-                                        settings.tokenTor
-                                            ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)."
-                                            : "Direct HTTPS — faster, no Tor/VM needed (provider sees your IP)."
-                                    )
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                }
-                            }
+                            TokenInferenceProviderControls(settings: settings)
                         }
                         switch settings.payProvider {
                         case .venice:
@@ -163,6 +206,8 @@ struct WalletView: View {
                             dismiss()
                             showNearSettings()
                         }
+                    case .arcBridge:
+                        ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
                     }
                 }
                 .formStyle(.grouped)
@@ -198,6 +243,8 @@ struct WalletView: View {
                     }
                 case .privateCloud:
                     break
+                case .arcBridge:
+                    await arcMode.refresh()
                 }
             }
             Divider()
@@ -214,7 +261,18 @@ struct WalletView: View {
                     ProgressView()
                         .controlSize(.small)
                 }
+                if tab == .arcBridge, arcMode.working {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 Spacer()
+                Button {
+                    showingRecovery = true
+                } label: {
+                    Label("Encrypted Backup…", systemImage: "lock.shield")
+                }
+                .controlSize(.small)
+                .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
                 Button("Terms & Privacy") {
                     showingTerms = true
                 }
@@ -228,7 +286,9 @@ struct WalletView: View {
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await veniceMode.refresh() } }
                 case .payPerPrompt where tokenReady && settings.payProvider == .boundless && wallet.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await wallet.refresh() } }
-                case .paranoid, .payPerPrompt, .privateCloud:
+                case .arcBridge where arcMode.presence.address != nil:
+                    SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await arcMode.refresh() } }
+                case .paranoid, .payPerPrompt, .privateCloud, .arcBridge:
                     EmptyView()
                 }
                 Button("Done") { dismiss() }
@@ -239,10 +299,16 @@ struct WalletView: View {
             .padding(.vertical, 16)
         }
         // As tall as what it shows, up to 660 points; past that, the form scrolls.
-        .frame(width: 680)
+        .frame(width: 720)
         .textSelection(.enabled)
         .onChange(of: kind) { _, newKind in
-            tab = FundsTab(kind: newKind)
+            tab = FundsTab(kind: newKind, profile: settings.securityProfile)
+        }
+        .onChange(of: settings.securityProfile) { _, newProfile in
+            let allowed = FundsTab.visibleTabs(for: newProfile)
+            if !allowed.contains(tab), let fallback = allowed.first {
+                tab = fallback
+            }
         }
         .frame(maxHeight: 660)
         // As it opens, when tabs or provider switch, and when Cloak or Tor changes under it.
@@ -257,6 +323,8 @@ struct WalletView: View {
                     await wallet.refresh()
                 }
             case .privateCloud: break
+            case .arcBridge:
+                await arcMode.refresh()
             }
         }
             }
@@ -266,6 +334,115 @@ struct WalletView: View {
                 showingTerms = false
             }
             .frame(width: 640, height: 580)
+        }
+        .sheet(isPresented: $showingRecovery) {
+            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
+        }
+    }
+}
+
+/// Shared wallet-presence gate (`.looking` / `.unreadable` / `.absent` + `.creating` / `.held`)
+/// used across Venice Base, Boundless Tempo, and Arc Mainnet wallets.
+struct WalletPresenceGate<Held: View>: View {
+    let presence: WalletPresence
+    let readingLabel: String
+    let unreadableLabel: String
+    let absentHeader: String?
+    let absentDescription: String
+    let createButtonLabel: String
+    let canCreate: Bool
+    let retry: () -> Void
+    let create: () -> Void
+    @ViewBuilder let held: (String) -> Held
+
+    var body: some View {
+        switch presence {
+        case .looking:
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(readingLabel)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+        case .unreadable:
+            Section {
+                Text(unreadableLabel)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Try Again", action: retry)
+                }
+            }
+        case .absent, .creating:
+            Section {
+                Text(absentDescription)
+                    .foregroundStyle(.secondary)
+                if canCreate {
+                    HStack {
+                        Spacer()
+                        Button(createButtonLabel, action: create)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(presence == .creating)
+                    }
+                }
+            } header: {
+                if let absentHeader { Text(absentHeader) }
+            }
+        case .held(let address):
+            held(address)
+        }
+    }
+}
+
+/// Shared copyable EVM wallet address row with QR code popover.
+struct WalletAddressRow: View {
+    let address: String
+    let qrWarning: String
+
+    var body: some View {
+        LabeledContent("Address") {
+            HStack(spacing: 4) {
+                Text(address)
+                    .font(.body.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                CopyButton(text: address)
+                CodeButton(address: address, only: qrWarning)
+            }
+        }
+    }
+}
+
+/// Shared Token Inference provider picker + Tor routing toggle used in Funds and Settings → Wallets.
+struct TokenInferenceProviderControls: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        LabeledContent("Provider") {
+            Picker("Provider", selection: $settings.payProvider) {
+                Text("Venice (Base)").tag(PayProvider.venice)
+                Text("Boundless + Tempo").tag(PayProvider.boundless)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        }
+        Toggle(isOn: $settings.tokenTor) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Route through Tor")
+                Text(
+                    settings.tokenTor
+                        ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)."
+                        : "Direct HTTPS — faster, no Tor/VM needed (provider sees your IP)."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -282,6 +459,8 @@ private struct WhyCryptoButton: View {
             "zkAPI Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
         case .privateCloud:
             "Runs in hardware-verified remote enclaves using a standard NEAR API key — no crypto required."
+        case .arcBridge:
+            "Arc (chainID 5042) uses native USDC for gas with ~0.5s finality. It is a public ledger (not anonymous) — use Circle Gateway or CCTP V2 to move USDC into Base to fund Venice AI."
         }
         InfoButton("Why crypto?", note: note)
     }
@@ -459,53 +638,19 @@ struct VeniceFundsSections: View {
                 )
             }
         }
-        switch venice.presence {
-        case .looking:
+        WalletPresenceGate(
+            presence: venice.presence,
+            readingLabel: "Reading Venice Base wallet…",
+            unreadableLabel: "Cloak couldn't read the Venice wallet from Keychain.",
+            absentHeader: "Venice Base Wallet",
+            absentDescription: "Creates a local Base USDC wallet on this Mac — pay per prompt with no Venice account.",
+            createButtonLabel: "Create Venice Wallet",
+            canCreate: running,
+            retry: { Task { await venice.findWallet() } },
+            create: { Task { await venice.createWallet() } }
+        ) { address in
             Section {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Reading Venice Base wallet…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-            }
-        case .unreadable:
-            Section {
-                Text("Cloak couldn't read the Venice wallet from Keychain.")
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Spacer()
-                    Button("Try Again") { Task { await venice.findWallet() } }
-                }
-            }
-        case .absent, .creating:
-            Section("Venice Base Wallet") {
-                Text("Creates a local Base USDC wallet on this Mac — pay per prompt with no Venice account.")
-                    .foregroundStyle(.secondary)
-                if running {
-                    HStack {
-                        Spacer()
-                        Button("Create Venice Wallet") { Task { await venice.createWallet() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(venice.presence == .creating)
-                    }
-                }
-            }
-        case .held(let address):
-            Section {
-                LabeledContent("Address") {
-                    HStack(spacing: 4) {
-                        Text(address)
-                            .font(.body.monospaced())
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                        CopyButton(text: address)
-                        CodeButton(address: address, only: Self.onlyBaseUSDC)
-                    }
-                }
+                WalletAddressRow(address: address, qrWarning: Self.onlyBaseUSDC)
                 LabeledContent("Network", value: "Base (USDC)")
                 Only(words: Self.onlyBaseUSDC)
                 LabeledContent("Wallet USDC") {
@@ -817,44 +962,20 @@ struct WalletSections: View {
                 )
             }
         }
-        switch wallet.presence {
-        case .looking:
-            Section {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Reading Token Inference wallet…")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-            }
-        case .unreadable:
-            Section {
-                Text("Cloak couldn't read the wallet.")
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Spacer()
-                    Button("Try Again") { Task { await wallet.find() } }
-                }
-            }
-        case .held(let address):
+        WalletPresenceGate(
+            presence: wallet.presence,
+            readingLabel: "Reading Token Inference wallet…",
+            unreadableLabel: "Cloak couldn't read the wallet.",
+            absentHeader: nil,
+            absentDescription: "Cloak makes one wallet on this Mac. You add funds to it, and it pays for each chat you send.",
+            createButtonLabel: "Create Wallet",
+            canCreate: running,
+            retry: { Task { await wallet.find() } },
+            create: { Task { await wallet.create() } }
+        ) { address in
             Account(wallet: wallet, address: address, running: running)
             Holding(wallet: wallet, running: running)
             Models(wallet: wallet)
-        case .absent, .creating:
-            Section {
-                Text("Cloak makes one wallet on this Mac. You add funds to it, and it pays for each chat you send.")
-                    .foregroundStyle(.secondary)
-                if running {
-                    HStack {
-                        Spacer()
-                        Button("Create Wallet") { Task { await wallet.create() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(wallet.presence == .creating)
-                    }
-                }
-            }
         }
     }
 }
@@ -952,15 +1073,6 @@ struct NearPayment: View {
     }
 }
 
-/// A Local Llama chat costs nothing: the model on this Mac answers it.
-private struct LlamaPayment: View {
-    var body: some View {
-        Section {
-            Text("Nothing to pay.")
-        }
-    }
-}
-
 /// Where to add funds, with what alone may be sent there, and what is
 /// there.
 private struct Account: View {
@@ -973,17 +1085,7 @@ private struct Account: View {
 
     var body: some View {
         Section {
-            LabeledContent("Address") {
-                HStack(spacing: 4) {
-                    Text(address)
-                        .font(.body.monospaced())
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    CopyButton(text: address)
-                    CodeButton(address: address, only: Self.only)
-                }
-            }
+            WalletAddressRow(address: address, qrWarning: Self.only)
             LabeledContent("Asset") {
                 HStack(spacing: 4) {
                     Text("USDC.e · Tempo")
@@ -1084,7 +1186,7 @@ struct BetaWalletNotice: View {
 /// Touch ID / Mac-password-gated private key export for Cloak's local EVM
 /// wallets (Venice Base & Boundless Tempo). Key bytes are read only after
 /// `LAContext` authentication succeeds and cleared from memory on dismiss.
-private struct ExportPrivateKeyButton: View {
+struct ExportPrivateKeyButton: View {
     let title: String
     let address: String
     let loadKey: @Sendable () throws -> Data

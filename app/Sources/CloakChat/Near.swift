@@ -109,6 +109,13 @@ public struct NearStop: Error, Sendable, Equatable {
     public let sent: Bool
     /// Technical detail for the log; never the key or a message's text.
     public let text: String
+
+    public init(kind: Kind, code: Int? = nil, sent: Bool, text: String) {
+        self.kind = kind
+        self.code = code
+        self.sent = sent
+        self.text = text
+    }
 }
 
 /// The owner's NEAR key, stored in Apple's Data Protection Keychain when

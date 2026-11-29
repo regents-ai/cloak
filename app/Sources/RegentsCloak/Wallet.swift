@@ -60,7 +60,17 @@ final class Wallet {
     }
 
     var canConnect: Bool {
-        !settings.tokenTor || supervisor.phase == .running
+        settings.securityProfile.allowsTokenInference
+            && settings.walletTermsAccepted
+            && (!settings.tokenTor || supervisor.phase == .running)
+    }
+
+    /// Clears live network balances/deposits when switching to a stricter Security Profile.
+    func clearSensitiveState() {
+        refreshGeneration &+= 1
+        look = nil
+        stop = nil
+        readStop = nil
     }
 
     var exchange: Exchange {

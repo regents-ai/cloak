@@ -43,11 +43,14 @@ public enum Refusal: String, Codable, Sendable, CaseIterable {
     case busy
     /// Resume continues from Paused only.
     case notPaused = "not_paused"
+    /// Security Profile is set to Local Only, so cloud/Tor routing cannot start.
+    case localOnly = "local_only"
 
     public var title: String {
         switch self {
         case .busy: "Cloak is busy. Try again in a moment."
         case .notPaused: "Cloak isn't paused."
+        case .localOnly: "Cloak is in Local Only mode. Switch your Security Profile in Settings to start cloud routing."
         }
     }
 }

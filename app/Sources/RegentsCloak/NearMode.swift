@@ -100,16 +100,28 @@ final class NearMode {
     }
 
     /// How the helper goes now: direct, or through Cloak's tor while Cloak
-    /// runs; nil while Tor is on and Cloak is not running.
+    /// runs; nil while disabled by Security Profile or while Tor is on and Cloak is not running.
     var route: NearRoute? {
+        guard settings.securityProfile.allowsNear else { return nil }
         guard settings.nearTor else { return .direct }
         return supervisor.torSocket.map { .tor(socket: $0, near: nearIdentity, intel: intelIdentity) }
     }
 
+    /// Clears live enclave state when switching to a stricter Security Profile.
+    func clearSensitiveState() {
+        checkGeneration += 1
+        proof = nil
+        checkStop = nil
+        checking = nil
+        cryptoSessions = []
+    }
+
     /// Why Send is off now, or nil when it is on. Off only where sending is
-    /// certain to stop: no key kept, or Tor on while Cloak is not running. A
-    /// check or a send under way never turns it off.
+    /// certain to stop: disabled by Security Profile, no key kept, or Tor on while Cloak is not running.
     var sendBlock: String? {
+        if !settings.securityProfile.allowsNear {
+            return "NEAR AI Gateway is disabled in \(settings.securityProfile.title) profile."
+        }
         if hasKey == nil { return "Checking NEAR key…" }
         if hasKey == false { return "Add your NEAR key to send." }
         if route == nil { return "Start Cloak to send through Tor." }
@@ -149,6 +161,9 @@ final class NearMode {
     /// NEAR's answer and the tokens it counted for it, when its reply says,
     /// or throws why it stopped, which Chat keeps with the turn.
     func send(_ turn: UUID, in conversation: Conversation, route: NearRoute) async throws(NearStop) -> (text: String, tokens: Tokens?) {
+        guard settings.securityProfile.allowsNear else {
+            throw NearStop(kind: .request, sent: false, text: "NEAR AI Gateway is disabled in \(settings.securityProfile.title) profile.")
+        }
         let generation = checkGeneration
         do throws(NearStop) {
             let answer = try await near.ask(

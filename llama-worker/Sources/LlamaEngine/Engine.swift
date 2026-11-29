@@ -61,8 +61,8 @@ public final class Engine: @unchecked Sendable {
         } else {
             grammar = nil
         }
-        let weights = pin.files.map(\.path).filter { $0.hasSuffix(".gguf") }
-        guard weights.count == 1 else { throw WorkerError("\(pin.name) pins \(weights.count) GGUF files, not one") }
+        let weights = pin.files.map(\.path).filter { $0.hasSuffix(".gguf") }.sorted()
+        guard !weights.isEmpty else { throw WorkerError("\(pin.name) pins no GGUF files") }
         let template = try String(contentsOf: directory.appending(path: "chat_template.jinja"), encoding: .utf8)
         let settings = pin.chatTemplateContext.sorted { $0.key < $1.key }
         let names = settings.map { strdup($0.key) }

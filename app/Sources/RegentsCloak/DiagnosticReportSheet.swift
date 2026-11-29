@@ -1,5 +1,6 @@
 import AppKit
 import CloakControl
+import CloakDoor
 import CloakSupervisor
 import SwiftUI
 
@@ -138,6 +139,23 @@ struct DiagnosticReportSheet: View {
                 } else {
                     "Not run"
                 }
+            let hardware = MacHardwareProfile.current
+            let neural = NeuralPIIManager.shared
+            let settings = AppSettings.standard
+            let neuralState: String = switch neural.status {
+            case .notDownloaded: "not_downloaded"
+            case .installed: "installed_unloaded"
+            case .downloading: "downloading"
+            case .loading: "loading"
+            case .ready: "ready (\(NeuralPIIManager.buildInfo))"
+            case .failed(let msg): "failed (\(msg))"
+            }
+            let capabilities = [
+                "Chip: \(hardware.summaryBadge) (M5+: \(hardware.isM5OrNewer), Inkling-2-Small ready: \(hardware.canRunInkling2Small))",
+                "Security Profile: \(settings.securityProfile.title)",
+                "Privacy Shield: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neuralPII=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
+                "Local Model Guidance: \(hardware.localModelGuidance.headline)",
+            ].joined(separator: "\n")
             report = await DiagnosticReport.generate(
                 release: status.release,
                 build: status.build,
@@ -147,7 +165,8 @@ struct DiagnosticReportSheet: View {
                 rewriterResting: supervisor.resting,
                 lastCheckSummary: checkSummary,
                 statusDetail: status.detail,
-                negotiatedCryptoSummary: negotiatedCryptoSummary
+                negotiatedCryptoSummary: negotiatedCryptoSummary,
+                capabilitiesSummary: capabilities
             )
         }
     }

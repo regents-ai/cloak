@@ -1,6 +1,14 @@
 {
-  "originHash" : "8261e2b62bb475c4d19b5b96c3902c18ef3d3c0fb60cefc33b1e2d0ceb9b2433",
+  "originHash" : "3189b3e5f5512f799fe383ed06e84349335fa78a661068b30c864b5ead30f290",
   "pins" : [
+    {
+      "identity" : "pii",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/newmean-ai/pii",
+      "state" : {
+        "revision" : "6e0d1376dbced7f1173eadd1cda3cbdeb5468a46"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",

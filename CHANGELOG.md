@@ -2,6 +2,25 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased (v0.4)
+
+### Universal Privacy Shield & On-Device Neural PII
+- **All 4 Cloak Chat cloud rails + Connected Apps + Local Agent Box**: Extended `PrivacyShield` (`ChatPrivacyProtector` + `RedactionMap` + `StreamingUnscrubber`) across Cloak Chat (`NEAR`, `Venice`, `Boundless`, `zkAPI`), Connected Apps (`CloakDoor`), and the built-in Guest Agent Box, with an Active Guarantees indicator, per-turn `"Shielded · N"` pill, and fail-closed `.secretBlocked` pre-send banner.
+- **On-device Neural PII Detector (`NewmeanPII`)**: Added opt-in local ONNX/CoreML neural PII detection (`12.1 MB`, SHA-256 verified) behind Privacy Shield for names, organizations, addresses, phone numbers, DOBs, and financial identifiers, keeping all rehydration strictly in-memory on this Mac.
+- **Hot-path performance rewrite (up to `555×` / `22,700×` faster)**: Replaced regex-heavy `detectSecrets`, `RedactionMap.mask`, and `RedactionMap.restore` loops with zero-allocation NEON `memchr`/`memmem` pre-checks, single-pass cached combined regexes, single-pass UTF-8 alias restoration, and `O(1)`-per-chunk incremental `StreamingUnscrubber` (`0.232 s` total Release `-O` benchmark wall time vs `26.28 s` baseline).
+
+### Live Arc (`chainID: 5042`) & Circle CCTP V2 / Gateway Execution
+- **Self-custodial Arc Mainnet wallet & Circle rails**: Added an isolated Keychain Arc wallet (`chainID: 5042`, USDC gas) in `cloak-sender` (`guest/sender/src/arc.rs`) with live Arc RPC status/transfers, Circle Gateway `/v1/estimate?enableForwarder=true` live fee quoting, EIP-712 `BurnIntent` transfers, `/v1/transfer/{id}` settlement status polling, CCTP V2 `TokenMessengerV2` / `MessageTransmitterV2` bridging (`Arc ↔ Base`), crash-safe owner-only `ArcBridgeJournal` multi-pending burn recovery, and hard gas-reserve (`$0.01`) & fee-ceiling (`$50`) guards.
+
+### Encrypted Portable Wallet Recovery & Hardware Diagnostics
+- **Encrypted Wallet Recovery (`.cloakvault`)**: Added portable password-encrypted backup & restore (`PBKDF2-HMAC-SHA512` 600k rounds + `ChaChaPoly` AEAD, `memset_s` zeroization, owner-only `0o600` atomic writes) in **Settings → Wallets** and the **Funds** footer.
+- **M-series hardware right-sizing & v0.4 diagnostic posture**: Added `MacHardwareProfile` (`M5` / `M5 Max` → `Inkling 2 Small` recommendation) and a redacted `[Hardware & v0.4 Posture]` section in **Redacted Diagnostic Reports**.
+
+### High-Assurance Security, Fund-Safety & Property-Test Hardening
+- **Privacy & TEE hardening**: Pinned `cloak-near` to TLS 1.3 only (preventing TLS 1.2 downgrade from dropping hybrid PQ `X25519MLKEM768`), added clock-rollback protection and fail-closed nested allowlists in `guest/near/src/chat.rs`, closed GoJSON-vs-Foundation JSON parser differentials fail-closed in `PrivacyShield`, blocked zero-width Unicode/quoted-JSON/YAML/BIP-39/PGP/Bearer secret smuggling, re-masked multi-turn `reasoning_content`/`reasoning`, and closed `SecurityProfile` clearnet/guest-box bypasses.
+- **Fund-safety & file-permission hardening**: Eliminated the Venice double-top-up bypass on post-send HTTP timeouts, promoted stale persisted `.reserved` `SpendLedger` entries to `.ambiguous` fail-closed on crash recovery, validated non-zero EVM addresses, chain IDs, and x402 timeouts across Swift & Rust, eliminated all six `0o644` atomic-write TOCTOU permission windows via `Places.writeOwnerOnlyAtomically`, and scrubbed extended secret/header classes from `SessionLog` & `DiagnosticReport`.
+- **Permanent property & benchmark suites**: Added deterministic seeded property tests across Rust (`guest/sender` `28/28`, `guest/near` `34/34`) and Swift (`InvariantAndBenchmarkTests`, `136/136` total Swift tests passing).
+
 ## v0.3.1 (Beta) — 2026-11-28
 
 ### UI & Reliability Fixes

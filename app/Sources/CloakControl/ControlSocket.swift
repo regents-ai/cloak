@@ -23,6 +23,78 @@ public enum Places {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
     }
+
+    /// Writes `data` to `url` atomically with `0o600` permissions from creation
+    /// (temp file created directly at `0o600` via `open(O_CREAT|O_EXCL)`, `fsync`,
+    /// then atomic `rename`), eliminating any `0o644` umask race window.
+    public static func writeOwnerOnlyAtomically(
+        _ data: Data,
+        to url: URL,
+        excludeFromBackup: Bool = false
+    ) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tempURL = dir.appending(path: ".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if n < 0 {
+                    let err = errno
+                    _ = Darwin.close(fd)
+                    closed = true
+                    try? FileManager.default.removeItem(at: tempURL)
+                    throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+                }
+                written += n
+            }
+        }
+        _ = Darwin.fsync(fd)
+        _ = Darwin.close(fd)
+        closed = true
+        if Darwin.rename(tempURL.path, url.path) != 0 {
+            let err = errno
+            try? FileManager.default.removeItem(at: tempURL)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+        }
+        if excludeFromBackup {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            var mutable = url
+            try? mutable.setResourceValues(values)
+        }
+    }
+
+    /// Non-optimizable memory zeroization backed by C11 `memset_s`.
+    public static func zeroize(_ bytes: inout [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        let count = bytes.count
+        bytes.withUnsafeMutableBytes { buf in
+            if let base = buf.baseAddress {
+                _ = Darwin.memset_s(base, count, 0, count)
+            }
+        }
+    }
+
+    /// Non-optimizable memory zeroization for mutable `Data` buffers.
+    public static func zeroize(_ data: inout Data) {
+        guard !data.isEmpty else { return }
+        let count = data.count
+        data.withUnsafeMutableBytes { buf in
+            if let base = buf.baseAddress {
+                _ = Darwin.memset_s(base, count, 0, count)
+            }
+        }
+    }
 }
 
 /// One app per user: the app holds an exclusive lock on `Places.lock` for as

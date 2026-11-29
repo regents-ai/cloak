@@ -84,6 +84,22 @@ public struct SpendQuote: Equatable, Sendable {
     }
 }
 
+/// Recorded state when the on-disk spending ledger could not be read or decoded.
+/// Unreadable history is NEVER silently reset into a fresh allowance: the original
+/// bytes are preserved in a `0o600` quarantine file and spending stays blocked until
+/// the user explicitly inspects and resets the ledger.
+public struct CorruptLedgerState: Equatable, Sendable {
+    public let quarantinedFile: URL?
+    public let detectedAt: Date
+    public let reason: String
+
+    public init(quarantinedFile: URL?, detectedAt: Date = .now, reason: String) {
+        self.quarantinedFile = quarantinedFile
+        self.detectedAt = detectedAt
+        self.reason = reason
+    }
+}
+
 /// Why a spend authorization was deterministically rejected before signing.
 public enum SpendRejection: Error, Equatable, Sendable {
     case wrongChain(expected: UInt64, actual: UInt64, network: PaymentNetwork.ID)
@@ -93,6 +109,7 @@ public enum SpendRejection: Error, Equatable, Sendable {
     case exceedsPerCallLimit(requested: UInt64, limit: UInt64)
     case exceedsDailyLimit(requested: UInt64, remaining: UInt64, limit: UInt64)
     case duplicateInFlight(idempotencyKey: String)
+    case ledgerCorrupted(quarantinedPath: String?, reason: String)
 
     public var message: String {
         switch self {
@@ -112,6 +129,9 @@ public enum SpendRejection: Error, Equatable, Sendable {
             return "Blocked by Cloak Spend Guardrails: max cost \(ArcUSDC(microUnits: requested).formattedUSD) exceeds your remaining daily budget (\(ArcUSDC(microUnits: remaining).formattedUSD) left of \(ArcUSDC(microUnits: limit).formattedUSD))."
         case .duplicateInFlight:
             return "Blocked duplicate payment retry while an identical authorization is already in flight."
+        case .ledgerCorrupted(let quarantinedPath, let reason):
+            let backupNote = quarantinedPath.map { " Unreadable ledger preserved at \($0)." } ?? ""
+            return "Blocked by Cloak Spend Guardrails: spending ledger could not be verified (\(reason)).\(backupNote) Recover and reset Spend Guardrails in Connected Apps before resuming paid sends."
         }
     }
 }
@@ -156,10 +176,26 @@ public struct SpendSnapshot: Equatable, Sendable {
     public let spentTodayMicroUSD: UInt64
     public let reservedMicroUSD: UInt64
     public let recentReceipts: [SpendReceipt]
+    /// Non-nil when the persisted ledger failed to read or decode; spending is blocked
+    /// until the user explicitly recovers via `SpendLedger.acknowledgeAndResetCorruptLedger`.
+    public let corruption: CorruptLedgerState?
 
-    public static let empty = SpendSnapshot(spentTodayMicroUSD: 0, reservedMicroUSD: 0, recentReceipts: [])
+    public static let empty = SpendSnapshot(spentTodayMicroUSD: 0, reservedMicroUSD: 0, recentReceipts: [], corruption: nil)
+
+    public init(
+        spentTodayMicroUSD: UInt64,
+        reservedMicroUSD: UInt64,
+        recentReceipts: [SpendReceipt],
+        corruption: CorruptLedgerState? = nil
+    ) {
+        self.spentTodayMicroUSD = spentTodayMicroUSD
+        self.reservedMicroUSD = reservedMicroUSD
+        self.recentReceipts = recentReceipts
+        self.corruption = corruption
+    }
 
     public func remainingTodayMicroUSD(limit: UInt64) -> UInt64 {
+        guard corruption == nil else { return 0 }
         let committed = spentTodayMicroUSD.saturatingAdd(reservedMicroUSD)
         return limit > committed ? (limit - committed) : 0
     }
@@ -178,6 +214,9 @@ public actor SpendLedger {
     /// persisted independently of `receipts` so truncating display history past
     /// `maxStoredReceipts` or clearing history never resets today's spending cap.
     private var dailyCommittedMicroUSD: [String: UInt64] = [:]
+    /// Non-nil when an existing ledger file failed to read or decode. Blocks new spends
+    /// and prevents `persist()` from overwriting the unreadable file until explicit recovery.
+    private var corruptState: CorruptLedgerState?
     private let file: URL?
     private let maxStoredReceipts: Int
     private static let maxTrackedDays = 14
@@ -185,7 +224,17 @@ public actor SpendLedger {
     public init(file: URL? = nil, maxStoredReceipts: Int = 200) {
         self.file = file
         self.maxStoredReceipts = maxStoredReceipts
-        if let file, let data = try? Data(contentsOf: file) {
+        if let file, FileManager.default.fileExists(atPath: file.path) {
+            let data: Data
+            do {
+                data = try Data(contentsOf: file)
+            } catch {
+                self.corruptState = CorruptLedgerState(
+                    quarantinedFile: nil,
+                    detectedAt: .now,
+                    reason: "unreadable file: \(error.localizedDescription)")
+                return
+            }
             let loadedReceipts: [SpendReceipt]
             let loadedDaily: [String: UInt64]?
             if let ledger = try? JSONDecoder().decode(PersistedLedger.self, from: data) {
@@ -195,20 +244,33 @@ public actor SpendLedger {
                 loadedReceipts = legacy
                 loadedDaily = nil
             } else {
-                loadedReceipts = []
-                loadedDaily = nil
+                // Fail closed: preserve the unreadable bytes in an owner-only quarantine
+                // copy and refuse spending until the user explicitly recovers.
+                let quarantineURL = Self.quarantineCorruptBytes(data, beside: file)
+                self.corruptState = CorruptLedgerState(
+                    quarantinedFile: quarantineURL,
+                    detectedAt: .now,
+                    reason: "corrupt JSON ledger (\(data.count) bytes)")
+                return
             }
-            // Recover cleanly after an unexpected crash: any stale `.reserved`
-            // entries from a prior process are marked `.released` so funds
-            // aren't permanently wedged while preserving history.
+            // Fail-closed crash recovery: any persisted `.reserved` entry from a
+            // crashed process may have already settled upstream, so promote it to
+            // `.ambiguous` and count its authorized ceiling against daily spend
+            // (preventing crash-loop daily budget bypasses).
+            var promotedAmbiguous: [SpendReceipt] = []
             self.receipts = loadedReceipts.map { item in
                 var copy = item
                 if copy.status == .reserved {
-                    copy.status = .released
+                    copy.status = .ambiguous
+                    promotedAmbiguous.append(copy)
                 }
                 return copy
             }
-            if let loadedDaily {
+            if var loadedDaily {
+                for receipt in promotedAmbiguous {
+                    let key = Self.dayKey(for: receipt.timestamp)
+                    loadedDaily[key] = (loadedDaily[key] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
+                }
                 self.dailyCommittedMicroUSD = loadedDaily
             } else {
                 var rebuilt: [String: UInt64] = [:]
@@ -253,6 +315,11 @@ public actor SpendLedger {
 
         // 3. Enforce deterministic spending policy when enabled.
         if policy.enabled {
+            if let corrupt = corruptState {
+                return .rejected(.ledgerCorrupted(
+                    quarantinedPath: corrupt.quarantinedFile?.lastPathComponent,
+                    reason: corrupt.reason))
+            }
             guard policy.allowedNetworks.contains(quote.network) else {
                 return .rejected(.networkNotAllowed(quote.network))
             }
@@ -357,13 +424,35 @@ public actor SpendLedger {
         return SpendSnapshot(
             spentTodayMicroUSD: spent,
             reservedMicroUSD: reserved,
-            recentReceipts: Array(receipts.prefix(30))
+            recentReceipts: Array(receipts.prefix(30)),
+            corruption: corruptState
         )
+    }
+
+    /// Explicit recovery path after a corrupt ledger has been quarantined.
+    /// Clears the corruption block, optionally carries forward a user-chosen
+    /// conservative spend floor for today, writes a fresh valid `0o600` ledger,
+    /// and returns the preserved quarantine backup URL for inspection.
+    @discardableResult
+    public func acknowledgeAndResetCorruptLedger(
+        carryForwardSpentTodayMicroUSD: UInt64 = 0,
+        now: Date = .now
+    ) -> URL? {
+        let backup = corruptState?.quarantinedFile
+        corruptState = nil
+        receipts = []
+        dailyCommittedMicroUSD = [:]
+        if carryForwardSpentTodayMicroUSD > 0 {
+            recordDailySpend(carryForwardSpentTodayMicroUSD, on: now)
+        }
+        persist()
+        return backup
     }
 
     /// Clears non-active receipts from display history while preserving
     /// today's committed spend totals so clearing history never resets limits.
     public func clearHistory() {
+        guard corruptState == nil else { return }
         receipts.removeAll { $0.status != .reserved }
         persist()
     }
@@ -403,12 +492,30 @@ public actor SpendLedger {
     }
 
     private func persist() {
-        guard let file else { return }
+        // Never overwrite an unreadable ledger file on disk until the user explicitly recovers.
+        guard corruptState == nil, let file else { return }
         try? Places.makeOwnerOnly(file.deletingLastPathComponent())
         let payload = PersistedLedger(receipts: receipts, dailyCommittedMicroUSD: dailyCommittedMicroUSD)
         guard let data = try? JSONEncoder().encode(payload) else { return }
-        try? data.write(to: file, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try? Places.writeOwnerOnlyAtomically(data, to: file)
+    }
+
+    private static func quarantineCorruptBytes(_ data: Data, beside file: URL) -> URL? {
+        let dir = file.deletingLastPathComponent()
+        try? Places.makeOwnerOnly(dir)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate, .withTime, .withDashSeparatorInDate]
+        let stamp = formatter.string(from: .now).replacingOccurrences(of: ":", with: "-")
+        let stem = file.deletingPathExtension().lastPathComponent
+        let ext = file.pathExtension.isEmpty ? "json" : file.pathExtension
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let backupURL = dir.appending(path: "\(stem).corrupt-\(stamp)-\(suffix).\(ext)")
+        do {
+            try Places.writeOwnerOnlyAtomically(data, to: backupURL)
+            return backupURL
+        } catch {
+            return nil
+        }
     }
 }
 

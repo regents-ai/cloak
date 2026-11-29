@@ -144,9 +144,7 @@ public struct LocalMemoryStore: Sendable {
     }
 
     private func writePrivateFile(_ text: String, to url: URL) throws {
-        let data = Data(text.utf8)
-        try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try Places.writeOwnerOnlyAtomically(Data(text.utf8), to: url, excludeFromBackup: true)
     }
 }
 

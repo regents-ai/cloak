@@ -1,3 +1,4 @@
+import CloakControl
 import Foundation
 
 /// Exports selected NEAR AI Gateway chats as Letta Trajectory v1 JSON files
@@ -119,8 +120,7 @@ public enum NearTraceExporter {
         try prepareFolder(folder)
         let target = fileURL(for: conversation.id, in: folder)
         do {
-            try data.write(to: target, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            try Places.writeOwnerOnlyAtomically(data, to: target)
             let attrs = try FileManager.default.attributesOfItem(atPath: target.path)
             let modified = (attrs[.modificationDate] as? Date) ?? .now
             let turns = eligibleTurns(in: conversation).count

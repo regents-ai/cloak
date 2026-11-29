@@ -82,7 +82,9 @@ public enum LocalModelRanking {
 
         // 1. Recency tier (0...100) from known release generation + optional `createdAt`.
         var recency = 40
-        if text.contains("inkling-2") || text.contains("inkling 2") || text.contains("inkling-mini") {
+        if text.contains("inkling-2-small") || text.contains("inkling 2 small") || text.contains("inkling-small-2") {
+            recency = 99
+        } else if text.contains("inkling-2") || text.contains("inkling 2") || text.contains("inkling-mini") {
             recency = 98
         } else if text.contains("qwen3.8") || text.contains("qwen 3.8") || text.contains("qwen4") {
             recency = 96
@@ -115,7 +117,9 @@ public enum LocalModelRanking {
 
         // 2. Quality / capability tier (0...100) from parameter class, quant fidelity, and engine.
         var quality = 50
-        if text.contains("35b") || text.contains("32b") || text.contains("70b") || text.contains("72b") || text.contains("120b") {
+        if text.contains("inkling-2-small") || text.contains("inkling 2 small") || text.contains("594b") {
+            quality = 98
+        } else if text.contains("35b") || text.contains("32b") || text.contains("70b") || text.contains("72b") || text.contains("120b") {
             quality = 94
         } else if text.contains("27b") || text.contains("26b") || text.contains("inkling-2") || text.contains("inkling 2") || text.contains("inkling-mini") {
             quality = 90
@@ -128,9 +132,9 @@ public enum LocalModelRanking {
         } else if text.contains("2b") || text.contains("1.7b") || text.contains("1.5b") || text.contains("1b") {
             quality = 42
         }
-        if text.contains("jangh2") || text.contains("oq4") || text.contains("nvfp4") || text.contains("full quality") {
+        if text.contains("jangh2") || text.contains("oq4") || text.contains("oqe") || text.contains("nvfp4") || text.contains("full quality") {
             quality = min(100, quality + 6)
-        } else if text.contains("iq4") || text.contains("q4_k_m") || text.contains("mxfp8") {
+        } else if text.contains("oq2") || text.contains("iq4") || text.contains("q4_k_m") || text.contains("mxfp8") || text.contains("iq2_xxs-mix") {
             quality = min(100, quality + 3)
         }
         if isMLX {

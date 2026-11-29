@@ -1,4 +1,5 @@
 import CloakChat
+import CloakControl
 @testable import CloakDoor
 import CloakSupervisor
 import CryptoKit
@@ -563,11 +564,13 @@ struct V03Tests {
         )
         #expect(replay == .idempotentReplay(receipt: settledReceipt))
 
-        // 5. Restarting from persisted file releases stale in-flight reservations cleanly.
+        // 5. Restarting from persisted file promotes stale in-flight `.reserved` entries to
+        //    `.ambiguous` (fail-closed) so crashing mid-payment can never refund daily budget.
         let reloaded = SpendLedger(file: ledgerFile)
         let reloadedSnap = await reloaded.snapshot()
         #expect(reloadedSnap.reservedMicroUSD == 0)
-        #expect(reloadedSnap.spentTodayMicroUSD == 251_000)
+        #expect(reloadedSnap.spentTodayMicroUSD == 2_251_000)
+        #expect(reloadedSnap.recentReceipts.contains { $0.status == .ambiguous })
     }
 
     @Test func spendLedgerStateMachineEnforcesCapAcrossEvictionAmbiguousAndInvalidTransitions() async throws {
@@ -869,5 +872,526 @@ struct V03Tests {
         let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         return (process.terminationStatus, out, err)
+    }
+
+    @Test func arcClientValidatesAddressesFramesLiveOpsAndDeduplicatesReceipts() async throws {
+        #expect(ArcClient.isValidEVMAddress("0x3600000000000000000000000000000000000000"))
+        #expect(!ArcClient.isValidEVMAddress("not-an-address"))
+        #expect(!ArcClient.isValidEVMAddress("0x1234"))
+        #expect(CircleContracts.arcUSDC == "0x3600000000000000000000000000000000000000")
+        #expect(CircleContracts.tokenMessengerV2 == "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d")
+        #expect(CircleContracts.gatewayWallet == "0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE")
+        #expect(CircleContracts.gatewayMinter == "0x2222222d7164433c4C09B0b0D809a9b52C04C205")
+
+        // 1. ArcStatus decodes 18-decimal nativeWei + 6-decimal ERC-20 + Circle Gateway balances.
+        let statusExchange: Exchange = { build, _ in
+            let req = try JSONSerialization.jsonObject(with: try build()) as? [String: Any]
+            #expect(req?["op"] as? String == "arc_status")
+            return Data(#"""
+            {
+              "ok": {
+                "chainId": 5042,
+                "blockNumber": 33600123,
+                "nativeWei": "12500000000000000000",
+                "erc20Units": "12500000",
+                "baseUsdcUnits": "3000000",
+                "gatewayArcUnits": "5000000",
+                "gatewayBaseUnits": "2000000",
+                "gatewayEthUnits": "0",
+                "cctpArcToBaseFastFeeBps": 0
+              }
+            }
+            """#.utf8)
+        }
+        let status = try await ArcClient.status(
+            address: "0x0000000000000000000000000000000000000001",
+            exchange: statusExchange)
+        #expect(status.chainId == 5042)
+        #expect(status.nativeUSDC == ArcUSDC(microUnits: 12_500_000))
+        #expect(status.erc20USDC == ArcUSDC(microUnits: 12_500_000))
+        #expect(status.gatewayTotalUSDC == ArcUSDC(microUnits: 7_000_000))
+        #expect(status.cctpArcToBaseFastFeeBps == 0)
+
+        // 2. Circle Gateway transfer frames sourceDomain=26 -> destinationDomain=6 + enableForwarder.
+        let dummyKey: Remote.Key = { Data(repeating: 0x22, count: 32) }
+        let gwExchange: Exchange = { build, _ in
+            let req = try JSONSerialization.jsonObject(with: try build()) as? [String: Any]
+            #expect(req?["op"] as? String == "circle_gateway_transfer")
+            #expect(req?["sourceDomain"] as? Int == 26)
+            #expect(req?["destinationDomain"] as? Int == 6)
+            #expect(req?["amount"] as? String == "5000000")
+            #expect(req?["enableForwarder"] as? Bool == true)
+            return Data(#"""
+            {
+              "ok": {
+                "transferId": "gw-tx-001",
+                "attestation": null,
+                "operatorSignature": null,
+                "totalFeeUSDC": "0.056028",
+                "mintTxHash": null,
+                "sourceDomain": 26,
+                "destinationDomain": 6,
+                "amount": "5000000"
+              }
+            }
+            """#.utf8)
+        }
+        let gwReceipt = try await ArcClient.gatewayTransfer(
+            source: .arc,
+            destination: .base,
+            recipient: "0x000000000000000000000000000000000000bEEF",
+            amount: ArcUSDC(microUnits: 5_000_000),
+            key: dummyKey,
+            exchange: gwExchange)
+        #expect(gwReceipt.transferId == "gw-tx-001")
+        #expect(gwReceipt.attestation == nil)
+        #expect(gwReceipt.totalFeeUSDC == "0.056028")
+        #expect(gwReceipt.destinationDomain == 6)
+
+        // Attestation readiness rejects "PENDING" placeholder strings and invalid tx hashes.
+        let pendingAtt = CircleCCTPAttestation(status: "complete", message: "0x1234", attestation: "PENDING")
+        #expect(!pendingAtt.isReady)
+        let readyAtt = CircleCCTPAttestation(status: "complete", message: "0x1234", attestation: "0x5678")
+        #expect(readyAtt.isReady)
+        #expect(ArcClient.isValidTxHash("0x" + String(repeating: "a", count: 64)))
+        #expect(!ArcClient.isValidTxHash("0x1234"))
+        #expect(!ArcClient.isValidTxHash("0x" + String(repeating: "a", count: 63) + "&evil=1"))
+
+        // 3. CCTP V2 burn + attestation + mint framing and ArcTransferReceipt deduplication.
+        let cctpBurnExchange: Exchange = { build, _ in
+            let req = try JSONSerialization.jsonObject(with: try build()) as? [String: Any]
+            #expect(req?["op"] as? String == "circle_cctp_burn")
+            #expect(req?["sourceDomain"] as? Int == 26)
+            #expect(req?["destinationDomain"] as? Int == 6)
+            #expect(req?["minFinalityThreshold"] as? Int == 1000)
+            return Data(#"""
+            {
+              "ok": {
+                "burnTxHash": "0xdeadbeef",
+                "sourceDomain": 26,
+                "destinationDomain": 6,
+                "recipient": "0x000000000000000000000000000000000000beef",
+                "amount": "2000000"
+              }
+            }
+            """#.utf8)
+        }
+        let burn = try await ArcClient.cctpBurn(
+            source: .arc,
+            destination: .base,
+            recipient: "0x000000000000000000000000000000000000bEEF",
+            amount: ArcUSDC(microUnits: 2_000_000),
+            fastTransfer: true,
+            key: dummyKey,
+            exchange: cctpBurnExchange)
+        #expect(burn.burnTxHash == "0xdeadbeef")
+
+        let receipt = ArcTransferReceipt(
+            txHash: "0xAAA",
+            blockNumber: 42,
+            from: "0x0000000000000000000000000000000000000001",
+            to: "0x0000000000000000000000000000000000000002",
+            amount: Amount(units: 1_000_000))
+        var dedup = ArcTransferDeduplicator()
+        let firstRecord = dedup.recordIfNew(receipt.deduplicationKey)
+        let duplicateRecord = dedup.recordIfNew(ArcTransferDeduplicator.TransferKey(
+            txHash: "0xaaa",
+            from: "0x0000000000000000000000000000000000000001",
+            to: "0x0000000000000000000000000000000000000002",
+            microUnits: 1_000_000))
+        #expect(firstRecord)
+        #expect(!duplicateRecord)
+    }
+
+    @Test func macHardwareProfileRightSizesM5M5MaxM5UltraAndRanksInkling2Small() {
+        let m5Base = MacHardwareProfile(brandString: "Apple M5", memoryBytes: 32 * (1 << 30))
+        #expect(m5Base.generation == 5)
+        #expect(m5Base.tier == .base)
+        #expect(m5Base.isM5OrNewer)
+        #expect(!m5Base.canRunInkling2Small)
+        #expect(m5Base.bestFittingInkling2SmallQuant == nil)
+        #expect(m5Base.localModelGuidance.recommendedBuiltInID == "inkling-mini-jangh2")
+        #expect(!m5Base.localModelGuidance.prefersInkling2Small)
+
+        let m5Max128 = MacHardwareProfile(brandString: "Apple M5 Max", memoryBytes: 128 * (1 << 30))
+        #expect(m5Max128.generation == 5)
+        #expect(m5Max128.tier == .max)
+        #expect(m5Max128.isM5OrM5Max)
+        #expect(!m5Max128.canRunInkling2Small)
+        #expect(m5Max128.localModelGuidance.detail.contains("594B"))
+
+        let m5Ultra256 = MacHardwareProfile(brandString: "Apple M5 Ultra", memoryBytes: 256 * (1 << 30))
+        #expect(m5Ultra256.generation == 5)
+        #expect(m5Ultra256.tier == .ultra)
+        #expect(!m5Ultra256.isM5OrM5Max)
+        #expect(m5Ultra256.canRunInkling2Small)
+        #expect(m5Ultra256.bestFittingInkling2SmallQuant?.id == "hygaard-oq2e")
+        #expect(m5Ultra256.localModelGuidance.prefersInkling2Small)
+        #expect(m5Ultra256.localModelGuidance.recommendedBuiltInID == "inkling-mini-jangh2")
+
+        let m5Ultra384 = MacHardwareProfile(brandString: "Apple M5 Ultra", memoryBytes: 384 * (1 << 30))
+        #expect(m5Ultra384.bestFittingInkling2SmallQuant?.id == "hygaard-oqe-307")
+
+        let m5Ultra512 = MacHardwareProfile(brandString: "Apple M5 Ultra", memoryBytes: 512 * (1 << 30))
+        #expect(m5Ultra512.bestFittingInkling2SmallQuant?.id == "mlx-oq4e")
+
+        // No raw markdown backticks leaked into SwiftUI Text strings.
+        #expect(!m5Max128.localModelGuidance.detail.contains("`"))
+        for quant in MacHardwareProfile.verifiedInkling2SmallQuants {
+            #expect(!quant.engine.contains("`"))
+            #expect(!quant.highlight.contains("`"))
+        }
+
+        let m3Ultra192 = MacHardwareProfile(brandString: "Apple M3 Ultra", memoryBytes: 192 * (1 << 30))
+        #expect(m3Ultra192.canRunInkling2Small)
+        #expect(m3Ultra192.bestFittingInkling2SmallQuant?.id == "peasantsmith-iq2-xxs-mix")
+
+        // LocalModelRanking ranks Inkling-2-Small above Inkling-2-Mini when discovered locally.
+        let smallScore = LocalModelRanking.score(identifier: "Hygaard/Inkling-2-Small-oQ2e", isMLX: true)
+        let miniScore = LocalModelRanking.score(identifier: "OsaurusAI/Inkling-2-Mini-JANGH2", isMLX: true)
+        #expect(smallScore.combined > miniScore.combined)
+    }
+
+    // MARK: - v0.4 Arc Gateway Quoting, Status, Bridge Journal, Recovery Vault & Diagnostics
+
+    @Test func arcGatewayEstimateStatusAndBridgeJournalPersistence() async throws {
+        // 1. Live fee quote framing + decoding + recommendedMaxFee buffer.
+        let estimateExchange: Exchange = { build, _ in
+            let req = try JSONSerialization.jsonObject(with: try build()) as? [String: Any]
+            #expect(req?["op"] as? String == "circle_gateway_estimate")
+            #expect(req?["sourceDomain"] as? Int == 26)
+            #expect(req?["destinationDomain"] as? Int == 6)
+            #expect(req?["enableForwarder"] as? Bool == true)
+            return Data(#"""
+            {
+              "ok": {
+                "baseFeeUSDC": "0.0035",
+                "forwardingFeeUSDC": "0.052723",
+                "totalFeeUSDC": "0.056223",
+                "totalFeeMicros": "56223",
+                "maxBlockHeight": "34985400"
+              }
+            }
+            """#.utf8)
+        }
+        let quote = try await ArcClient.gatewayEstimate(
+            source: .arc,
+            destination: .base,
+            depositor: "0x0000000000000000000000000000000000000001",
+            recipient: "0x0000000000000000000000000000000000000002",
+            amount: ArcUSDC(microUnits: 1_000_000),
+            enableForwarder: true,
+            exchange: estimateExchange)
+        #expect(quote.totalFeeMicros.units == 56_223)
+        #expect(quote.forwardingFeeUSDC == "0.052723")
+        #expect(quote.maxBlockHeight == "34985400")
+        #expect(quote.recommendedMaxFee.microUnits == 250_000)
+
+        // 2. Gateway transfer status rejects path traversal before network AND decodes valid status.
+        do {
+            _ = try await ArcClient.gatewayStatus(transferId: "../info", exchange: estimateExchange)
+            Issue.record("Expected invalid transferId to throw")
+        } catch {
+            #expect(error.code == .failed)
+        }
+
+        let statusExchange: Exchange = { build, _ in
+            let req = try JSONSerialization.jsonObject(with: try build()) as? [String: Any]
+            #expect(req?["op"] as? String == "circle_gateway_status")
+            #expect(req?["transferId"] as? String == "123e4567-e89b-12d3-a456-426614174000")
+            return Data(#"""
+            {
+              "ok": {
+                "transferId": "123e4567-e89b-12d3-a456-426614174000",
+                "status": "COMPLETE",
+                "mintTxHash": "0xabcdef1234567890",
+                "hasAttestation": true
+              }
+            }
+            """#.utf8)
+        }
+        let gwStatus = try await ArcClient.gatewayStatus(
+            transferId: "123e4567-e89b-12d3-a456-426614174000",
+            exchange: statusExchange)
+        #expect(gwStatus.status == "COMPLETE")
+        #expect(gwStatus.hasAttestation)
+        #expect(gwStatus.mintTxHash == "0xabcdef1234567890")
+
+        // 3. ArcBridgeJournal persists pending CCTP burns + Gateway transfers with 0o600 permissions.
+        let dir = URL(filePath: "/tmp").appending(path: "cloak-v04-journal-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appending(path: "arc-bridge-journal.json")
+        let journal = ArcBridgeJournal(file: file)
+
+        let manyTransfers = (0..<30).map { i in
+            ArcBridgeJournal.GatewayTransferRecord(
+                transferId: "tx-\(i)",
+                recipient: "0x0000000000000000000000000000000000000002",
+                amountMicroUnits: 1_000_000,
+                status: "PENDING")
+        }
+        let burn = ArcBridgeJournal.PendingCCTPBurn(
+            burnTxHash: "0x" + String(repeating: "ab", count: 32),
+            recipient: "0x0000000000000000000000000000000000000002",
+            amountMicroUnits: 2_500_000)
+        journal.save(ArcBridgeJournal.Snapshot(
+            pendingCCTPBurns: [burn],
+            recentGatewayTransfers: manyTransfers))
+
+        let reloaded = journal.load()
+        #expect(reloaded.pendingCCTPBurns.count == 1)
+        #expect(reloaded.pendingCCTPBurns.first?.burnTxHash == burn.burnTxHash)
+        #expect(reloaded.pendingCCTPBurns.first?.amount == ArcUSDC(microUnits: 2_500_000))
+        // Bounded to 10 most recent Gateway transfers.
+        #expect(reloaded.recentGatewayTransfers.count == 10)
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+    }
+
+    @Test func walletRecoveryVaultRoundTripTamperRejectionAndPermissions() throws {
+        let entries: [WalletRecoveryVault.Entry] = [
+            WalletRecoveryVault.Entry(
+                kind: .venice,
+                address: "0x1111111111111111111111111111111111111111",
+                privateKeyHex: "0x" + String(repeating: "11", count: 32)),
+            WalletRecoveryVault.Entry(
+                kind: .tempo,
+                address: "0x2222222222222222222222222222222222222222",
+                privateKeyHex: "0x" + String(repeating: "22", count: 32)),
+            WalletRecoveryVault.Entry(
+                kind: .arc,
+                address: "0x3333333333333333333333333333333333333333",
+                privateKeyHex: "0x" + String(repeating: "33", count: 32)),
+        ]
+        let pass = "correct-horse-battery-staple-2026"
+
+        // Validation guards: empty, short passphrase, bad address, bad key.
+        #expect(throws: WalletRecoveryVault.VaultError.emptyEntries) {
+            _ = try WalletRecoveryVault.seal(entries: [], passphrase: pass, rounds: 100_000)
+        }
+        #expect(throws: WalletRecoveryVault.VaultError.passphraseTooShort(minimum: 12)) {
+            _ = try WalletRecoveryVault.seal(entries: entries, passphrase: "short", rounds: 100_000)
+        }
+        #expect(throws: WalletRecoveryVault.VaultError.self) {
+            _ = try WalletRecoveryVault.seal(
+                entries: [WalletRecoveryVault.Entry(kind: .arc, address: "bad", privateKeyHex: "0x" + String(repeating: "aa", count: 32))],
+                passphrase: pass,
+                rounds: 100_000)
+        }
+        #expect(throws: WalletRecoveryVault.VaultError.self) {
+            _ = try WalletRecoveryVault.seal(
+                entries: [WalletRecoveryVault.Entry(kind: .arc, address: "0x1111111111111111111111111111111111111111", privateKeyHex: "0x1234")],
+                passphrase: pass,
+                rounds: 100_000)
+        }
+
+        // Round-trip seal & open (uses 100_000 rounds in unit test for speed; production default is 600_000).
+        #expect(WalletRecoveryVault.defaultRounds == 600_000)
+        let sealed = try WalletRecoveryVault.seal(entries: entries, passphrase: pass, rounds: 100_000)
+        let rawString = String(decoding: sealed, as: UTF8.self)
+        #expect(!rawString.contains(String(repeating: "11", count: 32)))
+        #expect(!rawString.contains("0x1111111111111111111111111111111111111111"))
+
+        let opened = try WalletRecoveryVault.open(data: sealed, passphrase: pass)
+        #expect(opened.entries == entries)
+        #expect(opened.entries[0].keyData == Data(repeating: 0x11, count: 32))
+
+        // Wrong passphrase fails deterministically.
+        #expect(throws: WalletRecoveryVault.VaultError.authenticationFailed) {
+            _ = try WalletRecoveryVault.open(data: sealed, passphrase: "wrong-passphrase-that-is-long-enough")
+        }
+
+        // Tampering with AAD-bound envelope field (rounds) fails AEAD authentication.
+        let tamperedRounds = Data(rawString.replacingOccurrences(of: "100000", with: "100001").utf8)
+        #expect(throws: WalletRecoveryVault.VaultError.authenticationFailed) {
+            _ = try WalletRecoveryVault.open(data: tamperedRounds, passphrase: pass)
+        }
+
+        // Atomic write enforces 0o600 permissions.
+        let dir = URL(filePath: "/tmp").appending(path: "cloak-v04-vault-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let outURL = dir.appending(path: "backup.cloakvault")
+        try WalletRecoveryVault.write(sealed, to: outURL)
+        let attrs = try FileManager.default.attributesOfItem(atPath: outURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+        let fromDisk = try WalletRecoveryVault.open(data: Data(contentsOf: outURL), passphrase: pass)
+        #expect(fromDisk.entries == entries)
+    }
+
+    @Test func diagnosticReportRedactsCloakPassesAndIncludesCapabilitiesSummary() async {
+        let pass = "cloak-" + String(repeating: "a1", count: 32)
+        let sample = "Connected App auth=\(pass) user=/Users/alice/Vault addr=0x1111111111111111111111111111111111111111 email=alice@example.com"
+        let scrubbed = DiagnosticReport.redact(sample)
+        #expect(!scrubbed.contains(pass))
+        #expect(scrubbed.contains("<redacted-cloak-pass>"))
+        #expect(!scrubbed.contains("/Users/alice"))
+        #expect(!scrubbed.contains("0x1111111111111111111111111111111111111111"))
+        #expect(!scrubbed.contains("alice@example.com"))
+
+        let generated = await DiagnosticReport.generate(
+            release: "0.4.0",
+            build: "dev",
+            phaseTitle: "Running",
+            reason: nil,
+            rewriterModel: "Inkling-2-Mini",
+            rewriterResting: false,
+            lastCheckSummary: "Passed",
+            statusDetail: "Ready with token \(pass)",
+            capabilitiesSummary: "Chip: Apple M5 Max · 128 GB\nPrivacy Shield: neuralPII=true",
+            minutes: 1)
+        #expect(generated.text.contains("[Hardware & v0.4 Posture (redacted)]"))
+        #expect(generated.text.contains("Chip: Apple M5 Max · 128 GB"))
+        #expect(!generated.text.contains(pass))
+    }
+
+    // MARK: - Corrupt SpendLedger Fail-Closed Quarantine & Recovery
+
+    @Test func corruptSpendLedgerQuarantinesFileBlocksSpendAndRecoversExplicitly() async throws {
+        let dir = URL(filePath: "/tmp").appending(path: "cloak-corrupt-ledger-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let ledgerFile = dir.appending(path: "spend-receipts.json")
+        let corruptPayload = Data("{ truncated corrupt spend history !!!".utf8)
+        try corruptPayload.write(to: ledgerFile)
+
+        // 1. Loading a corrupt ledger MUST quarantine the raw bytes (0o600), leave the
+        //    corrupt original untouched, report remainingToday == 0, and NEVER silently reset.
+        let ledger = SpendLedger(file: ledgerFile)
+        let snap = await ledger.snapshot()
+        let corruption = try #require(snap.corruption)
+        let backupURL = try #require(corruption.quarantinedFile)
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
+        #expect(try Data(contentsOf: backupURL) == corruptPayload)
+        let backupAttrs = try FileManager.default.attributesOfItem(atPath: backupURL.path)
+        #expect((backupAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(try Data(contentsOf: ledgerFile) == corruptPayload)
+        #expect(snap.remainingTodayMicroUSD(limit: 5_000_000) == 0)
+
+        // 2. Authorization under an enabled SpendPolicy MUST fail closed with .ledgerCorrupted.
+        let policy = SpendPolicy(
+            enabled: true,
+            dailyLimitMicroUSD: 5_000_000,
+            perCallLimitMicroUSD: 500_000,
+            allowedNetworks: [.ethereum, .tempo, .base, .arc])
+        let quote = SpendQuote(
+            idempotencyKey: "req-corrupt-1",
+            service: "Connected App · Test",
+            provider: "zkapi",
+            network: .ethereum,
+            expectedChainID: 1,
+            asset: "ETH",
+            maxMicroUSD: 10_000,
+            leavesThisMac: "Rewritten prompt")
+        let decision = await ledger.authorize(quote, policy: policy)
+        guard case .rejected(.ledgerCorrupted(let quarantinedPath, _)) = decision else {
+            Issue.record("Expected .rejected(.ledgerCorrupted), got \(decision)")
+            return
+        }
+        #expect(quarantinedPath == backupURL.lastPathComponent)
+
+        // 3. clearHistory() MUST NOT clobber the corrupt file or silently unblock spending.
+        await ledger.clearHistory()
+        #expect(try Data(contentsOf: ledgerFile) == corruptPayload)
+        #expect((await ledger.snapshot()).corruption != nil)
+
+        // 4. End-to-end Door loopback call MUST return HTTP 503 spend_ledger_corrupted and
+        //    never forward a paid request upstream while the ledger is corrupted.
+        let key = SymmetricKey(size: .bits256)
+        let standIn = PayTests.StandIn(answers: [
+            "GET /v1/models": Self.modelsPayload,
+            "R": #"{"id":"chatcmpl-never","choices":[{"index":0,"message":{"role":"assistant","content":"should not run"}}]}"#,
+        ])
+        let door = Door(
+            file: dir.appending(path: "apps"),
+            wallet: dir.appending(path: "wallet"),
+            parts: Door.Parts(
+                reword: { texts throws(RewriteStop) in texts },
+                queue: PayQueue(line: standIn.line),
+                exchange: { _, _ in throw POSIXError(.EIO) },
+                wallet: { nil },
+                key: { Data() },
+                sealing: { key },
+                spendLedger: ledger,
+                spendPolicy: { policy }),
+            port: { 0 })
+        await door.open()
+        await Self.until { door.state != .closed }
+        try #require(door.state == .open)
+        let pass = try #require(await door.add("BudgetTest"))
+        let body = #"{"model":"qwen/qwen3-coder","messages":[{"role":"user","content":"Hello"}]}"#
+        let req = Data(
+            ["POST /v1/chat/completions HTTP/1.1", "Host: 127.0.0.1", "Authorization: Bearer \(pass)",
+             "Content-Type: application/json", "Content-Length: \(body.utf8.count)", "", body].joined(separator: "\r\n").utf8)
+        let resp = String(decoding: try await Self.tcp(port: door.port, send: req), as: UTF8.self)
+        #expect(resp.hasPrefix("HTTP/1.1 503"))
+        #expect(resp.contains("spend_ledger_corrupted"))
+        #expect(standIn.frames.compactMap(\.request).isEmpty)
+        #expect(door.spendSnapshot.corruption != nil)
+
+        // 5. Explicit recovery preserves the quarantine backup, honors carry-forward spend floor,
+        //    and restores normal budget enforcement.
+        let recoveredBackup = await door.recoverCorruptSpendLedger(carryForwardMicroUSD: 4_995_000)
+        #expect(recoveredBackup == backupURL)
+        #expect(FileManager.default.fileExists(atPath: backupURL.path))
+        #expect(door.spendSnapshot.corruption == nil)
+        #expect(door.spendSnapshot.spentTodayMicroUSD == 4_995_000)
+
+        // Carry-forward floor leaves only $0.005 remaining, so a $0.010 quote is rejected by exceedsDailyLimit.
+        let overCap = await ledger.authorize(quote, policy: policy)
+        guard case .rejected(.exceedsDailyLimit) = overCap else {
+            Issue.record("Expected exceedsDailyLimit against carry-forward spend floor, got \(overCap)")
+            return
+        }
+        // A $0.004 quote fits under the remaining allowance and succeeds.
+        let smallQuote = SpendQuote(
+            idempotencyKey: "req-after-recover",
+            service: "Connected App · Test",
+            provider: "zkapi",
+            network: .ethereum,
+            expectedChainID: 1,
+            asset: "ETH",
+            maxMicroUSD: 4_000,
+            leavesThisMac: "Rewritten prompt")
+        let approved = await ledger.authorize(smallQuote, policy: policy)
+        guard case .approved = approved else {
+            Issue.record("Expected .approved after explicit recovery, got \(approved)")
+            return
+        }
+        await door.close()
+    }
+
+    // MARK: - Supervisor Local Only Authoritative Choke Point
+
+    @Test func supervisorAllowStartFalseEnforcesLocalOnlyAcrossCommandsAndControlChannel() async throws {
+        let dir = URL(filePath: "/tmp").appending(path: "cloak-local-only-sup-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let qwen = Manifest.Model(name: "qwen", label: "Qwen", memory: 6 << 30, files: [])
+        let manifest = Manifest(
+            release: "0.4.0", build: "test", cloakMemory: 10 << 30, model: qwen.name,
+            answerModels: [qwen], pins: [])
+        let layout = Layout(bundle: dir.appending(path: "bundle"), support: dir.appending(path: "support"))
+        let supervisor = try Supervisor(
+            manifest: manifest,
+            layout: layout,
+            cover: { true },
+            restAfter: { nil })
+        supervisor.allowStart = { false }
+
+        let initialPhase = supervisor.phase
+        #expect(initialPhase == .paused)
+        #expect(supervisor.send(.start) == .localOnly)
+        #expect(supervisor.send(.resume) == .localOnly)
+        #expect(supervisor.send(.restart) == .localOnly)
+        #expect(supervisor.phase == initialPhase)
+
+        let cliReply = await supervisor.handle(CloakControl.Request(.start))
+        #expect(cliReply.refusal == .localOnly)
+        #expect(cliReply.refusal?.title.contains("Local Only") == true)
+        #expect(supervisor.phase == initialPhase)
     }
 }

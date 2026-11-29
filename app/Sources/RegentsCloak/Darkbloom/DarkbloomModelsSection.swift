@@ -67,9 +67,17 @@ struct DarkbloomModelsSection: View {
                 }
             }
         } header: {
-            HStack(spacing: 2) {
+            HStack(spacing: 6) {
                 Text("Model")
                 InfoButton("About Model", note: modelNote)
+                if MacHardwareProfile.current.isM5OrNewer {
+                    Text("\(MacHardwareProfile.current.brandString) · NAX")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
                 Spacer(minLength: 0)
                 if mode.pricing != nil, fitting.count > 1 {
                     Text("Ranked by payout")

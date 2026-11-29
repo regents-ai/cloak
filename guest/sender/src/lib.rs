@@ -61,6 +61,8 @@ use tempo_alloy::primitives::transaction::Call;
 use tempo_alloy::rpc::TempoTransactionRequest;
 use tempo_alloy::TempoNetwork;
 
+pub mod arc;
+
 /// The guest's vsock port the host connects to.
 pub const PORT: u32 = 8020;
 
@@ -297,6 +299,89 @@ pub enum Request {
     VeniceFunds {
         address: Address,
     },
+    /// Live Arc Mainnet (chainID 5042) balances, Circle Gateway unified balances,
+    /// and Circle CCTP V2 Arc → Base fee quote.
+    ArcStatus {
+        address: Address,
+    },
+    /// Executes a live 6-decimal ERC-20 USDC transfer on Arc Mainnet (5042).
+    ArcTransfer {
+        key: B256,
+        to: Address,
+        amount: Amount,
+    },
+    /// Executes Circle CCTP V2 `TokenMessengerV2.depositForBurn` on Arc (26) or Base (6).
+    CircleCctpBurn {
+        key: B256,
+        #[serde(rename = "sourceDomain")]
+        source_domain: u32,
+        #[serde(rename = "destinationDomain")]
+        destination_domain: u32,
+        recipient: Address,
+        amount: Amount,
+        #[serde(rename = "maxFee")]
+        max_fee: Amount,
+        #[serde(rename = "minFinalityThreshold")]
+        min_finality_threshold: u32,
+    },
+    /// Polls Circle IRIS v2 for a CCTP V2 burn attestation.
+    CircleCctpAttestation {
+        #[serde(rename = "sourceDomain")]
+        source_domain: u32,
+        #[serde(rename = "txHash")]
+        tx_hash: B256,
+    },
+    /// Executes Circle CCTP V2 `MessageTransmitterV2.receiveMessage` on the destination chain.
+    CircleCctpMint {
+        key: B256,
+        #[serde(rename = "destinationDomain")]
+        destination_domain: u32,
+        message: Bytes,
+        attestation: Bytes,
+    },
+    /// Approves and deposits USDC into Circle `GatewayWallet` on Arc (26) or Base (6).
+    CircleGatewayDeposit {
+        key: B256,
+        #[serde(rename = "sourceDomain")]
+        source_domain: u32,
+        amount: Amount,
+    },
+    /// Signs a Circle Gateway EIP-712 `BurnIntent`, requests attestation via `/v1/transfer`,
+    /// and optionally calls `GatewayMinter.gatewayMint` on the destination chain.
+    CircleGatewayTransfer {
+        key: B256,
+        #[serde(rename = "sourceDomain")]
+        source_domain: u32,
+        #[serde(rename = "destinationDomain")]
+        destination_domain: u32,
+        recipient: Address,
+        amount: Amount,
+        #[serde(rename = "maxFee")]
+        max_fee: Amount,
+        #[serde(rename = "enableForwarder", default)]
+        enable_forwarder: bool,
+        #[serde(rename = "executeMint", default)]
+        execute_mint: bool,
+    },
+    /// Quotes live Circle Gateway base + forwarding fees via `POST /v1/estimate` (no private key).
+    CircleGatewayEstimate {
+        #[serde(rename = "sourceDomain")]
+        source_domain: u32,
+        #[serde(rename = "destinationDomain")]
+        destination_domain: u32,
+        depositor: Address,
+        recipient: Address,
+        amount: Amount,
+        #[serde(rename = "maxFee")]
+        max_fee: Amount,
+        #[serde(rename = "enableForwarder", default)]
+        enable_forwarder: bool,
+    },
+    /// Queries live Circle Gateway forwarding/settlement status via `GET /v1/transfer/{transferId}`.
+    CircleGatewayStatus {
+        #[serde(rename = "transferId")]
+        transfer_id: String,
+    },
 }
 
 impl Request {
@@ -312,6 +397,15 @@ impl Request {
             Self::VeniceSign { .. } => "venice_sign",
             Self::VeniceTyped { .. } => "venice_typed",
             Self::VeniceFunds { .. } => "venice_funds",
+            Self::ArcStatus { .. } => "arc_status",
+            Self::ArcTransfer { .. } => "arc_transfer",
+            Self::CircleCctpBurn { .. } => "circle_cctp_burn",
+            Self::CircleCctpAttestation { .. } => "circle_cctp_attestation",
+            Self::CircleCctpMint { .. } => "circle_cctp_mint",
+            Self::CircleGatewayDeposit { .. } => "circle_gateway_deposit",
+            Self::CircleGatewayTransfer { .. } => "circle_gateway_transfer",
+            Self::CircleGatewayEstimate { .. } => "circle_gateway_estimate",
+            Self::CircleGatewayStatus { .. } => "circle_gateway_status",
         }
     }
 }
@@ -527,10 +621,35 @@ impl From<reqwest::Error> for Stop {
     }
 }
 
+/// Whether a connection could not be established at all (prior to transmitting any bytes).
+fn connect_refused(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(error);
+    while let Some(error) = next {
+        if error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|e| e.is_connect())
+        {
+            return true;
+        }
+        next = error.source();
+    }
+    false
+}
+
 impl Stop {
     /// A reqwest error from a Venice request, in words without its address.
+    ///
+    /// Only a pre-send connection error (`is_connect`) maps to `Code::TorDown` (`sent: false`).
+    /// Post-send read timeouts map to `Code::Failed` (`sent: true`) so `VeniceTopUpGuard`
+    /// always arms when a signed EIP-3009 transfer may already have reached Venice.
     fn venice(error: reqwest::Error) -> Self {
-        error.without_url().into()
+        let stripped = error.without_url();
+        let code = if connect_refused(&stripped) {
+            Code::TorDown
+        } else {
+            Code::Failed
+        };
+        Self::new(code, stripped.to_string())
     }
 }
 
@@ -726,6 +845,91 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
             Ok(json!({ "signature": format!("0x{}", hex(&signature.as_bytes())) }))
         }
         Request::VeniceFunds { address } => funds(network, address).await,
+        Request::ArcStatus { address } => arc::arc_status(network, address).await,
+        Request::ArcTransfer { key, to, amount } => arc::arc_transfer(network, key, to, amount).await,
+        Request::CircleCctpBurn {
+            key,
+            source_domain,
+            destination_domain,
+            recipient,
+            amount,
+            max_fee,
+            min_finality_threshold,
+        } => {
+            arc::circle_cctp_burn(
+                network,
+                key,
+                source_domain,
+                destination_domain,
+                recipient,
+                amount,
+                max_fee,
+                min_finality_threshold,
+            )
+            .await
+        }
+        Request::CircleCctpAttestation {
+            source_domain,
+            tx_hash,
+        } => arc::circle_cctp_attestation(network, source_domain, tx_hash).await,
+        Request::CircleCctpMint {
+            key,
+            destination_domain,
+            message,
+            attestation,
+        } => arc::circle_cctp_mint(network, key, destination_domain, message, attestation).await,
+        Request::CircleGatewayDeposit {
+            key,
+            source_domain,
+            amount,
+        } => arc::circle_gateway_deposit(network, key, source_domain, amount).await,
+        Request::CircleGatewayTransfer {
+            key,
+            source_domain,
+            destination_domain,
+            recipient,
+            amount,
+            max_fee,
+            enable_forwarder,
+            execute_mint,
+        } => {
+            arc::circle_gateway_transfer(
+                network,
+                key,
+                source_domain,
+                destination_domain,
+                recipient,
+                amount,
+                max_fee,
+                enable_forwarder,
+                execute_mint,
+            )
+            .await
+        }
+        Request::CircleGatewayEstimate {
+            source_domain,
+            destination_domain,
+            depositor,
+            recipient,
+            amount,
+            max_fee,
+            enable_forwarder,
+        } => {
+            arc::circle_gateway_estimate(
+                network,
+                source_domain,
+                destination_domain,
+                depositor,
+                recipient,
+                amount,
+                max_fee,
+                enable_forwarder,
+            )
+            .await
+        }
+        Request::CircleGatewayStatus { transfer_id } => {
+            arc::circle_gateway_status(network, &transfer_id).await
+        }
     }
 }
 
@@ -792,7 +996,11 @@ async fn funds(network: &Network, address: Address) -> Result<Value, Stop> {
             ClientBuilder::default().http_with_client(network.rpc_client(&fresh())?, url),
         );
         match IERC20::new(BASE_USDC, &base).balanceOf(address).call().await {
-            Ok(balance) => return Ok(json!({ "balance": Amount(balance.to::<u128>()) })),
+            Ok(balance) => {
+                let units = u128::try_from(balance)
+                    .map_err(|_| Stop::failed("Base USDC balance exceeds u128"))?;
+                return Ok(json!({ "balance": Amount(units) }));
+            }
             Err(error) => last_err = Some(Stop::from(error)),
         }
     }
@@ -887,7 +1095,7 @@ fn hand_on<S: Read + Write>(
 
 async fn balance(rpc: &RootProvider<TempoNetwork>, owner: Address) -> Result<u128, Stop> {
     let balance = ITIP20::new(usdc(), rpc).balanceOf(owner).call().await?;
-    Ok(balance.to::<u128>())
+    u128::try_from(balance).map_err(|_| Stop::failed("Tempo balance exceeds u128"))
 }
 
 /// Reads the Tempo USDC.e balance, retrying once on a fresh Tor circuit and

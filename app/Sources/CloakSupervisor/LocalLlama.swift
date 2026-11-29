@@ -72,10 +72,12 @@ public enum LocalReasoningEffort: String, CaseIterable, Identifiable, Codable, S
 public struct LocalAnswer: Sendable, Equatable {
     public let text: String
     public let thinking: String?
+    public let finishReason: String
 
-    public init(text: String, thinking: String? = nil) {
+    public init(text: String, thinking: String? = nil, finishReason: String = "stop") {
         self.text = text
         self.thinking = thinking.flatMap { $0.isEmpty ? nil : $0 }
+        self.finishReason = finishReason
     }
 }
 
@@ -111,6 +113,7 @@ package enum LocalLlama {
             }
 
             let message: Message
+            let finish_reason: String?
         }
 
         let choices: [Choice]
@@ -132,9 +135,13 @@ package enum LocalLlama {
 
     /// The answer and optional thinking in a completed reply; nil when it holds none.
     package static func answer(_ body: Data) -> LocalAnswer? {
-        guard let message = (try? JSONDecoder().decode(Reply.self, from: body))?.choices.first?.message else {
+        guard let choice = (try? JSONDecoder().decode(Reply.self, from: body))?.choices.first else {
             return nil
         }
-        return LocalAnswer(text: message.content, thinking: message.reasoning_content)
+        return LocalAnswer(
+            text: choice.message.content,
+            thinking: choice.message.reasoning_content,
+            finishReason: choice.finish_reason ?? "stop"
+        )
     }
 }

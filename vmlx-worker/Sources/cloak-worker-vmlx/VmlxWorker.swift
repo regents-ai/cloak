@@ -92,17 +92,6 @@ final class VmlxWorker: @unchecked Sendable {
         let rawMessages = conversation.messages
         let reasoningEffort = conversation.reasoningEffort ?? "medium"
 
-        var params = GenerateParameters(
-            maxTokens: Self.answerTokens + Self.thinkingTokens,
-            temperature: 0.7,
-            topP: 0.95
-        )
-        params.cacheChainId = "cloak-local"
-        if useDSpark {
-            params.draftStrategy = .dspark(drafterPath: directory)
-        }
-        let generateParams = params
-
         enum Outcome: Sendable {
             case ok(text: String, reasoning: String?, promptTokens: Int, completionTokens: Int, finishReason: String)
             case tooLong
@@ -131,6 +120,20 @@ final class VmlxWorker: @unchecked Sendable {
             if promptCount + Self.answerTokens > maxContext {
                 outcome = .tooLong
             } else {
+                let availableTokens = maxContext - promptCount
+                let effectiveMaxTokens = min(Self.answerTokens + Self.thinkingTokens, availableTokens)
+                let effectiveThinkingTokens = min(Self.thinkingTokens, max(0, availableTokens - Self.answerTokens))
+                var params = GenerateParameters(
+                    maxTokens: effectiveMaxTokens,
+                    temperature: 0.7,
+                    topP: 0.95
+                )
+                params.cacheChainId = "cloak-local"
+                if useDSpark {
+                    params.draftStrategy = .dspark(drafterPath: directory)
+                }
+                let generateParams = params
+
                 let stream = await batchEngine.generate(input: lmInput, parameters: generateParams)
                 var visible = ""
                 var reasoning = ""
@@ -140,10 +143,11 @@ final class VmlxWorker: @unchecked Sendable {
                 var answerChunks = 0
                 var info: GenerateCompletionInfo?
                 var stoppedByBudget = false
+                var channelClosed = false
 
-                for await item in stream {
+                streamLoop: for await item in stream {
                     if Task.isCancelled {
-                        break
+                        break streamLoop
                     }
                     switch item {
                     case .chunk(let text):
@@ -157,21 +161,22 @@ final class VmlxWorker: @unchecked Sendable {
                             lastEmitted = visible
                             lastEmit = now
                             if !Frames.partial(Data(lastEmitted.utf8)) {
+                                channelClosed = true
                                 stoppedByBudget = false
                                 visible = ""
-                                break
+                                break streamLoop
                             }
                         }
                         if answerChunks >= Self.answerTokens {
                             stoppedByBudget = true
-                            break
+                            break streamLoop
                         }
                     case .reasoning(let text):
                         guard !text.isEmpty else { continue }
                         reasoning += text
                         thinkingChunks += 1
-                        if visible.isEmpty && thinkingChunks >= Self.thinkingTokens {
-                            break
+                        if visible.isEmpty && thinkingChunks >= effectiveThinkingTokens {
+                            break streamLoop
                         }
                     case .info(let completionInfo):
                         info = completionInfo
@@ -180,12 +185,11 @@ final class VmlxWorker: @unchecked Sendable {
                     @unknown default:
                         break
                     }
-                    if stoppedByBudget || (visible.isEmpty && thinkingChunks >= Self.thinkingTokens) { break }
                 }
 
-                if Task.isCancelled {
+                if Task.isCancelled || channelClosed {
                     outcome = .cancelled
-                } else if visible.isEmpty && thinkingChunks >= Self.thinkingTokens {
+                } else if visible.isEmpty && thinkingChunks >= effectiveThinkingTokens {
                     outcome = .thinkingExhausted
                 } else {
                     let trimmed = visible.trimmingCharacters(in: .whitespacesAndNewlines)

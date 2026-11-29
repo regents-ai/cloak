@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakDoor
 import CloakSupervisor
 import SwiftUI
 import UniformTypeIdentifiers
@@ -457,6 +458,32 @@ private struct ActiveGuaranteesView: View {
             ))
         }
 
+        if mode != .llama && (settings.doorBlockSecrets || settings.doorMaskEntities) {
+            let neuralReady = settings.doorMaskEntities && settings.doorNeuralPII && NeuralPIIManager.shared.isLoaded
+            let title: String
+            let detail: String
+            if neuralReady {
+                title = "Privacy Shield + Neural PII"
+                detail = settings.doorBlockSecrets
+                    ? "Secrets are blocked fail-closed and emails, private terms, and on-device neural PII entities are reversibly masked before leaving this Mac, then restored in answers."
+                    : "Emails, private terms, and on-device neural PII entities are reversibly masked before leaving this Mac, then restored in answers."
+            } else if settings.doorMaskEntities {
+                title = "Privacy Shield active"
+                detail = settings.doorBlockSecrets
+                    ? "Secrets are blocked fail-closed and emails, IPs, paths, wallets, and Private Terms are reversibly masked before leaving this Mac, then restored in answers."
+                    : "Emails, IPs, paths, wallets, and Private Terms are reversibly masked before leaving this Mac, then restored in answers."
+            } else {
+                title = "Secret Tripwire active"
+                detail = "Outbound cloud prompts are scanned locally and fail-closed blocked if API keys, private keys, or credentials are detected."
+            }
+            items.append(Item(
+                id: "privacy-shield",
+                symbol: "shield.lefthalf.filled",
+                title: title,
+                detail: detail
+            ))
+        }
+
         if running && usesTorMode {
             items.append(Item(
                 id: "tor-active",
@@ -657,54 +684,32 @@ private struct Detail: View {
     var body: some View {
         content
             .toolbar {
-                if #available(macOS 26.1, *) {
-                    ToolbarItem(placement: .navigation) {
-                        TitlebarModePill(
-                            chat: chat, kind: kind, showLlamaSettings: showLlamaSettings,
-                            showNearSettings: showNearSettings)
-                    }
-                    .visibilityPriority(.high)
-                    if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
-                        ToolbarItem {
-                            WalletButton(chat: chat, v: kind == .v)
-                        }
-                        .visibilityPriority(.high)
-                        ToolbarSpacer(.fixed)
-                    }
-                    ToolbarItem {
-                        Button {
-                            AppDelegate.current.showSettings(on: modeSettingsPane)
-                        } label: {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                        .tip("\(modeSettingsPane.title) Settings (⌘,)")
-                    }
-                    .visibilityPriority(.low)
-                } else {
-                    ToolbarItem(placement: .navigation) {
-                        TitlebarModePill(
-                            chat: chat, kind: kind, showLlamaSettings: showLlamaSettings,
-                            showNearSettings: showNearSettings)
-                    }
-                    if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
-                        ToolbarItem {
-                            WalletButton(chat: chat, v: kind == .v)
-                        }
-                        ToolbarSpacer(.fixed)
-                    }
-                    ToolbarItem {
-                        Button {
-                            AppDelegate.current.showSettings(on: modeSettingsPane)
-                        } label: {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                        .tip("\(modeSettingsPane.title) Settings (⌘,)")
-                    }
+                ToolbarItem(placement: .navigation) {
+                    TitlebarModePill(
+                        chat: chat, kind: kind, showLlamaSettings: showLlamaSettings,
+                        showNearSettings: showNearSettings)
                 }
+                .preferredVisibilityPriority(high: true)
+                if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+                    ToolbarItem {
+                        WalletButton(chat: chat, v: kind == .v)
+                    }
+                    .preferredVisibilityPriority(high: true)
+                    ToolbarSpacer(.fixed)
+                }
+                ToolbarItem {
+                    Button {
+                        AppDelegate.current.showSettings(on: modeSettingsPane)
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                    .tip("\(modeSettingsPane.title) Settings (⌘,)")
+                }
+                .preferredVisibilityPriority(high: false)
             }
             .sheet(isPresented: $chat.showingWallet) {
                 WalletView(
-                    wallet: chat.wallet, veniceMode: chat.veniceMode, payer: chat.payer, settings: chat.settings,
+                    wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
                     nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: chat.selected?.tokens,
                     showDetails: showDetails, showNearSettings: showNearSettings)
             }
@@ -715,7 +720,10 @@ private struct Detail: View {
                     showServingSettings: showServingSettings)
             }
             .task(id: chat.supervisor.phase == .running) {
-                if chat.settings.payProvider == .boundless {
+                if chat.settings.payProvider == .boundless,
+                    chat.settings.securityProfile.allowsTokenInference,
+                    chat.settings.walletTermsAccepted
+                {
                     await chat.wallet.refresh()
                 }
             }
@@ -1072,6 +1080,24 @@ private struct TurnCard: View {
                     AnswerText(text: answer)
                 } accessory: {
                     HStack(spacing: 6) {
+                        if let masked = chat.shieldedCounts[turn.id], masked > 0 {
+                            Label("Shielded · \(masked)", systemImage: "checkmark.shield")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(.green.opacity(0.12), in: Capsule())
+                                .tip("Privacy Shield masked \(masked) sensitive \(masked == 1 ? "item" : "items") before sending and restored them locally.")
+                        }
+                        if let degraded = chat.degradedPrivacyTurns[turn.id] {
+                            Label("Degraded · regex-only", systemImage: "exclamationmark.shield")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(.orange.opacity(0.14), in: Capsule())
+                                .tip(degraded)
+                        }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                         if let tokens = turn.tokens {
                             TokenMark(tokens: tokens)
@@ -1095,6 +1121,44 @@ private struct TurnCard: View {
                         PayStopRow(stop: stop, showWallet: { chat.showingWallet = true }, dismiss: dismiss)
                     case .near(let stop):
                         NearStopRow(stop: stop, viaTor: chat.settings.nearTor, showSettings: showNearSettings, dismiss: dismiss)
+                    case .secretBlocked(let detail):
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Blocked by Privacy Shield")
+                                    .font(.callout.weight(.semibold))
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button("Dismiss", action: dismiss)
+                                .controlSize(.small)
+                        }
+                    case .neuralPIIBlocked(let detail):
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Blocked: Neural PII Unavailable")
+                                    .font(.callout.weight(.semibold))
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Button("Send Regex-Only") {
+                                    chat.send(turn.id, in: conversation, allowDegradedNeural: true)
+                                }
+                                .controlSize(.small)
+                                Button("Dismiss", action: dismiss)
+                                    .controlSize(.small)
+                            }
+                        }
                     }
                 }
                 .padding(12)
@@ -1150,7 +1214,7 @@ private struct TurnCard: View {
                             .buttonStyle(RoundButtonStyle(diameter: 20))
                             .tip("Send")
                             .disabled(block != nil || isAutoStartingHere)
-                        if turn.reworded != nil {
+                        if turn.reworded != nil && !chat.settings.securityProfile.enforcesPromptRewriting {
                             SendOptions(settings: chat.settings, blocked: originalBlock != nil || isAutoStartingHere) {
                                 chat.sendOriginal(turn.id, in: conversation)
                             }
@@ -2163,25 +2227,7 @@ private struct Compose: View {
                         }
                     }
                     if showCoverToggle {
-                        let coverLocked = chat.settings.securityProfile.enforcesTorAndCover
-                        CompactPrivacyToggleButton(
-                            symbol: "waveform.path",
-                            label: "Cover Traffic",
-                            isOn: chat.settings.cover,
-                            isActive: chat.settings.cover && chat.supervisor.phase == .running,
-                            isBusy: false,
-                            tip: coverLocked
-                                ? "Cover Traffic is locked ON by your Anon Private Cloud security profile."
-                                : (chat.settings.cover
-                                    ? (chat.supervisor.phase == .running
-                                        ? "Cover Traffic is ON — sending random public Tor fetches (~3/min) to blur prompt timing. Click to turn off."
-                                        : "Cover Traffic is ON (starts when Cloak runs). Click to turn off.")
-                                    : "Cover Traffic is OFF — click to send random public Tor fetches (~3/min) to blur prompt timing.")
-                        ) {
-                            if !coverLocked {
-                                chat.settings.cover.toggle()
-                            }
-                        }
+                        CoverTrafficToggleButton(settings: chat.settings, supervisor: chat.supervisor)
                     }
                     if near {
                         NearSwitches(
@@ -3072,26 +3118,40 @@ private struct NearSwitches: View {
                 }
             }
             if settings.nearTor {
-                CompactPrivacyToggleButton(
-                    symbol: "waveform.path",
-                    label: "Cover Traffic",
-                    isOn: settings.cover,
-                    isActive: settings.cover && supervisor.phase == .running,
-                    isBusy: false,
-                    tip: settings.cover
-                        ? (supervisor.phase == .running
-                            ? "Cover Traffic is ON — sending random public Tor fetches (~3/min) to blur prompt timing. Click to turn off."
-                            : "Cover Traffic is ON (starts when Cloak runs). Click to turn off.")
-                        : "Cover Traffic is OFF — click to send random public Tor fetches (~3/min) to blur prompt timing."
-                ) {
-                    settings.cover.toggle()
-                }
+                CoverTrafficToggleButton(settings: settings, supervisor: supervisor)
             }
             NearStatus(settings: settings, nearMode: nearMode)
                 .font(.caption)
                 .padding(.leading, 2)
         }
         .task(id: nearMode.route) { await nearMode.check() }
+    }
+}
+
+private struct CoverTrafficToggleButton: View {
+    let settings: AppSettings
+    let supervisor: Supervisor
+
+    var body: some View {
+        let locked = settings.securityProfile.enforcesTorAndCover
+        CompactPrivacyToggleButton(
+            symbol: "waveform.path",
+            label: "Cover Traffic",
+            isOn: settings.cover,
+            isActive: settings.cover && supervisor.phase == .running,
+            isBusy: false,
+            tip: locked
+                ? "Cover Traffic is locked ON by your Anon Private Cloud security profile."
+                : (settings.cover
+                    ? (supervisor.phase == .running
+                        ? "Cover Traffic is ON — sending random public Tor fetches (~3/min) to blur prompt timing. Click to turn off."
+                        : "Cover Traffic is ON (starts when Cloak runs). Click to turn off.")
+                    : "Cover Traffic is OFF — click to send random public Tor fetches (~3/min) to blur prompt timing.")
+        ) {
+            if !locked {
+                settings.cover.toggle()
+            }
+        }
     }
 }
 
@@ -3336,10 +3396,13 @@ extension Chat.Kind {
     }
 }
 
-/// Why a Venice message stopped, with a direct Funds CTA for balance/key issues.
-private struct VeniceStopRow: View {
-    let stop: VeniceStop
-    let showFunds: () -> Void
+/// Shared dismissable error banner row for Venice and NEAR stop states.
+private struct DismissableStopRow: View {
+    let title: String
+    let words: String
+    let sentLine: String
+    let actionLabel: String?
+    let action: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
@@ -3348,16 +3411,16 @@ private struct VeniceStopRow: View {
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(stop.kind.title)
+                Text(title)
                     .fontWeight(.medium)
-                Text(stop.kind.words)
+                Text(words)
                     .foregroundStyle(.secondary)
-                Text(stop.sent ? "Your message may have reached Venice." : "Nothing was sent.")
+                Text(sentLine)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if [.noBalance, .key, .keychain, .paymentRefused, .spendLimit].contains(stop.kind) {
-                Button("Funds…", action: showFunds)
+            if let actionLabel, let action {
+                Button(actionLabel, action: action)
             }
             Button("Dismiss", systemImage: "xmark", action: dismiss)
                 .labelStyle(.iconOnly)
@@ -3365,6 +3428,23 @@ private struct VeniceStopRow: View {
                 .hover(Circle(), outset: 4)
                 .tip("Dismiss")
         }
+    }
+}
+
+private struct VeniceStopRow: View {
+    let stop: VeniceStop
+    let showFunds: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        let needsFunds = [.noBalance, .key, .keychain, .paymentRefused, .spendLimit].contains(stop.kind)
+        DismissableStopRow(
+            title: stop.kind.title,
+            words: stop.kind.words,
+            sentLine: stop.sent ? "Your message may have reached Venice." : "Nothing was sent.",
+            actionLabel: needsFunds ? "Funds…" : nil,
+            action: needsFunds ? showFunds : nil,
+            dismiss: dismiss)
     }
 }
 
@@ -3377,28 +3457,14 @@ private struct NearStopRow: View {
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stop.title(viaTor: viaTor))
-                    .fontWeight(.medium)
-                Text(stop.words(viaTor: viaTor))
-                    .foregroundStyle(.secondary)
-                Text(stop.sent ? "Your message may have reached NEAR. Sending again may be charged twice." : "Nothing was sent.")
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if stop.kind == .status, stop.code == 401 || stop.code == 403 {
-                Button("Settings…", action: showSettings)
-            }
-            Button("Dismiss", systemImage: "xmark", action: dismiss)
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .hover(Circle(), outset: 4)
-                .tip("Dismiss")
-        }
+        let needsSettings = stop.kind == .status && (stop.code == 401 || stop.code == 403)
+        DismissableStopRow(
+            title: stop.title(viaTor: viaTor),
+            words: stop.words(viaTor: viaTor),
+            sentLine: stop.sent ? "Your message may have reached NEAR. Sending again may be charged twice." : "Nothing was sent.",
+            actionLabel: needsSettings ? "Settings…" : nil,
+            action: needsSettings ? showSettings : nil,
+            dismiss: dismiss)
     }
 }
 
@@ -3471,12 +3537,14 @@ private struct LocalOnboardingCard: View {
 
                 if !download.fits {
                     HStack(spacing: 10) {
-                        Button {
-                            chat.kind = .near
-                        } label: {
-                            Label("Use NEAR AI Gateway", systemImage: "cpu")
+                        if chat.settings.securityProfile.allowsNear {
+                            Button {
+                                chat.selectMode(.near)
+                            } label: {
+                                Label("Use NEAR AI Gateway", systemImage: "cpu")
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
                         Button("Take a Tour") { chat.showingTour = true }
                         Spacer(minLength: 0)
                     }
@@ -3558,13 +3626,15 @@ private struct LocalOnboardingCard: View {
                     Divider()
 
                     HStack(spacing: 8) {
-                        Text("Or start right away without downloading:")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Button("NEAR AI Gateway") { chat.kind = .near }
-                            .buttonStyle(.link)
-                        Text("·")
-                            .foregroundStyle(.tertiary)
+                        if chat.settings.securityProfile.allowsNear {
+                            Text("Or start right away without downloading:")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Button("NEAR AI Gateway") { chat.selectMode(.near) }
+                                .buttonStyle(.link)
+                            Text("·")
+                                .foregroundStyle(.tertiary)
+                        }
                         Button("Take a Tour") { chat.showingTour = true }
                             .buttonStyle(.link)
                         Spacer(minLength: 0)
@@ -3605,53 +3675,14 @@ private struct LocalOnboardingCard: View {
     }
 }
 
-/// Interactive switch pill (used for real toggles like NEAR's Tor and Agent)
-/// with a short visible label so controls never rely on cryptic icons alone.
-private struct SwitchPill: View {
-    let title: String
-    let symbol: String
-    @Binding var isOn: Bool
-    let help: String
-    var fixed: String?
-    @State private var explaining = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button {
-            if fixed == nil { isOn.toggle() } else { explaining = true }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isOn ? "circle.fill" : "circle")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(isOn ? Color.green : Color.secondary)
-                    .contentTransition(.symbolEffect(.replace))
-                Image(systemName: symbol)
-                    .foregroundStyle(fixed == nil ? HierarchicalShapeStyle.primary : .secondary)
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(fixed == nil ? HierarchicalShapeStyle.primary : .secondary)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: 28)
-            .contentShape(.capsule)
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func preferredVisibilityPriority(high: Bool) -> some ToolbarContent {
+        if #available(macOS 26.1, *) {
+            self.visibilityPriority(high ? .high : .low)
+        } else {
+            self
         }
-        .buttonStyle(.plain)
-        // Before the glass, so the hover lies on it rather than behind it.
-        .hover(Capsule())
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: isOn)
-        .popover(isPresented: $explaining, arrowEdge: .top) {
-            Text(fixed ?? "")
-                .font(.callout)
-                .padding(12)
-        }
-        .accessibilityRepresentation {
-            Toggle(title, isOn: $isOn)
-                .toggleStyle(.switch)
-                .disabled(fixed != nil)
-                .accessibilityHint(fixed ?? "")
-        }
-        .tip(help)
     }
 }
 

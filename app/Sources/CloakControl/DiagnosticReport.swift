@@ -74,6 +74,7 @@ public enum DiagnosticReport {
         lastCheckSummary: String,
         statusDetail: String,
         negotiatedCryptoSummary: String? = nil,
+        capabilitiesSummary: String? = nil,
         minutes: Int = 60
     ) async -> Result {
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
@@ -98,13 +99,18 @@ public enum DiagnosticReport {
         lines.append("Release: \(release) (\(build))")
         lines.append("macOS: \(osVersion)")
         lines.append(String(format: "Hardware: %@ · %d cores · %.0f GB RAM", arch, cores, ramGiB))
-        lines.append("Supervisor: \(phaseTitle)" + (reason.map { " (\($0))" } ?? ""))
-        lines.append("Rewriter: \(rewriterModel)\(rewriterResting ? " (unloaded)" : "")")
-        lines.append("Last check: \(lastCheckSummary)")
+        lines.append("Supervisor: \(redact(phaseTitle))" + (reason.map { " (\(redact($0)))" } ?? ""))
+        lines.append("Rewriter: \(redact(rewriterModel))\(rewriterResting ? " (unloaded)" : "")")
+        lines.append("Last check: \(redact(lastCheckSummary))")
         lines.append("")
         lines.append("[Status Detail]")
         lines.append(redact(statusDetail))
         lines.append("")
+        if let capabilitiesSummary, !capabilitiesSummary.isEmpty {
+            lines.append("[Hardware & v0.4 Posture (redacted)]")
+            lines.append(redact(capabilitiesSummary))
+            lines.append("")
+        }
         if let negotiatedCryptoSummary, !negotiatedCryptoSummary.isEmpty {
             lines.append("[Negotiated Crypto Sessions (local only, zero telemetry)]")
             lines.append(redact(negotiatedCryptoSummary))
@@ -119,8 +125,8 @@ public enum DiagnosticReport {
         lines.append("")
         lines.append("[Latest Crash Report (last 7 days, redacted)]")
         if let crash {
-            lines.append("File: \(crash.filename)")
-            lines.append("Process: \(crash.processName)")
+            lines.append("File: \(redact(crash.filename))")
+            lines.append("Process: \(redact(crash.processName))")
             lines.append("Date: \(ISO8601DateFormatter().string(from: crash.date))")
             lines.append(crash.summary)
         } else {
@@ -134,30 +140,37 @@ public enum DiagnosticReport {
         )
     }
 
-    /// Scrubs usernames in home paths, non-loopback IPv4 addresses, EVM
-    /// addresses, long hex secrets, bearer/API keys, and emails.
+    /// Scrubs usernames in home paths, non-loopback IPv4/IPv6 addresses, EVM
+    /// addresses, ECDSA signatures, long hex secrets, bearer/auth headers, JWTs,
+    /// Cloak door passes, API keys, and emails.
     public static func redact(_ input: String) -> String {
         var text = input
 
         // Home directory usernames: /Users/<name>/ -> /Users/<redacted>/
         text = replace(text, pattern: #"/Users/[^/\s"':;]+"#, with: "/Users/<redacted>")
 
-        // Bearer tokens & common API key prefixes
-        text = replace(text, pattern: #"(?i)\b(Bearer|Authorization:)\s+[A-Za-z0-9._~+/=-]{8,}"#, with: "$1 <redacted-secret>")
-        text = replace(text, pattern: #"\b(sk|vk|nk|ghp|gho|github_pat)_[A-Za-z0-9_-]{8,}\b"#, with: "<redacted-key>")
+        // Auth headers (Bearer/Basic/Token/X-API-Key/PAYMENT-SIGNATURE/SIGN-IN-WITH-X), JWTs, Cloak passes & API key prefixes
+        text = replace(text, pattern: #"(?i)\b(Authorization:)\s+(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}"#, with: "$1 <redacted-secret>")
+        text = replace(text, pattern: #"(?i)\b(Bearer|Basic|X-API-Key:|PAYMENT-SIGNATURE:|SIGN-IN-WITH-X:)\s+[A-Za-z0-9._~+/=-]{8,}"#, with: "$1 <redacted-secret>")
+        text = replace(text, pattern: #"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"#, with: "<redacted-jwt>")
+        text = replace(text, pattern: #"\bcloak-[0-9a-fA-F]{32,}\b"#, with: "<redacted-cloak-pass>")
+        text = replace(text, pattern: #"\bVENICE-INFERENCE-KEY-[A-Za-z0-9_-]{8,}\b"#, with: "<redacted-key>")
+        text = replace(text, pattern: #"\b(sk|vk|nk|ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_-]{8,}\b"#, with: "<redacted-key>")
         text = replace(text, pattern: #"\bsk-[A-Za-z0-9_-]{12,}\b"#, with: "<redacted-key>")
 
-        // 64-hex private keys / secrets (with or without 0x)
-        text = replace(text, pattern: #"\b(?:0x)?[0-9a-fA-F]{64}\b"#, with: "<redacted-hex>")
+        // 130-hex ECDSA signatures and 64+ hex private keys / hashes (even adjacent to = or _)
+        text = replace(text, pattern: #"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{128,132}(?![0-9a-fA-F])"#, with: "<redacted-sig>")
+        text = replace(text, pattern: #"(?<![0-9a-fA-F])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])"#, with: "<redacted-hex>")
 
         // 40-hex Ethereum / EVM wallet addresses
-        text = replace(text, pattern: #"\b0x[0-9a-fA-F]{40}\b"#, with: "0x<redacted-address>")
+        text = replace(text, pattern: #"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])"#, with: "0x<redacted-address>")
 
         // Emails
         text = replace(text, pattern: #"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#, with: "<redacted-email>")
 
-        // Non-loopback IPv4 addresses
+        // Non-loopback IPv4 & IPv6 addresses
         text = replaceIPv4(text)
+        text = replace(text, pattern: #"(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}(?![0-9a-fA-F:])"#, with: "<redacted-ipv6>")
 
         return text
     }

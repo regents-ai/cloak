@@ -62,6 +62,8 @@ public struct AgentRequest: Identifiable, Sendable {
     public internal(set) var shielded: Int?
     /// Detected credential kinds when the secret tripwire blocked this request before sending.
     public internal(set) var blockedSecret: String?
+    /// Non-nil when Neural PII inspection was unavailable and this request either blocked or ran in explicit regex-only degraded mode.
+    public internal(set) var privacyDegraded: String?
     public internal(set) var stage = Stage.rewording
     /// Once it is answered or stopped.
     public internal(set) var took: Duration?
@@ -202,6 +204,8 @@ public final class Door {
         let requestMaxMicroUSD: @Sendable (Payment) -> UInt64
         /// Pre-send Privacy Shield policy (secret tripwire + reversible alias masking).
         let privacyPolicy: @Sendable () -> PrivacyShieldPolicy
+        /// Optional on-device neural PII detector (`NewmeanPII`) invoked when `privacyPolicy().neuralPII == true`.
+        let neuralDetector: NeuralSpanDetector?
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -226,7 +230,8 @@ public final class Door {
             spendLedger: SpendLedger = SpendLedger(),
             spendPolicy: @escaping @Sendable () -> SpendPolicy = { .disabled },
             requestMaxMicroUSD: @escaping @Sendable (Payment) -> UInt64 = { _ in 50_000 },
-            privacyPolicy: @escaping @Sendable () -> PrivacyShieldPolicy = { .disabled }
+            privacyPolicy: @escaping @Sendable () -> PrivacyShieldPolicy = { .disabled },
+            neuralDetector: NeuralSpanDetector? = nil
         ) {
             self.reword = reword
             self.queue = queue
@@ -262,6 +267,7 @@ public final class Door {
             self.spendPolicy = spendPolicy
             self.requestMaxMicroUSD = requestMaxMicroUSD
             self.privacyPolicy = privacyPolicy
+            self.neuralDetector = neuralDetector
         }
     }
 
@@ -374,9 +380,20 @@ public final class Door {
         spendSnapshot = await parts.spendLedger.snapshot()
     }
 
+    /// Explicit recovery path after the local spending ledger failed to load cleanly.
+    /// Preserves the quarantined corrupt file on disk and resets the active ledger.
+    @discardableResult
+    public func recoverCorruptSpendLedger(carryForwardMicroUSD: UInt64 = 0) async -> URL? {
+        let quarantined = await parts.spendLedger.acknowledgeAndResetCorruptLedger(
+            carryForwardSpentTodayMicroUSD: carryForwardMicroUSD)
+        spendSnapshot = await parts.spendLedger.snapshot()
+        return quarantined
+    }
+
     /// Reads the apps; with no file of them, there are none and no key is
     /// needed yet. Concurrent callers coalesce onto the single in-flight read.
     public func load() async {
+        spendSnapshot = await parts.spendLedger.snapshot()
         switch access {
         case .read:
             return
@@ -802,6 +819,7 @@ public final class Door {
         let estimatedMaxMicroUSD: UInt64
         let pricing: ModelPricing?
         let restoreAliases: Bool
+        let degradedPrivacyReason: String?
         let way: Way
     }
 
@@ -973,7 +991,7 @@ public final class Door {
         let path = request.path
         let isAnthropic = path.hasPrefix("/v1/messages")
         do throws(Failure) {
-            if side == .mac, let refusal = parts.routeAllowed(route) {
+            if let refusal = parts.routeAllowed(route) {
                 throw Failure(403, "security_profile_blocked", refusal)
             }
             switch (request.method, path) {
@@ -1082,7 +1100,9 @@ public final class Door {
         let asked = try await Asked.read(openAIBytes)
         let clientModel = anthropic ? requestedModel : asked.model
         note(listed) { $0.model = clientModel }
-        let policy = side == .mac ? parts.privacyPolicy() : .disabled
+        // Enforce Privacy Shield on BOTH Mac Connected Apps AND the built-in Guest Agent Box
+        // so autonomous agent tool results (e.g. reading `.env` or private keys) can never leak.
+        let policy = parts.privacyPolicy()
         if policy.blockSecrets {
             let findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if !findings.isEmpty {
@@ -1204,30 +1224,48 @@ public final class Door {
         let modelOverride = effectiveModel == asked.model ? nil : effectiveModel
         var outboundBody = asked.body(messages, modelOverride: modelOverride)
         var restoreAliases = false
-        if policy.isActive {
+        var effectivePolicy = policy
+        if route == .local {
+            // Local inference never leaves this Mac; do not block local prompts on cloud neural PII availability.
+            effectivePolicy.neuralPII = false
+        }
+        var degradedPrivacyReason: String?
+        if effectivePolicy.isActive {
             var map = redactionMaps[app] ?? RedactionMap()
-            let (protected, maskedCount): (Data, Int)
+            let activeNeural: NeuralSpanDetector? = effectivePolicy.neuralPII ? parts.neuralDetector : nil
+            let protection: PrivacyShield.RequestProtection
             do throws(Failure) {
-                (protected, maskedCount) = try PrivacyShield.protectRequestJSON(outboundBody, map: &map, policy: policy)
+                protection = try PrivacyShield.protectRequestJSONWithPolicy(
+                    outboundBody,
+                    map: &map,
+                    policy: effectivePolicy,
+                    neuralDetector: activeNeural)
             } catch {
                 if error.code == "secret_blocked" {
                     note(listed) { $0.blockedSecret = error.message }
+                } else if error.code == "neural_pii_unavailable" {
+                    note(listed) { $0.privacyDegraded = error.message }
                 }
                 throw error
             }
-            outboundBody = protected
-            if policy.maskEntities {
+            outboundBody = protection.data
+            degradedPrivacyReason = protection.degradedNeuralReason
+            if let degradedPrivacyReason {
+                note(listed) { $0.privacyDegraded = degradedPrivacyReason }
+            }
+            if effectivePolicy.maskEntities {
                 if !map.isEmpty {
                     redactionMaps[app] = map
                     restoreAliases = true
                 }
-                if maskedCount > 0 {
+                if protection.maskedCount > 0 {
+                    let snapshotMap = map
                     note(listed) { entry in
-                        entry.shielded = maskedCount
+                        entry.shielded = protection.maskedCount
                         entry.messages = entry.messages.map { pair in
-                            var previewMap = map
-                            let (maskedSent, _) = previewMap.mask(pair.sent, privateTerms: policy.privateTerms)
-                            return AgentRequest.Message(written: pair.written, sent: maskedSent)
+                            AgentRequest.Message(
+                                written: pair.written,
+                                sent: snapshotMap.applyExistingAliases(to: pair.sent))
                         }
                     }
                 }
@@ -1237,14 +1275,18 @@ public final class Door {
         let modelPricing = Self.modelPricing(in: modelList, for: effectiveModel)
         let estimatedMax: UInt64
         var reservationID: UUID?
-        if side == .mac, route == .zkapi || route == .tempo || route == .venice {
+        if route == .zkapi || route == .tempo || route == .venice {
             let payment: Payment = (route == .zkapi) ? .zkapi : .tempo
             let spendPolicy = parts.spendPolicy()
             let currentSnapshot = await parts.spendLedger.snapshot()
             let committedToday = currentSnapshot.spentTodayMicroUSD.saturatingAdd(currentSnapshot.reservedMicroUSD)
-            let remainingDaily = spendPolicy.dailyLimitMicroUSD > committedToday
-                ? (spendPolicy.dailyLimitMicroUSD - committedToday)
-                : 0
+            let remainingDaily: UInt64 = if currentSnapshot.corruption != nil {
+                0
+            } else if spendPolicy.dailyLimitMicroUSD > committedToday {
+                spendPolicy.dailyLimitMicroUSD - committedToday
+            } else {
+                0
+            }
             let effectiveCap = min(spendPolicy.perCallLimitMicroUSD, remainingDaily)
             let budgetPlan = Self.planSpendAndCapOutput(
                 body: outboundBody,
@@ -1275,7 +1317,7 @@ public final class Door {
                 expectedChainID: spec.chainID,
                 asset: route == .zkapi ? "ETH" : spec.stableAsset,
                 maxMicroUSD: estimatedMax,
-                leavesThisMac: policy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only"
+                leavesThisMac: effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only"
             )
             let decision = await parts.spendLedger.authorize(quote, policy: spendPolicy)
             spendSnapshot = await parts.spendLedger.snapshot()
@@ -1285,7 +1327,12 @@ public final class Door {
             case .idempotentReplay:
                 throw Failure(409, "duplicate_request", "This payment authorization was already settled.")
             case .rejected(let rejection):
-                throw Failure(402, "budget_limit_exceeded", rejection.message)
+                switch rejection {
+                case .ledgerCorrupted:
+                    throw Failure(503, "spend_ledger_corrupted", rejection.message)
+                default:
+                    throw Failure(402, "budget_limit_exceeded", rejection.message)
+                }
             }
         } else {
             estimatedMax = 0
@@ -1294,7 +1341,8 @@ public final class Door {
             app: app, listed: listed, body: outboundBody, identity: identity,
             streaming: asked.streaming, anthropicModel: anthropic ? clientModel : nil,
             reservationID: reservationID, estimatedMaxMicroUSD: estimatedMax,
-            pricing: modelPricing, restoreAliases: restoreAliases, way: way)
+            pricing: modelPricing, restoreAliases: restoreAliases,
+            degradedPrivacyReason: degradedPrivacyReason, way: way)
     }
 
     /// Sends a ready request, which pays for it: through the payer, in its
@@ -1332,7 +1380,7 @@ public final class Door {
                 } catch let failure as Failure {
                     throw failure
                 } catch {
-                    logger.error("door local completion failed: \(String(describing: error), privacy: .public)")
+                    logger.error("door local completion failed: \(String(describing: error), privacy: .private)")
                     throw Failure(503, "local_failed", error.localizedDescription)
                 }
             case .near:
@@ -1341,7 +1389,7 @@ public final class Door {
                 } catch let failure as Failure {
                     throw failure
                 } catch {
-                    logger.error("door NEAR completion failed: \(String(describing: error), privacy: .public)")
+                    logger.error("door NEAR completion failed: \(String(describing: error), privacy: .private)")
                     throw Failure(502, "near_failed", error.localizedDescription)
                 }
             case .venice:
@@ -1351,7 +1399,7 @@ public final class Door {
                 } catch let failure as Failure {
                     throw failure
                 } catch {
-                    logger.error("door Venice completion failed: \(String(describing: error), privacy: .public)")
+                    logger.error("door Venice completion failed: \(String(describing: error), privacy: .private)")
                     throw Failure(502, "venice_failed", error.localizedDescription)
                 }
             }
@@ -1363,11 +1411,14 @@ public final class Door {
                 let (restored, _) = PrivacyShield.restoreCompletionJSON(completionData, map: map)
                 completionData = restored
             }
-            let response: HTTPResponse
+            var response: HTTPResponse
             if let anthropicModel = ready.anthropicModel {
                 response = try Anthropic.answer(completionData, requestedModel: anthropicModel, streaming: ready.streaming)
             } else {
                 response = try Asked.answer(completionData, streaming: ready.streaming)
+            }
+            if ready.degradedPrivacyReason != nil {
+                response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only"))
             }
             if let reservationID = ready.reservationID {
                 let charge = Self.actualMicroUSD(
@@ -1407,6 +1458,17 @@ public final class Door {
         return ["no_funds", "no_wallet", "model_not_found", "model_unavailable", "stopped"].contains(error.code)
     }
 
+    /// Overflow-safe conversion of `ceil(tokens * ratePerMillion)` into micro-USD.
+    /// Prevents SIGILL traps when untrusted clients send huge `max_tokens` values.
+    private nonisolated static func safeMicroUSD(tokens: Int, ratePerMillion: Double) -> UInt64 {
+        guard tokens > 0, ratePerMillion.isFinite, ratePerMillion > 0 else { return 0 }
+        let product = ceil(Double(tokens) * ratePerMillion)
+        if !product.isFinite || product >= Double(UInt64.max) {
+            return UInt64.max
+        }
+        return UInt64(product)
+    }
+
     /// Computes a worst-case micro-USD reservation from request size, output token cap,
     /// and model pricing / zkAPI protocol caps. When `policyEnabled` is true and the client
     /// omitted `max_tokens`/`max_completion_tokens`, injects an output token cap bounded to
@@ -1421,18 +1483,18 @@ public final class Door {
         let inputRate = pricing?.inputPerMillionUSD ?? Self.fallbackInputPerMillionUSD
         let outputRate = pricing?.outputPerMillionUSD ?? Self.fallbackOutputPerMillionUSD
         let inputTokens = max(1, (body.count + 2) / 3)
-        let inputCostMicroUSD = UInt64(ceil(Double(inputTokens) * inputRate))
+        let inputCostMicroUSD = Self.safeMicroUSD(tokens: inputTokens, ratePerMillion: inputRate)
         let protoCap = pricing?.protocolCapMicroUSD ?? 0
 
         guard var root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            let defaultOutCost = UInt64(ceil(Double(Self.defaultUnboundedOutputTokens) * outputRate))
+            let defaultOutCost = Self.safeMicroUSD(tokens: Self.defaultUnboundedOutputTokens, ratePerMillion: outputRate)
             let total = inputCostMicroUSD.saturatingAdd(defaultOutCost)
             return (body, max(fallbackMinMicroUSD, protoCap, total))
         }
 
         let explicitMaxTokens = (root["max_completion_tokens"] as? Int) ?? (root["max_tokens"] as? Int)
         if let maxOut = explicitMaxTokens, maxOut > 0 {
-            let outputCostMicroUSD = UInt64(ceil(Double(maxOut) * outputRate))
+            let outputCostMicroUSD = Self.safeMicroUSD(tokens: maxOut, ratePerMillion: outputRate)
             let tokenTotal = inputCostMicroUSD.saturatingAdd(outputCostMicroUSD)
             return (body, max(fallbackMinMicroUSD, protoCap, tokenTotal))
         }
@@ -1444,12 +1506,13 @@ public final class Door {
             if inputCostMicroUSD < effectiveCapMicroUSD {
                 let remainingForOutput = effectiveCapMicroUSD - inputCostMicroUSD
                 let safeOutputRate = max(0.01, outputRate)
-                let affordableTokens = Int(floor(Double(remainingForOutput) / safeOutputRate))
+                let rawAffordable = floor(Double(remainingForOutput) / safeOutputRate)
+                let affordableTokens = rawAffordable >= Double(16_384) ? 16_384 : Int(max(0, rawAffordable))
                 if affordableTokens >= Self.minAllowedOutputTokens {
                     let cappedTokens = min(affordableTokens, 16_384)
                     root["max_tokens"] = cappedTokens
                     let cappedBody = (try? JSONSerialization.data(withJSONObject: root, options: [.withoutEscapingSlashes])) ?? body
-                    let outputCostMicroUSD = UInt64(ceil(Double(cappedTokens) * outputRate))
+                    let outputCostMicroUSD = Self.safeMicroUSD(tokens: cappedTokens, ratePerMillion: outputRate)
                     let boundedTotal = inputCostMicroUSD.saturatingAdd(outputCostMicroUSD)
                     return (cappedBody, max(fallbackMinMicroUSD, protoCap, boundedTotal))
                 }

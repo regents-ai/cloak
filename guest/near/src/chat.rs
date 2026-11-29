@@ -202,7 +202,7 @@ impl Kept {
                     .iter()
                     .any(|c| &c.fmspc == fmspc && &c.ca == ca)
             });
-        if !covered || now.saturating_sub(self.collateral_at) > self.max_age {
+        if !covered || self.collateral_at > now || now - self.collateral_at > self.max_age {
             self.collateral = fetch_collateral(intel, report).map_err(Stop::Fetch)?;
             self.collateral_at = now;
         }
@@ -211,7 +211,7 @@ impl Kept {
 
     /// Intel Trust Authority's key list for the tokens in `answer` at `now`.
     fn keys_for(&mut self, intel: &Route, answer: &[u8], now: u64) -> Result<&[u8], Stop> {
-        if !keys_cover(answer, &self.keys) || now.saturating_sub(self.keys_at) > self.max_age {
+        if !keys_cover(answer, &self.keys) || self.keys_at > now || now - self.keys_at > self.max_age {
             self.keys = fetch_ita_keys(intel).map_err(Stop::Fetch)?;
             self.keys_at = now;
         }
@@ -496,7 +496,18 @@ fn seal_request(
                 let choice = value
                     .as_object_mut()
                     .ok_or("`tool_choice` is neither a word nor an object")?;
-                seal_texts(object(choice, "function")?, &["name"], seal)?;
+                for key in choice.keys() {
+                    if !matches!(key.as_str(), "type" | "function") {
+                        return Err(uncovered(key));
+                    }
+                }
+                let function = object(choice, "function")?;
+                for key in function.keys() {
+                    if key != "name" {
+                        return Err(uncovered(key));
+                    }
+                }
+                seal_texts(function, &["name"], seal)?;
             }
             other if PLAIN.contains(&other) => {}
             other => return Err(uncovered(other)),
@@ -525,7 +536,18 @@ fn seal_message(
             "tool_calls" if value.is_null() => {}
             "tool_calls" => {
                 for call in objects(value, "tool_calls")? {
-                    seal_texts(object(call, "function")?, &["name", "arguments"], seal)?;
+                    for key in call.keys() {
+                        if !matches!(key.as_str(), "id" | "type" | "function" | "index") {
+                            return Err(uncovered(key));
+                        }
+                    }
+                    let function = object(call, "function")?;
+                    for key in function.keys() {
+                        if !matches!(key.as_str(), "name" | "arguments") {
+                            return Err(uncovered(key));
+                        }
+                    }
+                    seal_texts(function, &["name", "arguments"], seal)?;
                 }
             }
             other => return Err(uncovered(other)),
@@ -543,7 +565,17 @@ fn seal_tool(
             "only function tools can be sent; other kinds have NEAR run a tool itself".into(),
         );
     }
+    for key in tool.keys() {
+        if !matches!(key.as_str(), "type" | "function") {
+            return Err(uncovered(key));
+        }
+    }
     let function = object(tool, "function")?;
+    for key in function.keys() {
+        if !matches!(key.as_str(), "name" | "description" | "parameters" | "strict") {
+            return Err(uncovered(key));
+        }
+    }
     seal_texts(function, &["name", "description"], seal)?;
     if let Some(parameters) = function.get_mut("parameters").filter(|p| !p.is_null()) {
         *parameters = Value::String(seal(&parameters.to_string())?);
@@ -594,7 +626,11 @@ fn uncovered(name: &str) -> String {
 /// function call, which the request cannot ask for.
 fn open_reply(reply: &mut Value, key: &ReplyKey) -> Result<(), String> {
     let choices = reply.get_mut("choices").ok_or("it has no choices")?;
-    for choice in objects(choices, "choices")? {
+    let items = objects(choices, "choices")?;
+    if items.is_empty() {
+        return Err("it has empty choices".into());
+    }
+    for choice in items {
         if choice.get("logprobs").is_some_and(|v| !v.is_null()) {
             return Err("it carries log probabilities, which were not asked for".into());
         }
@@ -824,5 +860,66 @@ mod proof_age {
             Err(Stop::Request(_))
         ));
         assert!(reuses(&mut kept, MODEL, HOUR));
+    }
+
+    #[test]
+    fn nested_tool_and_choice_extra_fields_are_refused_fail_closed() {
+        use super::seal_request;
+        let mut seal = |s: &str| -> Result<String, String> { Ok(format!("sealed:{s}")) };
+
+        // Extra field on `tools[*].function` must never leave in plaintext.
+        let mut bad_tool = json!({
+            "model": MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "read",
+                    "description": "read file",
+                    "extra_leak": "secret"
+                }
+            }]
+        });
+        assert!(seal_request(bad_tool.as_object_mut().unwrap(), &mut seal).is_err());
+
+        // Extra field on `tool_choice` must never leave in plaintext.
+        let mut bad_choice = json!({
+            "model": MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "tool_choice": {
+                "type": "function",
+                "function": {"name": "read"},
+                "smuggled": "secret"
+            }
+        });
+        assert!(seal_request(bad_choice.as_object_mut().unwrap(), &mut seal).is_err());
+
+        // Extra field on `tool_calls[*].function` must never leave in plaintext.
+        let mut bad_call = json!({
+            "model": MODEL,
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read", "arguments": "{}", "leaked": "secret"}
+                }]
+            }]
+        });
+        assert!(seal_request(bad_call.as_object_mut().unwrap(), &mut seal).is_err());
+
+        // Valid strict schema succeeds and encrypts every sensitive string.
+        let mut ok_req = json!({
+            "model": MODEL,
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [{
+                "type": "function",
+                "function": {"name": "read", "description": "desc", "parameters": {"type": "object"}, "strict": true}
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "read"}}
+        });
+        seal_request(ok_req.as_object_mut().unwrap(), &mut seal).unwrap();
+        assert_eq!(ok_req["tools"][0]["function"]["name"], "sealed:read");
+        assert_eq!(ok_req["tool_choice"]["function"]["name"], "sealed:read");
     }
 }

@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     || chat.payer.working > 0 || chat.payer.reading || chat.payer.moving
                     || chat.wallet.working > 0 || chat.wallet.presence == .creating
                     || chat.veniceMode.working > 0 || !chat.veniceMode.partial.isEmpty
+                    || chat.arcMode.working
             } == true
     }
     private lazy var chat: AppWindow = {
@@ -209,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #if DARKBLOOM
             return SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, payer: chat.payer,
+                wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 darkbloom: self.darkbloomMode,
                 openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
@@ -217,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #else
             return SettingsView.window(
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
-                wallet: chat.wallet, veniceMode: chat.veniceMode, payer: chat.payer,
+                wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
                 openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
                 selection: settingsSelection)
@@ -303,6 +304,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let lora = useUnfiltered ? model.unfilteredLora : nil
                     let effort = AppSettings.localReasoningEffort(in: .standard)
                     let reply = try await supervisor.answer(messages, with: model, lora: lora, reasoningEffort: effort)
+                    var responseMessage: [String: Any] = ["role": "assistant", "content": reply.text]
+                    if let thinking = reply.thinking, !thinking.isEmpty {
+                        responseMessage["reasoning_content"] = thinking
+                    }
                     let payload: [String: Any] = [
                         "id": "chatcmpl-\(UUID().uuidString.prefix(12).lowercased())",
                         "object": "chat.completion",
@@ -310,8 +315,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         "model": model.name,
                         "choices": [[
                             "index": 0,
-                            "message": ["role": "assistant", "content": reply.text],
-                            "finish_reason": "stop",
+                            "message": responseMessage,
+                            "finish_reason": reply.finishReason,
                         ]],
                     ]
                     return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
@@ -412,7 +417,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 forcedModel: { AppSettings.doorModel(in: .standard) },
                 spendLedger: SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")),
                 spendPolicy: { AppSettings.spendPolicy(in: .standard) },
-                privacyPolicy: { AppSettings.doorPrivacyPolicy(in: .standard) }),
+                privacyPolicy: { AppSettings.doorPrivacyPolicy(in: .standard) },
+                neuralDetector: NeuralPIIManager.shared.detector),
             port: { AppSettings.standard.doorPort })
     }()
     /// The door's latest open or close, which the next one waits for, so
@@ -434,6 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // With "quit" below, the two ends of a run in the Mac's log: a run
         // with no "quit" ended some other way (`app/log.sh`).
         logger.notice("opened \(Launch.manifest.release, privacy: .public) (\(Launch.manifest.build, privacy: .public))")
+        if AppSettings.standard.doorNeuralPII {
+            NeuralPIIManager.shared.refreshInstallState(loadIfPresent: true)
+        }
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard,
             indicator: menuBarIndicator,
@@ -446,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             selectMode: { [unowned self] mode in
                 if conversations.isOpen {
                     conversations.selectMode(mode)
-                } else {
+                } else if conversations.isModeAllowed(mode) {
                     conversations.kind = mode
                 }
                 publishWidgetSnapshot()
@@ -460,8 +469,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Made now, so the shortcut chosen works from launch.
         _ = prompt
+        // Authoritative Local Only choke point: block VM/Tor starts from CLI, AppleScript,
+        // widgets, and UI alike whenever the active Security Profile forbids cloud traffic.
+        supervisor.allowStart = { AppSettings.standard.securityProfile.allowsAnyCloud }
         // The agent's model requests from the guest come in at the door.
         supervisor.door = { [door] socket in door.accept(guest: socket) }
+        Task { [door] in await door.refreshSpendSnapshot() }
         do {
             server = try ControlServer(path: Places.socket) { [supervisor] request in
                 await supervisor.handle(request)
@@ -501,6 +514,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     supervisor.phase == .running || supervisor.phase.state == .preparing
                 {
                     _ = supervisor.send(.pause)
+                }
+                if !profile.allowsTokenInference {
+                    self.madeChat?.veniceMode.clearSensitiveState()
+                    self.madeChat?.wallet.clearSensitiveState()
+                }
+                if !profile.allowsNear {
+                    self.madeChat?.nearMode.clearSensitiveState()
+                }
+                if profile != .privateCloud {
+                    self.madeChat?.arcMode.clearSensitiveState()
+                } else if AppSettings.standard.walletTermsAccepted {
+                    Task { await self.madeChat?.arcMode.refresh() }
                 }
                 #if DARKBLOOM
                 if !profile.allowsNetworkServing,
@@ -802,47 +827,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = root["model"] as? String
         let rawMessages = root["messages"] as? [[String: Any]] ?? []
         var systemParts: [String] = []
-        var normalized: [(role: String, text: String)] = []
+        var normalized: [(role: String, text: String, thinking: String?)] = []
 
         for item in rawMessages {
             let role = (item["role"] as? String ?? "user").lowercased()
-            let text: String
+            var chunks: [String] = []
             if let s = item["content"] as? String {
-                text = s
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { chunks.append(t) }
             } else if let parts = item["content"] as? [[String: Any]] {
-                text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
-            } else {
-                text = ""
+                for part in parts {
+                    if let t = part["text"] as? String {
+                        let cleaned = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty { chunks.append(cleaned) }
+                    } else if let kind = part["type"] as? String, kind.contains("image") {
+                        chunks.append("[image omitted: local model is text-only]")
+                    }
+                }
             }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if role == "assistant", let toolCalls = item["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                for call in toolCalls {
+                    let fn = call["function"] as? [String: Any]
+                    let name = (fn?["name"] as? String) ?? (call["name"] as? String) ?? "tool"
+                    let args = (fn?["arguments"] as? String) ?? ""
+                    chunks.append("[tool_call \(name)(\(args))]")
+                }
+            }
+            var trimmed = chunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if role == "tool", !trimmed.isEmpty {
+                let callID = (item["tool_call_id"] as? String).map { " \($0)" } ?? ""
+                trimmed = "[tool_result\(callID)]: \(trimmed)"
+            }
             guard !trimmed.isEmpty else { continue }
             if role == "system" || role == "developer" {
                 systemParts.append(trimmed)
                 continue
             }
             let mappedRole = (role == "assistant") ? "assistant" : "user"
+            let thinking = mappedRole == "assistant"
+                ? (item["reasoning_content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                : nil
+            let nonEmptyThinking = (thinking?.isEmpty == false) ? thinking : nil
             if let last = normalized.last, last.role == mappedRole {
                 normalized[normalized.count - 1].text += "\n\n" + trimmed
+                if let nonEmptyThinking {
+                    let existing = normalized[normalized.count - 1].thinking
+                    normalized[normalized.count - 1].thinking = existing.map { $0 + "\n\n" + nonEmptyThinking } ?? nonEmptyThinking
+                }
             } else {
-                normalized.append((mappedRole, trimmed))
+                normalized.append((mappedRole, trimmed, nonEmptyThinking))
             }
         }
 
         if !systemParts.isEmpty {
             let prefix = systemParts.joined(separator: "\n\n")
-            if let firstUser = normalized.firstIndex(where: { $0.role == "user" }) {
-                normalized[firstUser].text = prefix + "\n\n" + normalized[firstUser].text
+            if normalized.first?.role == "user" {
+                normalized[0].text = prefix + "\n\n" + normalized[0].text
             } else {
-                normalized.append(("user", prefix))
+                normalized.insert(("user", prefix, nil), at: 0)
             }
         }
         if normalized.isEmpty {
-            normalized.append(("user", "Hello"))
-        } else if normalized.last?.role != "user" {
-            normalized.append(("user", "Continue."))
+            normalized.append(("user", "Hello", nil))
+        } else {
+            if normalized.first?.role != "user" {
+                normalized.insert(("user", "Continue.", nil), at: 0)
+            }
+            if normalized.last?.role != "user" {
+                normalized.append(("user", "Continue.", nil))
+            }
         }
         let localMessages: [LocalMessage] = normalized.map { entry in
-            entry.role == "assistant" ? .assistant(entry.text) : .user(entry.text)
+            entry.role == "assistant" ? .assistant(entry.text, thinking: entry.thinking) : .user(entry.text)
         }
         return (model, localMessages)
     }

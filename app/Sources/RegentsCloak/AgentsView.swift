@@ -361,9 +361,146 @@ struct AgentsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
+                neuralPIIRow
             }
         } header: {
-            Text("Privacy Shield")
+            Text("Privacy Shield (Chat & Connected Apps)")
+        } footer: {
+            Text("Applies automatically before any cloud request leaves this Mac — across both Cloak Chat (Venice, Boundless, NEAR, zkAPI) and Connected Apps. Local Mode stays 100% on-device.")
+        }
+    }
+
+    @ViewBuilder
+    private var neuralPIIRow: some View {
+        let neural = NeuralPIIManager.shared
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                Toggle(
+                    "Neural PII Detector",
+                    isOn: Binding(
+                        get: { settings.doorNeuralPII },
+                        set: { enabled in
+                            settings.doorNeuralPII = enabled
+                            if enabled {
+                                if neural.isInstalledOnDisk {
+                                    neural.refreshInstallState(loadIfPresent: true)
+                                } else {
+                                    neural.downloadAndLoad()
+                                }
+                            } else {
+                                neural.unloadModel()
+                            }
+                        })
+                )
+                .toggleStyle(.switch)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 2) {
+                    Text("On-device Neural PII Detector")
+                    InfoButton(
+                        "About On-device Neural PII Detector",
+                        hint: "Runs an offline ~12 MB neural NER model on Apple Silicon CPU to redact & rehydrate people, organizations, phones, addresses, and IDs."
+                    ) {
+                        BulletNote(
+                            "On-device Neural PII Detector (NewmeanPII)",
+                            bullets: [
+                                "Runs a pure-C quantized transformer (~12.1 MB, Apache-2.0) 100% locally on your Mac's CPU in ~10–15 ms — zero cloud calls, Python, or external daemons.",
+                                "Automatically masks people, organizations, phone numbers, street addresses, IDs, financial accounts, and dates of birth into reversible aliases ([PERSON_1], [ORG_1], [PHONE_1], [ADDRESS_1]) before sending.",
+                                "Rehydrates aliases back to original text in human-facing assistant replies while intentionally never rehydrating model-generated tool_calls arguments or blocked secrets.",
+                                "Weights are downloaded explicitly on demand (SHA-256 verified) into Cloak's Application Support folder and never downloaded silently.",
+                            ])
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                switch neural.status {
+                case .notDownloaded:
+                    Text("Not downloaded (\(neural.formattedSize) · SHA-256 verified)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Download Model") {
+                        settings.doorNeuralPII = true
+                        neural.downloadAndLoad()
+                    }
+                    .controlSize(.small)
+                case .installed:
+                    Label(
+                        "Installed on-device (\(neural.formattedSize)) — toggle on to enable",
+                        systemImage: "shield"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        settings.doorNeuralPII = false
+                        neural.removeModel()
+                    }
+                    .controlSize(.small)
+                case .downloading:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Downloading & verifying \(neural.formattedSize) neural PII model…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                case .loading:
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Loading verified on-device model…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                case .ready:
+                    Label(
+                        settings.doorNeuralPII
+                            ? "Active on-device (\(neural.formattedSize) · redacts & rehydrates prose)"
+                            : "Installed on-device (\(neural.formattedSize)) — toggle on to enable",
+                        systemImage: settings.doorNeuralPII ? "checkmark.shield.fill" : "shield"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(settings.doorNeuralPII ? .green : .secondary)
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        settings.doorNeuralPII = false
+                        neural.removeModel()
+                    }
+                    .controlSize(.small)
+                case .failed(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Retry Download") {
+                        settings.doorNeuralPII = true
+                        neural.downloadAndLoad()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            if settings.doorNeuralPII {
+                LabeledContent("On inspection error") {
+                    Picker("On inspection error", selection: $settings.doorNeuralPIIFailurePolicy) {
+                        Text("Block cloud sends").tag(NeuralPIIFailurePolicy.block)
+                        Text("Degraded (regex-only)").tag(NeuralPIIFailurePolicy.allowDegradedRegexOnly)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 310)
+                }
+                .padding(.top, 2)
+                Text(
+                    settings.doorNeuralPIIFailurePolicy == .block
+                        ? "Fail-closed (default): cloud sends are blocked if Neural PII is unloaded or fails inference."
+                        : "Degraded opt-in: cloud sends continue with deterministic regex + Private Terms masking and are visibly tagged degraded-regex-only."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear {
+            neural.refreshInstallState(loadIfPresent: settings.doorNeuralPII)
         }
     }
 
@@ -374,6 +511,41 @@ struct AgentsView: View {
         let perCallValid = ArcUSDC.parseUSD(settings.spendPerCallLimitUSD) != nil
         let dailyValid = ArcUSDC.parseUSD(settings.spendDailyLimitUSD) != nil
         Section {
+            if let corruption = snapshot.corruption {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Spending Ledger Quarantined")
+                                .font(.callout.weight(.semibold))
+                            Text(
+                                "Cloak could not verify your local spending history (\(corruption.reason)). "
+                                    + (corruption.quarantinedFile.map { "The unreadable file was preserved at \($0.lastPathComponent). " } ?? "")
+                                    + "Paid cloud requests under Spend Guardrails stay blocked until you reset the ledger."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        if let backup = corruption.quarantinedFile {
+                            Button("Reveal Backup") {
+                                NSWorkspace.shared.activateFileViewerSelecting([backup])
+                            }
+                            .controlSize(.small)
+                        }
+                        Button("Reset Ledger & Resume") {
+                            Task { await door.recoverCorruptSpendLedger() }
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(10)
+                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
             LabeledContent {
                 Toggle("Enforce spending limits", isOn: $settings.spendGuardEnabled)
                     .toggleStyle(.switch)
@@ -466,11 +638,17 @@ struct AgentsView: View {
                     }
                 }
                 LabeledContent("Today") {
-                    let spent = ArcUSDC(microUnits: snapshot.spentTodayMicroUSD).formattedUSD
-                    let remaining = ArcUSDC(microUnits: snapshot.remainingTodayMicroUSD(limit: dailyLimit)).formattedUSD
-                    Text("\(spent) spent · \(remaining) left")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    if snapshot.corruption != nil {
+                        Text("Blocked · ledger quarantined")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.orange)
+                    } else {
+                        let spent = ArcUSDC(microUnits: snapshot.spentTodayMicroUSD).formattedUSD
+                        let remaining = ArcUSDC(microUnits: snapshot.remainingTodayMicroUSD(limit: dailyLimit)).formattedUSD
+                        Text("\(spent) spent · \(remaining) left")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             if !snapshot.recentReceipts.isEmpty {
@@ -691,6 +869,13 @@ private struct RequestRow: View {
         }
         if let blocked = request.blockedSecret, !blocked.isEmpty {
             details.append("secret blocked")
+        }
+        if let degraded = request.privacyDegraded, !degraded.isEmpty {
+            if case .stopped = request.stage {
+                details.append("neural PII blocked")
+            } else {
+                details.append("degraded (regex-only)")
+            }
         }
         if let took = request.took {
             details.append(took.formatted(.units(allowed: [.minutes, .seconds], width: .wide, fractionalPart: .show(length: 1))))

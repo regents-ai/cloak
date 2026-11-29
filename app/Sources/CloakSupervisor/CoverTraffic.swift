@@ -117,12 +117,7 @@ public final class CoverLog {
             try Places.makeOwnerOnly(file.deletingLastPathComponent())
             let fm = FileManager.default
             if !fm.fileExists(atPath: file.path) {
-                try line.write(to: file, options: .atomic)
-                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                var mutable = file
-                try? mutable.setResourceValues(values)
+                try Places.writeOwnerOnlyAtomically(line, to: file, excludeFromBackup: true)
             } else {
                 let handle = try FileHandle(forWritingTo: file)
                 defer { try? handle.close() }
@@ -148,12 +143,7 @@ public final class CoverLog {
         }
         do {
             try Places.makeOwnerOnly(file.deletingLastPathComponent())
-            try data.write(to: file, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            var mutable = file
-            try? mutable.setResourceValues(values)
+            try Places.writeOwnerOnlyAtomically(data, to: file, excludeFromBackup: true)
         } catch {}
     }
 }

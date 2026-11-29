@@ -37,6 +37,7 @@ struct SettingsView: View {
     let near: NearMode
     let wallet: Wallet
     let veniceMode: VeniceMode
+    let arcMode: ArcMode
     let payer: Payer
     /// The download of the model that rewords, for Connected Apps' Start row.
     let download: ModelDownload
@@ -53,25 +54,12 @@ struct SettingsView: View {
     #endif
     @Bindable var selection: Selection
 
-    #if DARKBLOOM
-    static func window(
-        _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
-        wallet: Wallet, veniceMode: VeniceMode, payer: Payer,
-        download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
-        darkbloom: DarkbloomMode,
-        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
-        selection: Selection
-    ) -> NSWindow {
+    private static func makeWindow(rootView: SettingsView) -> NSWindow {
         let window = ClosingWindow(
             contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.title = "Settings"
-        let content = NSHostingController(
-            rootView: SettingsView(
-                settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
-                wallet: wallet, veniceMode: veniceMode, payer: payer,
-                download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-                openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, darkbloom: darkbloom, selection: selection))
+        let content = NSHostingController(rootView: rootView)
         content.sceneBridgingOptions = [.toolbars]
         content.sizingOptions = []
         window.contentViewController = content
@@ -80,31 +68,35 @@ struct SettingsView: View {
         window.setFrameAutosaveName("sh.regents.cloak.window.settings.v3")
         return window
     }
+
+    #if DARKBLOOM
+    static func window(
+        _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
+        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer,
+        download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
+        darkbloom: DarkbloomMode,
+        openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
+        selection: Selection
+    ) -> NSWindow {
+        makeWindow(rootView: SettingsView(
+            settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
+            wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+            download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, darkbloom: darkbloom, selection: selection))
+    }
     #else
     static func window(
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
-        wallet: Wallet, veniceMode: VeniceMode, payer: Payer,
+        wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
         openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
         selection: Selection
     ) -> NSWindow {
-        let window = ClosingWindow(
-            contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false)
-        window.title = "Settings"
-        let content = NSHostingController(
-            rootView: SettingsView(
-                settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
-                wallet: wallet, veniceMode: veniceMode, payer: payer,
-                download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-                openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, selection: selection))
-        content.sceneBridgingOptions = [.toolbars]
-        content.sizingOptions = []
-        window.contentViewController = content
-        window.contentMinSize = NSSize(width: 780, height: 480)
-        window.setContentSize(NSSize(width: 860, height: 560))
-        window.setFrameAutosaveName("sh.regents.cloak.window.settings.v3")
-        return window
+        makeWindow(rootView: SettingsView(
+            settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: near,
+            wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer,
+            download: download, downloads: downloads, adapterDownloads: adapterDownloads,
+            openDoor: openDoor, showChat: showChat, showFunds: showFunds, showTour: showTour, selection: selection))
     }
     #endif
 
@@ -195,7 +187,7 @@ struct SettingsView: View {
                     ProjectsPane(settings: settings)
                 case .wallets:
                     WalletsPane(
-                        wallet: wallet, veniceMode: veniceMode, payer: payer, settings: settings,
+                        wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
                         nearMode: near, supervisor: supervisor, download: download,
                         showFunds: showFunds,
                         showGeneral: { selection.pane = .general },
@@ -240,6 +232,7 @@ struct SettingsView: View {
 private struct WalletsPane: View {
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
+    let arcMode: ArcMode
     let payer: Payer
     @Bindable var settings: AppSettings
     let nearMode: NearMode
@@ -250,6 +243,7 @@ private struct WalletsPane: View {
     let showStatus: () -> Void
     let showNearSettings: () -> Void
     @State private var showingTerms = false
+    @State private var showingRecovery = false
 
     var body: some View {
         let running = supervisor.phase == .running
@@ -298,16 +292,23 @@ private struct WalletsPane: View {
                 }
                 Section {
                     BetaWalletNotice(includeZkAPILimit: true)
-                    if running || tokenReady {
-                        HStack {
-                            Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Terms & Privacy") {
-                                showingTerms = true
-                            }
-                            .controlSize(.small)
+                    HStack(spacing: 8) {
+                        Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            showingRecovery = true
+                        } label: {
+                            Label("Encrypted Backup…", systemImage: "lock.shield")
+                        }
+                        .controlSize(.small)
+                        .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                        Button("Terms & Privacy") {
+                            showingTerms = true
+                        }
+                        .controlSize(.small)
+                        if running || tokenReady {
                             Button {
                                 refreshAll()
                             } label: {
@@ -355,23 +356,7 @@ private struct WalletsPane: View {
                             subtitle: settings.tokenTor
                                 ? "Pay per call over Tor with Venice (Base USDC / API key) or Boundless + Tempo (USDC.e)."
                                 : "Pay per call directly over HTTPS (faster, no Tor/VM) with Venice (Base USDC / API key) or Boundless + Tempo (USDC.e).")
-                        LabeledContent("Provider") {
-                            Picker("Provider", selection: $settings.payProvider) {
-                                Text("Venice (Base)").tag(PayProvider.venice)
-                                Text("Boundless + Tempo").tag(PayProvider.boundless)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .fixedSize()
-                        }
-                        Row(
-                            "Route through Tor",
-                            note: settings.tokenTor
-                                ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)."
-                                : "Direct HTTPS — faster replies with no Tor/VM needed (provider sees your IP)."
-                        ) {
-                            Switch("Route through Tor", isOn: $settings.tokenTor)
-                        }
+                        TokenInferenceProviderControls(settings: settings)
                     }
                     switch settings.payProvider {
                     case .venice:
@@ -390,6 +375,17 @@ private struct WalletsPane: View {
                             subtitle: "Hardware-attested Intel TDX + NVIDIA GPU enclaves paid with your NEAR AI Cloud API key.")
                     }
                     NearPayment(mode: nearMode, tokens: nil, openSettings: showNearSettings)
+                }
+
+                // 4. Arc Mainnet (chainID: 5042) & Circle CCTP V2 / Gateway Bridge
+                if settings.securityProfile == .privateCloud {
+                    Section {
+                        WalletGroupHeader(
+                            symbol: "arrow.triangle.2.circlepath.circle",
+                            title: "Arc Mainnet · Circle Gateway & CCTP V2",
+                            subtitle: "Live Arc (chainID 5042) USDC wallet & instant Circle bridge to Base USDC (public ledger).")
+                    }
+                    ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
                 }
 
                 if settings.securityProfile == .anonCloud {
@@ -432,16 +428,23 @@ private struct WalletsPane: View {
             }
             .frame(width: 640, height: 580)
         }
-        .task(id: "\(settings.walletTermsAccepted)-\(settings.payProvider.rawValue)-\(running)-\(tokenReady)") {
-            guard settings.walletTermsAccepted else { return }
-            await wallet.ensureLoaded()
+        .sheet(isPresented: $showingRecovery) {
+            WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
+        }
+        .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(settings.payProvider.rawValue)-\(running)-\(tokenReady)") {
+            guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
+            if settings.securityProfile.allowsTokenInference {
+                await wallet.ensureLoaded()
+            }
             if running || tokenReady {
                 refreshAll()
             }
         }
         .onReturn {
-            guard settings.walletTermsAccepted else { return }
-            Task { await wallet.ensureLoaded() }
+            guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
+            if settings.securityProfile.allowsTokenInference {
+                Task { await wallet.ensureLoaded() }
+            }
             if running || tokenReady {
                 refreshAll()
             }
@@ -449,15 +452,19 @@ private struct WalletsPane: View {
     }
 
     private func refreshAll() {
-        if supervisor.phase == .running {
+        guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
+        if supervisor.phase == .running && settings.securityProfile.allowsZkAPI {
             payer.follow()
         }
-        if !settings.tokenTor || supervisor.phase == .running {
+        if settings.securityProfile.allowsTokenInference, !settings.tokenTor || supervisor.phase == .running {
             if settings.payProvider == .venice {
                 Task { await veniceMode.refresh() }
             } else {
                 Task { await wallet.refresh() }
             }
+        }
+        if settings.securityProfile == .privateCloud {
+            Task { await arcMode.refresh() }
         }
     }
 }
@@ -733,29 +740,17 @@ private struct LocalAccessPane: View {
             }
 
             Section {
-                if settings.localApprovedFolders.isEmpty {
-                    Text("No folders approved yet. Local Mode can search read-only Markdown, text, and code excerpts inside folders you explicitly approve.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(settings.localApprovedFolders, id: \.self) { path in
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder")
-                                .foregroundStyle(.secondary)
-                            Text(abbreviateHome(path))
-                                .font(.callout)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Button("Remove", role: .destructive) {
-                                settings.localApprovedFolders.removeAll { $0 == path }
-                            }
-                            .controlSize(.small)
-                        }
-                    }
-                }
+                ApprovedFoldersRows(
+                    folders: $settings.localApprovedFolders,
+                    emptyText: "No folders approved yet. Local Mode can search read-only Markdown, text, and code excerpts inside folders you explicitly approve.")
                 HStack {
-                    Button("Add Folder…", action: addApprovedFolder)
+                    Button("Add Folder…") {
+                        pickLocalFolders(
+                            title: "Approve Local Folder",
+                            message: "Cloak Local Mode can search read-only text, Markdown, and code files inside this folder. Never sent off this Mac.",
+                            existing: settings.localApprovedFolders
+                        ) { settings.localApprovedFolders = $0 }
+                    }
                     Spacer()
                     Text("Always skips dotfiles, .env, and private keys.")
                         .font(.caption)
@@ -771,57 +766,30 @@ private struct LocalAccessPane: View {
                     note: "Read-only access to upcoming macOS Calendar events for Local Mode. macOS asks for permission only when you switch this on.",
                     status: calendarStatus,
                     privacyPane: "Privacy_Calendars",
-                    isOn: Binding(
-                        get: { settings.localUseCalendar },
-                        set: { enable in
-                            if !enable {
-                                settings.localUseCalendar = false
-                                return
-                            }
-                            Task {
-                                let granted = await PersonalDataConnectors.requestCalendarAccess()
-                                calendarStatus = PersonalDataConnectors.calendarStatus()
-                                settings.localUseCalendar = granted
-                            }
-                        }))
+                    isOn: permissionBinding(
+                        \.localUseCalendar,
+                        request: PersonalDataConnectors.requestCalendarAccess,
+                        refresh: { calendarStatus = PersonalDataConnectors.calendarStatus() }))
 
                 connectorRow(
                     title: "Reminders (open items)",
                     note: "Read-only access to incomplete macOS Reminders for Local Mode. macOS asks for permission only when you switch this on.",
                     status: remindersStatus,
                     privacyPane: "Privacy_Reminders",
-                    isOn: Binding(
-                        get: { settings.localUseReminders },
-                        set: { enable in
-                            if !enable {
-                                settings.localUseReminders = false
-                                return
-                            }
-                            Task {
-                                let granted = await PersonalDataConnectors.requestRemindersAccess()
-                                remindersStatus = PersonalDataConnectors.remindersStatus()
-                                settings.localUseReminders = granted
-                            }
-                        }))
+                    isOn: permissionBinding(
+                        \.localUseReminders,
+                        request: PersonalDataConnectors.requestRemindersAccess,
+                        refresh: { remindersStatus = PersonalDataConnectors.remindersStatus() }))
 
                 connectorRow(
                     title: "Contacts (mentioned names only)",
                     note: "Read-only lookup of macOS Contacts only when a name appears in your Local Mode prompt — never loads your full address book.",
                     status: contactsStatus,
                     privacyPane: "Privacy_Contacts",
-                    isOn: Binding(
-                        get: { settings.localUseContacts },
-                        set: { enable in
-                            if !enable {
-                                settings.localUseContacts = false
-                                return
-                            }
-                            Task {
-                                let granted = await PersonalDataConnectors.requestContactsAccess()
-                                contactsStatus = PersonalDataConnectors.contactsStatus()
-                                settings.localUseContacts = granted
-                            }
-                        }))
+                    isOn: permissionBinding(
+                        \.localUseContacts,
+                        request: PersonalDataConnectors.requestContactsAccess,
+                        refresh: { contactsStatus = PersonalDataConnectors.contactsStatus() }))
             } header: {
                 Text("macOS Personal Data (Opt-in)")
             } footer: {
@@ -906,29 +874,27 @@ private struct LocalAccessPane: View {
         NSWorkspace.shared.open(memoryStore.folder)
     }
 
-    private func addApprovedFolder() {
-        let panel = NSOpenPanel()
-        panel.title = "Approve Local Folder"
-        panel.message = "Cloak Local Mode can search read-only text, Markdown, and code files inside this folder. Never sent off this Mac."
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        let apply: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK else { return }
-            var updated = settings.localApprovedFolders
-            for url in panel.urls {
-                let path = url.standardizedFileURL.path
-                if !updated.contains(path) {
-                    updated.append(path)
+    private func permissionBinding(
+        _ keyPath: ReferenceWritableKeyPath<AppSettings, Bool>,
+        request: @escaping @Sendable () async -> Bool,
+        refresh: @escaping @MainActor () -> Void
+    ) -> Binding<Bool> {
+        let appSettings = settings
+        return Binding(
+            get: { MainActor.assumeIsolated { appSettings[keyPath: keyPath] } },
+            set: { enable in
+                MainActor.assumeIsolated {
+                    guard enable else {
+                        appSettings[keyPath: keyPath] = false
+                        return
+                    }
+                    Task { @MainActor in
+                        let granted = await request()
+                        refresh()
+                        appSettings[keyPath: keyPath] = granted
+                    }
                 }
-            }
-            settings.localApprovedFolders = updated
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: apply)
-        } else {
-            panel.begin(completionHandler: apply)
-        }
+            })
     }
 
     private func refreshStatuses() {
@@ -939,14 +905,71 @@ private struct LocalAccessPane: View {
         if remindersStatus != .authorized && settings.localUseReminders { settings.localUseReminders = false }
         if contactsStatus != .authorized && settings.localUseContacts { settings.localUseContacts = false }
     }
+}
 
-    private func abbreviateHome(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
+private struct ApprovedFoldersRows: View {
+    @Binding var folders: [String]
+    let emptyText: String
+
+    var body: some View {
+        if folders.isEmpty {
+            Text(emptyText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(folders, id: \.self) { path in
+                HStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .foregroundStyle(.secondary)
+                    Text(abbreviateHomePath(path))
+                        .font(.callout)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        folders.removeAll { $0 == path }
+                    }
+                    .controlSize(.small)
+                }
+            }
         }
-        return path
     }
+}
+
+@MainActor
+private func pickLocalFolders(
+    title: String,
+    message: String,
+    existing: [String],
+    onUpdate: @escaping ([String]) -> Void
+) {
+    let panel = NSOpenPanel()
+    panel.title = title
+    panel.message = message
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = true
+    let apply: (NSApplication.ModalResponse) -> Void = { response in
+        guard response == .OK else { return }
+        var updated = existing
+        for url in panel.urls {
+            let path = url.standardizedFileURL.path
+            if !updated.contains(path) {
+                updated.append(path)
+            }
+        }
+        onUpdate(updated)
+    }
+    if let window = NSApp.keyWindow {
+        panel.beginSheetModal(for: window, completionHandler: apply)
+    } else {
+        panel.begin(completionHandler: apply)
+    }
+}
+
+private func abbreviateHomePath(_ path: String) -> String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
 }
 
 /// Saved Project Profiles (free and unlocked during beta): keeps each client or
@@ -1134,27 +1157,16 @@ private struct ProjectProfileEditorSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
-                    if approvedFolders.isEmpty {
-                        Text("No project folders selected yet.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(approvedFolders, id: \.self) { path in
-                            HStack {
-                                Image(systemName: "folder")
-                                    .foregroundStyle(.secondary)
-                                Text(Self.abbreviateHome(path))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                Button("Remove", role: .destructive) {
-                                    approvedFolders.removeAll { $0 == path }
-                                }
-                                .controlSize(.small)
-                            }
-                        }
+                    ApprovedFoldersRows(
+                        folders: $approvedFolders,
+                        emptyText: "No project folders selected yet.")
+                    Button("Add Folder…") {
+                        pickLocalFolders(
+                            title: "Add Project Folder",
+                            message: "Read-only folder scoped strictly to this project in Local Mode.",
+                            existing: approvedFolders
+                        ) { approvedFolders = $0 }
                     }
-                    Button("Add Folder…", action: addFolder)
                 } header: {
                     Text("Approved Local Folders (Local Mode Only)")
                 }
@@ -1207,37 +1219,6 @@ private struct ProjectProfileEditorSheet: View {
             .padding(.vertical, 14)
         }
         .frame(width: 520, height: 560)
-    }
-
-    private func addFolder() {
-        let panel = NSOpenPanel()
-        panel.title = "Add Project Folder"
-        panel.message = "Read-only folder scoped strictly to this project in Local Mode."
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        let apply: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK else { return }
-            for url in panel.urls {
-                let path = url.standardizedFileURL.path
-                if !approvedFolders.contains(path) {
-                    approvedFolders.append(path)
-                }
-            }
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: apply)
-        } else {
-            panel.begin(completionHandler: apply)
-        }
-    }
-
-    private static func abbreviateHome(_ path: String) -> String {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        if path.hasPrefix(home) {
-            return "~" + path.dropFirst(home.count)
-        }
-        return path
     }
 }
 
@@ -1889,12 +1870,6 @@ private struct LlamaPane: View {
     @State private var discovered: [DiscoveredLocalModel] = []
     @State private var scanningServers = false
 
-    /// Whether the pane is in the sidebar: while a model other than the one
-    /// that rewords fits this Mac, or one is chosen.
-    static func isListed(_ settings: AppSettings, downloads: [ModelDownload]) -> Bool {
-        settings.answerModel != nil || downloads.contains { !$0.rewords && $0.fits }
-    }
-
     /// Sorts Cloak's curated built-in models by hardware fit, then recency + quality descending.
     private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
         models.sorted { lhs, rhs in
@@ -1915,9 +1890,13 @@ private struct LlamaPane: View {
     }
 
     var body: some View {
+        let hardware = MacHardwareProfile.current
+        let guidance = hardware.localModelGuidance
         let chatDownloads = Self.ranked(downloads.filter { !$0.rewords })
         let rewriterDownload = downloads.first(where: \.rewords)
-        let bestDownload = chatDownloads.first(where: { $0.fits && $0.model.engine == .vmlx }) ?? chatDownloads.first(where: \.fits)
+        let bestDownload = chatDownloads.first(where: { $0.fits && $0.model.name == guidance.recommendedBuiltInID })
+            ?? chatDownloads.first(where: { $0.fits && $0.model.engine == .vmlx })
+            ?? chatDownloads.first(where: \.fits)
         let externalSelection = settings.externalLocalSelection
         let chosenBuiltIn = settings.answerModel.flatMap { id in chatDownloads.contains { $0.model.name == id } ? id : nil } ?? bestDownload?.model.name
         let chosenDownload = chatDownloads.first { $0.model.name == chosenBuiltIn } ?? bestDownload
@@ -1925,10 +1904,84 @@ private struct LlamaPane: View {
         let hosts = downloads.flatMap(\.hosts).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let bullets = [
             "Downloads fetch verified weights straight from \(hosts.joined(separator: " and ")), which sees this Mac's IP address.",
-            "Sorted by recency & quality for this Mac. MLX models run ~74 tok/s on M4 Max with RAM-only KV prefix caching.",
+            "Sorted by recency & quality for \(hardware.summaryBadge). MLX models run with RAM-only KV prefix caching (~74 tok/s on M4 Max, ~125+ tok/s on M5 Max).",
             "Prompt rewriting always uses \(rewording.label) separately from your Local chat model.",
         ]
         Form {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "cpu")
+                            .foregroundStyle(.tint)
+                        Text(guidance.headline)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(hardware.summaryBadge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    Text(guidance.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("Right-Sized for This Mac")
+            }
+
+            if hardware.isM5OrNewer || hardware.canRunInkling2Small {
+                Section {
+                    ForEach(MacHardwareProfile.verifiedInkling2SmallQuants) { quant in
+                        let fits = hardware.memoryGiB >= quant.minRAMGiB
+                        let isTopPick = guidance.recommendedSmallQuant?.id == quant.id
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: fits ? "checkmark.circle.fill" : "exclamationmark.circle")
+                                .foregroundStyle(fits ? .green : .secondary)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(quant.title)
+                                        .fontWeight(isTopPick ? .semibold : .regular)
+                                    if fits && isTopPick {
+                                        Text("Best for \(hardware.brandString)")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.green.opacity(0.14), in: Capsule())
+                                    } else if !fits {
+                                        Text("Needs ≥\(quant.minRAMGiB) GB RAM")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Color.orange.opacity(0.12), in: Capsule())
+                                    }
+                                }
+                                Text("\(quant.engine) · \(String(format: "%.1f", quant.sizeGB)) GB · \(quant.highlight)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 6)
+                            Link(destination: quant.url) {
+                                Image(systemName: "arrow.up.right.square")
+                            }
+                            .help("Open \(quant.repo) on Hugging Face")
+                        }
+                        .opacity(fits ? 1.0 : 0.78)
+                    }
+                } header: {
+                    Text("Inkling 2 Small (594B MoE · M5 / High-Memory Macs)")
+                } footer: {
+                    Text("Inkling 2 Small activates 17B/594B parameters (384 experts). On 192 GB–512 GB Macs (e.g. M5 Ultra / high-RAM Mac Studio), serve a quant above via oMLX, mlx-serve, or llama-server on 127.0.0.1 and pick it under Detected Local Servers below. On 16–128 GB M5 / M5 Max Macs, use Inkling 2 Mini below.")
+                }
+            }
+
             Section {
                 ForEach(chatDownloads, id: \.model.name) { download in
                     ModelRow(
@@ -2277,7 +2330,7 @@ private struct ModelRow: View {
             return "Local prompt rewriter · GGUF"
         }
         var parts: [String] = []
-        if download.model.engine == .vmlx { parts.append("MLX · ~60 tok/s") }
+        if download.model.engine == .vmlx { parts.append("MLX · RAM-only KV cache") }
         if best { parts.append("Best for this Mac") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -2707,7 +2760,10 @@ enum SessionLog {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
         return try store.getEntries(matching: NSPredicate(format: "subsystem == %@", "sh.regents.cloak.app"))
             .compactMap { $0 as? OSLogEntryLog }
-            .map { "\($0.date.formatted(.dateTime.hour().minute().second())) \($0.category) \($0.composedMessage)" }
+            .map {
+                let raw = "\($0.date.formatted(.dateTime.hour().minute().second())) \($0.category) \($0.composedMessage)"
+                return DiagnosticReport.redact(raw)
+            }
     }
 }
 

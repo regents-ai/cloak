@@ -497,7 +497,7 @@ fn issued(text: &[u8]) -> Option<u64> {
     };
     let [year, month, day] = numbers(date, '-')?;
     let [hour, minute, second] = numbers(time, ':')?;
-    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     if hour > 23 || minute > 59 || second > 59 {
@@ -509,9 +509,18 @@ fn issued(text: &[u8]) -> Option<u64> {
         1 | 2 => (year - 1, month + 9),
         _ => (year, month - 3),
     };
-    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 1;
+    let days = year
+        .checked_mul(365)?
+        .checked_add(year / 4)?
+        .checked_sub(year / 100)?
+        .checked_add(year / 400)?
+        .checked_add((153 * month + 2) / 5)?
+        .checked_add(day - 1)?;
     let days = days.checked_sub(719_468)?;
-    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3_600)?
+        .checked_add(minute * 60)?
+        .checked_add(second)
 }
 
 fn base64url(text: &str) -> Result<Vec<u8>, GpuRefusal> {
