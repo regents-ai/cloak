@@ -2,7 +2,18 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.5.3 (Beta) — 2026-11-30
+
+### Local Models & Engines
+- **Built-in Qwen 3.8 Flash Next — Best Local Coding Model (`64 GB+` & `128 GB+` Macs)**: Added SHA-256-pinned `OsaurusAI/Qwen3.8-Flash-Next-JANG_2L` (70.5 GB download, ~48 GB resident RAM via SSD-streamed 51B PLE n-gram table, `qwen-community-1.0`) for ≥64 GB Macs and `JANGQ-AI/Qwen3.8-Flash-Next-JANG_4M` (103.5 GB download, ~73 GB resident RAM) for ≥128 GB Max/Ultra Macs on `cloak-worker-vmlx` with full vision (`Photos`), Qwen-XML tool calling (`Coding tools`), native MTP speculative decoding, and a prominent **Best local coding model** badge in Settings and Chat.
+- **Built-in `nanoattention v0.3.4` Engine (`cloak-worker-nano`) for Inkling 2 Mini**: Added a sandboxed Zig + Metal worker (`nano` v0.3.4, MIT) powering **Inkling 2 Mini (Full Quality + Vision · DFlash 2)** on ≥32 GB Macs (`thinkingmachines/Inkling-2-Mini` native NVFP4 + `incoai/Inkling-2-Mini-DFlash2`) with Single-Sync DFlash 2 (`127–151 tok/s`), native Metal Photos Q&A, persistent KV prefix reuse, CloakDoor tool calling, and Cloak's safe `batch=256` preset.
+
+### Darkbloom Earn
+- **Renamed `Serve while idle` → `Darkbloom Earn`**: Updated the Settings sidebar, window title, and header copy (*"Serve inference from your machine and earn."*).
+- **Live In-Use vs. Idle Compute & RAM Caps**: Wired live macOS idle sensing (`CGEventSource`), separate **While in use** (`--me-first` / `--me-first-idle` / `--local-endpoint --no-me-first`) and **When idle** compute and RAM limits, and model-selection guidance directly into the Darkbloom Earn controls and runtime.
+
+### Private Cloud Partner Parity
+- **Unified `Private Cloud` Settings & `Funds` Navigation**: Replaced the standalone NEAR AI sidebar item with **Private Cloud**, placing **Boundless**, **NEAR AI**, **Venice**, and **zkAPI** as four equal alphabetical tabs across **Settings → Private Cloud**, **Settings → Wallets**, **Funds**, and Chat's **Run on** picker.
 
 ### Formal Verification & Offline TLA+ Workbench (`Everystate`)
 - **Bounded TLA+ state-machine & trace-conformance suite (`formal/`)**: Added four `everystate@0.4.4`-checked TLA+ specifications modeling Cloak’s core isolation, fail-closed, and payment invariants (`ModeIsolation.tla`, `CloakDoorFailClosed.tla`, `ZkApiExpiryGuard.tla`, and `TempoChannel.tla`), verified across 13 model configurations (4 hardened `ok` + 9 planted-bug counterexample configs catching `NoLocalAccessToCloud`, `ModeLockedAfterFirstTurn`, `NoRawFallbackOnRewriterError`, `NeuralPiiFailClosed`, `NoAliasRestoreInToolArgs`, `NoGasShortfallFreeze`, `NoWithdrawWhileTurnActive`, `GracePeriodRespected`, and `NoSpendAfterClose`) and 12 `everystate conform` trace checks. These check bounded model invariants and recorded traces; they do not substitute for an external security audit.
