@@ -534,6 +534,40 @@ fn a_send_carries_only_the_body_and_brings_the_completion_back() {
 }
 
 #[test]
+fn opt_in_boundless_attribution_adds_only_user_agent_cloak_over_tor() {
+    let bubbles = completion(json!({ "content": "bubbles" }), "stop");
+    let stage = Stage::new(200, bubbles.clone(), 1_000_000);
+    let identity = "ef".repeat(32);
+
+    let mut attributed = send(&identity, Value::Null);
+    attributed["attribute_cloak"] = json!(true);
+    let (reply, _) = stage.ask(attributed);
+    assert_eq!(reply, answered(&bubbles));
+
+    let requests = stage.seen.requests.lock().unwrap();
+    let [sent] = requests.as_slice() else {
+        panic!("{} requests", requests.len())
+    };
+    let mut names: Vec<_> = sent.headers.keys().map(|name| name.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "accept",
+            "accept-payment",
+            "content-length",
+            "content-type",
+            "host",
+            "user-agent",
+        ]
+    );
+    assert_eq!(
+        sent.headers.get("user-agent").and_then(|v| v.to_str().ok()),
+        Some("Cloak")
+    );
+}
+
+#[test]
 fn an_unfunded_send_stops_before_anything_reaches_the_provider() {
     let stage = Stage::new(
         200,

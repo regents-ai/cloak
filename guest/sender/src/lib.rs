@@ -95,6 +95,12 @@ const PROVIDER_PROBE_LIMIT: Duration = Duration::from_secs(10);
 /// challenge suggests, and at this size only when one suggests none.
 const DEPOSIT: u128 = 1_000_000;
 
+/// Optional opt-in HTTP `User-Agent` sent ONLY on Boundless inference requests
+/// when the user explicitly enables Boundless attribution in Settings (off by
+/// default; blocked in `On this Mac only` and `zkAPI only`). Never sent on
+/// Tempo/Base/Arc RPCs, Venice, or zkAPI.
+const BOUNDLESS_USER_AGENT: &str = "Cloak";
+
 /// The only header names a Venice request carries: the key, the wallet's
 /// sign-in, a top-up's payment and the body's type.
 const VENICE_HEADERS: [&str; 4] = [
@@ -169,12 +175,16 @@ impl Network {
         identity: &str,
         connect: Duration,
         timeout: Duration,
+        user_agent: Option<&str>,
     ) -> Result<reqwest::Client, Stop> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect)
             .timeout(timeout);
+        if let Some(ua) = user_agent {
+            builder = builder.user_agent(ua);
+        }
         if let Some(tor) = self.tor {
             let proxy = reqwest::Proxy::all(format!("socks5h://{identity}:cloak@{tor}"))?;
             builder = builder.proxy(proxy);
@@ -187,17 +197,25 @@ impl Network {
     /// `None`; no proxy from the environment, no redirect followed and no
     /// extra headers beyond what HTTP needs.
     fn client(&self, identity: &str) -> Result<reqwest::Client, Stop> {
-        self.build_client(identity, CONNECT_LIMIT, REQUEST_LIMIT)
+        self.build_client(identity, CONNECT_LIMIT, REQUEST_LIMIT, None)
+    }
+
+    /// Client for Boundless `/v1/chat/completions` requests: identical to
+    /// [`Self::client`] when `attribute_cloak` is `false` (no `User-Agent`),
+    /// and sets `User-Agent: Cloak` ONLY when `attribute_cloak` is `true`.
+    fn boundless_client(&self, identity: &str, attribute_cloak: bool) -> Result<reqwest::Client, Stop> {
+        let ua = attribute_cloak.then_some(BOUNDLESS_USER_AGENT);
+        self.build_client(identity, CONNECT_LIMIT, REQUEST_LIMIT, ua)
     }
 
     /// Shorter-timeout client for JSON-RPC reads so fallback RPCs can all
     /// be tried quickly if one endpoint or Tor exit stalls.
     fn rpc_client(&self, identity: &str) -> Result<reqwest::Client, Stop> {
-        self.build_client(identity, CONNECT_LIMIT, RPC_LIMIT)
+        self.build_client(identity, CONNECT_LIMIT, RPC_LIMIT, None)
     }
 
     fn probe_client(&self, identity: &str) -> Result<reqwest::Client, Stop> {
-        self.build_client(identity, PROVIDER_PROBE_LIMIT, PROVIDER_PROBE_LIMIT)
+        self.build_client(identity, PROVIDER_PROBE_LIMIT, PROVIDER_PROBE_LIMIT, None)
     }
 
     fn rpc(&self, client: &reqwest::Client) -> Result<RootProvider<TempoNetwork>, Stop> {
@@ -478,6 +496,10 @@ pub struct Send {
     body: String,
     /// The conversation's SOCKS user name.
     identity: String,
+    /// Opt-in flag to include `User-Agent: Cloak` on this Boundless request.
+    /// Off by default; never enabled under strict Allowed connections profiles.
+    #[serde(default)]
+    attribute_cloak: bool,
 }
 
 /// A token amount in its smallest units, as a decimal string.
@@ -1268,7 +1290,7 @@ impl Send {
         {
             return Err(Stop::new(Code::NoFunds, "the balance is below one deposit"));
         }
-        let client = network.client(&self.identity)?;
+        let client = network.boundless_client(&self.identity, self.attribute_cloak)?;
         let payer = network.session(signer, &client, &rpc, Arc::new(keep))?;
         let response = client
             .post(network.chat())
@@ -1665,5 +1687,79 @@ mod tests {
         let keep = Keep::new(None, Arc::new(Mutex::new(Frames::new(sender))));
         assert!(keep.set_at("scope", &entry(1, 10)).await.is_err());
         assert!(keep.get("scope").await.unwrap().is_none());
+    }
+
+    async fn run_mock_boundless_send(attribute_cloak: Option<bool>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = socket.read(&mut buf).await.unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let reply = r#"{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            socket.write_all(http.as_bytes()).await.unwrap();
+            raw
+        });
+
+        let signer = PrivateKeySigner::random();
+        let dep = Deposit::new("scope", &entry(1, 0));
+        let mut req_json = json!({
+            "op": "send",
+            "key": signer.to_bytes(),
+            "deposit": dep,
+            "body": r#"{"model":"test","messages":[{"role":"user","content":"hi"}]}"#,
+            "identity": "a".repeat(64),
+        });
+        if let Some(flag) = attribute_cloak {
+            req_json["attribute_cloak"] = json!(flag);
+        }
+        let Request::Send(send) = serde_json::from_value::<Request>(req_json).unwrap() else {
+            panic!("expected Request::Send");
+        };
+
+        let network = Network {
+            provider: format!("http://{addr}/mpp"),
+            rpc: format!("http://{addr}/rpc"),
+            venice: format!("http://{addr}/venice"),
+            base: format!("http://{addr}/base"),
+            tor: None,
+        };
+        let (sender, _other) = UnixStream::pair().unwrap();
+        let keep = Keep::new(send.deposit.clone(), Arc::new(Mutex::new(Frames::new(sender))));
+        let out = send.run(&network, keep).await.unwrap();
+        assert!(out["completion"].as_str().unwrap().contains("ok"));
+        server.await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boundless_user_agent_is_absent_by_default_and_sent_only_on_opt_in() {
+        let omitted = run_mock_boundless_send(None).await.to_ascii_lowercase();
+        assert!(
+            !omitted.contains("\r\nuser-agent:"),
+            "User-Agent must NOT be sent when attribute_cloak is omitted: {omitted}"
+        );
+
+        let disabled = run_mock_boundless_send(Some(false)).await.to_ascii_lowercase();
+        assert!(
+            !disabled.contains("\r\nuser-agent:"),
+            "User-Agent must NOT be sent when attribute_cloak is false: {disabled}"
+        );
+
+        let enabled = run_mock_boundless_send(Some(true)).await;
+        assert!(
+            enabled
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("user-agent: Cloak")),
+            "User-Agent: Cloak must be sent when attribute_cloak is true: {enabled}"
+        );
     }
 }

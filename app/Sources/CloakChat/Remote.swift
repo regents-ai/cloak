@@ -399,7 +399,8 @@ public enum Remote {
     /// by stopping or at its length.
     public static func send(
         _ turn: UUID, in conversation: Conversation, model: String, identity: String,
-        key: @escaping Key, deposits: DepositStore, exchange: Exchange
+        key: @escaping Key, deposits: DepositStore, exchange: Exchange,
+        attributeCloak: Bool = false
     ) async throws(RemoteStop) -> String {
         guard let messages = messages(for: turn, in: conversation) else {
             throw RemoteStop(code: .failed, detail: "the turn is not in the conversation")
@@ -411,7 +412,8 @@ public enum Remote {
         } catch {
             throw RemoteStop(code: .failed, detail: "cannot build the body: \(error)")
         }
-        return try content(of: try await complete(body, identity: identity, key: key, deposits: deposits, exchange: exchange))
+        return try content(of: try await complete(
+            body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak))
     }
 
     /// The answer in `completion`, a chat completion in OpenAI's shape: the
@@ -447,15 +449,20 @@ public enum Remote {
     /// the provider suggests. Returns the provider's completion as it gave
     /// it.
     public static func complete(
-        _ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange
+        _ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange,
+        attributeCloak: Bool = false
     ) async throws(RemoteStop) -> Data {
         try await TempoGate.shared.run { () async throws(RemoteStop) in
             struct Completed: Decodable { let completion: String }
             let completed: Completed = try await run(exchange, keep: deposits.keep) {
-                [
+                var frame: [String: Any] = [
                     "op": "send", "key": try hexKey(key), "deposit": try deposit(deposits),
                     "body": String(decoding: body, as: UTF8.self), "identity": identity,
                 ]
+                if attributeCloak {
+                    frame["attribute_cloak"] = true
+                }
+                return frame
             }
             return Data(completed.completion.utf8)
         }

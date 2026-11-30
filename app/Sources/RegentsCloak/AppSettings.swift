@@ -40,6 +40,7 @@ final class AppSettings {
         case nearModel
         case nearRequireSignature
         case tokenTor
+        case boundlessAttribution
         case nearShareTraces
         case proofFreshness
         case answerModel
@@ -195,9 +196,11 @@ final class AppSettings {
             switch newValue {
             case .localOnly:
                 doorPayment = .local
+                boundlessAttribution = false
             case .anonCloud:
                 cover = true
                 neverReword = false
+                boundlessAttribution = false
                 if !doorPayment.isAllowed(in: .anonCloud) {
                     doorPayment = .zkapi
                 }
@@ -337,6 +340,29 @@ final class AppSettings {
         set {
             withMutation(keyPath: \.tokenTor) { defaults.set(newValue, forKey: Key.tokenTor.rawValue) }
         }
+    }
+
+    /// Opt-in flag to send `User-Agent: Cloak` on Boundless inference requests
+    /// so aggregate usage counts toward Cloak community discounts/referrals
+    /// (no user ID or prompts logged). Strictly OFF by default, forced OFF and
+    /// un-enableable in `On this Mac only` and `zkAPI only`, and never sent on
+    /// zkAPI, NEAR, Venice, or RPC calls.
+    var boundlessAttribution: Bool {
+        get {
+            access(keyPath: \.boundlessAttribution)
+            return Self.boundlessAttribution(in: defaults)
+        }
+        set {
+            let effective = securityProfile.allowsBoundlessAttribution ? newValue : false
+            withMutation(keyPath: \.boundlessAttribution) {
+                defaults.set(effective, forKey: Key.boundlessAttribution.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func boundlessAttribution(in defaults: UserDefaults) -> Bool {
+        guard securityProfile(in: defaults).allowsBoundlessAttribution else { return false }
+        return defaults.bool(forKey: Key.boundlessAttribution.rawValue)
     }
 
     /// Whether NEAR AI Gateway chats can be exported locally as Letta
@@ -1281,6 +1307,7 @@ final class AppSettings {
             case .nearModel: withMutation(keyPath: \.nearModel, remove)
             case .nearRequireSignature: withMutation(keyPath: \.nearRequireSignature, remove)
             case .tokenTor: withMutation(keyPath: \.tokenTor, remove)
+            case .boundlessAttribution: withMutation(keyPath: \.boundlessAttribution, remove)
             case .nearShareTraces: withMutation(keyPath: \.nearShareTraces, remove)
             case .proofFreshness: withMutation(keyPath: \.proofFreshness, remove)
             case .answerModel: withMutation(keyPath: \.answerModel, remove)

@@ -497,11 +497,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .venice:
                         return tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
                     case .tempo:
-                        return tokenTor ? "Tor · Boundless (Tempo USDC.e)" : "Direct HTTPS · Boundless (Tempo USDC.e)"
+                        let base = tokenTor ? "Tor · Boundless (Tempo USDC.e)" : "Direct HTTPS · Boundless (Tempo USDC.e)"
+                        return AppSettings.boundlessAttribution(in: defaults) ? "\(base) · User-Agent: Cloak" : base
                     case .zkapi:
                         return "Tor · fresh circuit · unlinkable zkAPI"
                     }
                 },
+                boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
                 neuralDetector: NeuralPIIManager.shared.detector),
             port: { AppSettings.standard.doorPort })
     }()

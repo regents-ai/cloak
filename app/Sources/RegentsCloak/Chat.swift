@@ -1724,10 +1724,11 @@ final class Chat {
                 ? "Tor · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
                 : "Direct HTTPS · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
         case .token:
-            if settings.tokenTor {
-                usesVenice(for: conversation) ? "Tor · Venice AI" : "Tor · Boundless"
+            if usesVenice(for: conversation) {
+                settings.tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
             } else {
-                usesVenice(for: conversation) ? "Direct HTTPS · Venice AI" : "Direct HTTPS · Boundless"
+                (settings.tokenTor ? "Tor · Boundless" : "Direct HTTPS · Boundless")
+                    + (settings.boundlessAttribution ? " · User-Agent: Cloak" : "")
             }
         case .v:
             "Tor · fresh circuit · unlinkable zkAPI"
@@ -2207,13 +2208,15 @@ final class Chat {
             let restoreMap = shielded.map
             let identity = identity(of: id)
             let (model, exchange) = (wallet.model, wallet.exchange)
+            let attributeCloak = settings.boundlessAttribution
             sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 let result: Result<String, SendStop.Reason>
                 do throws(RemoteStop) {
                     let raw = try await Remote.send(
                         turn, in: wireConversation, model: model, identity: identity,
-                        key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange)
+                        key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange,
+                        attributeCloak: attributeCloak)
                     result = .success(restoreAnswer(raw, turn: turn, using: restoreMap))
                 } catch {
                     result = .failure(.tempo(error))

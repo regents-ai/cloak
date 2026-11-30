@@ -977,6 +977,42 @@ struct WalletSections: View {
             Holding(wallet: wallet, running: running)
             Models(wallet: wallet)
         }
+        BoundlessAttributionSection(settings: wallet.settings)
+    }
+}
+
+/// Explicit opt-in Boundless HTTP `User-Agent: Cloak` attribution setting.
+/// Off by default; hard-blocked and disabled outside `Cloud allowed`.
+private struct BoundlessAttributionSection: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        let allowed = settings.securityProfile.allowsBoundlessAttribution
+        Section {
+            Toggle(isOn: $settings.boundlessAttribution) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Send User-Agent: Cloak to Boundless")
+                    Text("Lets Boundless count aggregate Cloak USDC.e spend and token volume toward Cloak community discounts/referrals (no user ID or prompts logged).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .disabled(!allowed)
+            if !allowed {
+                Label(
+                    "Disabled when Allowed connections is set to \(settings.securityProfile.shortTitle).",
+                    systemImage: "lock.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Boundless Attribution (Opt-In)")
+        } footer: {
+            Text("Off by default. Tags Boundless chat requests as coming from Cloak (never sent on zkAPI, NEAR, Venice, or RPC calls). Switching Allowed connections to On this Mac only or zkAPI only forces this off.")
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -1032,15 +1068,14 @@ struct NearPayment: View {
                 }
             }
             LabeledContent {
-                Text(Near.displayModel)
+                Text(mode.selectedModel.name)
                     .foregroundStyle(.secondary)
-                    .tip("More models in next update.")
             } label: {
                 HStack(spacing: 2) {
                     Text("Model")
                     InfoButton(
                         "About Model",
-                        note: "Hardware attestation verifies the enclave server, not the model weights. More models in next update."
+                        note: "Hardware attestation verifies the enclave server and its Ed25519 key, not the model weights. Switch NEAR TEE models in NEAR settings or the Chat Run on menu."
                     )
                 }
             }

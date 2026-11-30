@@ -335,6 +335,8 @@ public final class Door {
         let privacyPolicyForProject: @Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?)
         /// Human-readable transport summary for receipts ("What Cloak sent").
         let routeTransportDescription: @Sendable (MacRoute) -> String
+        /// Whether opt-in `User-Agent: Cloak` attribution is enabled for Boundless requests.
+        let boundlessAttribution: @Sendable () -> Bool
         /// Optional on-device neural PII detector (`NewmeanPII`) invoked when `privacyPolicy().neuralPII == true`.
         let neuralDetector: NeuralSpanDetector?
 
@@ -364,6 +366,7 @@ public final class Door {
             privacyPolicy: @escaping @Sendable () -> PrivacyShieldPolicy = { .disabled },
             privacyPolicyForProject: (@Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?))? = nil,
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil,
+            boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil
         ) {
             self.reword = reword
@@ -410,6 +413,7 @@ public final class Door {
                 case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
                 }
             }
+            self.boundlessAttribution = boundlessAttribution
             self.neuralDetector = neuralDetector
         }
     }
@@ -1844,7 +1848,8 @@ public final class Door {
                 dispatchedPaidRequest = true
                 do {
                     completion = try await Remote.complete(
-                        ready.body, identity: ready.identity, key: parts.key, deposits: deposits, exchange: parts.exchange)
+                        ready.body, identity: ready.identity, key: parts.key, deposits: deposits,
+                        exchange: parts.exchange, attributeCloak: parts.boundlessAttribution())
                 } catch {
                     logger.error("door send stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)")
                     throw Failure(error)

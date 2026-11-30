@@ -81,13 +81,13 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
             [
                 "NEAR, Venice, Boundless, and zkAPI cloud requests",
                 "Cloud wallet RPC reads and cloud Connected Apps billing",
-                "Network serving while idle and cloud integrations",
+                "App-attribution headers, network serving while idle, and cloud integrations",
             ]
         case .anonCloud:
             [
                 "Account-linked NEAR and single-wallet Venice / Boundless routes",
                 "Direct non-Tor cloud traffic, turning off Cover Traffic, or turning off local rewriting",
-                "Account-linked network serving and non-anonymous integrations",
+                "App-attribution headers (e.g. Boundless User-Agent), account-linked network serving, and non-anonymous integrations",
             ]
         case .privateCloud:
             [
@@ -121,6 +121,11 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
 
     /// Whether third-party cloud integrations are unlocked.
     public var allowsCloudIntegrations: Bool { self == .privateCloud }
+
+    /// Whether optional Boundless app attribution (`User-Agent: Cloak`) can be opted into.
+    /// Hard-blocked in `On this Mac only` and `zkAPI only` to guarantee zero app-level
+    /// attribution headers under stricter privacy profiles.
+    public var allowsBoundlessAttribution: Bool { self == .privateCloud }
 
     /// Plain-English refusal reason when an action is blocked by Allowed connections.
     public func refusalMessage(for feature: String) -> String {
