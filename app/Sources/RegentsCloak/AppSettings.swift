@@ -350,7 +350,7 @@ final class AppSettings {
     /// Opt-in flag to send `User-Agent: Cloak` on Boundless inference requests
     /// so aggregate usage counts toward Cloak community discounts/referrals
     /// (no user ID or prompts logged). Strictly OFF by default, forced OFF and
-    /// un-enableable in `On this Mac only` and `zkAPI only`, and never sent on
+    /// un-enableable in `Local Mac only` and `zkAPI only`, and never sent on
     /// zkAPI, NEAR, Venice, or RPC calls.
     var boundlessAttribution: Bool {
         get {

@@ -1120,7 +1120,7 @@ final class Chat {
     /// rewriting ON so raw prompts can never bypass the local rewriter).
     func originalBlock(in mode: Kind, for conversation: Conversation? = nil) -> String? {
         if settings.securityProfile.enforcesPromptRewriting {
-            return "Prompt rewriting is locked ON in \(settings.securityProfile.title) profile."
+            return "Prompt rewriting is locked ON with the '\(settings.securityProfile.title)' security profile."
         }
         return baseSendBlock(in: mode, for: conversation)
     }

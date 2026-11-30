@@ -160,7 +160,7 @@ struct TourView: View {
                         badge: installed ? "Ready · No Tor" : download.isUnderWay ? "Downloading" : "Free · Offline",
                         badgeTint: .green,
                         detail: installed
-                            ? "\(download.model.label) is ready for instant offline chat — or reuse Splash, LM Studio, mlx-serve & Ollama on 127.0.0.1."
+                            ? "\(download.model.label) is ready for instant offline chat — or reuse Splash, LM Studio, mlx-serve, Ollama & Darkbloom Local on 127.0.0.1."
                             : download.isUnderWay
                                 ? "Downloading \(download.model.label) (\(DownloadSection.text(download.done)) of \(size))…"
                                 : "Download \(download.model.label) (\(size)) once. Fast, offline, no account or crypto.",
@@ -177,7 +177,7 @@ struct TourView: View {
                 PathCard(
                     symbol: "cpu",
                     title: "NEAR AI Gateway",
-                    badge: profile.allowsNear ? (localFits ? "Fast Direct · Optional Tor" : "Recommended · Fast") : "Private Cloud Only",
+                    badge: profile.allowsNear ? (localFits ? "Fast Direct · Optional Tor" : "Recommended · Fast") : "Cloud Allowed Only",
                     badgeTint: profile.allowsNear ? .accentColor : .secondary,
                     detail: "Hardware-verified Intel TDX + NVIDIA enclaves using a NEAR API key. Direct by default; toggle Tor on to hide your IP.",
                     actionTitle: "Set Up…",
@@ -209,11 +209,14 @@ struct TourView: View {
                 if let showServingSettings {
                     PathCard(
                         symbol: "server.rack",
-                        title: "Serve Inference to Earn",
-                        badge: profile.allowsNetworkServing ? "Darkbloom · Guardrails" : "Local Only",
-                        badgeTint: .purple,
-                        detail: "Idle Macs can serve local apps or earn payouts on Darkbloom with battery, thermal, and Quiet Hours guardrails.",
-                        actionTitle: "Settings…"
+                        title: "Darkbloom Earn",
+                        badge: profile.allowsNetworkServing ? "Darkbloom · Guardrails" : "Cloud Allowed Only",
+                        badgeTint: profile.allowsNetworkServing ? .purple : .secondary,
+                        detail: profile.allowsNetworkServing
+                            ? "Serve inference from your machine and earn on Darkbloom with separate in-use and idle compute/RAM caps."
+                            : "Serve inference from your machine and earn on Darkbloom — disabled with the '\(profile.shortTitle)' security profile. Offline models stay available under Local above.",
+                        actionTitle: "Settings…",
+                        disabled: !profile.allowsNetworkServing
                     ) {
                         dismiss()
                         showServingSettings()

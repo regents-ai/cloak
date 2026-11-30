@@ -365,9 +365,9 @@ private struct WalletsPane: View {
                                 .font(.title2)
                                 .foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Wallets disabled (\(settings.securityProfile.title))")
+                                Text("Wallets disabled with the '\(settings.securityProfile.title)' security profile")
                                     .font(.headline)
-                                Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active while Allowed connections is set to On this Mac only. Change Allowed connections to zkAPI only or Cloud allowed in General to unlock wallets.")
+                                Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active with the 'Local Mac only' security profile. Switch Allowed connections to zkAPI only or Cloud allowed in General to unlock wallets.")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -1338,7 +1338,7 @@ private struct FeedbackPane: View {
     @State private var recentCrash: DiagnosticReport.CrashInfo?
 
     /// The release, which `build.sh` writes into the app.
-    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.3"
+    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.4"
     private static let email = "build@regents.sh"
     private static let emailURL = URL(string: "mailto:build@regents.sh?subject=Cloak%20\(release)%20Feedback")!
     private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
@@ -1746,9 +1746,9 @@ private struct PrivateCloudPane: View {
                                 .font(.title2)
                                 .foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Private Cloud disabled in \(settings.securityProfile.title)")
+                                Text("Private Cloud is disabled with the '\(settings.securityProfile.title)' security profile")
                                     .font(.headline)
-                                Text("All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) are blocked while Allowed connections is set to On this Mac only.")
+                                Text("All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) are disabled with the 'Local Mac only' security profile.")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -3272,7 +3272,7 @@ private struct AdvancedPane: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if !settings.securityProfile.allowsAnyCloud {
-                    Label("Disabled when Allowed connections is set to On this Mac only.", systemImage: "laptopcomputer")
+                    Label("Disabled with the 'Local Mac only' security profile.", systemImage: "laptopcomputer")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

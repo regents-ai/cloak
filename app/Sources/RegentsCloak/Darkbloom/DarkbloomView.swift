@@ -51,6 +51,17 @@ struct DarkbloomView: View {
                         }
                     }
                     DarkbloomBrandHeader()
+                    if !settings.securityProfile.allowsNetworkServing && !mode.connected {
+                        Section {
+                            Label(
+                                "Darkbloom Earn is disabled with the '\(settings.securityProfile.shortTitle)' security profile. Switch to Cloud allowed in Settings → General to serve inference and earn. (Offline local models run under Local Models.)",
+                                systemImage: settings.securityProfile.symbol
+                            )
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     if mode.connected {
                         DarkbloomServingSection(
                             mode: mode,

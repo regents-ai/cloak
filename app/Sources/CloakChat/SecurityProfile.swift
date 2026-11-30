@@ -19,7 +19,7 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var title: String {
         switch self {
-        case .localOnly: "On this Mac only"
+        case .localOnly: "Local Mac only"
         case .anonCloud: "zkAPI only"
         case .privateCloud: "Cloud allowed"
         }
@@ -27,7 +27,7 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var shortTitle: String {
         switch self {
-        case .localOnly: "On this Mac only"
+        case .localOnly: "Local Mac only"
         case .anonCloud: "zkAPI only"
         case .privateCloud: "Cloud allowed"
         }
@@ -62,7 +62,7 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
             ]
         case .anonCloud:
             [
-                "Everything in On this Mac only",
+                "Everything in Local Mac only",
                 "zkAPI (fresh one-time ZK keys over Tor + Cover Traffic + local rewriting locked ON)",
                 "Connected Apps routed to this Mac ($0) or zkAPI",
             ]
@@ -123,13 +123,13 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
     public var allowsCloudIntegrations: Bool { self == .privateCloud }
 
     /// Whether optional Boundless app attribution (`User-Agent: Cloak`) can be opted into.
-    /// Hard-blocked in `On this Mac only` and `zkAPI only` to guarantee zero app-level
+    /// Hard-blocked in `Local Mac only` and `zkAPI only` to guarantee zero app-level
     /// attribution headers under stricter privacy profiles.
     public var allowsBoundlessAttribution: Bool { self == .privateCloud }
 
     /// Plain-English refusal reason when an action is blocked by Allowed connections.
     public func refusalMessage(for feature: String) -> String {
-        "\(feature) is blocked when Allowed connections is set to \(shortTitle). Change Allowed connections to \(requiredProfile(for: feature).shortTitle) in Settings → General to enable it."
+        "\(feature) is disabled with the '\(shortTitle)' security profile. Change Allowed connections to \(requiredProfile(for: feature).shortTitle) in Settings → General to enable it."
     }
 
     private func requiredProfile(for feature: String) -> SecurityProfile {

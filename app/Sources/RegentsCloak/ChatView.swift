@@ -3506,7 +3506,7 @@ private struct TitlebarModePill: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "lock.laptopcomputer")
                                     .foregroundStyle(.secondary)
-                                Text("Cloud routes are blocked (Allowed connections: On this Mac only).")
+                                Text("Cloud routes are disabled with the 'Local Mac only' security profile.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

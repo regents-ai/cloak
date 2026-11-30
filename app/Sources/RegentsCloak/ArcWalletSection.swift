@@ -83,7 +83,7 @@ struct ArcFundsSections: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: settings.securityProfile.symbol)
                         .foregroundStyle(.orange)
-                    Text("Arc & Circle Bridge is hidden in \(settings.securityProfile.title) because Arc is a transparent public ledger. Switch to Private Cloud AI in General to enable it.")
+                    Text("Arc & Circle Bridge is disabled with the '\(settings.securityProfile.title)' security profile because Arc is a transparent public ledger. Switch to Cloud allowed in General to enable it.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

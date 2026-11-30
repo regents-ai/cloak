@@ -348,7 +348,7 @@ struct UpgradeSuiteTests {
         #expect(!SecurityProfile.localOnly.allowsNetworkServing)
         #expect(!SecurityProfile.localOnly.allowsCloudIntegrations)
         #expect(!SecurityProfile.localOnly.enforcesTorAndCover)
-        #expect(SecurityProfile.localOnly.refusalMessage(for: "zkAPI Anon Inference").contains("On this Mac only"))
+        #expect(SecurityProfile.localOnly.refusalMessage(for: "zkAPI Anon Inference").contains("disabled with the 'Local Mac only' security profile."))
 
         // zkAPI only (Tor + Cover + Prompt Rewriting locked ON, zkAPI only)
         #expect(SecurityProfile.anonCloud.allowsAnyCloud)
@@ -431,7 +431,7 @@ struct UpgradeSuiteTests {
 
         #expect(resp.status == 403)
         #expect(resp.body.contains("security_profile_blocked"))
-        #expect(resp.body.contains("On this Mac only"))
+        #expect(resp.body.contains("Local Mac only"))
         #expect(recorder.rewordCalls == 0)
         #expect(recorder.nearCalls == 0)
         #expect(recorder.veniceCalls == 0)

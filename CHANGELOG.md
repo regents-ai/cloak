@@ -2,6 +2,13 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.5.4 (Beta) — 2026-11-30
+
+### Security Profile & Onboarding Polish
+- **Renamed `"On this Mac only"` → `"Local Mac only"`**: Updated the local-only security profile label across **Settings → General**, **Welcome to Cloak**, **Private Cloud**, **Wallets**, **Darkbloom Earn**, **Chat**, and CloakDoor refusal messages.
+- **Clearer disabled-profile wording**: Standardized blocked-feature notices to `"disabled with the 'Local Mac only' security profile."` (and dynamic per profile).
+- **Darkbloom Earn gating on Welcome to Cloak**: Renamed the Welcome card from `Serve Inference to Earn` to **Darkbloom Earn**, grayed it out unless **Cloud allowed** is selected, and clarified that offline local models (including any detected `Darkbloom Local` server on `127.0.0.1`) stay available under **Local**.
+
 ## v0.5.3 (Beta) — 2026-11-30
 
 ### Local Models & Engines

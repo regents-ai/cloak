@@ -121,9 +121,9 @@ struct WalletView: View {
                                     .font(.title2)
                                     .foregroundStyle(.orange)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("Wallets disabled (\(settings.securityProfile.title))")
+                                    Text("Wallets disabled with the '\(settings.securityProfile.title)' security profile")
                                         .font(.headline)
-                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active while Allowed connections is set to On this Mac only. Change Allowed connections to zkAPI only or Cloud allowed in Settings → General to unlock wallets.")
+                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active with the 'Local Mac only' security profile. Switch Allowed connections to zkAPI only or Cloud allowed in Settings → General to unlock wallets.")
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -997,7 +997,7 @@ private struct BoundlessAttributionSection: View {
             .disabled(!allowed)
             if !allowed {
                 Label(
-                    "Disabled when Allowed connections is set to \(settings.securityProfile.shortTitle).",
+                    "Disabled with the '\(settings.securityProfile.shortTitle)' security profile.",
                     systemImage: "lock.fill"
                 )
                 .font(.caption)
@@ -1006,7 +1006,7 @@ private struct BoundlessAttributionSection: View {
         } header: {
             Text("Boundless Attribution (Opt-In)")
         } footer: {
-            Text("Off by default. Tags Boundless chat requests as coming from Cloak (never sent on zkAPI, NEAR, Venice, or RPC calls). Switching Allowed connections to On this Mac only or zkAPI only forces this off.")
+            Text("Off by default. Tags Boundless chat requests as coming from Cloak (never sent on zkAPI, NEAR, Venice, or RPC calls). Switching Allowed connections to Local Mac only or zkAPI only forces this off.")
                 .foregroundStyle(.secondary)
         }
     }

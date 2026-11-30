@@ -58,7 +58,7 @@ struct DarkbloomServingSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if !AppSettings.standard.securityProfile.allowsNetworkServing {
                     Label(
-                        "Network + Local earning is disabled in \(AppSettings.standard.securityProfile.shortTitle) profile. Local Only serving remains available.",
+                        "Darkbloom Earn is disabled with the '\(AppSettings.standard.securityProfile.shortTitle)' security profile. Switch to Cloud allowed in Settings → General to serve and earn. (Offline local models run under Local Models.)",
                         systemImage: AppSettings.standard.securityProfile.symbol
                     )
                     .font(.caption)

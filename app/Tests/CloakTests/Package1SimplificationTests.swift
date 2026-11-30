@@ -41,7 +41,7 @@ struct Package1SimplificationTests {
 
     @Test("Allowed connections labels, SmartPrivateRouter wording, and Response effort preserve persisted raw values")
     func labelsAndPersistedRawValues() {
-        #expect(SecurityProfile.localOnly.title == "On this Mac only")
+        #expect(SecurityProfile.localOnly.title == "Local Mac only")
         #expect(SecurityProfile.privateCloud.title == "Cloud allowed")
         #expect(SecurityProfile.anonCloud.title == "zkAPI only")
         #expect(SecurityProfile(rawValue: "localOnly") == .localOnly)
