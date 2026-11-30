@@ -37,6 +37,360 @@ public enum ProofFreshness: Int, CaseIterable, Identifiable, Sendable {
     public var id: Self { self }
 }
 
+/// One hardware-attested Confidential TEE chat model served on NEAR's own GPU fleet
+/// (`owned_by == "nearai"`). Incognito third-party models (Anthropic, OpenAI, Google, xAI)
+/// run outside NEAR's TEE and are strictly excluded from Cloak's catalog.
+public struct NearModel: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let contextLength: Int?
+    public let inputPricePerMillion: Double?
+    public let outputPricePerMillion: Double?
+    public let supportsImages: Bool
+    public let supportsTools: Bool
+    public let supportsReasoning: Bool
+    public let isRedTeam: Bool
+
+    public init(
+        id: String,
+        name: String,
+        contextLength: Int? = nil,
+        inputPricePerMillion: Double? = nil,
+        outputPricePerMillion: Double? = nil,
+        supportsImages: Bool = false,
+        supportsTools: Bool = false,
+        supportsReasoning: Bool = false,
+        isRedTeam: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.contextLength = contextLength
+        self.inputPricePerMillion = inputPricePerMillion
+        self.outputPricePerMillion = outputPricePerMillion
+        self.supportsImages = supportsImages
+        self.supportsTools = supportsTools
+        self.supportsReasoning = supportsReasoning
+        self.isRedTeam = isRedTeam
+    }
+
+    /// Compact context window label (e.g. `"262K ctx"`, `"1M ctx"`).
+    public var contextLabel: String? {
+        guard let contextLength, contextLength > 0 else { return nil }
+        if contextLength >= 1_000_000 {
+            let m = Double(contextLength) / 1_048_576.0
+            return m.rounded() == m ? "\(Int(m))M ctx" : String(format: "%.1fM ctx", m)
+        }
+        return "\(contextLength / 1024)K ctx"
+    }
+
+    /// Compact per-1M pricing summary (e.g. `"$0.04 / $1.35 per 1M"`).
+    public var pricingLabel: String? {
+        guard let input = inputPricePerMillion, let output = outputPricePerMillion else { return nil }
+        return String(format: "$%.2f / $%.2f per 1M", input, output)
+    }
+
+    /// Concise single-line capability & pricing summary for menus and settings.
+    public var compactSummary: String {
+        var parts: [String] = []
+        if let ctx = contextLabel { parts.append(ctx) }
+        if let price = pricingLabel { parts.append(price) }
+        if supportsImages { parts.append("Vision") }
+        if supportsTools { parts.append("Tools") }
+        if isRedTeam { parts.append("NEAR AI Red") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Live-verified Confidential TEE models pinned against `reference/near-pins.json`.
+    /// Used immediately before the first live `/v1/models` refresh and as offline fallback.
+    public static let defaultCatalog: [NearModel] = [
+        NearModel(
+            id: "Qwen/Qwen3.8-27B",
+            name: "Qwen 3.8 27B",
+            contextLength: 262_144,
+            inputPricePerMillion: 0.04,
+            outputPricePerMillion: 1.35,
+            supportsImages: true,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: false
+        ),
+        NearModel(
+            id: "z-ai/glm-5.3-flash",
+            name: "GLM 5.3 Flash",
+            contextLength: 1_048_576,
+            inputPricePerMillion: 0.08,
+            outputPricePerMillion: 0.50,
+            supportsImages: true,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: false
+        ),
+        NearModel(
+            id: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            name: "DeepSeek V4.1 Flash",
+            contextLength: 1_048_576,
+            inputPricePerMillion: 0.30,
+            outputPricePerMillion: 1.20,
+            supportsImages: true,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: false
+        ),
+        NearModel(
+            id: "Qwen/Qwen3.6-35B-A3B-FP8",
+            name: "Qwen 3.6 35B A3B",
+            contextLength: 262_144,
+            inputPricePerMillion: 0.17,
+            outputPricePerMillion: 1.10,
+            supportsImages: false,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: false
+        ),
+        NearModel(
+            id: "Qwen/Qwen3.8-27B-abliterated",
+            name: "Qwen 3.8 27B (Red)",
+            contextLength: 262_144,
+            inputPricePerMillion: 0.04,
+            outputPricePerMillion: 1.35,
+            supportsImages: true,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: true
+        ),
+        NearModel(
+            id: "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated",
+            name: "DeepSeek V4.1 Flash (Red)",
+            contextLength: 1_048_576,
+            inputPricePerMillion: 0.30,
+            outputPricePerMillion: 1.20,
+            supportsImages: true,
+            supportsTools: true,
+            supportsReasoning: true,
+            isRedTeam: true
+        ),
+    ]
+
+    /// Friendly display name for a NEAR model ID.
+    public static func displayName(for id: String, in catalog: [NearModel] = defaultCatalog) -> String {
+        if let match = catalog.first(where: { $0.id == id }) {
+            return match.name
+        }
+        return id.split(separator: "/").last.map(String.init) ?? id
+    }
+
+    private static let excludedUtilitySubstrings = [
+        "privacy-filter", "whisper", "embedding", "reranker", "flux", "tts", "audio",
+    ]
+
+    private static let preferredOrder: [String] = [
+        "Qwen/Qwen3.8-27B",
+        "z-ai/glm-5.3-flash",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "Qwen/Qwen3.6-35B-A3B-FP8",
+        "Qwen/Qwen3-VL-30B-A3B-Instruct",
+        "Qwen/Qwen3.8-27B-abliterated",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated",
+    ]
+
+    /// Parses NEAR's `/v1/models` JSON and returns ONLY ready Confidential TEE chat models
+    /// owned by `nearai`. Strictly excludes Incognito third-party models, unready models,
+    /// and utility/non-chat endpoints (privacy-filter, whisper, embeddings, rerankers, image gen).
+    public static func parseConfidentialTEEModels(from data: Data) -> [NearModel] {
+        guard let raw = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        let items: [[String: Any]]
+        if let dict = raw as? [String: Any], let list = dict["data"] as? [[String: Any]] {
+            items = list
+        } else if let list = raw as? [[String: Any]] {
+            items = list
+        } else {
+            return []
+        }
+
+        var parsed: [NearModel] = []
+        var seen: Set<String> = []
+        for item in items {
+            guard let id = item["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { continue }
+            guard let owner = item["owned_by"] as? String, owner.lowercased() == "nearai" else { continue }
+            if let ready = item["is_ready"] as? Bool, !ready { continue }
+            let lowerID = id.lowercased()
+            if excludedUtilitySubstrings.contains(where: { lowerID.contains($0) }) { continue }
+
+            let inputModalities = (item["input_modalities"] as? [String])?.map { $0.lowercased() }
+            let outputModalities = (item["output_modalities"] as? [String])?.map { $0.lowercased() }
+            if let inputModalities, !inputModalities.contains("text") { continue }
+            if let outputModalities, !outputModalities.contains("text") { continue }
+
+            let rawName = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isRed = lowerID.contains("abliterated")
+            let friendlyName: String
+            if let known = defaultCatalog.first(where: { $0.id == id }) {
+                friendlyName = known.name
+            } else if let rawName, !rawName.isEmpty {
+                friendlyName = isRed && !rawName.lowercased().contains("red")
+                    ? rawName.replacingOccurrences(of: " Abliterated", with: " (Red)", options: .caseInsensitive)
+                    : rawName
+            } else {
+                friendlyName = id.split(separator: "/").last.map(String.init) ?? id
+            }
+
+            let contextLength = item["context_length"] as? Int
+            let pricing = item["pricing"] as? [String: Any]
+            let inputPrice = numericDouble(pricing?["input"])
+            let outputPrice = numericDouble(pricing?["output"])
+            let features = Set((item["supported_features"] as? [String])?.map { $0.lowercased() } ?? [])
+            let supportsImages = inputModalities?.contains("image") ?? false
+            let supportsTools = features.contains("tools")
+            let supportsReasoning = features.contains("reasoning")
+
+            parsed.append(NearModel(
+                id: id,
+                name: friendlyName,
+                contextLength: contextLength,
+                inputPricePerMillion: inputPrice,
+                outputPricePerMillion: outputPrice,
+                supportsImages: supportsImages,
+                supportsTools: supportsTools,
+                supportsReasoning: supportsReasoning,
+                isRedTeam: isRed
+            ))
+        }
+
+        return parsed.sorted { a, b in
+            if a.isRedTeam != b.isRedTeam { return !a.isRedTeam }
+            let idxA = preferredOrder.firstIndex(of: a.id)
+            let idxB = preferredOrder.firstIndex(of: b.id)
+            switch (idxA, idxB) {
+            case let (ia?, ib?): return ia < ib
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// Encodes a list of NEAR Confidential TEE models in OpenAI `/v1/models` shape
+    /// (used by `CloakDoor` for Connected Apps).
+    public static func openAIModelsJSON(for models: [NearModel]) throws -> Data {
+        let list = models.isEmpty ? defaultCatalog : models
+        let items: [[String: Any]] = list.map { model in
+            var entry: [String: Any] = [
+                "id": model.id,
+                "object": "model",
+                "owned_by": "near-ai",
+                "name": model.name,
+            ]
+            if let ctx = model.contextLength {
+                entry["context_length"] = ctx
+            }
+            if let input = model.inputPricePerMillion, let output = model.outputPricePerMillion {
+                entry["pricing"] = ["input": input, "output": output]
+            }
+            return entry
+        }
+        let payload: [String: Any] = ["object": "list", "data": items]
+        return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+    }
+
+    private static func numericDouble(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let n = value as? NSNumber { return n.doubleValue }
+        if let s = value as? String { return Double(s) }
+        return nil
+    }
+}
+
+/// Cryptographic response signature outcome returned by `cloak-near` after verifying
+/// `GET /v1/signature/{id}?signing_algo=ed25519` against the exact encrypted request
+/// and uncompressed encrypted response wire bytes and the verified preflight enclave keys.
+public struct NearResponseSignature: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
+        case verified
+        case unavailable
+    }
+
+    public enum Kind: String, Codable, Sendable, Equatable {
+        case providerTee = "provider_tee"
+        case gateway = "gateway"
+    }
+
+    public let status: Status
+    public let kind: Kind?
+    /// Completion ID (`chat_id` from Rust snake_case -> `chatId` via `.convertFromSnakeCase`).
+    public let chatId: String?
+    public let signingAlgo: String?
+    public let signingAddress: String?
+    public let requestHash: String?
+    public let responseHash: String?
+    public let detail: String?
+
+    public init(
+        status: Status,
+        kind: Kind? = nil,
+        chatId: String? = nil,
+        signingAlgo: String? = nil,
+        signingAddress: String? = nil,
+        requestHash: String? = nil,
+        responseHash: String? = nil,
+        detail: String? = nil
+    ) {
+        self.status = status
+        self.kind = kind
+        self.chatId = chatId
+        self.signingAlgo = signingAlgo
+        self.signingAddress = signingAddress
+        self.requestHash = requestHash
+        self.responseHash = responseHash
+        self.detail = detail
+    }
+
+    public var isVerified: Bool {
+        status == .verified && kind != nil
+    }
+
+    /// Short, honest badge text for chat turns (never claims model TEE signing for gateway-only or unavailable signatures).
+    public var badgeLabel: String {
+        switch (status, kind) {
+        case (.verified, .providerTee):
+            return "Model TEE signed"
+        case (.verified, .gateway):
+            return "Gateway signed"
+        case (.verified, nil), (.unavailable, _):
+            return "Signature unavailable"
+        }
+    }
+
+    /// Detailed title for the `What Cloak sent` cryptographic verification card.
+    public var verificationTitle: String {
+        switch (status, kind) {
+        case (.verified, .providerTee):
+            return "Model TEE signed (provider_tee)"
+        case (.verified, .gateway):
+            return "Gateway TEE signed (gateway)"
+        case (.verified, nil), (.unavailable, _):
+            return "Response signature unavailable"
+        }
+    }
+
+    public var tooltipDetail: String {
+        switch (status, kind) {
+        case (.verified, .providerTee):
+            return "Ed25519 signature from the hardware-attested model TEE matched the exact encrypted request and response SHA-256 hashes."
+        case (.verified, .gateway):
+            return "Ed25519 signature from the hardware-attested NEAR gateway matched the exact encrypted request and response SHA-256 hashes."
+        case (.verified, nil), (.unavailable, _):
+            return detail ?? "NEAR did not return a response signature for this completion. Turn on Require response signature in NEAR settings to fail closed."
+        }
+    }
+
+    /// Compact truncated hash display for tooltips/inspector rows.
+    public static func shortHex(_ hex: String?) -> String? {
+        guard let hex, !hex.isEmpty else { return nil }
+        guard hex.count > 16 else { return hex }
+        return "\(hex.prefix(8))…\(hex.suffix(8))"
+    }
+}
+
 /// What a passed check covered, and when it passed: for a check used again,
 /// at an earlier line. Includes local-only TLS transport metadata captured
 /// directly from `rustls::ClientConnection` (never transmitted as telemetry).
@@ -202,11 +556,45 @@ public actor Near {
         self.sha256 = sha256
     }
 
-    /// Checks NEAR's hardware, or finds a check that passed within
+    /// Fetches NEAR's live Confidential TEE model catalog (`GET /v1/models`)
+    /// through `cloak-near` on `route` (honoring Tor for NEAR when enabled).
+    public func models(
+        route: NearRoute,
+        requirePostQuantumTLS: Bool = false
+    ) throws(NearStop) -> [NearModel] {
+        let line = try exchange(asking: false) { () throws(NearStop) -> [String: Any] in
+            var payload: [String: Any] = [
+                "request": "models",
+                "route": route.line,
+            ]
+            if requirePostQuantumTLS { payload["require_pq"] = true }
+            return payload
+        }
+        switch try answer(line, asking: false) {
+        case .models:
+            guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                let rawModels = object["models"],
+                let modelsData = try? JSONSerialization.data(withJSONObject: rawModels)
+            else {
+                throw NearStop(kind: .helper, code: nil, sent: false, text: "the helper's model catalog did not read")
+            }
+            let parsed = NearModel.parseConfidentialTEEModels(from: modelsData)
+            guard !parsed.isEmpty else {
+                throw NearStop(kind: .fetch, code: nil, sent: false, text: "NEAR returned no ready Confidential TEE models")
+            }
+            return parsed
+        case .stopped(let stop): throw stop
+        case .passed, .replied:
+            throw NearStop(kind: .helper, code: nil, sent: false, text: "the helper answered a models request unexpectedly")
+        }
+    }
+
+    /// Checks NEAR's hardware for `model`, or finds a check that passed within
     /// `proofAge`; sends nothing to the model. When `requirePostQuantumTLS` is
     /// `true`, the helper refuses unless the gateway negotiates a hybrid ML-KEM
     /// key exchange group (`X25519MLKEM768`).
     public func check(
+        model: String = Near.model,
         route: NearRoute,
         proofAge: ProofFreshness,
         requirePostQuantumTLS: Bool = false
@@ -214,7 +602,7 @@ public actor Near {
         let line = try exchange(asking: false) { () throws(NearStop) -> [String: Any] in
             var payload: [String: Any] = [
                 "request": "check",
-                "model": Self.model,
+                "model": model,
                 "route": route.line,
                 "proof_age": proofAge.rawValue,
             ]
@@ -224,38 +612,42 @@ public actor Near {
         switch try answer(line, asking: false) {
         case .passed(let proof): return proof
         case .stopped(let stop): throw stop
-        case .replied: throw NearStop(kind: .helper, code: nil, sent: false, text: "the helper answered a check with a reply")
+        case .replied, .models: throw NearStop(kind: .helper, code: nil, sent: false, text: "the helper answered a check unexpectedly")
         }
     }
 
-    /// Sends `turn`'s text as written, after the conversation's earlier
-    /// turns as sent and answered, once the check passes (within
-    /// `proofAge`). Returns the answer, trimmed, the check it went on, and
-    /// the tokens NEAR counted for it: nil when the reply has no `usage`
-    /// that reads, which stops nothing.
+    /// Sends `turn`'s text as written to `model`, after the conversation's earlier
+    /// turns as sent and answered, once the check passes (within `proofAge`).
+    /// Verifies NEAR's `/v1/signature/{id}?signing_algo=ed25519` receipt against
+    /// the exact encrypted wire bytes; tampered signatures always fail closed,
+    /// and missing signatures fail closed when `requireSignature` is `true`.
     public func ask(
+        model: String = Near.model,
         route: NearRoute,
         proofAge: ProofFreshness,
         key: Key,
         turn: UUID,
         in conversation: Conversation,
+        requireSignature: Bool = false,
         requirePostQuantumTLS: Bool = false
-    ) throws(NearStop) -> (text: String, proof: NearProof, tokens: Tokens?) {
+    ) throws(NearStop) -> (text: String, proof: NearProof, tokens: Tokens?, signature: NearResponseSignature?) {
         guard let messages = Remote.messages(for: turn, in: conversation) else {
             throw NearStop(kind: .request, code: nil, sent: false, text: "the turn is not in the conversation")
         }
+        let targetModel = model.isEmpty ? Self.model : model
         let line = try exchange(asking: true) { () throws(NearStop) -> [String: Any] in
             let secret: String
             do { secret = try key() } catch { throw NearStop(kind: .key, code: nil, sent: false, text: "\(error)") }
             var payload: [String: Any] = [
-                "request": "ask", "model": Self.model, "route": route.line, "proof_age": proofAge.rawValue, "key": secret,
-                "body": ["model": Self.model, "messages": messages] as [String: Any],
+                "request": "ask", "model": targetModel, "route": route.line, "proof_age": proofAge.rawValue, "key": secret,
+                "body": ["model": targetModel, "messages": messages] as [String: Any],
             ]
             if requirePostQuantumTLS { payload["require_pq"] = true }
+            if requireSignature { payload["require_signature"] = true }
             return payload
         }
         switch try answer(line, asking: true) {
-        case .replied(let proof):
+        case .replied(let proof, let signature):
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                 let reply = object["reply"] as? [String: Any], let completion = try? JSONSerialization.data(withJSONObject: reply)
             else { throw NearStop(kind: .helper, code: nil, sent: true, text: "the helper's reply did not read") }
@@ -265,9 +657,9 @@ public actor Near {
             } catch {
                 throw NearStop(kind: .reply, code: nil, sent: true, text: error.detail)
             }
-            return (text, proof, Self.tokens(in: completion))
+            return (text, proof, Self.tokens(in: completion), signature)
         case .stopped(let stop): throw stop
-        case .passed: throw NearStop(kind: .helper, code: nil, sent: true, text: "the helper answered an ask with a check")
+        case .passed, .models: throw NearStop(kind: .helper, code: nil, sent: true, text: "the helper answered an ask unexpectedly")
         }
     }
 
@@ -287,7 +679,15 @@ public actor Near {
     /// uncovered client extensions (e.g. `top_k`, `stream_options`, `metadata`, `user`,
     /// `reasoning_effort`, non-function tools, or `cache_control`) so Connected Apps
     /// (Claude Code, OpenCode, Goose, Cursor) never fail strict E2EE sealing.
-    public nonisolated static func sanitizedChatPayload(from body: Data) throws(NearStop) -> [String: Any] {
+    ///
+    /// Preserves the requested `model` when it is in `allowedModels` (a verified NEAR
+    /// Confidential TEE model); maps unknown/foreign client model names (e.g.
+    /// `claude-sonnet-4-6`) safely onto `defaultModel`.
+    public nonisolated static func sanitizedChatPayload(
+        from body: Data,
+        defaultModel: String = Near.model,
+        allowedModels: Set<String> = Set(NearModel.defaultCatalog.map(\.id))
+    ) throws(NearStop) -> [String: Any] {
         guard let raw = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             throw NearStop(kind: .request, code: nil, sent: false, text: "request body did not read as JSON")
         }
@@ -363,30 +763,46 @@ public actor Near {
             }
         }
 
-        payload["model"] = Self.model
+        let fallback = defaultModel.isEmpty ? Self.model : defaultModel
+        if let requested = (raw["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !requested.isEmpty,
+            allowedModels.contains(requested)
+        {
+            payload["model"] = requested
+        } else {
+            payload["model"] = fallback
+        }
         payload["stream"] = false
         return payload
     }
 
     /// Sends a raw OpenAI `/v1/chat/completions` JSON payload through `cloak-near`
-    /// with Intel TDX + NVIDIA GPU attestation verification and E2EE v3 encryption,
-    /// returning the raw OpenAI completion JSON (used by `CloakDoor` Connected Apps).
+    /// with Intel TDX + NVIDIA GPU attestation verification, E2EE v3 encryption,
+    /// and Ed25519 response signature verification, returning the raw OpenAI
+    /// completion JSON (used by `CloakDoor` Connected Apps).
     public func complete(
+        defaultModel: String = Near.model,
+        allowedModels: Set<String> = Set(NearModel.defaultCatalog.map(\.id)),
         route: NearRoute,
         proofAge: ProofFreshness,
         key: Key,
         body: Data,
+        requireSignature: Bool = false,
         requirePostQuantumTLS: Bool = false
     ) throws(NearStop) -> Data {
-        let payload = try Self.sanitizedChatPayload(from: body)
+        var allowed = allowedModels
+        if !defaultModel.isEmpty { allowed.insert(defaultModel) }
+        let payload = try Self.sanitizedChatPayload(from: body, defaultModel: defaultModel, allowedModels: allowed)
+        let targetModel = (payload["model"] as? String) ?? Self.model
         let line = try exchange(asking: true) { () throws(NearStop) -> [String: Any] in
             let secret: String
             do { secret = try key() } catch { throw NearStop(kind: .key, code: nil, sent: false, text: "\(error)") }
             var req: [String: Any] = [
-                "request": "ask", "model": Self.model, "route": route.line, "proof_age": proofAge.rawValue, "key": secret,
+                "request": "ask", "model": targetModel, "route": route.line, "proof_age": proofAge.rawValue, "key": secret,
                 "body": payload,
             ]
             if requirePostQuantumTLS { req["require_pq"] = true }
+            if requireSignature { req["require_signature"] = true }
             return req
         }
         switch try answer(line, asking: true) {
@@ -399,7 +815,7 @@ public actor Near {
             }
             return completion
         case .stopped(let stop): throw stop
-        case .passed: throw NearStop(kind: .helper, code: nil, sent: true, text: "the helper answered an ask with a check")
+        case .passed, .models: throw NearStop(kind: .helper, code: nil, sent: true, text: "the helper answered an ask unexpectedly")
         }
     }
 
@@ -533,22 +949,28 @@ public actor Near {
         }
     }
 
-    /// One answer line (guest/near, "Answers"). A reply's completion is
-    /// read from the line itself.
+    /// One answer line (guest/near, "Answers"). A reply's completion and model
+    /// list are read from the raw JSON line itself.
     private enum Answer: Decodable {
+        case models
         case passed(NearProof)
-        case replied(NearProof)
+        case replied(NearProof, NearResponseSignature?)
         case stopped(NearStop)
 
         enum CodingKeys: String, CodingKey {
-            case answer, sent, proof, stop, code, text
+            case answer, sent, proof, signature, stop, code, text
         }
 
         init(from decoder: any Decoder) throws {
             let answer = try decoder.container(keyedBy: CodingKeys.self)
             switch try answer.decode(String.self, forKey: .answer) {
+            case "models": self = .models
             case "passed": self = .passed(try answer.decode(NearProof.self, forKey: .proof))
-            case "replied": self = .replied(try answer.decode(NearProof.self, forKey: .proof))
+            case "replied":
+                self = .replied(
+                    try answer.decode(NearProof.self, forKey: .proof),
+                    try answer.decodeIfPresent(NearResponseSignature.self, forKey: .signature)
+                )
             case "stopped":
                 self = .stopped(NearStop(
                     kind: try answer.decode(NearStop.Kind.self, forKey: .stop), code: try answer.decodeIfPresent(Int.self, forKey: .code),

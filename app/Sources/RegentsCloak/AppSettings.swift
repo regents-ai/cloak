@@ -37,6 +37,8 @@ final class AppSettings {
         case review
         case savedChats
         case nearTor
+        case nearModel
+        case nearRequireSignature
         case tokenTor
         case nearShareTraces
         case proofFreshness
@@ -283,6 +285,44 @@ final class AppSettings {
         set {
             withMutation(keyPath: \.nearTor) { defaults.set(newValue, forKey: Key.nearTor.rawValue) }
         }
+    }
+
+    /// Selected hardware-attested Confidential TEE model for new NEAR AI Gateway
+    /// chats and Connected Apps fallback (defaults to `Near.model`, `Qwen/Qwen3.8-27B`).
+    var nearModel: String {
+        get {
+            access(keyPath: \.nearModel)
+            return Self.nearModel(in: defaults)
+        }
+        set {
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effective = trimmed.isEmpty ? Near.model : trimmed
+            withMutation(keyPath: \.nearModel) { defaults.set(effective, forKey: Key.nearModel.rawValue) }
+        }
+    }
+
+    nonisolated static func nearModel(in defaults: UserDefaults) -> String {
+        let saved = defaults.string(forKey: Key.nearModel.rawValue)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (saved?.isEmpty == false) ? saved! : Near.model
+    }
+
+    /// When true, fail closed if NEAR does not return a verifiable Ed25519
+    /// response signature (`provider_tee` or `gateway`). Tampered or forged
+    /// signatures ALWAYS fail closed regardless of this setting.
+    var nearRequireSignature: Bool {
+        get {
+            access(keyPath: \.nearRequireSignature)
+            return Self.nearRequireSignature(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.nearRequireSignature) {
+                defaults.set(newValue, forKey: Key.nearRequireSignature.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func nearRequireSignature(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.nearRequireSignature.rawValue)
     }
 
     /// Whether Token Inference (Boundless / Venice) routes through Tor inside
@@ -1238,6 +1278,8 @@ final class AppSettings {
             case .review: withMutation(keyPath: \.review, remove)
             case .savedChats: withMutation(keyPath: \.savedChats, remove)
             case .nearTor: withMutation(keyPath: \.nearTor, remove)
+            case .nearModel: withMutation(keyPath: \.nearModel, remove)
+            case .nearRequireSignature: withMutation(keyPath: \.nearRequireSignature, remove)
             case .tokenTor: withMutation(keyPath: \.tokenTor, remove)
             case .nearShareTraces: withMutation(keyPath: \.nearShareTraces, remove)
             case .proofFreshness: withMutation(keyPath: \.proofFreshness, remove)

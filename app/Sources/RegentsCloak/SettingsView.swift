@@ -1678,20 +1678,65 @@ private struct NearPane: View {
             }
             .disabled(!settings.securityProfile.allowsNear)
             Section {
-                Row("Model", note: "Hardware attestation verifies the enclave server, not the model weights. More models in next update.") {
-                    Text(Near.displayModel)
+                Row("Model", note: "Confidential TEE models on NEAR's hardware-attested GPU fleet. Incognito third-party models are excluded.") {
+                    HStack(spacing: 6) {
+                        Picker("NEAR model", selection: $settings.nearModel) {
+                            ForEach(mode.standardModels) { model in
+                                Text(model.name).tag(model.id)
+                            }
+                            if !mode.redTeamModels.isEmpty {
+                                Divider()
+                                ForEach(mode.redTeamModels) { model in
+                                    Text(model.name).tag(model.id)
+                                }
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 230)
+
+                        if mode.loadingModels {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            SymbolButton("Refresh NEAR models", symbol: "arrow.clockwise") {
+                                Task { await mode.refreshModels(force: true) }
+                            }
+                            .overhanging()
+                            .disabled(mode.route == nil)
+                        }
+                    }
+                }
+                if !mode.selectedModel.compactSummary.isEmpty {
+                    LabeledContent("Details") {
+                        Text(mode.selectedModel.compactSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let err = mode.modelsError {
+                    Text(err)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                        .tip("More models in next update.")
+                }
+                Row(
+                    "Require response signature",
+                    note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
+                ) {
+                    Switch("Require response signature", isOn: $settings.nearRequireSignature)
                 }
                 Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
                     Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
+                Text("Hardware attestation verifies the enclave server and its Ed25519 signing/encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
             }
+            .disabled(!settings.securityProfile.allowsNear)
         }
-        .onAppear { traces.refresh() }
+        .onAppear {
+            traces.refresh()
+            Task { await mode.refreshModels() }
+        }
         .alert("Remove \(traces.exportedCount) exported \(traces.exportedCount == 1 ? "trace" : "traces")?", isPresented: $confirmingDisableTraces) {
             Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }
             Button("Cancel", role: .cancel) {}

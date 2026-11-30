@@ -69,16 +69,59 @@ final class NearMode {
         }
     }
 
-    /// The last check that passed, the one a message last went on included;
-    /// nil once one stopped.
-    private(set) var proof: NearProof?
+    /// Live Confidential TEE models fetched from NEAR's `/v1/models` (`owned_by == "nearai"`),
+    /// pre-seeded with the live-verified pinned default catalog so the picker is never empty.
+    private(set) var models: [NearModel] = NearModel.defaultCatalog
+    private(set) var loadingModels = false
+    private(set) var hasLoadedLiveModels = false
+    private(set) var modelsError: String?
+
+    /// The selected NEAR Confidential TEE model ID for new chats.
+    var selectedModelID: String { settings.nearModel }
+
+    /// Metadata for the currently selected NEAR Confidential TEE model.
+    var selectedModel: NearModel {
+        models.first(where: { $0.id == selectedModelID })
+            ?? NearModel.defaultCatalog.first(where: { $0.id == selectedModelID })
+            ?? NearModel(id: selectedModelID, name: NearModel.displayName(for: selectedModelID))
+    }
+
+    /// Standard Confidential TEE models (non-abliterated).
+    var standardModels: [NearModel] {
+        models.filter { !$0.isRedTeam }
+    }
+
+    /// NEAR AI Red (`-abliterated`) Confidential TEE models.
+    var redTeamModels: [NearModel] {
+        models.filter(\.isRedTeam)
+    }
+
+    /// Full allowlist of verified NEAR Confidential TEE model IDs accepted by CloakDoor.
+    var allowedModelIDs: Set<String> {
+        var ids = Set(NearModel.defaultCatalog.map(\.id))
+        for model in models { ids.insert(model.id) }
+        ids.insert(selectedModelID)
+        return ids
+    }
+
+    /// Per-model last passed hardware attestation proof.
+    private var proofsByModel: [String: NearProof] = [:]
+
+    /// The last check that passed for the currently selected NEAR model;
+    /// nil until checked or once a check stopped.
+    var proof: NearProof? { proofsByModel[selectedModelID] }
+
+    /// The last check that passed for a specific NEAR model ID.
+    func proof(for modelID: String) -> NearProof? {
+        proofsByModel[modelID]
+    }
     /// When the checks under way began; nil while none is.
     private(set) var checking: Date?
     /// The last check that stopped, until one passes.
     private(set) var checkStop: NearStop?
     @ObservationIgnored private var checks = 0
     /// Monotonic token so an older or cancelled check never overwrites a newer
-    /// proof when the route changes (e.g. toggling Tor).
+    /// proof when the route or selected model changes.
     @ObservationIgnored private var checkGeneration = 0
     private var nearIdentity = Chat.newIdentity()
     private var intelIdentity = Chat.newIdentity()
@@ -110,10 +153,30 @@ final class NearMode {
     /// Clears live enclave state when switching to a stricter Security Profile.
     func clearSensitiveState() {
         checkGeneration += 1
-        proof = nil
+        proofsByModel = [:]
         checkStop = nil
         checking = nil
         cryptoSessions = []
+    }
+
+    /// Refreshes the live NEAR Confidential TEE model catalog (`GET /v1/models`)
+    /// through `cloak-near` (respecting Tor for NEAR when enabled).
+    func refreshModels(force: Bool = false) async {
+        guard let route else { return }
+        if loadingModels { return }
+        if hasLoadedLiveModels && !force { return }
+        loadingModels = true
+        modelsError = nil
+        defer { loadingModels = false }
+        do throws(NearStop) {
+            let live = try await near.models(route: route)
+            models = live
+            hasLoadedLiveModels = true
+            modelsError = nil
+        } catch {
+            logger.error("NEAR model catalog refresh stopped: \(error.kind.rawValue, privacy: .public) \(error.text, privacy: .private)")
+            modelsError = "Couldn't refresh live NEAR catalog; showing verified default models."
+        }
     }
 
     /// Why Send is off now, or nil when it is on. Off only where sending is
@@ -128,10 +191,12 @@ final class NearMode {
         return nil
     }
 
-    /// Checks NEAR's hardware on the route now, or finds a check that passed
-    /// within the freshness chosen. Sends nothing to the model.
-    func check() async {
+    /// Checks NEAR's hardware for `model` (defaulting to the selected NEAR model)
+    /// on the route now, or finds a check that passed within the freshness chosen.
+    /// Sends nothing to the model.
+    func check(model: String? = nil) async {
         guard let route else { return }
+        let targetModel = model ?? selectedModelID
         checkGeneration += 1
         let generation = checkGeneration
         if checking == nil { checking = .now }
@@ -141,9 +206,9 @@ final class NearMode {
             if checks == 0 { checking = nil }
         }
         do throws(NearStop) {
-            let verified = try await near.check(route: route, proofAge: settings.proofFreshness)
+            let verified = try await near.check(model: targetModel, route: route, proofAge: settings.proofFreshness)
             guard generation == checkGeneration, !Task.isCancelled else { return }
-            proof = verified
+            proofsByModel[targetModel] = verified
             recordCryptoSession(from: verified, route: route)
             checkStop = nil
         } catch {
@@ -152,28 +217,41 @@ final class NearMode {
             if settings.nearTor, [.fetch, .connect, .send, .status].contains(error.kind) {
                 rotateTorIdentities()
             }
-            proof = nil
+            proofsByModel.removeValue(forKey: targetModel)
             checkStop = error
         }
     }
 
     /// Sends `turn` as written on `route`, once the check passes; returns
-    /// NEAR's answer and the tokens it counted for it, when its reply says,
-    /// or throws why it stopped, which Chat keeps with the turn.
-    func send(_ turn: UUID, in conversation: Conversation, route: NearRoute) async throws(NearStop) -> (text: String, tokens: Tokens?) {
+    /// NEAR's answer, token usage, and verified/unavailable Ed25519 response
+    /// signature receipt, or throws why it stopped, which Chat keeps with the turn.
+    func send(
+        _ turn: UUID,
+        in conversation: Conversation,
+        route: NearRoute,
+        model: String? = nil
+    ) async throws(NearStop) -> (text: String, tokens: Tokens?, signature: NearResponseSignature?) {
         guard settings.securityProfile.allowsNear else {
             throw NearStop(kind: .request, sent: false, text: "NEAR AI Gateway is disabled in \(settings.securityProfile.title) profile.")
         }
+        let targetModel = model ?? conversation.nearModel ?? selectedModelID
         let generation = checkGeneration
         do throws(NearStop) {
             let answer = try await near.ask(
-                route: route, proofAge: settings.proofFreshness, key: { try NearKeychain.key() }, turn: turn, in: conversation)
+                model: targetModel,
+                route: route,
+                proofAge: settings.proofFreshness,
+                key: { try NearKeychain.key() },
+                turn: turn,
+                in: conversation,
+                requireSignature: settings.nearRequireSignature
+            )
             if self.route == route && checkGeneration == generation {
-                proof = answer.proof
+                proofsByModel[targetModel] = answer.proof
                 recordCryptoSession(from: answer.proof, route: route)
                 checkStop = nil
             }
-            return (answer.text, answer.tokens)
+            return (answer.text, answer.tokens, answer.signature)
         } catch {
             // The helper keeps no check after genuine attestation/pin/transport
             // failures; a model content refusal (`.reply`) is NOT a TEE failure,
@@ -184,7 +262,7 @@ final class NearMode {
                 }
                 switch error.kind {
                 case .fetch, .refused, .pin, .helper, .ended:
-                    proof = nil
+                    proofsByModel.removeValue(forKey: targetModel)
                     checkStop = error
                 case .reply, .line, .request, .connect, .send, .status, .key: break
                 }

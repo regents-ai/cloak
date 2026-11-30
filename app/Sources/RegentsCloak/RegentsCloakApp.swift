@@ -244,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Made at launch, with the menu.
     private lazy var updates = Updates()
     lazy var door: Door = {
-        let supervisor = Launch.supervisor, conversations = Launch.layout.conversations, manifest = Launch.manifest, near = self.near
+        let supervisor = Launch.supervisor, conversations = Launch.layout.conversations, manifest = Launch.manifest, near = self.near, nearMode = self.nearMode
         return Door(
             file: Launch.layout.agents, wallet: Launch.layout.wallet,
             parts: Door.Parts(
@@ -347,14 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
                 },
                 nearModels: {
-                    let payload: [String: Any] = [
-                        "object": "list",
-                        "data": [["id": Near.model, "object": "model", "owned_by": "near-ai"]],
-                    ]
-                    return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
-                },
-                nearComplete: { body in
-                    let (route, proofAge): (NearRoute?, ProofFreshness) = await MainActor.run {
+                    let (route, preferredID, cachedModels): (NearRoute?, String, [NearModel]) = await MainActor.run {
                         let settings = AppSettings.standard
                         let resolved: NearRoute?
                         if settings.nearTor {
@@ -364,12 +357,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         } else {
                             resolved = .direct
                         }
-                        return (resolved, settings.proofFreshness)
+                        return (resolved, settings.nearModel, nearMode.models)
+                    }
+                    let list: [NearModel]
+                    if let route, let live = try? await near.models(route: route), !live.isEmpty {
+                        list = live
+                    } else {
+                        list = cachedModels.isEmpty ? NearModel.defaultCatalog : cachedModels
+                    }
+                    let ordered: [NearModel]
+                    if let preferred = list.first(where: { $0.id == preferredID }) {
+                        ordered = [preferred] + list.filter { $0.id != preferredID }
+                    } else {
+                        ordered = list
+                    }
+                    return try NearModel.openAIModelsJSON(for: ordered)
+                },
+                nearComplete: { body in
+                    let (route, proofAge, defaultModel, allowedModels, requireSignature): (NearRoute?, ProofFreshness, String, Set<String>, Bool) = await MainActor.run {
+                        let settings = AppSettings.standard
+                        let resolved: NearRoute?
+                        if settings.nearTor {
+                            resolved = supervisor.torSocket.map {
+                                .tor(socket: $0, near: Chat.newIdentity(), intel: Chat.newIdentity())
+                            }
+                        } else {
+                            resolved = .direct
+                        }
+                        return (
+                            resolved,
+                            settings.proofFreshness,
+                            settings.nearModel,
+                            nearMode.allowedModelIDs,
+                            settings.nearRequireSignature
+                        )
                     }
                     guard let route else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI Gateway through Tor, or turn off Tor for NEAR in Settings.")
                     }
-                    return try await near.complete(route: route, proofAge: proofAge, key: { try NearKeychain.key() }, body: body)
+                    return try await near.complete(
+                        defaultModel: defaultModel,
+                        allowedModels: allowedModels,
+                        route: route,
+                        proofAge: proofAge,
+                        key: { try NearKeychain.key() },
+                        body: body,
+                        requireSignature: requireSignature
+                    )
                 },
                 veniceModels: {
                     let (useTor, allTiers, identity) = await MainActor.run {

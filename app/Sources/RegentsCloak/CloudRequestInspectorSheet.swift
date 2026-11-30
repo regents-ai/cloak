@@ -384,6 +384,41 @@ struct SentCloudReceiptSheet: View {
                             InspectorKVRow(label: "Details", value: receipt.spending.detail)
                         }
                     }
+
+                    if let sig = receipt.nearSignature {
+                        InspectorSectionCard(
+                            title: "Response signature",
+                            symbol: sig.isVerified ? "checkmark.seal.fill" : "exclamationmark.circle"
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: sig.isVerified ? "checkmark.seal.fill" : "seal")
+                                        .foregroundStyle(sig.kind == .providerTee ? .green : (sig.isVerified ? .teal : .secondary))
+                                    Text(sig.verificationTitle)
+                                        .font(.callout.weight(.semibold))
+                                }
+                                Text(sig.tooltipDetail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let algo = sig.signingAlgo {
+                                    InspectorKVRow(label: "Algorithm", value: algo.uppercased())
+                                }
+                                if let signer = sig.signingAddress {
+                                    InspectorKVRow(label: "Signer key", value: signer)
+                                }
+                                if let reqHash = sig.requestHash {
+                                    InspectorKVRow(label: "Request SHA", value: reqHash)
+                                }
+                                if let respHash = sig.responseHash {
+                                    InspectorKVRow(label: "Reply SHA", value: respHash)
+                                }
+                                if let chatId = sig.chatId {
+                                    InspectorKVRow(label: "Completion", value: chatId)
+                                }
+                            }
+                        }
+                    }
                 }
                 .padding(18)
             }
@@ -481,7 +516,7 @@ struct CloudContinuationSheet: View {
         switch dest {
         case .near:
             return (
-                "NEAR · \(Near.displayModel) (\(Near.encryptionLabel))",
+                "NEAR · \(chat.nearMode.selectedModel.name) (\(Near.encryptionLabel))",
                 "Hardware-attested TEE · end-to-end encrypted (v3) · NEAR API key",
                 "cpu"
             )

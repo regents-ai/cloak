@@ -749,7 +749,21 @@ final class Chat {
         guard conversation.turns.isEmpty else { return }
         conversation.token = mode == .token ? true : nil
         conversation.near = mode == .near ? true : nil
+        conversation.nearModel = mode == .near ? settings.nearModel : nil
         conversation.llama = mode == .llama ? true : nil
+    }
+
+    /// Resolves the NEAR Confidential TEE model ID for `conversation`:
+    /// uses the conversation's pinned `nearModel`, defaults legacy answered NEAR
+    /// threads to `Near.model`, and uses `settings.nearModel` for new threads.
+    func resolvedNearModelID(for conversation: Conversation? = nil) -> String {
+        if let pinned = conversation?.nearModel, !pinned.isEmpty {
+            return pinned
+        }
+        if let conversation, conversation.isNear, !conversation.turns.isEmpty {
+            return Near.model
+        }
+        return settings.nearModel
     }
 
     /// The download of the model chosen to answer Local Llama chats
@@ -792,7 +806,7 @@ final class Chat {
             guard let label = answerDownload?.model.label else { return "No model" }
             return activeUnfilteredLora != nil ? "\(label) · Unfiltered" : label
         case .near:
-            return Near.displayModel
+            return NearModel.displayName(for: resolvedNearModelID(for: conversation), in: nearMode.models)
         case .token:
             if !isAgentThread && usesVenice(for: conversation) {
                 if let pinnedID = conversation?.venice?.model {
@@ -831,7 +845,7 @@ final class Chat {
             guard let model = answerDownload?.model else { return "No local model selected" }
             return activeUnfilteredLora != nil ? "\(model.label) (Unfiltered LoRA)" : model.label
         case .near:
-            return Near.model
+            return resolvedNearModelID(for: conversation)
         case .token:
             if usesVenice(for: conversation) {
                 if let pinnedID = conversation?.venice?.model {
@@ -2056,6 +2070,11 @@ final class Chat {
                 return
             }
             guard nearMode.sendBlock == nil, let route = nearMode.route else { return }
+            let targetNearModel = resolvedNearModelID(for: conversation)
+            if conversation.nearModel == nil {
+                conversation.nearModel = targetNearModel
+                update(conversation)
+            }
             press(turn, at: index, in: &conversation)
             guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
                 sending[turn] = nil
@@ -2067,9 +2086,12 @@ final class Chat {
             sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 do throws(NearStop) {
-                    let answer = try await nearMode.send(turn, in: wireConversation, route: route)
+                    let answer = try await nearMode.send(turn, in: wireConversation, route: route, model: targetNearModel)
                     let restored = restoreAnswer(answer.text, turn: turn, using: restoreMap)
-                    finish(turn, in: id, .success(restored), tokens: answer.tokens)
+                    if let signature = answer.signature {
+                        sentCloudReceipts[turn]?.nearSignature = signature
+                    }
+                    finish(turn, in: id, .success(restored), tokens: answer.tokens, nearSignature: answer.signature)
                 } catch {
                     finish(turn, in: id, .failure(.near(error)))
                 }
@@ -2256,8 +2278,14 @@ final class Chat {
     }
 
     /// One press of Send ended: why it stopped, kept with its turn, or its
-    /// answer, with the tokens NEAR counted for it.
-    private func finish(_ turn: UUID, in id: UUID, _ result: Result<String, SendStop.Reason>, tokens: Tokens? = nil) {
+    /// answer, with the tokens and optional response signature NEAR gave for it.
+    private func finish(
+        _ turn: UUID,
+        in id: UUID,
+        _ result: Result<String, SendStop.Reason>,
+        tokens: Tokens? = nil,
+        nearSignature: NearResponseSignature? = nil
+    ) {
         if case .failure(let reason) = result {
             logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .private)")
             if Self.shouldRotateTorIdentity(for: reason) {
@@ -2267,7 +2295,7 @@ final class Chat {
                 sendStops[turn] = SendStop(reason: reason)
             }
         }
-        sent(turn, in: id, answer: try? result.get(), tokens: tokens)
+        sent(turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature)
     }
 
     /// Rotates a conversation's Tor SOCKS identity after a Tor drop, timeout, or
@@ -2300,13 +2328,20 @@ final class Chat {
     /// kept with it, and with it the tokens NEAR counted for that answer,
     /// in place of an earlier answer's. A conversation deleted meanwhile
     /// takes its answer with it.
-    private func sent(_ turn: UUID, in id: UUID, answer: String?, tokens: Tokens?) {
+    private func sent(
+        _ turn: UUID,
+        in id: UUID,
+        answer: String?,
+        tokens: Tokens?,
+        nearSignature: NearResponseSignature? = nil
+    ) {
         if let presses = sending[turn]?.presses, presses > 1 { sending[turn]?.presses -= 1 } else { sending[turn] = nil }
         guard let answer, var conversation = conversations.first(where: { $0.id == id }),
             let index = conversation.turns.firstIndex(where: { $0.id == turn })
         else { return }
         conversation.turns[index].answer = answer
         conversation.turns[index].tokens = tokens
+        conversation.turns[index].nearSignature = nearSignature
         update(conversation)
         onAnswerArrived?(id)
         if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(answer) {

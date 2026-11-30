@@ -1190,6 +1190,32 @@ private struct TurnCard: View {
                                 .background(.green.opacity(0.12), in: Capsule())
                                 .tip("Cloak replaced \(masked) \(masked == 1 ? "detail" : "details") before sending and restored recognized placeholders on this Mac.")
                         }
+                        if let sig = turn.nearSignature ?? chat.sentCloudReceipts[turn.id]?.nearSignature {
+                            let badgeColor: Color = switch (sig.status, sig.kind) {
+                            case (.verified, .providerTee): .green
+                            case (.verified, .gateway): .teal
+                            default: .secondary
+                            }
+                            let badgeSymbol: String = sig.isVerified ? "checkmark.seal.fill" : "seal"
+                            let sigPill = Label(sig.badgeLabel, systemImage: badgeSymbol)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(badgeColor)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(badgeColor.opacity(sig.isVerified ? 0.13 : 0.08), in: Capsule())
+                            if let receipt = chat.sentCloudReceipts[turn.id] {
+                                Button {
+                                    chat.inspectingSentReceipt = receipt
+                                } label: {
+                                    sigPill
+                                }
+                                .buttonStyle(.plain)
+                                .tip(sig.tooltipDetail)
+                            } else {
+                                sigPill
+                                    .tip(sig.tooltipDetail)
+                            }
+                        }
                         if let degraded = chat.degradedPrivacyTurns[turn.id] {
                             Label("Degraded · regex-only", systemImage: "exclamationmark.shield")
                                 .font(.caption2.weight(.medium))
@@ -2879,7 +2905,7 @@ private struct ModeSetupRequirement: Equatable {
                 badge: "Requires API Key",
                 symbol: "key.fill",
                 headline: "Add your NEAR AI Cloud API key",
-                detail: "Enter your key from cloud.near.ai to chat with hardware-verified Qwen3.8-27B enclaves (no crypto required).",
+                detail: "Enter your key from cloud.near.ai to chat with hardware-verified NEAR TEE models (Qwen 3.8, GLM 5.3 Flash, DeepSeek V4.1 Flash — no crypto required).",
                 buttonTitle: "Set Up Key…",
                 destination: .nearSettings)
 
@@ -3435,16 +3461,52 @@ private struct TitlebarModePill: View {
                             .padding(.vertical, 4)
                         } else {
                             if profile.allowsNear {
-                                RoutePickerRow(
-                                    symbol: Chat.Kind.near.symbol,
-                                    tint: .accentColor,
-                                    title: "NEAR · \(Near.displayModel)",
-                                    subtitle: "Hardware-attested enclave · \(Near.encryptionLabel) · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
-                                    selected: kind == .near
-                                ) {
-                                    chat.agentOn = false
-                                    chat.selectMode(.near)
-                                    showingPicker = false
+                                let activeNearModel = chat.nearMode.selectedModel
+                                VStack(alignment: .leading, spacing: 4) {
+                                    RoutePickerRow(
+                                        symbol: Chat.Kind.near.symbol,
+                                        tint: .accentColor,
+                                        title: "NEAR · \(activeNearModel.name)",
+                                        subtitle: "Hardware-attested TEE · \(Near.encryptionLabel) · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
+                                        selected: kind == .near
+                                    ) {
+                                        chat.agentOn = false
+                                        chat.selectMode(.near)
+                                        showingPicker = false
+                                    }
+                                    let quickModels = Array(chat.nearMode.standardModels.prefix(4))
+                                    if quickModels.count > 1 {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 4) {
+                                                ForEach(quickModels) { model in
+                                                    let isSelectedModel = model.id == chat.settings.nearModel
+                                                    Button {
+                                                        chat.settings.nearModel = model.id
+                                                        chat.agentOn = false
+                                                        if kind != .near { chat.selectMode(.near) }
+                                                        showingPicker = false
+                                                    } label: {
+                                                        Text(model.name)
+                                                            .font(.caption2.weight(isSelectedModel ? .semibold : .regular))
+                                                            .foregroundStyle(isSelectedModel ? Color.accentColor : Color.secondary)
+                                                            .padding(.horizontal, 7)
+                                                            .padding(.vertical, 3)
+                                                            .background(
+                                                                isSelectedModel
+                                                                    ? Color.accentColor.opacity(0.14)
+                                                                    : Color.primary.opacity(0.05),
+                                                                in: Capsule()
+                                                            )
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .tip(model.compactSummary.isEmpty ? model.id : "\(model.id) · \(model.compactSummary)")
+                                                }
+                                            }
+                                            .padding(.leading, 26)
+                                            .padding(.trailing, 6)
+                                            .padding(.bottom, 2)
+                                        }
+                                    }
                                 }
                             }
                             if profile.allowsTokenInference {
@@ -3640,7 +3702,10 @@ private struct NearSwitches: View {
                 .font(.caption)
                 .padding(.leading, 2)
         }
-        .task(id: nearMode.route) { await nearMode.check() }
+        .task(id: "\(nearMode.route == nil ? "nil" : (settings.nearTor ? "tor" : "direct"))|\(settings.nearModel)") {
+            await nearMode.check()
+            await nearMode.refreshModels()
+        }
     }
 }
 

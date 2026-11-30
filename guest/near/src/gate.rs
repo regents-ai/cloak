@@ -27,17 +27,21 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 
-use crate::chat::{send, send_with_policy};
+use crate::chat::{send, send_with_options, send_with_policy};
 use crate::e2ee::{request_aad_v3, ReplyKey, SealKey};
+use crate::signature::{expected_signature_text, SignatureKind, SignatureOutcome};
 use crate::{GpuProof, IntelProof, Proof, Proxy, Route, SocksAddr, Stop, TcbStatus};
 
 const MODEL: &str = "z-ai/glm-5.3-flash";
 const API_KEY: &str = "sk-stand-in";
+const MODEL_SEED: [u8; 32] = [0x42; 32];
+const GATEWAY_SEED: [u8; 32] = [0x11; 32];
 
 fn hex32(text: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -331,6 +335,172 @@ fn strict_require_pq_refuses_classical_x25519_before_any_request_byte() {
     );
 }
 
+#[test]
+fn response_signature_provider_tee_and_gateway_verify_end_to_end() {
+    for (plan, expected_kind, expected_signer) in [
+        (
+            SignaturePlan::ProviderTee,
+            SignatureKind::ProviderTee,
+            hex::encode(model_key().public()),
+        ),
+        (
+            SignaturePlan::Gateway,
+            SignatureKind::Gateway,
+            hex::encode(gateway_public()),
+        ),
+    ] {
+        let (addr, stand_in) =
+            stand_in_with_config_and_sig(Some(Answer::Sealed), server_config(), plan);
+        let route = Route::Tor(Proxy {
+            addr: SocksAddr::Tcp(addr),
+            user: "gate",
+            password: "check",
+        });
+        let body = serde_json::to_vec(&request()).unwrap();
+        let (reply, _tls, sig) = send_with_options(
+            &proof(pinned()),
+            &route,
+            &roots(),
+            MODEL,
+            API_KEY,
+            &body,
+            false,
+            true,
+        )
+        .expect("valid response signature must pass with require_signature=true");
+        assert_eq!(reply, plain_reply());
+        let seen = stand_in.join().unwrap();
+        let (expected_req_hash, expected_resp_hash) = {
+            let (_, r, p) = expected_signature_text(&seen.body, &seen.reply_body, Some(MODEL));
+            (r, p)
+        };
+        assert_eq!(
+            seen.sig_head.as_deref().and_then(|h| h.split("\r\n").next()),
+            Some("GET /v1/signature/chatcmpl-stand-in?signing_algo=ed25519 HTTP/1.1")
+        );
+        match sig {
+            SignatureOutcome::Verified {
+                kind,
+                chat_id,
+                signing_algo,
+                signing_address,
+                request_hash,
+                response_hash,
+            } => {
+                assert_eq!(kind, expected_kind);
+                assert_eq!(chat_id, "chatcmpl-stand-in");
+                assert_eq!(signing_algo, "ed25519");
+                assert_eq!(signing_address, expected_signer);
+                assert_eq!(request_hash, expected_req_hash);
+                assert_eq!(response_hash, expected_resp_hash);
+            }
+            other => panic!("expected Verified signature, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn tampered_response_signature_always_fails_closed_even_when_optional() {
+    for plan in [SignaturePlan::TamperedHash, SignaturePlan::WrongSignerKey] {
+        let (addr, stand_in) =
+            stand_in_with_config_and_sig(Some(Answer::Sealed), server_config(), plan);
+        let route = Route::Tor(Proxy {
+            addr: SocksAddr::Tcp(addr),
+            user: "gate",
+            password: "check",
+        });
+        let body = serde_json::to_vec(&request()).unwrap();
+        let err = send_with_options(
+            &proof(pinned()),
+            &route,
+            &roots(),
+            MODEL,
+            API_KEY,
+            &body,
+            false,
+            false, // require_signature = false: tampered signatures MUST STILL fail closed!
+        )
+        .expect_err("tampered or forged response signature must always fail closed");
+        assert!(
+            matches!(err, Stop::Reply(_)),
+            "expected Stop::Reply for invalid signature, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains("response signature failed verification"),
+            "{err}"
+        );
+        let _seen = stand_in.join().unwrap();
+    }
+}
+
+#[test]
+fn unavailable_response_signature_respects_require_signature_policy() {
+    // When require_signature = false, a 2xx `error_code` payload is reported as Unavailable.
+    let (addr, stand_in) = stand_in_with_config_and_sig(
+        Some(Answer::Sealed),
+        server_config(),
+        SignaturePlan::UnavailableErrorCode,
+    );
+    let route = Route::Tor(Proxy {
+        addr: SocksAddr::Tcp(addr),
+        user: "gate",
+        password: "check",
+    });
+    let body = serde_json::to_vec(&request()).unwrap();
+    let (reply, _tls, sig) = send_with_options(
+        &proof(pinned()),
+        &route,
+        &roots(),
+        MODEL,
+        API_KEY,
+        &body,
+        false,
+        false,
+    )
+    .expect("unavailable signature should succeed when require_signature=false");
+    assert_eq!(reply, plain_reply());
+    assert!(
+        matches!(
+            sig,
+            SignatureOutcome::Unavailable {
+                chat_id: Some(ref id),
+                ..
+            } if id == "chatcmpl-stand-in"
+        ),
+        "{sig:?}"
+    );
+    let _seen = stand_in.join().unwrap();
+
+    // When require_signature = true, the same unavailable payload fails closed.
+    let (addr, stand_in) = stand_in_with_config_and_sig(
+        Some(Answer::Sealed),
+        server_config(),
+        SignaturePlan::UnavailableErrorCode,
+    );
+    let route = Route::Tor(Proxy {
+        addr: SocksAddr::Tcp(addr),
+        user: "gate",
+        password: "check",
+    });
+    let err = send_with_options(
+        &proof(pinned()),
+        &route,
+        &roots(),
+        MODEL,
+        API_KEY,
+        &body,
+        false,
+        true,
+    )
+    .expect_err("unavailable signature must fail closed when require_signature=true");
+    assert!(matches!(err, Stop::Reply(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("required response signature unavailable"),
+        "{err}"
+    );
+    let _seen = stand_in.join().unwrap();
+}
+
 /// The fields of `request()` that must arrive sealed, their exact E2EE v3
 /// field labels, and whether each is JSON (a list of parts, a parameters
 /// schema) rather than text.
@@ -454,18 +624,48 @@ enum Answer {
 struct Seen {
     head: String,
     body: Vec<u8>,
+    reply_body: Vec<u8>,
+    sig_head: Option<String>,
 }
 
-/// The stand-in model's key.
+/// How the stand-in responds to the follow-up `/v1/signature/{id}` request.
+#[derive(Clone, Copy)]
+enum SignaturePlan {
+    None,
+    ProviderTee,
+    Gateway,
+    TamperedHash,
+    WrongSignerKey,
+    UnavailableErrorCode,
+}
+
+fn model_signing_key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&MODEL_SEED).unwrap()
+}
+
+fn gateway_signing_key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&GATEWAY_SEED).unwrap()
+}
+
+fn gateway_public() -> [u8; 32] {
+    gateway_signing_key()
+        .public_key()
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+
+/// The stand-in model's key (Ed25519 scalar derived from `MODEL_SEED` so its
+/// public key matches `model_signing_key().public_key()` byte-for-byte).
 fn model_key() -> ReplyKey {
-    ReplyKey([0x42; 32])
+    ReplyKey(Sha512::digest(MODEL_SEED)[..32].try_into().unwrap())
 }
 
 /// A proof checked with the gateway TLS key hash `pin`.
 fn proof(pin: [u8; 32]) -> Proof {
     Proof {
         intel: IntelProof {
-            gateway_key: [0; 32],
+            gateway_key: gateway_public(),
             gateway_tls_key: pin,
             gateway_mrconfigid: Vec::new(),
             model_key: model_key().public(),
@@ -511,13 +711,25 @@ fn stand_in_with_config(
     answer: Option<Answer>,
     config: Arc<ServerConfig>,
 ) -> (SocketAddr, JoinHandle<Seen>) {
+    let sig_plan = match answer {
+        Some(Answer::Sealed) => SignaturePlan::ProviderTee,
+        _ => SignaturePlan::None,
+    };
+    stand_in_with_config_and_sig(answer, config, sig_plan)
+}
+
+fn stand_in_with_config_and_sig(
+    answer: Option<Answer>,
+    config: Arc<ServerConfig>,
+    sig_plan: SignaturePlan,
+) -> (SocketAddr, JoinHandle<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let stand_in = thread::spawn(move || {
         let (mut tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         socks(&mut tcp);
-        let mut tls = StreamOwned::new(ServerConnection::new(config).unwrap(), tcp);
+        let mut tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), tcp);
         // A client that leaves at once may close before the handshake's
         // last write; what came after it is read below either way.
         while tls.conn.is_handshaking() && tls.conn.complete_io(&mut tls.sock).is_ok() {}
@@ -527,6 +739,8 @@ fn stand_in_with_config(
             return Seen {
                 head: String::new(),
                 body: came,
+                reply_body: Vec::new(),
+                sig_head: None,
             };
         };
         let (head, body) = read_request(&mut tls);
@@ -546,9 +760,106 @@ fn stand_in_with_config(
         tls.write_all(&reply).unwrap();
         tls.conn.send_close_notify();
         tls.flush().unwrap();
-        Seen { head, body }
+        drop(tls);
+
+        let sig_head = if !matches!(sig_plan, SignaturePlan::None) {
+            let (mut sig_tcp, _) = listener.accept().unwrap();
+            sig_tcp
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            socks(&mut sig_tcp);
+            let mut sig_tls = StreamOwned::new(ServerConnection::new(config).unwrap(), sig_tcp);
+            while sig_tls.conn.is_handshaking()
+                && sig_tls.conn.complete_io(&mut sig_tls.sock).is_ok()
+            {}
+            let (s_head, _s_body) = read_request(&mut sig_tls);
+            let sig_body = build_signature_reply(sig_plan, &body, &reply);
+            write!(
+                sig_tls,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                sig_body.len()
+            )
+            .unwrap();
+            sig_tls.write_all(&sig_body).unwrap();
+            sig_tls.conn.send_close_notify();
+            sig_tls.flush().unwrap();
+            Some(s_head)
+        } else {
+            None
+        };
+
+        Seen {
+            head,
+            body,
+            reply_body: reply,
+            sig_head,
+        }
     });
     (addr, stand_in)
+}
+
+fn build_signature_reply(plan: SignaturePlan, req_bytes: &[u8], resp_bytes: &[u8]) -> Vec<u8> {
+    match plan {
+        SignaturePlan::None => unreachable!(),
+        SignaturePlan::ProviderTee => {
+            let (text, _, _) = expected_signature_text(req_bytes, resp_bytes, Some(MODEL));
+            let kp = model_signing_key();
+            let sig = kp.sign(text.as_bytes());
+            serde_json::to_vec(&json!({
+                "signature_kind": "provider_tee",
+                "text": text,
+                "signature": hex::encode(sig.as_ref()),
+                "signing_address": hex::encode(kp.public_key().as_ref()),
+                "signing_algo": "ed25519"
+            }))
+            .unwrap()
+        }
+        SignaturePlan::Gateway => {
+            let (text, _, _) = expected_signature_text(req_bytes, resp_bytes, None);
+            let kp = gateway_signing_key();
+            let sig = kp.sign(text.as_bytes());
+            serde_json::to_vec(&json!({
+                "signature_kind": "gateway",
+                "text": text,
+                "signature": hex::encode(sig.as_ref()),
+                "signing_address": hex::encode(kp.public_key().as_ref()),
+                "signing_algo": "ed25519"
+            }))
+            .unwrap()
+        }
+        SignaturePlan::TamperedHash => {
+            let (text, _, _) =
+                expected_signature_text(req_bytes, b"tampered-response", Some(MODEL));
+            let kp = model_signing_key();
+            let sig = kp.sign(text.as_bytes());
+            serde_json::to_vec(&json!({
+                "signature_kind": "provider_tee",
+                "text": text,
+                "signature": hex::encode(sig.as_ref()),
+                "signing_address": hex::encode(kp.public_key().as_ref()),
+                "signing_algo": "ed25519"
+            }))
+            .unwrap()
+        }
+        SignaturePlan::WrongSignerKey => {
+            let (text, _, _) = expected_signature_text(req_bytes, resp_bytes, Some(MODEL));
+            let rogue = Ed25519KeyPair::from_seed_unchecked(&[0x99; 32]).unwrap();
+            let sig = rogue.sign(text.as_bytes());
+            serde_json::to_vec(&json!({
+                "signature_kind": "provider_tee",
+                "text": text,
+                "signature": hex::encode(sig.as_ref()),
+                "signing_address": hex::encode(rogue.public_key().as_ref()),
+                "signing_algo": "ed25519"
+            }))
+            .unwrap()
+        }
+        SignaturePlan::UnavailableErrorCode => serde_json::to_vec(&json!({
+            "error_code": "SIGNATURE_NOT_AVAILABLE",
+            "message": "Signature not recorded for this completion."
+        }))
+        .unwrap(),
+    }
 }
 
 /// The proxy's half of SOCKS5 with a user name and password; it must be
@@ -627,7 +938,9 @@ fn read_request(tls: &mut impl Read) -> (String, Vec<u8>) {
         more(&mut data);
     };
     let head = String::from_utf8(data[..end].to_vec()).unwrap();
-    let length: usize = header(&head, "content-length").unwrap().parse().unwrap();
+    let length: usize = header(&head, "content-length")
+        .map(|v| v.parse().unwrap())
+        .unwrap_or(0);
     while data.len() < end + 4 + length {
         more(&mut data);
     }

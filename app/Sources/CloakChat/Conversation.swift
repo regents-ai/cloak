@@ -28,6 +28,10 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     /// True once its first message went to NEAR (NEAR Private AI); absent
     /// otherwise. Every later message goes to NEAR too.
     public var near: Bool?
+    /// NEAR Confidential TEE model ID locked when this NEAR chat began
+    /// (e.g. `"Qwen/Qwen3.8-27B"` or `"z-ai/glm-5.3-flash"`). Absent on legacy
+    /// NEAR conversations, which default to `Near.model`.
+    public var nearModel: String?
     /// True once its first message went to the model on this Mac (Local
     /// Llama); absent otherwise. Every later message goes there too.
     public var llama: Bool?
@@ -126,13 +130,17 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     /// for every other mode's turn, and for a NEAR answer whose reply had
     /// none that read.
     public var tokens: Tokens?
+    /// Verified or honestly-unavailable NEAR Ed25519 response signature receipt
+    /// for this turn (`provider_tee` or `gateway`). Nil for non-NEAR turns or
+    /// legacy saved turns.
+    public var nearSignature: NearResponseSignature?
     /// Local files explicitly attached to this Local Mode turn (metadata only,
     /// kept so the message card shows what was attached).
     public var attachments: [AttachedFile]?
 
     public init(
         id: UUID = UUID(), original: String, reworded: String?, answer: String? = nil, thinking: String? = nil,
-        steps: [Step]? = nil, attachments: [AttachedFile]? = nil
+        steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, attachments: [AttachedFile]? = nil
     ) {
         self.id = id
         self.original = original
@@ -140,6 +148,7 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
         self.answer = answer
         self.thinking = thinking
         self.steps = steps
+        self.nearSignature = nearSignature
         self.attachments = attachments
     }
 

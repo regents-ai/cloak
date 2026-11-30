@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use crate::e2ee::{ReplyKey, SealKey};
 use crate::fetch::{connect, families, mozilla, request, TlsSession, NEAR};
 use crate::gpu::keys_cover;
+use crate::signature::{fetch_and_verify_signature, SignatureError, SignatureOutcome};
 use crate::{
     fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_report, verify_gpu, verify_intel,
     Collateral, FetchError, Pins, Proof, Refusal, Route, Routes,
@@ -232,6 +233,10 @@ pub struct Answered {
     /// Actual TLS session metadata negotiated on the chat connection that
     /// carried this request.
     pub tls: Option<TlsSession>,
+    /// Verified or honestly-unavailable response signature outcome from
+    /// `GET /v1/signature/{id}?signing_algo=ed25519`. Tampered or forged
+    /// signatures never reach `Answered` — they fail closed with `Stop::Reply`.
+    pub signature: Option<SignatureOutcome>,
     /// The chat completion as NEAR's model gave it, every sealed field
     /// opened.
     pub reply: Value,
@@ -258,7 +263,9 @@ pub fn ask(
     kept: &mut Kept,
     proof_age: Duration,
 ) -> Result<Answered, Stop> {
-    ask_with_policy(routes, model, api_key, body, pins, kept, proof_age, false)
+    ask_with_options(
+        routes, model, api_key, body, pins, kept, proof_age, false, false,
+    )
 }
 
 /// Same as [`ask`], with opt-in strict post-quantum TLS enforcement. When
@@ -276,13 +283,35 @@ pub fn ask_with_policy(
     proof_age: Duration,
     require_pq: bool,
 ) -> Result<Answered, Stop> {
+    ask_with_options(
+        routes, model, api_key, body, pins, kept, proof_age, require_pq, false,
+    )
+}
+
+/// Same as [`ask_with_policy`], additionally allowing callers to require a
+/// cryptographically verified `/v1/signature/{id}` receipt (`provider_tee` or
+/// `gateway`) on every reply. Tampered or forged signatures ALWAYS fail closed
+/// regardless of `require_signature`; `require_signature` controls whether a
+/// missing/404/unavailable signature also fails closed.
+#[allow(clippy::too_many_arguments)]
+pub fn ask_with_options(
+    routes: &Routes,
+    model: &str,
+    api_key: &str,
+    body: &[u8],
+    pins: &Pins,
+    kept: &mut Kept,
+    proof_age: Duration,
+    require_pq: bool,
+    require_signature: bool,
+) -> Result<Answered, Stop> {
     // The same check `send` makes, here so that a request that cannot go
     // costs no fetch.
     checked(body, model, api_key)?;
     let passed = check_with_policy(routes, model, pins, kept, proof_age, require_pq)?;
     let via_tor = Kept::route_uses_tor(routes);
     // Only now, holding a proof that passed, is the request sent.
-    let (reply, tls_session) = send_with_policy(
+    let (reply, tls_session, signature) = send_with_options(
         &passed.proof,
         &routes.near,
         &mozilla(),
@@ -290,10 +319,11 @@ pub fn ask_with_policy(
         api_key,
         body,
         require_pq,
+        require_signature,
     )
     .inspect_err(|stop| {
-        // Another TLS key, or a reply that did not open: the proof is not
-        // used again.
+        // Another TLS key, or a reply/signature that failed verification:
+        // the proof is not used again.
         if matches!(stop, Stop::Pin | Stop::Reply(_)) {
             kept.proofs.remove(&(via_tor, model.to_owned()));
         }
@@ -302,6 +332,7 @@ pub fn ask_with_policy(
         proof: passed.proof,
         proof_passed_at: passed.at,
         tls: Some(tls_session),
+        signature: Some(signature),
         reply,
     })
 }
@@ -422,12 +453,15 @@ pub(crate) fn send(
     api_key: &str,
     body: &[u8],
 ) -> Result<(Value, TlsSession), Stop> {
-    send_with_policy(proof, route, roots, model, api_key, body, false)
+    let (reply, tls, _) =
+        send_with_options(proof, route, roots, model, api_key, body, false, false)?;
+    Ok((reply, tls))
 }
 
 /// Same as [`send`], failing closed with [`Stop::Connect`] (before any byte
 /// of the prompt or API key is written) when `require_pq` is `true` and the
 /// negotiated TLS key exchange is not a hybrid ML-KEM group.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn send_with_policy(
     proof: &Proof,
     route: &Route,
@@ -437,6 +471,26 @@ pub(crate) fn send_with_policy(
     body: &[u8],
     require_pq: bool,
 ) -> Result<(Value, TlsSession), Stop> {
+    let (reply, tls, _) =
+        send_with_options(proof, route, roots, model, api_key, body, require_pq, false)?;
+    Ok((reply, tls))
+}
+
+/// Full send path: seals under E2EE v3, sends over a certificate-pinned TLS 1.3
+/// connection, decrypts the reply, and fetches + verifies the Ed25519 response
+/// signature (`GET /v1/signature/{id}?signing_algo=ed25519`) against the exact
+/// encrypted request and uncompressed encrypted response wire bytes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn send_with_options(
+    proof: &Proof,
+    route: &Route,
+    roots: &RootCertStore,
+    model: &str,
+    api_key: &str,
+    body: &[u8],
+    require_pq: bool,
+    require_signature: bool,
+) -> Result<(Value, TlsSession, SignatureOutcome), Stop> {
     let mut body = checked(body, model, api_key)?;
     let model_key = SealKey::from_ed25519(&proof.intel.model_key).ok_or_else(|| {
         Stop::Refused(Refusal::Malformed(
@@ -508,7 +562,41 @@ pub(crate) fn send_with_policy(
     let mut reply: Value =
         serde_json::from_slice(&answer.body).map_err(|_| Stop::Reply("it is not JSON".into()))?;
     open_reply(&mut reply, &reply_key).map_err(Stop::Reply)?;
-    Ok((reply, tls_session))
+
+    let chat_id = reply
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let signature = match fetch_and_verify_signature(
+        proof,
+        route,
+        roots,
+        model,
+        chat_id,
+        api_key,
+        &body,
+        &answer.body,
+        require_pq,
+    ) {
+        Ok(verified) => SignatureOutcome::from(verified),
+        // Tampered hashes, wrong signer key, or invalid Ed25519 signature ALWAYS
+        // fail closed, regardless of `require_signature`.
+        Err(SignatureError::Invalid(why)) => {
+            return Err(Stop::Reply(format!(
+                "response signature failed verification: {why}"
+            )));
+        }
+        Err(SignatureError::Unavailable(why)) if require_signature => {
+            return Err(Stop::Reply(format!(
+                "required response signature unavailable: {why}"
+            )));
+        }
+        Err(SignatureError::Unavailable(why)) => SignatureOutcome::Unavailable {
+            chat_id: (!chat_id.is_empty()).then(|| chat_id.to_owned()),
+            detail: why,
+        },
+    };
+    Ok((reply, tls_session, signature))
 }
 
 /// The request as it will go, before sealing: a JSON object for `model`,

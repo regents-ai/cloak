@@ -50,13 +50,14 @@ public enum NearTraceExporter {
     /// - First record: `{"role":"meta","source":"cloak","model":"Qwen/Qwen3.8-27B"}`
     /// - Followed by alternating `user` and `assistant` records with strictly
     ///   monotonic RFC 3339 UTC `timestamp` and non-empty `content`.
-    public static func encode(_ conversation: Conversation, model: String = Near.model) throws(Failure) -> Data {
+    public static func encode(_ conversation: Conversation, model: String? = nil) throws(Failure) -> Data {
         guard conversation.isNear, !conversation.isAgent else { throw .notNearChat }
         let answered = eligibleTurns(in: conversation)
         guard !answered.isEmpty else { throw .noAnsweredTurns }
+        let resolvedModel = model ?? conversation.nearModel ?? Near.model
 
         var records: [[String: String]] = [
-            ["role": "meta", "source": "cloak", "model": model]
+            ["role": "meta", "source": "cloak", "model": resolvedModel]
         ]
         records.reserveCapacity(1 + answered.count * 2)
         let rfc3339UTC = Date.ISO8601FormatStyle(timeZone: .gmt)
@@ -115,7 +116,7 @@ public enum NearTraceExporter {
     /// Writes `conversation` to `<folder>/<id>.json` with owner-only `0600`
     /// permissions, atomically.
     @discardableResult
-    public static func export(_ conversation: Conversation, to folder: URL, model: String = Near.model) throws(Failure) -> ExportedFile {
+    public static func export(_ conversation: Conversation, to folder: URL, model: String? = nil) throws(Failure) -> ExportedFile {
         let data = try encode(conversation, model: model)
         try prepareFolder(folder)
         let target = fileURL(for: conversation.id, in: folder)

@@ -13,8 +13,8 @@ use serde_json::error::Category;
 use serde_json::Value;
 
 use crate::{
-    ask_with_policy, check_with_policy, Kept, Pins, Proof, Proxy, Route, Routes, SocksAddr, Stop,
-    TlsSession,
+    ask_with_options, check_with_policy, fetch_models, Kept, Pins, Proof, Proxy, Route, Routes,
+    SignatureOutcome, SocksAddr, Stop, TlsSession,
 };
 
 /// The SOCKS password sent with each identity. Tor keeps circuits apart by
@@ -25,6 +25,12 @@ const PASSWORD: &str = "cloak";
 #[derive(Deserialize)]
 #[serde(tag = "request", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Models {
+        route: RouteLine,
+        /// When true, fail closed unless gateway TLS negotiates hybrid ML-KEM.
+        #[serde(default)]
+        require_pq: bool,
+    },
     Check {
         model: String,
         route: RouteLine,
@@ -44,6 +50,11 @@ enum Request {
         /// When true, fail closed before sending any bytes unless gateway TLS negotiates hybrid ML-KEM.
         #[serde(default)]
         require_pq: bool,
+        /// When true, fail closed if NEAR does not return a verifiable Ed25519
+        /// response signature (`provider_tee` or `gateway`). Tampered signatures
+        /// always fail closed regardless of this flag.
+        #[serde(default)]
+        require_signature: bool,
     },
 }
 
@@ -94,6 +105,8 @@ impl RouteLine {
 #[derive(Serialize)]
 #[serde(tag = "answer", rename_all = "lowercase")]
 enum Answer {
+    /// Live model catalog from `GET /v1/models`; `sent` is false.
+    Models { sent: bool, models: Value },
     /// A `check` passed; `sent` is false.
     Passed { sent: bool, proof: ProofLine },
     /// An `ask` was answered; `sent` is true.
@@ -101,6 +114,8 @@ enum Answer {
         sent: bool,
         proof: ProofLine,
         reply: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<SignatureOutcome>,
     },
     /// A line stopped at the step `stop`; `code` is NEAR's status, given
     /// only when `stop` is `status`.
@@ -168,6 +183,24 @@ pub fn respond(line: &[u8], pins: &Pins, kept: &mut Kept) -> String {
 
 fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
     match request {
+        Request::Models { route, require_pq } => {
+            let routes = route.routes();
+            match fetch_models(&routes.near, require_pq) {
+                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                    Ok(models) => Answer::Models {
+                        sent: false,
+                        models,
+                    },
+                    Err(_) => Answer::Stopped {
+                        sent: false,
+                        stop: "fetch",
+                        code: None,
+                        text: "unexpected answer: NEAR model catalog is not JSON".into(),
+                    },
+                },
+                Err(error) => stopped(&Stop::Fetch(error)),
+            }
+        }
         Request::Check {
             model,
             route,
@@ -194,7 +227,8 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
             key,
             body,
             require_pq,
-        } => match ask_with_policy(
+            require_signature,
+        } => match ask_with_options(
             &route.routes(),
             &model,
             &key,
@@ -203,6 +237,7 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
             kept,
             Duration::from_secs(proof_age),
             require_pq,
+            require_signature,
         ) {
             Ok(answered) => Answer::Replied {
                 sent: true,
@@ -212,6 +247,7 @@ fn run(request: Request, pins: &Pins, kept: &mut Kept) -> Answer {
                     answered.tls.as_ref(),
                 ),
                 reply: answered.reply,
+                signature: answered.signature,
             },
             Err(stop) => stopped(&stop),
         },

@@ -43,6 +43,7 @@ mod fetch;
 mod gate;
 mod gpu;
 mod helper;
+mod signature;
 mod verify;
 
 use std::net::SocketAddr;
@@ -50,14 +51,20 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub use chat::{ask, ask_with_policy, check, check_with_policy, Answered, Kept, Passed, Stop};
+pub use chat::{
+    ask, ask_with_options, ask_with_policy, check, check_with_policy, Answered, Kept, Passed, Stop,
+};
 pub use dcap_qvl::{QuoteCollateralV3, TcbStatus};
 pub use fetch::{
-    fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_report, FetchError, Fetched,
-    TlsSession,
+    fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_models, fetch_report, FetchError,
+    Fetched, TlsSession,
 };
 pub use gpu::{verify_gpu, GpuRefusal};
 pub use helper::respond;
+pub use signature::{
+    expected_signature_text, verify_response_signature, SignatureError, SignatureKind,
+    SignatureOutcome, VerifiedSignature,
+};
 pub use verify::{verify_intel, Refusal, Who};
 
 /// `N` bytes from the system's secure random source; None if it fails.

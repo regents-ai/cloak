@@ -32,6 +32,8 @@ const ITA_PORTAL: &str = "portal.trustauthority.intel.com";
 /// The largest report taken; live ones are about 245 KB for each of the
 /// model's servers, and three were seen.
 const REPORT_LIMIT: usize = 4 << 20;
+/// The largest `/v1/models` catalog taken from NEAR's gateway (~60 KB live).
+const MODELS_LIMIT: usize = 2 << 20;
 /// The largest answer taken from Intel, and NEAR's answer of Intel Trust
 /// Authority's tokens. On 19 November Intel's were a few KB, its key list
 /// about 12 KB, and NEAR's tokens on eight GPUs about 36 KB.
@@ -161,6 +163,77 @@ pub fn fetch_report(route: &Route, model: &str) -> Result<Fetched, FetchError> {
             code,
             detail: answer.detail(),
         }),
+    }
+}
+
+/// Fetches NEAR's live model catalog (`GET /v1/models`) on `route` (through
+/// Tor or direct), returning the raw JSON bytes. When `require_pq` is `true`,
+/// refuses connections whose TLS handshake did not negotiate hybrid ML-KEM.
+pub fn fetch_models(route: &Route, require_pq: bool) -> Result<Vec<u8>, FetchError> {
+    let max_attempts = match route {
+        Route::Direct => 1,
+        Route::Tor(_) => PATHS,
+    };
+    let mut attempt = 1;
+    loop {
+        let user_buf;
+        let attempt_route = match route {
+            Route::Direct => *route,
+            Route::Tor(proxy) => {
+                user_buf = if attempt == 1 {
+                    proxy.user.to_owned()
+                } else {
+                    format!("{}-models-{attempt}", proxy.user)
+                };
+                Route::Tor(Proxy {
+                    user: &user_buf,
+                    ..*proxy
+                })
+            }
+        };
+        let result = (|| {
+            let (mut tls, _, tls_session) = connect(&attempt_route, NEAR, &mozilla())?;
+            if require_pq && !tls_session.is_hybrid_pqc() {
+                return Err(FetchError::Connect(format!(
+                    "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
+                    tls_session.key_exchange, tls_session.protocol
+                )));
+            }
+            let answer = request(
+                &mut tls,
+                "GET",
+                NEAR,
+                "/v1/models",
+                &[("Accept", "application/json")],
+                None,
+                MODELS_LIMIT,
+            )?;
+            match answer.status {
+                200 => Ok(answer.body),
+                429 => Err(FetchError::Busy {
+                    retry_after: answer
+                        .header("retry-after")
+                        .and_then(|v| v.trim().parse().ok()),
+                }),
+                code => Err(FetchError::Status {
+                    host: NEAR,
+                    code,
+                    detail: answer.detail(),
+                }),
+            }
+        })();
+        match result {
+            Ok(body) => return Ok(body),
+            Err(FetchError::Status { code, .. })
+                if attempt < max_attempts && matches!(code, 403 | 429 | 502 | 503 | 504) =>
+            {
+                attempt += 1;
+            }
+            Err(FetchError::Malformed(_)) if attempt < max_attempts => {
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -801,7 +874,7 @@ impl Reader<'_> {
     }
 }
 
-fn percent_encode(text: &str) -> String {
+pub(crate) fn percent_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

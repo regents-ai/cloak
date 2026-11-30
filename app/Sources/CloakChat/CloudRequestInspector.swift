@@ -214,8 +214,15 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
     public let sentAt: Date
     /// Number of placeholder tokens actually restored locally in the displayed reply.
     public var restoredPlaceholderCount: Int
+    /// Cryptographic NEAR response signature outcome attached once the reply is verified.
+    public var nearSignature: NearResponseSignature?
 
-    public init(from prepared: PreparedCloudRequest, sentAt: Date = .now, restoredPlaceholderCount: Int = 0) {
+    public init(
+        from prepared: PreparedCloudRequest,
+        sentAt: Date = .now,
+        restoredPlaceholderCount: Int = 0,
+        nearSignature: NearResponseSignature? = nil
+    ) {
         self.conversationID = prepared.conversationID
         self.turnID = prepared.turnID
         self.providerName = prepared.providerName
@@ -232,6 +239,7 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
         self.degradedNotice = prepared.degradedNotice
         self.sentAt = sentAt
         self.restoredPlaceholderCount = restoredPlaceholderCount
+        self.nearSignature = nearSignature
     }
 }
 
