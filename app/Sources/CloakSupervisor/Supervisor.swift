@@ -102,8 +102,48 @@ public final class Supervisor {
     /// started, as each came up. Kept once the run has ended; the next start
     /// begins them again. Every worker of a run starts the same way.
     public private(set) var commands: [[String]] = []
+    /// Summary of the local model worker currently resident in Apple Silicon RAM.
+    public struct LoadedLocalModel: Sendable, Equatable {
+        public let name: String
+        public let label: String
+        public let pid: Int32
+        public let estimatedMemoryBytes: UInt64
+
+        public init(name: String, label: String, pid: Int32, estimatedMemoryBytes: UInt64) {
+            self.name = name
+            self.label = label
+            self.pid = pid
+            self.estimatedMemoryBytes = estimatedMemoryBytes
+        }
+    }
+
+    /// Timestamp of the last automatic model unload triggered by macOS kernel memory pressure.
+    public private(set) var lastMemoryPressureUnload: Date?
+
     /// The worker for Local Llama chats while no run is up.
     private var localWorker = LocalWorker.none
+    /// The local model worker currently holding unified RAM, if any.
+    public var loadedLocalModel: LoadedLocalModel? {
+        if case .up(let pid) = localWorker, let activeLocal = local,
+           let model = manifest.answerModels.first(where: { $0.name == activeLocal.model }) {
+            return LoadedLocalModel(
+                name: model.name,
+                label: model.label,
+                pid: pid,
+                estimatedMemoryBytes: model.memory
+            )
+        }
+        if phase == .running, !resting, let worker = stack.worker {
+            let model = manifest.rewordingModel
+            return LoadedLocalModel(
+                name: model.name,
+                label: model.label,
+                pid: worker.processIdentifier,
+                estimatedMemoryBytes: model.memory
+            )
+        }
+        return nil
+    }
     public let manifest: Manifest
     /// Manages SHA-256-pinned on-demand runtime packs (`vmlx` MLX engine and
     /// `linux_vm` sealed Linux microVM) for slim app downloads.
@@ -130,6 +170,7 @@ public final class Supervisor {
     @ObservationIgnored private var localEnding: Task<Void, Never>?
     @ObservationIgnored private lazy var coverTraffic = CoverTraffic(log: coverLog)
     @ObservationIgnored private lazy var directSender = DirectSender(manifest: manifest, layout: layout)
+    @ObservationIgnored private var memoryPressureSource: (any DispatchSourceMemoryPressure)?
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "supervisor")
 
     /// Everything started for one run, each part as soon as it is up, so
@@ -210,6 +251,41 @@ public final class Supervisor {
         self.restAfter = restAfter
         try Places.makeOwnerOnly(layout.bootFiles)
         try Guest.removeBootFiles(in: layout.bootFiles)
+        installMemoryPressureMonitor()
+    }
+
+    /// Immediately unloads any resident local model worker (returning unified
+    /// Apple Silicon RAM to macOS without stopping Tor or the Linux VM).
+    public func unloadLocalModels() {
+        endLocal(.interrupted)
+        if let relay = stack.relay {
+            Task { await relay.restNow() }
+        }
+        logger.notice("unloaded resident local model worker(s) to free unified memory")
+    }
+
+    /// Watches macOS kernel memory pressure (`.warning` / `.critical`) and
+    /// automatically releases heavy local model weights before the system swaps.
+    private func installMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            let flags = source.data
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard let loaded = self.loadedLocalModel else { return }
+                let isCritical = flags.contains(.critical)
+                let isHeavyWarning = flags.contains(.warning) && loaded.estimatedMemoryBytes >= (12 << 30)
+                if isCritical || isHeavyWarning {
+                    self.logger.notice(
+                        "macOS memory pressure (\(isCritical ? "critical" : "warning", privacy: .public)): unloading \(loaded.label, privacy: .public)"
+                    )
+                    self.lastMemoryPressureUnload = .now
+                    self.unloadLocalModels()
+                }
+            }
+        }
+        source.resume()
+        memoryPressureSource = source
     }
 
     /// Policy gate enforced before starting, resuming, or restarting cloud/Tor routing.
@@ -958,6 +1034,8 @@ public final class Supervisor {
             await stack.relay?.finish()
             await stack.tor?.stop()
             if case .stopping(.quit) = phase {
+                self.memoryPressureSource?.cancel()
+                self.memoryPressureSource = nil
                 await directSender.stop()
                 quitting?()
             } else {

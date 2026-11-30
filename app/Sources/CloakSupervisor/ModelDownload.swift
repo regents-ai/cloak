@@ -322,6 +322,13 @@ public final class ModelDownload {
     private func download() async {
         var failures = 0
         while let file = files.first(where: { !Checks.isInPlace($0, in: folder) }) {
+            // Try zero-copy APFS clone from verified local caches (HF Hub, LM Studio, Ollama) first.
+            if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder) {
+                guard !Task.isCancelled else { return }
+                read()
+                failures = 0
+                continue
+            }
             let before = Self.size(of: Self.partial(for: file, in: folder))
             do {
                 try await fetch(file)

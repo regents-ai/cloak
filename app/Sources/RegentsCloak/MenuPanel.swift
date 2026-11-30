@@ -190,7 +190,7 @@ final class MenuPanelController: NSObject {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator] in
             for await _ in Observations({
-                (supervisor.phase, supervisor.startStep, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
+                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
             }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
@@ -473,6 +473,10 @@ private struct MenuPanelView: View {
             quickPromptField
             primaryActionsSection
 
+            if let loaded = supervisor.loadedLocalModel {
+                localMemoryRow(loaded: loaded)
+            }
+
             if showConnectedAppsBar {
                 connectedAppsStatusRow
             }
@@ -680,6 +684,34 @@ private struct MenuPanelView: View {
                 .hover(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
+    }
+
+    private func localMemoryRow(loaded: Supervisor.LoadedLocalModel) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "memorychip")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.green)
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(loaded.label)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Text("Loaded in RAM · ~\(Memory.text(loaded.estimatedMemoryBytes))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 6)
+            Button("Unload") {
+                supervisor.unloadLocalModels()
+            }
+            .buttonStyle(.glass)
+            .controlSize(.mini)
+            .tip("Free this model's unified memory right now. It loads automatically again on your next local prompt.")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
     }
 
     private var connectedAppsStatusRow: some View {
