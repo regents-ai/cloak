@@ -1,0 +1,3 @@
+{"state":{"chanState":"open","deposit":2,"spent":0,"graceElapsed":false,"settledCount":0}}
+{"action":"RequestUnilateralWithdraw","state":{"chanState":"withdraw_requested","graceElapsed":false}}
+{"action":"FinalizeUnilateralWithdraw","state":{"chanState":"closed","settledCount":1,"withdrewEarly":true}}

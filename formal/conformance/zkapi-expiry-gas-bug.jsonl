@@ -1,0 +1,3 @@
+{"state":{"vault":"active","balance":2,"escrow":0,"turnBusy":false,"nearExpiry":false,"gasOk":false,"gasChecked":false}}
+{"action":"EnterExpiryWindow","state":{"nearExpiry":true}}
+{"action":"QuoteAutoWithdraw","state":{"vault":"withdrawal_quoted","frozeWithoutGas":true}}

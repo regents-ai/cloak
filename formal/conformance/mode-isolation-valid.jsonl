@@ -1,0 +1,5 @@
+{"state":{"selectedMode":"local","lockedMode":"none","hasLocalAttach":false,"turnsSent":0}}
+{"action":"AttachLocalContext","state":{"hasLocalAttach":true}}
+{"action":"SwitchMode","params":["zkapi"],"state":{"selectedMode":"zkapi","hasLocalAttach":false}}
+{"action":"SendTurn","state":{"lockedMode":"zkapi","turnsSent":1,"cloudSawLocalData":false}}
+{"action":"SendTurn","state":{"lockedMode":"zkapi","turnsSent":2,"cloudSawLocalData":false}}

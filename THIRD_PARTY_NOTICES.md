@@ -204,6 +204,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **License:** Apache License, Version 2.0 (Copyright Newmean AI and contributors)
 - **Role:** Optional pure-C on-device neural PII NER detector behind CloakDoor's Privacy Shield.
 
+### 11. Everystate (`v0.4.4`)
+- **Source:** https://github.com/mattzcarey/everystate
+- **License:** MIT License (Copyright Matt Carey)
+- **Role:** Native statically-linked Linux arm64 TLA+ model checker, PlusCal translator, and trace conformance verifier bundled read-only inside the Pi guest microVM (`/usr/local/bin/everystate` and `/usr/local/share/cloak/skills/formal-verification/`) and used by `formal/` to check Cloak's bounded privacy and payment state-machine specifications.
+
 ---
 
 ## Optional Downloaded Open-Weight Local Models

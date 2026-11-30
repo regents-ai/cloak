@@ -1,0 +1,4 @@
+{"state":{"stage":"ingress","hasSecret":false,"paid":false}}
+{"action":"RunTripwire","state":{"stage":"tripwire_ok"}}
+{"action":"MaskClean","state":{"stage":"masked"}}
+{"action":"RewriteError","state":{"stage":"stopped","rewriterFailed":true,"paid":false}}

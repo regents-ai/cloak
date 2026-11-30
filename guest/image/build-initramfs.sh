@@ -85,6 +85,15 @@ mkdir $pi
 tar -xzf /pi/earendil-works-pi-coding-agent-1.3.0.tgz -C $pi --strip-components 1 --no-same-owner
 ln -s ../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js $root/usr/local/bin/pi
 
+# Everystate: statically-linked Linux arm64 TLA+ model checker & trace conformance
+# verifier (MIT, zero JVM) + its formal-verification skill, available read-only on
+# PATH inside Pi's bubblewrap sandbox for private offline protocol verification.
+mkdir -p /tmp/everystate $root/usr/local/share/doc/everystate $root/usr/local/share/cloak/skills
+tar -xzf /everystate/everystate-0.4.4.tgz -C /tmp/everystate --strip-components 1 --no-same-owner
+install -m 0755 /tmp/everystate/native/linux-arm64/everystate $root/usr/local/bin/everystate
+cp /tmp/everystate/LICENSE $root/usr/local/share/doc/everystate/LICENSE
+cp -a /tmp/everystate/skills/formal-verification $root/usr/local/share/cloak/skills/formal-verification
+
 # Shared libraries the dynamic programs need, from this image's glibc.
 for elf in /bin/bash /usr/bin/bwrap /usr/bin/curl $root/usr/local/bin/node /usr/lib/$arch/torsocks/libtorsocks.so $root/usr/bin/cloak-sender \
 	/usr/sbin/cryptsetup /usr/sbin/mke2fs $root/opt/zkapi/bin/zkapi-walletd; do
@@ -138,6 +147,8 @@ chmod 1777 $root/tmp
 		e2fsprogs libext2fs2t64
 	(cd /node && sha256sum node-v24.22.2-linux-arm64.tar.xz)
 	(cd /pi && sha256sum earendil-works-pi-coding-agent-1.3.0.tgz)
+	(cd /everystate && sha256sum everystate-0.4.4.tgz)
+	(cd $root/usr/local/bin && sha256sum everystate)
 	(cd /proof-setup && sha256sum request.pk request.vk withdrawal.pk withdrawal.vk)
 	cd /out && sha256sum Image initrd.gz cloak-adapter cloak-port cloak-rewrite-check cloak-daemon cloak-agent-check \
 		cloak-runner cloak-routing-probe cloak-vsock-probe cloak-sender cloak-pay cloak-pay-walletd cover.json

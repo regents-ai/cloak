@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+### Formal Verification & Offline TLA+ Workbench (`Everystate`)
+- **Bounded TLA+ state-machine & trace-conformance suite (`formal/`)**: Added four `everystate@0.4.4`-checked TLA+ specifications modeling Cloak’s core isolation, fail-closed, and payment invariants (`ModeIsolation.tla`, `CloakDoorFailClosed.tla`, `ZkApiExpiryGuard.tla`, and `TempoChannel.tla`), verified across 13 model configurations (4 hardened `ok` + 9 planted-bug counterexample configs catching `NoLocalAccessToCloud`, `ModeLockedAfterFirstTurn`, `NoRawFallbackOnRewriterError`, `NeuralPiiFailClosed`, `NoAliasRestoreInToolArgs`, `NoGasShortfallFreeze`, `NoWithdrawWhileTurnActive`, `GracePeriodRespected`, and `NoSpendAfterClose`) and 12 `everystate conform` trace checks. These check bounded model invariants and recorded traces; they do not substitute for an external security audit.
+- **Private offline TLA+ workbench in Pi Agent microVM**: Pinned `everystate@0.4.4` (MIT, `sha512`-verified) in `reference/sources.json`, updated `guest/build.sh` and `guest/image/build-initramfs.sh` to bundle the statically-linked `linux-arm64` `everystate` binary at `/usr/local/bin/everystate` (zero JVM, zero extra shared libraries) plus Everystate's `formal-verification` skill at `/usr/local/share/cloak/skills/formal-verification/` inside Pi's read-only `/usr` sandbox, recorded both hashes in `guest-manifest.txt`, and documented attribution in `THIRD_PARTY_NOTICES.md`.
+
 ## v0.5.2 (Beta) — 2026-11-30
 
 ### UI Polish

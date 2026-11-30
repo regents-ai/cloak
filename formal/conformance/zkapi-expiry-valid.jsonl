@@ -1,0 +1,7 @@
+{"state":{"vault":"active","balance":2,"escrow":0,"turnBusy":false,"nearExpiry":false,"gasOk":true,"gasChecked":false}}
+{"action":"StartTurn","state":{"turnBusy":true,"balance":1,"escrow":1}}
+{"action":"EnterExpiryWindow","state":{"nearExpiry":true}}
+{"action":"SettleTurn","state":{"turnBusy":false,"escrow":0}}
+{"action":"CheckGas","state":{"gasChecked":true}}
+{"action":"QuoteAutoWithdraw","state":{"vault":"withdrawal_quoted","frozeWithoutGas":false,"withdrewWhileBusy":false}}
+{"action":"ConfirmWithdraw","state":{"vault":"withdrawn","balance":0}}

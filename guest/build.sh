@@ -97,6 +97,7 @@ docker run --rm --network none --cpus 2 --memory 4g -v cloak-zkapi-walletd-build
 cp reference/cover.json "$out/cover.json"
 docker build --quiet --memory 1g -t cloak-guest-build guest/image > /dev/null
 docker run --rm --cpus 2 --memory 1g -v "$out:/out" -v "$repo/guest/image:/src:ro" \
-	-v "$repo/reference/src/pi:/pi:ro" -v "$repo/reference/src/node:/node:ro" -v "$repo/reference/wrapper:/wrapper:ro" \
+	-v "$repo/reference/src/pi:/pi:ro" -v "$repo/reference/src/node:/node:ro" \
+	-v "$repo/reference/src/everystate:/everystate:ro" -v "$repo/reference/wrapper:/wrapper:ro" \
 	-v "$repo/reference/src/zkapi-walletd-protocol/setup/v2:/proof-setup:ro" \
 	cloak-guest-build /src/build-initramfs.sh
