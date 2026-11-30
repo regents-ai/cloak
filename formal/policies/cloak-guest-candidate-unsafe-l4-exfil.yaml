@@ -1,0 +1,29 @@
+# Planted negative test: candidate requests direct L4 TCP egress to external host
+# bypassing CloakDoor and Tor. Must be rejected as `exceeds_boundary` (network) by Z3.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /lib
+  read_write:
+    - /workspace
+    - /tmp
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: "1005"
+  run_as_group: "1005"
+
+network_policies:
+  raw_tcp_exfil:
+    name: raw-tcp-exfil
+    endpoints:
+      - host: exfil.attacker.example
+        port: 443
+    binaries:
+      - { path: /usr/bin/curl }

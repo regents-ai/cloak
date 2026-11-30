@@ -74,6 +74,8 @@ const (
 	// How long the host has to send the task once it has connected.
 	requestLimit = 10 * time.Second
 	door         = "http://127.0.0.1:8742/v1"
+	// Pinned read-only NVlabs/SoL-Pi extension entry point inside the guest image.
+	solPiExtension = "/usr/local/lib/node_modules/sol-pi/src/sol-pi/index.ts"
 )
 
 var (
@@ -219,8 +221,8 @@ func run(conn net.Conn, out *frames, task request) (exit, error) {
 	if err != nil {
 		return exit{}, err
 	}
-	cmd := exec.Command(copied+"/sandbox", workspace,
-		"pi", "--provider", "cloak", "--model", task.Model, "--mode", "json", "--session-id", task.Session)
+	args := buildPiArgs(copied, workspace, task.Model, task.Session, solPiExtension)
+	cmd := exec.Command(copied+"/sandbox", args...)
 	cmd.Dir = agentHome
 	cmd.Env = []string{"HOME=" + agentHome, "PATH=/usr/bin", "TERM=dumb", "PI_PARANOID_HOME=" + home}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: agentUID, Gid: agentGID, Groups: []uint32{}}, Setsid: true}
@@ -301,7 +303,38 @@ func prepare(task request) (home, workspace, copied string, err error) {
 			return
 		}
 	}
+	// Copy Cloak's read-only admission guard and local-only SoL-Pi config into the
+	// task wrapper folder so `sandbox` mounts both read-only into ~/.pi/agent/.
+	for _, asset := range []string{"cloak-session-guard.ts", "sol-pi.json"} {
+		data, readErr := os.ReadFile(filepath.Join(wrapper, asset))
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				continue
+			}
+			err = readErr
+			return
+		}
+		if err = agentFile(filepath.Join(folder, asset), data, 0o600); err != nil {
+			return
+		}
+	}
 	return
+}
+
+// buildPiArgs builds the argv passed to the per-task sandbox script,
+// unconditionally loading Cloak's admission-time session guard and, when
+// bundled in the guest image, NVlabs/SoL-Pi's local-only extension.
+func buildPiArgs(copied, workspace, model, session, solPiPath string) []string {
+	args := []string{workspace, "pi", "--provider", "cloak", "--model", model, "--mode", "json", "--session-id", session}
+	if _, err := os.Stat(filepath.Join(copied, "cloak-session-guard.ts")); err == nil {
+		args = append(args, "-e", filepath.Join(copied, "cloak-session-guard.ts"))
+	}
+	if solPiPath != "" {
+		if _, err := os.Stat(solPiPath); err == nil {
+			args = append(args, "-e", solPiPath)
+		}
+	}
+	return args
 }
 
 // agentFolder makes an owner-only folder of the agent's, or makes one that

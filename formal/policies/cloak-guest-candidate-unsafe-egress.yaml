@@ -1,0 +1,33 @@
+# Planted negative test: candidate attempts direct cloud LLM egress
+# (`api.openai.com:443`) bypassing CloakDoor & Tor.
+# Must be rejected as `Exceeds` by `openshell-prover` Z3 containment check.
+
+version: 1
+
+filesystem_policy:
+  include_workdir: false
+  read_only:
+    - /usr
+    - /lib
+  read_write:
+    - /workspace
+    - /tmp
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: "1005"
+  run_as_group: "1005"
+
+network_policies:
+  direct_cloud_leak:
+    name: direct-cloud-bypass
+    endpoints:
+      - host: api.openai.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-write
+    binaries:
+      - { path: /usr/local/bin/node }

@@ -239,6 +239,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### 13. NVlabs/SoL-Pi (`097fad01`)
+- **Source:** https://github.com/NVlabs/SoL-Pi
+- **License:** MIT License
+- **Role:** Standalone Pi 1.3.0 harness efficiency extension (`actionFusion` + `observationPack`, local-only profile with zero external model calls) bundled read-only into the guest microVM under `/usr/local/lib/node_modules/sol-pi`.
+
+### 14. OpenShell Policy Prover (`ai-openshell/openshell`, `openshell-prover`)
+- **Source:** https://github.com/ai-openshell/openshell
+- **License:** Apache License, Version 2.0
+- **Role:** Z3 SMT policy containment verifier used by `formal/check.py` to formally check Cloak's Pi guest containment policy boundaries (`formal/policies/`) alongside Everystate TLA+ specifications.
+
 ---
 
 ## Optional Downloaded Open-Weight Local Models

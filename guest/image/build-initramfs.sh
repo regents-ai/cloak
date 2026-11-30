@@ -94,6 +94,16 @@ install -m 0755 /tmp/everystate/native/linux-arm64/everystate $root/usr/local/bi
 cp /tmp/everystate/LICENSE $root/usr/local/share/doc/everystate/LICENSE
 cp -a /tmp/everystate/skills/formal-verification $root/usr/local/share/cloak/skills/formal-verification
 
+# NVlabs/SoL-Pi: standalone zero-patch Pi 1.3.0 efficiency extension (MIT),
+# installed read-only under /usr/local/lib/node_modules/sol-pi. Driven solely
+# by Cloak's read-only sol-pi.json (actionFusion + observationPack only).
+if [ -d /sol-pi/src/sol-pi ]; then
+	mkdir -p $root/usr/local/lib/node_modules/sol-pi/src $root/usr/local/share/doc/sol-pi
+	cp -a /sol-pi/src/sol-pi $root/usr/local/lib/node_modules/sol-pi/src/sol-pi
+	cp /sol-pi/package.json $root/usr/local/lib/node_modules/sol-pi/package.json
+	cp /sol-pi/LICENSE $root/usr/local/share/doc/sol-pi/LICENSE
+fi
+
 # Shared libraries the dynamic programs need, from this image's glibc.
 for elf in /bin/bash /usr/bin/bwrap /usr/bin/curl $root/usr/local/bin/node /usr/lib/$arch/torsocks/libtorsocks.so $root/usr/bin/cloak-sender \
 	/usr/sbin/cryptsetup /usr/sbin/mke2fs $root/opt/zkapi/bin/zkapi-walletd; do

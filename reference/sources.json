@@ -105,6 +105,15 @@
       "commit": "52fdb628936dda1e87a315252e62524ee301b778",
       "full_history": false,
       "role": "Pure-Swift MLX + JANGH2 + DSpark speculative decoding runtime (MIT, zero Python) built into vmlx-worker/cloak-worker-vmlx for fast Local Mode chat models such as OsaurusAI/Inkling-2-Mini-JANGH2. Matches the exact revision pinned in vmlx-worker/Package.swift."
+    },
+    {
+      "name": "sol-pi",
+      "kind": "git",
+      "url": "https://github.com/NVlabs/SoL-Pi.git",
+      "ref": "main",
+      "commit": "097fad0105181dd93003eb4948a0d649a550bfe2",
+      "full_history": false,
+      "role": "Standalone, zero-patch Pi 1.3.0 efficiency extension (MIT, arXiv:2609.20519) bundled read-only into the guest microVM under /usr/local/lib/node_modules/sol-pi with Cloak's local-only sol-pi.json profile (actionFusion + observationPack enabled; evidencePreservingReducer and onlineContextCompact disabled for zero extra model calls)."
     }
   ]
 }

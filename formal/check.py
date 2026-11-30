@@ -1,17 +1,20 @@
-"""Run all Regents Cloak TLA+ models and trace conformance suites via Everystate.
+"""Run all Regents Cloak TLA+ models, trace conformance suites, and OpenShell Z3 policy checks.
 
-Checks the three safety domains required by AGENTS.md (money, sandbox/mode
+Checks the safety domains required by AGENTS.md (money, sandbox/mode
 isolation, and fail-closed proof before sending):
-  1. ModeIsolation        — turn-1 mode lock + zero Local Access leakage to cloud
-  2. CloakDoorFailClosed  — Secret Tripwire, Neural PII fail-closed, Rewriter REF04, tool-arg aliases
-  3. ZkApiExpiryGuard     — single-deposit escrow + gas-checked idle auto-withdraw
-  4. TempoChannel         — Boundless/Tempo cooperative close vs 15-min unilateral grace
+  1. ModeIsolation           — turn-1 mode lock + zero Local Access leakage to cloud
+  2. CloakDoorFailClosed     — Secret Tripwire, Neural PII fail-closed, Rewriter REF04, tool-arg aliases
+  3. ZkApiExpiryGuard        — single-deposit escrow + gas-checked idle auto-withdraw
+  4. TempoChannel            — Boundless/Tempo cooperative close vs 15-min unilateral grace
+  5. SessionHistoryIsolation — admission-time redaction + Pi session store isolation (pi-admission)
+  6. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest policy YAML
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODELS = HERE / "models"
 CONFORMANCE = HERE / "conformance"
+POLICIES = HERE / "policies"
 EVERYSTATE = HERE / "node_modules" / ".bin" / "everystate"
 
 MODEL_CHECKS = [
@@ -36,6 +40,9 @@ MODEL_CHECKS = [
     ("TempoChannel", "TempoChannel", 0, "ok", None),
     ("TempoChannel", "TempoChannelUnsafeGrace", 12, "invariant", "GracePeriodRespected"),
     ("TempoChannel", "TempoChannelUnsafeSpend", 12, "invariant", "NoSpendAfterClose"),
+    ("SessionHistoryIsolation", "SessionHistoryIsolation", 0, "ok", None),
+    ("SessionHistoryIsolation", "SessionHistoryUnsafeDiskWrite", 12, "invariant", "NoRawSecretInSessionStore"),
+    ("SessionHistoryIsolation", "SessionHistoryUnsafeToolRead", 12, "invariant", "NoEncodedRedactionBypass"),
 ]
 
 CONFORM_CHECKS = [
@@ -51,6 +58,25 @@ CONFORM_CHECKS = [
     ("TempoChannel", "TempoChannel", "tempo-channel-valid.jsonl", 0, None),
     ("TempoChannel", "TempoChannel", "tempo-channel-early-bug.jsonl", 20, None),
     ("TempoChannel", "TempoChannelUnsafeGrace", "tempo-channel-early-bug.jsonl", 12, "GracePeriodRespected"),
+    ("SessionHistoryIsolation", "SessionHistoryIsolation", "session-isolation-valid.jsonl", 0, None),
+    ("SessionHistoryIsolation", "SessionHistoryIsolation", "session-isolation-bypass-bug.jsonl", 20, None),
+    (
+        "SessionHistoryIsolation",
+        "SessionHistoryUnsafeToolRead",
+        "session-isolation-bypass-bug.jsonl",
+        12,
+        "NoEncodedRedactionBypass",
+    ),
+]
+
+POLICY_BOUNDARY = "cloak-guest-boundary.yaml"
+POLICY_CHECKS = [
+    ("cloak-guest-candidate-valid.yaml", 0, "within_boundary", None),
+    ("cloak-guest-candidate-unsafe-egress.yaml", 1, "exceeds_boundary", "network"),
+    ("cloak-guest-candidate-unsafe-l4-exfil.yaml", 1, "exceeds_boundary", "network"),
+    ("cloak-guest-candidate-unsafe-root.yaml", 1, "exceeds_boundary", "process"),
+    ("cloak-guest-candidate-unsafe-fs-wrapper.yaml", 3, "unsupported", None),
+    ("cloak-guest-candidate-unsafe-fs-paydisk.yaml", 3, "unsupported", None),
 ]
 
 
@@ -65,21 +91,42 @@ def resolve_everystate() -> Path:
     )
 
 
+def resolve_openshell_prover() -> Path | None:
+    env_bin = os.environ.get("OPENSHELL_PROVER_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return Path(env_bin)
+    for candidate in (
+        shutil.which("openshell-prover"),
+        str(Path.home() / ".local" / "bin" / "openshell-prover"),
+    ):
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    return None
+
+
 def run_json(cmd: list[str], cwd: Path) -> tuple[int, dict, float]:
     t0 = time.perf_counter()
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     dt = time.perf_counter() - t0
-    lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
-    if not lines:
-        raise RuntimeError(f"everystate returned no output (exit {proc.returncode}): {cmd}")
-    return proc.returncode, json.loads(lines[-1]), dt
+    raw = proc.stdout.strip() or proc.stderr.strip()
+    if not raw:
+        raise RuntimeError(f"command returned no output (exit {proc.returncode}): {cmd}")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        lines = [ln for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+        parsed = json.loads(lines[-1])
+    return proc.returncode, parsed, dt
 
 
 def main() -> int:
+    require_prover = "--require-prover" in sys.argv[1:]
     bin_path = resolve_everystate()
     failures: list[str] = []
 
-    print("Regents Cloak — Everystate TLA+ model checking (13 configs across 4 state machines)")
+    print(
+        f"Regents Cloak — Everystate TLA+ model checking ({len(MODEL_CHECKS)} configs across 5 state machines)"
+    )
     for spec, cfg, wanted_exit, wanted_status, wanted_prop in MODEL_CHECKS:
         code, res, dt = run_json(
             [str(bin_path), "-json", "-workers", "1", "-config", f"{cfg}.cfg", f"{spec}.tla"],
@@ -87,7 +134,7 @@ def main() -> int:
         )
         broken = res.get("name", "-") if res.get("status") != "ok" else "-"
         print(
-            f"  {cfg:<30} exit={code:<2} status={res.get('status'):<10} "
+            f"  {cfg:<32} exit={code:<2} status={res.get('status'):<10} "
             f"broken={broken:<29} distinct={res.get('distinct', '-'):<4} {dt:.3f}s"
         )
         if code != wanted_exit or res.get("status") != wanted_status:
@@ -95,7 +142,7 @@ def main() -> int:
         if wanted_prop and res.get("name") != wanted_prop:
             failures.append(f"{cfg}: expected invariant {wanted_prop}, got {res.get('name')}")
 
-    print("\nRegents Cloak — Everystate trace conformance (12 checks across 8 fixtures)")
+    print(f"\nRegents Cloak — Everystate trace conformance ({len(CONFORM_CHECKS)} checks across 10 fixtures)")
     for spec, cfg, fname, wanted_exit, wanted_prop in CONFORM_CHECKS:
         code, res, dt = run_json(
             [
@@ -111,13 +158,52 @@ def main() -> int:
             cwd=HERE,
         )
         print(
-            f"  {fname:<34} cfg={cfg:<26} exit={code:<2} status={res.get('status'):<10} "
+            f"  {fname:<36} cfg={cfg:<30} exit={code:<2} status={res.get('status'):<10} "
             f"line={res.get('line', '-')} {dt:.3f}s"
         )
         if code != wanted_exit:
             failures.append(f"{fname} ({cfg}): expected exit {wanted_exit}, got {code}: {res}")
         if wanted_prop and res.get("name") != wanted_prop:
             failures.append(f"{fname} ({cfg}): expected invariant {wanted_prop}, got {res.get('name')}")
+
+    prover_bin = resolve_openshell_prover()
+    if prover_bin is None:
+        if require_prover:
+            failures.append("openshell-prover binary not found (--require-prover set)")
+        else:
+            print("\nRegents Cloak — OpenShell Z3 policy containment: SKIPPED (openshell-prover not on PATH)")
+    else:
+        boundary_path = POLICIES / POLICY_BOUNDARY
+        print(
+            f"\nRegents Cloak — OpenShell Z3 policy containment ({len(POLICY_CHECKS)} checks via {prover_bin})"
+        )
+        for cand_name, wanted_exit, wanted_result, wanted_domain in POLICY_CHECKS:
+            code, res, dt = run_json(
+                [
+                    str(prover_bin),
+                    "check",
+                    str(POLICIES / cand_name),
+                    "--boundary",
+                    str(boundary_path),
+                    "-o",
+                    "json",
+                ],
+                cwd=HERE,
+            )
+            ce = res.get("counterexample") or {}
+            domain = ce.get("domain") or res.get("reason_code") or "-"
+            print(
+                f"  {cand_name:<45} exit={code:<2} result={res.get('result'):<17} "
+                f"detail={domain:<27} {dt:.3f}s"
+            )
+            if code != wanted_exit or res.get("result") != wanted_result:
+                failures.append(
+                    f"{cand_name}: expected {wanted_result} ({wanted_exit}), got {res.get('result')} ({code})"
+                )
+            if wanted_domain and ce.get("domain") != wanted_domain:
+                failures.append(
+                    f"{cand_name}: expected counterexample domain {wanted_domain}, got {ce.get('domain')}"
+                )
 
     if failures:
         print("\nFAILURES:", file=sys.stderr)

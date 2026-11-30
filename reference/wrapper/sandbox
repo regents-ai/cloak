@@ -14,10 +14,19 @@ here="$(dirname "$(realpath "$0")")"
 agent_home="${PI_PARANOID_HOME:-$HOME/.pi-paranoid}"
 mkdir -p "$agent_home"
 
-# Pi reads its provider file at ~/.pi/agent/models.json. It is bound there
-# read-only, never copied into the home: bubblewrap makes the mount point
-# inside the sandbox's own root, where a link the agent left in its home
-# leads only to what the sandbox already holds.
+# Pi reads its provider file at ~/.pi/agent/models.json, SoL-Pi local config at
+# ~/.pi/agent/sol-pi.json, and Cloak's admission guard at
+# ~/.pi/agent/extensions/cloak-session-guard.ts. Each is bound read-only, never
+# copied into the mutable home, so the agent cannot tamper with provider pass,
+# enable cloud sub-calls in SoL-Pi, or disable admission-time redaction.
+extra_binds=()
+if [ -f "$here/sol-pi.json" ]; then
+  extra_binds+=(--ro-bind "$here/sol-pi.json" /home/agent/.pi/agent/sol-pi.json)
+fi
+if [ -f "$here/cloak-session-guard.ts" ]; then
+  extra_binds+=(--ro-bind "$here/cloak-session-guard.ts" /home/agent/.pi/agent/extensions/cloak-session-guard.ts)
+fi
+
 exec bwrap \
   --unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
   --die-with-parent --new-session \
@@ -30,6 +39,7 @@ exec bwrap \
   --proc /proc --dev /dev --tmpfs /tmp \
   --bind "$agent_home" /home/agent \
   --ro-bind "$here/models.json" /home/agent/.pi/agent/models.json \
+  "${extra_binds[@]}" \
   --bind "$workspace" /workspace --chdir /workspace \
   --clearenv \
   --setenv HOME /home/agent --setenv PATH /usr/local/bin:/usr/bin \
