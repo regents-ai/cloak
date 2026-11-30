@@ -876,9 +876,7 @@ private struct WalletButton: View {
             Button {
                 chat.showingWallet = true
             } label: {
-                Label {
-                    Text("Funds")
-                } icon: {
+                HStack(spacing: 6) {
                     Image(systemName: "creditcard")
                         .overlay(alignment: .bottomTrailing) {
                             if let (tint, _) = warning {
@@ -889,9 +887,11 @@ private struct WalletButton: View {
                                     .offset(x: 3, y: 3)
                             }
                         }
+                    Text("Funds")
                 }
-                .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 6)
             }
+            .accessibilityLabel("Funds")
             .tip(warning.map { "Funds. \($0.1)" } ?? "Manage Funds")
             .accessibilityValue(warning?.1 ?? "")
             .disabled(!chat.isOpen)
