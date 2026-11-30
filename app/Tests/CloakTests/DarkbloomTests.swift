@@ -398,6 +398,87 @@ struct DarkbloomTests {
         #expect(mode.shownKey == nil)
     }
 
+    @Test("On-demand routable Darkbloom model reports .serving rather than staying stuck on .loading")
+    @MainActor
+    func onDemandRoutableModelReportsServingNotLoading() async {
+        let (events, emit) = AsyncThrowingStream.makeStream(of: DarkbloomSnapshot.self)
+        defer { emit.finish() }
+
+        let routableOnDemand = DarkbloomSnapshot.Model(
+            id: "ternary-bonsai-2-27b",
+            displayName: "PrismML Bonsai 2 27B",
+            sizeGb: 8.6,
+            memoryGb: 10.0,
+            downloaded: true,
+            serving: true,
+            loaded: false,
+            eligible: true,
+            network: true,
+            registration: "routable"
+        )
+        let initial = DarkbloomSnapshot(
+            version: "0.10.19",
+            linked: true,
+            state: "running",
+            providerStatus: "online",
+            models: [routableOnDemand],
+            operations: [],
+            memory: .init(totalGb: 48, pinBudgetGb: 32),
+            endpoint: .init(baseUrl: "http://127.0.0.1:8001/v1", authenticated: true)
+        )
+        let client = DarkbloomControlClient(
+            state: { () async throws(DarkbloomError) in initial },
+            cloud: { () async throws(DarkbloomError) in DarkbloomCloudEarnings(linked: true) },
+            endpointKey: { () async throws(DarkbloomError) in nil },
+            act: { _ throws(DarkbloomError) in DarkbloomSnapshot.Operation(id: "noop", action: "noop", state: "succeeded") },
+            events: { events }
+        )
+        let setup = DarkbloomSetup(
+            job: .init(mode: .both, bind: "127.0.0.1:8001", models: ["ternary-bonsai-2-27b"], loaded: true, running: true, runsAtLoad: false)
+        )
+        let mode = DarkbloomMode(parts: DarkbloomMode.Parts(
+            systemFits: { true },
+            cloakMemory: { 8 * 1_073_741_824 },
+            find: { () async throws(DarkbloomFailure) in
+                .ready(Darkbloom.Found(
+                    binary: URL(filePath: "/tmp/darkbloom"),
+                    version: "0.10.19",
+                    flags: ["--local", "--me-first", "--route", "--bind", "--model"],
+                    control: client,
+                    snapshot: initial
+                ))
+            },
+            discoverControl: { () throws(DarkbloomFailure) in client },
+            isDaemonAlive: { true },
+            run: { _, _, _ throws(DarkbloomFailure) in },
+            install: { _ throws(DarkbloomFailure) in },
+            capture: { _, _ in "" },
+            readSetup: { _ in setup },
+            fetchPricing: { nil },
+            fetchCapabilities: { _ in [:] },
+            hostSupports: { _ in true },
+            openURL: { _ in },
+            loadChosenModel: { nil },
+            saveChosenModel: { _ in },
+            pollInterval: .milliseconds(20),
+            reconnectDelay: .milliseconds(20)
+        ))
+
+        mode.open()
+        await Self.until { mode.connected }
+        #expect(mode.state == .serving)
+
+        // When a model is genuinely starting (not loaded, not routable, provider offline), it still reports .loading.
+        var warming = initial
+        warming.providerStatus = "offline"
+        warming.models[0].registration = "none"
+        emit.yield(warming)
+        await Self.until { mode.state == .loading }
+        #expect(mode.state == .loading)
+
+        mode.close()
+    }
+
     // MARK: - Helpers
 
     private static func until(_ condition: @MainActor () async -> Bool) async {

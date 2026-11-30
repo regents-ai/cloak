@@ -231,7 +231,14 @@ public final class DarkbloomMode {
         case "starting":
             return .loading
         case "running":
-            let ready = setup.job?.mode == .onlyMe ? snapshot.endpoint != nil : snapshot.models.contains { $0.serving && $0.loaded }
+            let ready: Bool
+            if setup.job?.mode == .onlyMe {
+                ready = snapshot.endpoint != nil
+            } else {
+                ready = snapshot.models.contains {
+                    $0.serving && ($0.loaded || $0.registration == "routable")
+                } || (snapshot.endpoint != nil && snapshot.providerStatus == "online")
+            }
             return ready ? .serving : .loading
         case "stopped":
             if setup.job?.mode == .onlyMe, setup.job?.running == true { return .loading }
