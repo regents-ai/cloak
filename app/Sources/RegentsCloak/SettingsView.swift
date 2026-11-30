@@ -793,7 +793,7 @@ private struct LocalAccessPane: View {
             } header: {
                 Text("macOS Personal Data (Opt-in)")
             } footer: {
-                Text("You can also attach PDF, document, image (OCR), Markdown, text, or code files per message directly from Local Mode's composer bar.")
+                Text("You can also attach PDFs, documents, photos (vision Q&A or OCR), audio/video files (local transcription), Markdown, text, or code per message directly from Local Mode's composer bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1231,7 +1231,7 @@ private struct FeedbackPane: View {
     @State private var recentCrash: DiagnosticReport.CrashInfo?
 
     /// The release, which `build.sh` writes into the app.
-    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
+    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.1"
     private static let email = "build@regents.sh"
     private static let emailURL = URL(string: "mailto:build@regents.sh?subject=Cloak%20\(release)%20Feedback")!
     private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
@@ -1489,6 +1489,7 @@ private struct OfflineDatasetSection: View {
                             in: Double(dataset.minLevel)...Double(dataset.maxLevel),
                             step: 1
                         )
+                        .labelsHidden()
                         .disabled(active != nil)
                         HStack {
                             Text("Min (\(OfflineDataset.formatBytes(dataset.totalBytes(upTo: dataset.minLevel))))")

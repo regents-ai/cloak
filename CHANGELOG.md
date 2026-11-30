@@ -2,6 +2,17 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.5.1 (Beta) — 2026-11-30
+
+### UI & State Polish (Post-v0.5.0 Visual QA)
+- **Default local model consistency**: Updated `Chat.recommendedLocalDownload` to follow `MacHardwareProfile.current.localModelGuidance.recommendedBuiltInID` (filtering out the prompt rewriter), aligning Chat's titlebar pill, Local onboarding card, and Welcome Tour (`16 GB+ Macs`) with **Settings → Local Models** (`Inkling 2 Mini (Fast)` on 16 GB+ Macs; `Qwen 3.5 4B (Fast + Vision)` on 8 GB Macs).
+- **`MenuPanel` top-edge clamping**: Clamped `MenuPanelController.position(below:size:)` and `updateHeightPinnedToTop()` against `visible.maxY - 6` in addition to `visible.minY + 8`, preventing the menu bar panel from rendering above the top edge of the display when the status item is overflowed.
+- **`Run on` titlebar popover**: Excluded prompt-rewriter models (`rewords`) from **This Mac**, ordered curated task picks (`Everyday`, `Fast & small`, `Coding & tools`) alongside any installed/active local model, and raised popover max height (`620pt`) so `Boundless`, `zkAPI`, and footer links fit without mid-row clipping.
+- **Dynamic Beta Wallet Notice version**: Replaced hardcoded `Cloak v0.2` text in `BetaWalletNotice` (**Funds** sheet & **Settings → Wallets**) with the live `CFBundleShortVersionString`.
+- **Offline Data slider alignment**: Added `.labelsHidden()` to `OfflineDatasetRow` sliders so macOS grouped `Form` no longer shifts scale sliders right into an indented control column.
+- **Darkbloom `Serving` badge guard**: Guarded `DarkbloomMode.isModelServing(_:)` on `isOn` so models stop showing a green `Serving` pill (and `Turn Off first` deletion lock) while Darkbloom is `Stopped`.
+- **Local attachment copy**: Updated **Settings → Local Access** footer and Chat's **Attach** tooltip from `image (OCR)` to note local photo vision Q&A/OCR and audio/video transcription.
+
 ## v0.5.0 (Beta) — 2026-11-30
 
 ### NEAR AI Cloud: E2EE v3, `provider_tee` Response Signatures & Multi-Model TEE Catalog

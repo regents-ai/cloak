@@ -1193,6 +1193,11 @@ struct BetaBadge: View {
 struct BetaWalletNotice: View {
     var includeZkAPILimit: Bool = false
 
+    private static var versionLabel: String {
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5"
+        return "Cloak v\(version)"
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -1206,8 +1211,8 @@ struct BetaWalletNotice: View {
                 }
                 Text(
                     includeZkAPILimit
-                        ? "Cloak v0.2 is beta software and has not been independently audited. Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched zkAPI deposits. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
-                        : "Cloak v0.2 is beta software and has not been independently audited. Keep balances small — wallet keys stay on this Mac only (never synced to iCloud), so wiping or losing this Mac without a backup permanently loses funds. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
+                        ? "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched zkAPI deposits. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
+                        : "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small — wallet keys stay on this Mac only (never synced to iCloud), so wiping or losing this Mac without a backup permanently loses funds. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

@@ -245,8 +245,9 @@ public final class DarkbloomMode {
     }
 
     public func isModelServing(_ model: DarkbloomSnapshot.Model) -> Bool {
+        guard isOn else { return false }
         if model.serving { return true }
-        guard isOn, let configured = setup.job?.models, !configured.isEmpty else { return false }
+        guard let configured = setup.job?.models, !configured.isEmpty else { return false }
         return configured.contains(model.id)
     }
 

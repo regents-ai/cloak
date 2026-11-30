@@ -204,8 +204,11 @@ final class MenuPanelController: NSObject {
         let next = measuredSize()
         let current = panel.frame
         guard abs(current.height - next.height) > 1 else { return }
-        let top = current.maxY
-        let frame = NSRect(x: current.minX, y: top - next.height, width: next.width, height: next.height)
+        let screen = anchorButtonWindow?.screen ?? panel.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let top = min(current.maxY, visible.maxY - 6)
+        let y = max(visible.minY + 8, top - next.height)
+        let frame = NSRect(x: current.minX, y: y, width: next.width, height: next.height)
         panel.setFrame(frame, display: true, animate: true)
     }
 
@@ -230,8 +233,11 @@ final class MenuPanelController: NSObject {
 
         let idealX = buttonFrame.midX - size.width / 2
         let clampedX = min(max(idealX, visible.minX + 8), visible.maxX - size.width - 8)
-        let y = buttonFrame.minY - size.height - 6
-        panel.setFrameOrigin(NSPoint(x: clampedX, y: max(visible.minY + 8, y)))
+        let idealY = buttonFrame.minY - size.height - 6
+        let minY = visible.minY + 8
+        let maxY = max(minY, visible.maxY - size.height - 6)
+        let clampedY = min(max(idealY, minY), maxY)
+        panel.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
     }
 
     private func installMonitors() {

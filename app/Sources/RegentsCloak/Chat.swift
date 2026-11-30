@@ -558,14 +558,15 @@ final class Chat {
         downloads.first(where: \.rewords)!
     }
 
-    /// The best Local answer model that fits this Mac's memory:
-    /// Prefers the fast pure-Swift vMLX Inkling 2 Mini (10.2 GB JANGH2, 60+ tok/s,
-    /// fits 16 GB+ Macs) when bundled, falling back to the largest fitting GGUF
-    /// tier (Unsloth 13.6 GB on 24 GB Macs, Xylolabs NVFP4 17.6 GB on >=32 GB
-    /// Macs, or Qwen 3.5 9B on 16 GB Macs without vMLX).
+    /// The best everyday Local answer model that fits this Mac's memory,
+    /// matching `Settings → Local Models`'s hardware guidance (`Inkling 2 Mini
+    /// (Fast)` on 16 GB+ Macs, `Qwen 3.5 4B (Fast + Vision)` on 8 GB Macs).
     var recommendedLocalDownload: ModelDownload {
-        downloads.last(where: { $0.fits && $0.model.engine == .vmlx })
-            ?? downloads.last(where: \.fits)
+        let chatDownloads = downloads.filter { !$0.rewords }
+        let preferred = MacHardwareProfile.current.localModelGuidance.recommendedBuiltInID
+        return chatDownloads.first(where: { $0.fits && $0.model.name == preferred })
+            ?? chatDownloads.first(where: { $0.fits && $0.model.engine == .vmlx })
+            ?? chatDownloads.last(where: \.fits)
             ?? rewordingDownload
     }
 

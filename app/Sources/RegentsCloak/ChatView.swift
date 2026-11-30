@@ -2771,7 +2771,7 @@ private struct LocalComposeControls: View {
             .buttonStyle(.plain)
             .hover(Capsule())
             .glassEffect(.regular.interactive(), in: .capsule)
-            .tip("Attach local PDF, document, image (OCR), Markdown, text, or code files — or drag & drop them into the message box.")
+            .tip("Attach local PDFs, documents, photos, audio/video files, Markdown, text, or code — or drag & drop them into the message box.")
 
             Button(action: onOpenLocalAccess) {
                 HStack(spacing: 5) {
@@ -3389,7 +3389,42 @@ private struct TitlebarModePill: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
 
-                        ForEach(chat.downloads.filter(\.fits), id: \.model.name) { dl in
+                        let pickerDownloads: [ModelDownload] = {
+                            let chatDownloads = chat.downloads.filter { !$0.rewords && $0.fits }
+                            let hardware = MacHardwareProfile.current
+                            let chipTier: LocalChipTier = switch hardware.tier {
+                            case .base: .base
+                            case .pro: .pro
+                            case .max: .max
+                            case .ultra: .ultra
+                            }
+                            let activeName = chat.answerDownload?.model.name
+                            var ordered: [ModelDownload] = []
+                            var seen: Set<String> = []
+                            for role in [LocalModelRole.everyday, .fastSmall, .codingTools] {
+                                if let rec = LocalModelCatalog.recommended(
+                                    for: role,
+                                    memoryGiB: hardware.memoryGiB,
+                                    chipTier: chipTier,
+                                    chipGeneration: hardware.generation
+                                ),
+                                    let id = rec.builtInModelName,
+                                    let dl = chatDownloads.first(where: { $0.model.name == id }),
+                                    seen.insert(id).inserted
+                                {
+                                    ordered.append(dl)
+                                }
+                            }
+                            for dl in chatDownloads {
+                                let keep = dl.state == .installed || dl.isUnderWay || dl.model.name == activeName
+                                if keep, seen.insert(dl.model.name).inserted {
+                                    ordered.append(dl)
+                                }
+                            }
+                            return ordered.isEmpty ? chatDownloads : ordered
+                        }()
+
+                        ForEach(pickerDownloads, id: \.model.name) { dl in
                             let selected = kind == .llama && chat.settings.externalLocalSelection == nil
                                 && chat.answerDownload?.model.name == dl.model.name
                             let caps = LocalModelCatalog.builtInRecord(for: dl.model.name)?.capabilities
@@ -3609,8 +3644,8 @@ private struct TitlebarModePill: View {
                 }
                 .padding(12)
             }
-            .frame(width: 340)
-            .frame(maxHeight: 500)
+            .frame(width: 348)
+            .frame(maxHeight: 620)
         }
         .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: chat.selected)). Click to choose where this chat runs.")
     }
