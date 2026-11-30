@@ -311,7 +311,7 @@ private struct ProjectSwitcherRow: View {
             }
             Divider()
             Button("Manage Projects…") {
-                AppDelegate.current.showSettings(on: .projects)
+                AppDelegate.current.showLocalModelsSettings(.projects)
             }
         } label: {
             HStack(spacing: 6) {

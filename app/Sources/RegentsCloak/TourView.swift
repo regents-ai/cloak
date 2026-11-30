@@ -2,11 +2,10 @@ import CloakChat
 import CloakSupervisor
 import SwiftUI
 
-/// Hardware-aware 3-step Welcome Tour shown once on first launch and
-/// replayable anytime from the menu bar ("Take a Tour…") or Chat's onboarding
-/// card. Tailors its recommendations to this Mac's memory (16 GB+ Apple Silicon
-/// vs. 8 GB / unsupported Macs) and surfaces Cloak's key privacy features
-/// without nagging tooltips.
+/// Streamlined 2-step First-60-Seconds onboarding tour shown once on first launch
+/// and replayable anytime from the menu bar ("Take a Tour…") or Settings → General → Status.
+/// Inspects this Mac's hardware, installed coding agents, and running localhost model servers
+/// so users start immediately with either Private Offline Chat or Protected Coding Agents.
 struct TourView: View {
     let chat: Chat
     let showNearSettings: () -> Void
@@ -16,6 +15,8 @@ struct TourView: View {
     let showServingSettings: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var step: Int
+    @State private var detectedTools: [DetectedCodingTool] = []
+    @State private var detectedServers: [String] = []
 
     init(
         chat: Chat,
@@ -32,25 +33,33 @@ struct TourView: View {
         self.showAdvancedSettings = showAdvancedSettings
         self.showConnectedApps = showConnectedApps
         self.showServingSettings = showServingSettings
-        _step = State(initialValue: min(max(initialStep, 0), 2))
+        _step = State(initialValue: min(max(initialStep, 0), 1))
     }
 
-    private let totalSteps = 3
+    private let totalSteps = 2
     private static let agentDocsURL = URL(string: "https://regents.sh/cloak#agent")!
-    private static let nearCloudURL = URL(string: "https://cloud.near.ai")!
     private static let walletGuideURL = URL(string: "https://regents.sh/docs/cloak/wallets")!
 
     private var localFits: Bool {
         chat.recommendedLocalDownload.fits
     }
 
+    private var detectedSummary: String? {
+        var names = detectedTools.map(\.name)
+        for server in detectedServers where !names.contains(server) {
+            names.append(server)
+        }
+        guard !names.isEmpty else { return nil }
+        return names.prefix(5).joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Group {
-                switch step {
-                case 0: choosePathStep
-                case 1: superpowersStep
-                default: quickstartStep
+                if step == 0 {
+                    startStep
+                } else {
+                    boundariesStep
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -87,7 +96,7 @@ struct TourView: View {
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button("Start Chatting") { dismiss() }
+                    Button("Start Using Cloak") { dismiss() }
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
                 }
@@ -95,31 +104,105 @@ struct TourView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
         }
-        .frame(width: 640, height: 610)
+        .frame(width: 630, height: 575)
+        .task {
+            let tools = await Task.detached(priority: .utility) {
+                LocalToolDetector.detectInstalled()
+            }.value
+            detectedTools = tools
+            let servers = await LocalServerDiscovery.discover(timeout: 0.6)
+            var uniqueServers: [String] = []
+            for model in servers {
+                let label = model.server.rawValue
+                if !uniqueServers.contains(label) {
+                    uniqueServers.append(label)
+                }
+            }
+            detectedServers = uniqueServers
+        }
     }
 
-    // MARK: Step 1 — Welcome & Choose Your Path (Hardware-Aware + Tor Tradeoffs)
+    // MARK: Step 1 — First 60 Seconds (Two Primary Choices + Compact Profile Strip)
 
-    private var choosePathStep: some View {
+    private var startStep: some View {
+        let hardware = MacHardwareProfile.current
         let download = chat.recommendedLocalDownload
         let size = DownloadSection.text(download.total)
         let installed = download.state == .installed
         let profile = chat.settings.securityProfile
 
-        return VStack(alignment: .leading, spacing: 11) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Welcome to Cloak")
-                    .font(.title2.weight(.semibold))
-                Text(
-                    localFits
-                        ? "Private, zero-account AI for macOS — offline local models, hardware enclaves, and anonymous pay-per-prompt cloud."
-                        : "Private, zero-account AI for macOS. Local models need 16 GB+ Apple Silicon; NEAR and Direct Token Inference work right away on this Mac."
-                )
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Welcome to Cloak")
+                        .font(.title2.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Text(hardware.summaryBadge)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                Text("Private AI for your Mac. Pick how you want to start — you can switch or combine modes anytime.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let detectedSummary {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                        Text("Detected on this Mac: \(detectedSummary)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .padding(.top, 2)
+                }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 10) {
+                // Primary Choice 1: Start Private Offline Chat
+                PrimaryChoiceCard(
+                    symbol: "laptopcomputer",
+                    tint: .green,
+                    title: "Start Private Offline Chat",
+                    badge: installed ? "Ready · Offline" : download.isUnderWay ? "Downloading" : "Free · Offline",
+                    detail: localChatDetail(download: download, size: size, installed: installed, memoryGiB: hardware.memoryGiB),
+                    actionTitle: installed ? "Open Local Chat" : download.isUnderWay ? "View Progress" : (localFits ? "Download (\(size))" : "Local Models…"),
+                    prominent: true
+                ) {
+                    chat.selectMode(.llama)
+                    if localFits {
+                        if !installed && !download.isUnderWay {
+                            chat.downloadRecommendedLocalModel()
+                        }
+                        dismiss()
+                    } else {
+                        dismiss()
+                        showLlamaSettings()
+                    }
+                }
+
+                // Primary Choice 2: Protect My Coding Agents
+                PrimaryChoiceCard(
+                    symbol: "cable.connector",
+                    tint: .accentColor,
+                    title: "Protect My Coding Agents",
+                    badge: "127.0.0.1:8742 · PII Redaction",
+                    detail: codingAgentsDetail,
+                    actionTitle: "Connect Apps…",
+                    prominent: false
+                ) {
+                    dismiss()
+                    showConnectedApps()
+                }
+            }
+
+            // Compact Security Profile + Optional Cloud & Darkbloom Earn Strip
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: profile.symbol)
                         .font(.callout.weight(.semibold))
@@ -142,79 +225,35 @@ struct TourView: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                Text(profile.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.accentColor.opacity(0.07), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
-            .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color.accentColor.opacity(0.22), lineWidth: 1))
 
-            VStack(spacing: 8) {
-                if localFits {
-                    PathCard(
-                        symbol: "laptopcomputer",
-                        title: "Local",
-                        badge: installed ? "Ready · No Tor" : download.isUnderWay ? "Downloading" : "Free · Offline",
-                        badgeTint: .green,
-                        detail: installed
-                            ? "\(download.model.label) is ready for instant offline chat — or reuse Splash, LM Studio, mlx-serve, Ollama & Darkbloom Local on 127.0.0.1."
-                            : download.isUnderWay
-                                ? "Downloading \(download.model.label) (\(DownloadSection.text(download.done)) of \(size))…"
-                                : "Download \(download.model.label) (\(size)) once. Fast, offline, no account or crypto.",
-                        actionTitle: installed ? "Open Local" : download.isUnderWay ? "View Progress" : "Download (\(size))"
-                    ) {
-                        chat.selectMode(.llama)
-                        if !installed && !download.isUnderWay {
-                            chat.downloadRecommendedLocalModel()
-                        }
-                        dismiss()
-                    }
-                }
+                Divider()
 
-                PathCard(
-                    symbol: "cpu",
-                    title: "NEAR AI Gateway",
-                    badge: profile.allowsNear ? (localFits ? "Fast Direct · Optional Tor" : "Recommended · Fast") : "Cloud Allowed Only",
-                    badgeTint: profile.allowsNear ? .accentColor : .secondary,
-                    detail: "Hardware-verified Intel TDX + NVIDIA enclaves using a NEAR API key. Direct by default; toggle Tor on to hide your IP.",
+                SecondaryOptionRow(
+                    symbol: "cloud",
+                    title: "Private Cloud",
+                    badge: profile.allowsAnyCloud
+                        ? (profile == .anonCloud ? "zkAPI Only" : "4 Providers")
+                        : "Cloud Disabled",
+                    badgeTint: profile.allowsAnyCloud ? .accentColor : .secondary,
+                    detail: profile.allowsAnyCloud
+                        ? "Boundless, NEAR AI, Venice, and zkAPI — zero-account or hardware TEE cloud AI."
+                        : "Disabled with the '\(profile.shortTitle)' security profile. Switch to zkAPI only or Cloud allowed.",
                     actionTitle: "Set Up…",
-                    disabled: !profile.allowsNear
+                    disabled: !profile.allowsAnyCloud
                 ) {
-                    chat.selectMode(.near)
                     dismiss()
                     showNearSettings()
                 }
 
-                PathCard(
-                    symbol: "theatermasks",
-                    title: profile == .anonCloud ? "zkAPI Anon Inference" : "Token Inference & zkAPI Anon Inference",
-                    badge: profile.allowsAnyCloud ? (profile == .anonCloud ? "Tor + Cover Locked ON" : "Tor Optional / Always") : "Cloud Disabled",
-                    badgeTint: profile.allowsAnyCloud ? .orange : .secondary,
-                    detail: profile == .anonCloud
-                        ? "Unlinkable one-time zkAPI credentials over Tor with Cover Traffic and Local Prompt Rewriting locked ON."
-                        : "Pay per prompt with Venice (Base USDC / Stripe Link) or Boundless (Tempo USDC.e) — or unlinkable zkAPI ETH (always Tor).",
-                    actionTitle: "Funds…",
-                    disabled: !profile.allowsAnyCloud
-                ) {
-                    chat.selectMode(profile == .anonCloud ? .v : .token)
-                    dismiss()
-                    DispatchQueue.main.async {
-                        chat.showingWallet = true
-                    }
-                }
-
                 if let showServingSettings {
-                    PathCard(
+                    SecondaryOptionRow(
                         symbol: "server.rack",
                         title: "Darkbloom Earn",
-                        badge: profile.allowsNetworkServing ? "Darkbloom · Guardrails" : "Cloud Allowed Only",
+                        badge: profile.allowsNetworkServing ? "Darkbloom" : "Cloud Allowed Only",
                         badgeTint: profile.allowsNetworkServing ? .purple : .secondary,
                         detail: profile.allowsNetworkServing
-                            ? "Serve inference from your machine and earn on Darkbloom with separate in-use and idle compute/RAM caps."
-                            : "Serve inference from your machine and earn on Darkbloom — disabled with the '\(profile.shortTitle)' security profile. Offline models stay available under Local above.",
+                            ? "Serve inference from your machine and earn with in-use and idle compute/RAM caps."
+                            : "Disabled with the '\(profile.shortTitle)' security profile. Offline models work under Local Chat above.",
                         actionTitle: "Settings…",
                         disabled: !profile.allowsNetworkServing
                     ) {
@@ -223,66 +262,83 @@ struct TourView: View {
                     }
                 }
             }
+            .padding(12)
+            .background(Color.accentColor.opacity(0.06), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
+            .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color.accentColor.opacity(0.20), lineWidth: 1))
         }
     }
 
-    // MARK: Step 2 — Connected Apps, Projects & Agent Box
+    private func localChatDetail(download: ModelDownload, size: String, installed: Bool, memoryGiB: Int) -> String {
+        if installed {
+            return "\(download.model.label) is ready for instant offline chat — or reuse Ollama, LM Studio, mlx-serve, Splash & Darkbloom Local on 127.0.0.1."
+        }
+        if download.isUnderWay {
+            return "Downloading \(download.model.label) (\(DownloadSection.text(download.done)) of \(size))…"
+        }
+        if localFits {
+            let codingHint = memoryGiB >= 64 ? " Qwen 3.8 Flash Next (best local coding model) also fits this Mac." : ""
+            return "Download \(download.model.label) (\(size)) once for fast offline chat with no account or crypto.\(codingHint)"
+        }
+        return "Reuse a running local server on 127.0.0.1, or switch Security Profile below to enable Private Cloud."
+    }
 
-    private var superpowersStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private var codingAgentsDetail: String {
+        if !detectedTools.isEmpty {
+            let names = detectedTools.prefix(4).map(\.name).joined(separator: ", ")
+            return "Route \(names) and other tools through Cloak with pre-send secret blocking, PII redaction, and spend caps across local ($0) or cloud models."
+        }
+        return "Route Claude Code, OpenCode, Goose, and Grok Build through Cloak with secret blocking, PII redaction, and daily spend caps."
+    }
+
+    // MARK: Step 2 — Built-In Privacy Boundaries
+
+    private var boundariesStep: some View {
+        let profile = chat.settings.securityProfile
+
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Connected Apps, Projects & Agent Box")
+                Text("Built-In Privacy Boundaries")
                     .font(.title2.weight(.semibold))
-                Text("Route your coding agents through Privacy Shield, isolate client workspaces, and run sandboxed tasks.")
+                Text("Each protection layer has a clear, enforced boundary — nothing leaks silently.")
                     .foregroundStyle(.secondary)
             }
 
             VStack(spacing: 10) {
-                HStack(alignment: .center, spacing: 12) {
-                    Image(systemName: "cable.connector")
-                        .font(.title3)
-                        .foregroundStyle(.tint)
-                        .frame(width: 26)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Connected Apps + Privacy Shield")
-                            .font(.headline)
-                        Text("Connect Claude Code, OpenCode, Goose, Cursor, or Cline at 127.0.0.1:8742 across all 5 rails (including Local $0) with pre-send secret blocking, reversible aliases, and Spend Guardrails.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 8)
-                    Button("Apps…") {
-                        dismiss()
-                        showConnectedApps()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(12)
-                .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
-                .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
-
-                SuperpowerRow(
-                    symbol: "folder.badge.gearshape",
-                    title: "Saved Project Profiles & Local Voice",
-                    detail: "Switch projects in Chat's sidebar to swap approved Local folders, Privacy Shield terms, and preferred routes. Dictate privately with on-device macOS 26 Local Voice.",
-                    actionTitle: "Models…"
+                BoundaryTourRow(
+                    symbol: "lock.laptopcomputer",
+                    tint: .green,
+                    title: "Local stays on your Mac",
+                    detail: "Built-in models (Qwen 3.5 4B, Inkling 2 Mini, Qwen 3.8 27B, Qwen 3.8 Flash Next), approved project folders, photos, offline Local Voice, and memory stay strictly offline.",
+                    actionTitle: "Local Models…"
                 ) {
                     dismiss()
                     showLlamaSettings()
                 }
 
+                BoundaryTourRow(
+                    symbol: "checkmark.shield",
+                    tint: .accentColor,
+                    title: "Private Cloud & Privacy Shield",
+                    detail: "Secret Tripwire blocks leaked API keys, PII aliases mask private terms, and you can review exact cloud prompts before sending across Boundless, NEAR AI, Venice, and zkAPI.",
+                    actionTitle: "Funds…",
+                    disabled: !profile.allowsAnyCloud
+                ) {
+                    dismiss()
+                    DispatchQueue.main.async {
+                        chat.showingWallet = true
+                    }
+                }
+
                 HStack(alignment: .center, spacing: 12) {
                     Image(systemName: Chat.Kind.agentSymbol)
                         .font(.title3)
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(.purple)
                         .frame(width: 26)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Local Agent Box (Pi) & Quick Prompt")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Quick Prompt & Sealed Agent Box")
                             .font(.headline)
-                        Text("Toggle the hammer in Token or zkAPI mode to run shell & coding tasks in a sealed Linux microVM over Tor, or summon Quick Prompt from any app.")
+                        Text("Summon Cloak from any app with your global shortcut, or run coding tasks inside a NIC-less Linux microVM routed over Tor.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -308,101 +364,11 @@ struct TourView: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
                 .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
             }
-        }
-    }
 
-    // MARK: Step 3 — Quickstart
-
-    private var quickstartStep: some View {
-        let modelLabel = chat.recommendedLocalDownload.model.label
-
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Quickstart")
-                    .font(.title2.weight(.semibold))
-                Text("What you need to start each mode.")
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(spacing: 8) {
-                QuickstartRow(
-                    symbol: "laptopcomputer",
-                    tint: .green,
-                    title: "Local",
-                    badge: "16 GB+ Macs",
-                    detail: localFits
-                        ? "Download \(modelLabel) once, or connect to running Splash, TensorFold, mlx-serve, LM Studio, or Ollama servers on 127.0.0.1 — free and offline."
-                        : "Requires 16 GB+ Apple Silicon for built-in weights, or connect to a running local server on 127.0.0.1."
-                ) {
-                    Button("Models…") {
-                        dismiss()
-                        showLlamaSettings()
-                    }
-                    .controlSize(.small)
-                }
-
-                QuickstartRow(
-                    symbol: "cpu",
-                    tint: .accentColor,
-                    title: "NEAR AI Gateway",
-                    badge: "API Key",
-                    detail: "Create an API key at cloud.near.ai and save it in NEAR settings. Runs on 8 GB+ Macs with 0 GB download."
-                ) {
-                    HStack(spacing: 8) {
-                        Link(destination: Self.nearCloudURL) {
-                            HStack(spacing: 3) {
-                                Text("Get Key")
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption2)
-                            }
-                        }
-                        .controlSize(.small)
-                        Button("NEAR Key…") {
-                            chat.selectMode(.near)
-                            dismiss()
-                            showNearSettings()
-                        }
-                        .controlSize(.small)
-                    }
-                }
-
-                QuickstartRow(
-                    symbol: "dollarsign.circle",
-                    tint: .orange,
-                    title: "Token Inference",
-                    badge: "Base · Tempo",
-                    detail: "Open Funds to create a local wallet and fund Base USDC (Venice, including Stripe Link / Apple Pay) or Tempo USDC.e (Boundless), or save a Venice API key."
-                ) {
-                    Button("Funds…") {
-                        chat.selectMode(.token)
-                        dismiss()
-                        DispatchQueue.main.async {
-                            chat.showingWallet = true
-                        }
-                    }
-                    .controlSize(.small)
-                }
-
-                QuickstartRow(
-                    symbol: "theatermasks",
-                    tint: .purple,
-                    title: "zkAPI Anon Inference",
-                    badge: "Ethereum L1",
-                    detail: "Open Funds → zkAPI, send a small amount of mainnet ETH (+ L1 gas) to your local address, and deposit for unlinkable one-time keys."
-                ) {
-                    Button("Funds…") {
-                        chat.selectMode(.v)
-                        dismiss()
-                        DispatchQueue.main.async {
-                            chat.showingWallet = true
-                        }
-                    }
-                    .controlSize(.small)
-                }
-            }
+            Spacer(minLength: 0)
 
             HStack(spacing: 6) {
-                Text("Start with a small balance ($5–$20) while Cloak is in beta.")
+                Text("Cloak is beta software — keep cloud wallet balances small ($5–$20) and back up keys with .cloakvault.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -415,36 +381,38 @@ struct TourView: View {
                     .font(.caption)
                 }
             }
-            .padding(.top, 2)
         }
     }
 }
 
-private struct QuickstartRow<Accessory: View>: View {
+private struct PrimaryChoiceCard: View {
     let symbol: String
     let tint: Color
     let title: String
     let badge: String
     let detail: String
-    @ViewBuilder let accessory: () -> Accessory
+    let actionTitle: String
+    let prominent: Bool
+    let action: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: symbol)
-                .font(.title3)
+                .font(.title2)
                 .foregroundStyle(tint)
-                .frame(width: 24)
+                .frame(width: 30)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(title)
                         .font(.headline)
                     Text(badge)
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(tint)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(tint.opacity(0.14), in: Capsule())
+                        .fixedSize()
                 }
                 Text(detail)
                     .font(.callout)
@@ -452,16 +420,22 @@ private struct QuickstartRow<Accessory: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            accessory()
+            if prominent {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+            } else {
+                Button(actionTitle, action: action)
+                    .controlSize(.regular)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
-        .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true))
+        .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
     }
 }
 
-private struct PathCard: View {
+private struct SecondaryOptionRow: View {
     let symbol: String
     let title: String
     let badge: String
@@ -472,23 +446,57 @@ private struct PathCard: View {
     let action: () -> Void
 
     var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.callout)
+                .foregroundStyle(disabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                .frame(width: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                    Text(badge)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(badgeTint.opacity(0.14), in: Capsule())
+                        .fixedSize()
+                }
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button(actionTitle, action: action)
+                .controlSize(.small)
+                .disabled(disabled)
+        }
+        .opacity(disabled ? 0.62 : 1)
+    }
+}
+
+private struct BoundaryTourRow: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let detail: String
+    let actionTitle: String
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: symbol)
                 .font(.title3)
-                .foregroundStyle(disabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                .foregroundStyle(disabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(tint))
                 .frame(width: 26)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(title)
-                        .font(.headline)
-                    Text(badge)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(badgeTint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(badgeTint.opacity(0.14), in: Capsule())
-                }
+                Text(title)
+                    .font(.headline)
                 Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -501,40 +509,6 @@ private struct PathCard: View {
         }
         .padding(12)
         .opacity(disabled ? 0.62 : 1)
-        .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
-        .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
-    }
-}
-
-private struct SuperpowerRow: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    var actionTitle: String? = nil
-    var action: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.title3)
-                .foregroundStyle(.tint)
-                .frame(width: 26)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.headline)
-                Text(detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .controlSize(.small)
-            }
-        }
-        .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true))
         .overlay(ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
     }

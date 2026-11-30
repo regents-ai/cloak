@@ -199,6 +199,27 @@ struct Package1SimplificationTests {
         #expect(String(decoding: okData, as: UTF8.self).contains("\"ok\""))
         await door.close()
     }
+
+    @Test("LocalToolDetector discovers executable coding agents without network calls")
+    func localToolDetectorFindsInstalledBinaries() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "cloak-tools-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        for bin in ["claude", "grok", "goose"] {
+            let file = dir.appending(path: bin)
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        // Non-executable file with matching name must NOT be reported.
+        let nonExec = dir.appending(path: "opencode")
+        try Data("not executable".utf8).write(to: nonExec)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: nonExec.path)
+
+        let detected = LocalToolDetector.detectInstalled(searchDirectories: [dir], checkAppBundles: false)
+        #expect(detected.map(\.id) == ["claude-code", "goose", "grok-build"])
+        #expect(detected.map(\.name) == ["Claude Code", "Goose", "Grok Build"])
+    }
 }
 
 import CryptoKit

@@ -22,12 +22,51 @@ import SwiftUI
 /// port on 127.0.0.1 that the door answers on, how Cloak started its
 /// parts, this session's log, and Restore Defaults).
 struct SettingsView: View {
-    /// Equal peer tabs inside Settings → Private Cloud (alphabetical, zero favoritism).
+    /// Sub-tabs inside Settings → General so primary sidebar stays calm (5 tabs).
+    enum GeneralSubTab: String, CaseIterable, Identifiable {
+        case preferences
+        case status
+        case advanced
+        case feedback
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .preferences: "Preferences"
+            case .status: "Status"
+            case .advanced: "Advanced"
+            case .feedback: "Feedback"
+            }
+        }
+    }
+
+    /// Sub-tabs inside Settings → Local Models.
+    enum LocalSubTab: String, CaseIterable, Identifiable {
+        case models
+        case localAccess
+        case projects
+        case offlineData
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .models: "Models"
+            case .localAccess: "Local Access"
+            case .projects: "Projects"
+            case .offlineData: "Offline Data"
+            }
+        }
+    }
+
+    /// Equal peer tabs inside Settings → Private Cloud (4 providers alphabetically, plus Wallets).
     enum CloudProviderTab: String, CaseIterable, Identifiable {
         case boundless
         case near
         case venice
         case zkapi
+        case wallets
 
         var id: Self { self }
 
@@ -37,6 +76,7 @@ struct SettingsView: View {
             case .near: "NEAR AI"
             case .venice: "Venice"
             case .zkapi: "zkAPI"
+            case .wallets: "Wallets"
             }
         }
 
@@ -46,6 +86,7 @@ struct SettingsView: View {
             case .near: "cpu"
             case .venice: "bolt.shield"
             case .zkapi: "theatermasks"
+            case .wallets: "wallet.bifold"
             }
         }
 
@@ -54,15 +95,18 @@ struct SettingsView: View {
             case .boundless, .venice: profile.allowsTokenInference
             case .near: profile.allowsNear
             case .zkapi: profile.allowsZkAPI
+            case .wallets: profile.allowsAnyCloud
             }
         }
     }
 
-    /// The pane shown, kept with the window, so the app can show it on one.
+    /// The pane and sub-tab shown, kept with the window so deep-links land directly on target.
     @MainActor
     @Observable
     final class Selection {
         var pane: Pane? = .general
+        var generalTab: GeneralSubTab = .preferences
+        var localTab: LocalSubTab = .models
         var cloudProvider: CloudProviderTab = .boundless
     }
 
@@ -138,11 +182,10 @@ struct SettingsView: View {
     #endif
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, llama, localAccess, projects, privateCloud, wallets, connectedApps
+        case general, llama, privateCloud, connectedApps
         #if DARKBLOOM
         case serving
         #endif
-        case offlineData, status, advanced, feedback
 
         var id: Self { self }
 
@@ -150,18 +193,11 @@ struct SettingsView: View {
             switch self {
             case .general: "General"
             case .llama: "Local Models"
-            case .localAccess: "Local Access"
-            case .projects: "Projects"
             case .privateCloud: "Private Cloud"
-            case .wallets: "Wallets"
             case .connectedApps: "Connected Apps"
             #if DARKBLOOM
             case .serving: "Darkbloom Earn"
             #endif
-            case .offlineData: "Offline Data"
-            case .status: "Status"
-            case .advanced: "Advanced"
-            case .feedback: "Feedback"
             }
         }
 
@@ -173,20 +209,29 @@ struct SettingsView: View {
             switch self {
             case .general: "gearshape"
             case .llama: "laptopcomputer"
-            case .localAccess: "person.crop.rectangle.stack"
-            case .projects: "folder.badge.gearshape"
             case .privateCloud: "cloud"
-            case .wallets: "wallet.bifold"
             case .connectedApps: "cable.connector"
             #if DARKBLOOM
             case .serving: "server.rack"
             #endif
-            case .offlineData: "externaldrive"
-            case .status: "info.circle"
-            case .advanced: "wrench.and.screwdriver"
-            case .feedback: "bubble.left.and.bubble.right"
             }
         }
+    }
+
+    private func openGeneral(_ tab: GeneralSubTab = .preferences) {
+        selection.generalTab = tab
+        selection.pane = .general
+    }
+
+    private var allowedCloudTabs: [CloudProviderTab] {
+        CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+    }
+
+    private var activeCloudTab: CloudProviderTab {
+        if allowedCloudTabs.contains(selection.cloudProvider) {
+            return selection.cloudProvider
+        }
+        return allowedCloudTabs.first ?? .zkapi
     }
 
     var body: some View {
@@ -209,59 +254,111 @@ struct SettingsView: View {
                     .help("Back to Chat")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 260)
+            .navigationSplitViewColumnWidth(min: 195, ideal: 210, max: 250)
         } detail: {
             Group {
                 switch shown {
-                case .general: GeneralPane(settings: settings, updates: updates)
+                case .general:
+                    VStack(spacing: 0) {
+                        SettingsSubTabBar(
+                            tabs: GeneralSubTab.allCases,
+                            selection: $selection.generalTab,
+                            title: \.title
+                        )
+                        Group {
+                            switch selection.generalTab {
+                            case .preferences:
+                                GeneralPane(settings: settings, updates: updates)
+                            case .status:
+                                DetailsView(supervisor: supervisor, download: download, near: near, showTour: showTour)
+                            case .advanced:
+                                AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
+                            case .feedback:
+                                FeedbackPane(supervisor: supervisor, near: near)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 case .llama:
-                    LlamaPane(
-                        settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
-                        rewording: supervisor.manifest.rewordingModel)
-                case .localAccess:
-                    LocalAccessPane(settings: settings)
-                case .projects:
-                    ProjectsPane(settings: settings)
+                    VStack(spacing: 0) {
+                        SettingsSubTabBar(
+                            tabs: LocalSubTab.allCases,
+                            selection: $selection.localTab,
+                            title: \.title
+                        )
+                        Group {
+                            switch selection.localTab {
+                            case .models:
+                                LlamaPane(
+                                    settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
+                                    rewording: supervisor.manifest.rewordingModel)
+                            case .localAccess:
+                                LocalAccessPane(settings: settings)
+                            case .projects:
+                                ProjectsPane(settings: settings)
+                            case .offlineData:
+                                OfflineDataPane(settings: settings, manager: OfflineDataManager.shared)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 case .privateCloud:
-                    PrivateCloudPane(
-                        selectedProvider: $selection.cloudProvider,
-                        settings: settings,
-                        wallet: wallet,
-                        veniceMode: veniceMode,
-                        payer: payer,
-                        nearMode: near,
-                        supervisor: supervisor,
-                        download: download,
-                        showFunds: showFunds,
-                        showGeneral: { selection.pane = .general },
-                        showStatus: { selection.pane = .status })
-                case .wallets:
-                    WalletsPane(
-                        wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
-                        nearMode: near, supervisor: supervisor, download: download,
-                        showFunds: showFunds,
-                        showGeneral: { selection.pane = .general },
-                        showStatus: { selection.pane = .status },
-                        openCloudProvider: { provider in
-                            selection.cloudProvider = provider
-                            selection.pane = .privateCloud
-                        })
+                    if !settings.securityProfile.allowsAnyCloud {
+                        PrivateCloudDisabledPane(
+                            profile: settings.securityProfile,
+                            showGeneral: { openGeneral(.preferences) }
+                        )
+                    } else {
+                        VStack(spacing: 0) {
+                            SettingsSubTabBar(
+                                tabs: allowedCloudTabs,
+                                selection: Binding(
+                                    get: { activeCloudTab },
+                                    set: { selection.cloudProvider = $0 }
+                                ),
+                                title: \.title
+                            )
+                            Group {
+                                if activeCloudTab == .wallets {
+                                    WalletsPane(
+                                        wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
+                                        nearMode: near, supervisor: supervisor, download: download,
+                                        showFunds: showFunds,
+                                        showGeneral: { openGeneral(.preferences) },
+                                        showStatus: { openGeneral(.status) },
+                                        openCloudProvider: { provider in
+                                            selection.cloudProvider = provider
+                                            selection.pane = .privateCloud
+                                        })
+                                } else {
+                                    PrivateCloudPane(
+                                        selectedProvider: Binding(
+                                            get: { activeCloudTab },
+                                            set: { selection.cloudProvider = $0 }
+                                        ),
+                                        settings: settings,
+                                        wallet: wallet,
+                                        veniceMode: veniceMode,
+                                        payer: payer,
+                                        nearMode: near,
+                                        supervisor: supervisor,
+                                        download: download,
+                                        showFunds: showFunds,
+                                        showGeneral: { openGeneral(.preferences) },
+                                        showStatus: { openGeneral(.status) })
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
                 case .connectedApps:
                     AgentsView(
                         door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
-                        showDetails: { selection.pane = .status }, showDoorSettings: { selection.pane = .advanced }, showFunds: showFunds)
+                        showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds)
                 #if DARKBLOOM
                 case .serving:
                     DarkbloomView(mode: darkbloom, settings: settings, embedded: true)
                 #endif
-                case .offlineData:
-                    OfflineDataPane(settings: settings, manager: OfflineDataManager.shared)
-                case .status:
-                    DetailsView(supervisor: supervisor, download: download, near: near, showTour: showTour)
-                case .advanced:
-                    AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
-                case .feedback:
-                    FeedbackPane(supervisor: supervisor, near: near)
                 }
             }
             .formStyle(.grouped)
@@ -274,6 +371,58 @@ struct SettingsView: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 780, minHeight: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Pinned macOS segmented sub-tab strip placed directly beneath the Settings toolbar.
+private struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
+    let tabs: [Tab]
+    @Binding var selection: Tab
+    let title: (Tab) -> String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $selection) {
+                ForEach(tabs) { tab in
+                    Text(title(tab)).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            Divider()
+        }
+    }
+}
+
+/// Shown in Settings → Private Cloud when Allowed connections is set to Local Mac only.
+private struct PrivateCloudDisabledPane: View {
+    let profile: SecurityProfile
+    let showGeneral: () -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: profile.symbol)
+                        .font(.title2)
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Private Cloud is disabled with the '\(profile.title)' security profile")
+                            .font(.headline)
+                        Text("All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) and cloud wallets are disabled with the 'Local Mac only' security profile.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Open Allowed Connections…", action: showGeneral)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
     }
 }
 
@@ -1739,66 +1888,28 @@ private struct PrivateCloudPane: View {
 
         Group {
             if !settings.securityProfile.allowsAnyCloud {
-                Form {
-                    Section {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: settings.securityProfile.symbol)
-                                .font(.title2)
-                                .foregroundStyle(.orange)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Private Cloud is disabled with the '\(settings.securityProfile.title)' security profile")
-                                    .font(.headline)
-                                Text("All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) are disabled with the 'Local Mac only' security profile.")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Button("Open Allowed Connections…", action: showGeneral)
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
+                PrivateCloudDisabledPane(profile: settings.securityProfile, showGeneral: showGeneral)
             } else {
                 ScrollViewReader { proxy in
                     Form {
-                        // Top provider bar — all 4 cloud partners on equal footing (alphabetical)
-                        Section {
-                            VStack(alignment: .leading, spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("Private Cloud Providers")
-                                        .font(.headline)
-                                    Text("Configure your private cloud inference partners. Each offers distinct privacy protections and payment rails.")
-                                        .font(.callout)
+                        if settings.securityProfile == .anonCloud {
+                            Section {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "theatermasks")
                                         .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if allowedProviders.count > 1 {
-                                    Picker("Provider", selection: $selectedProvider) {
-                                        ForEach(allowedProviders) { provider in
-                                            Text(provider.title).tag(provider)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                } else {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "theatermasks")
-                                            .foregroundStyle(.secondary)
-                                        Text("Only zkAPI is enabled while Allowed connections is set to zkAPI only.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Spacer()
-                                        Button("Change…", action: showGeneral)
-                                            .controlSize(.small)
-                                    }
+                                    Text("Only zkAPI and Wallets are enabled with the 'zkAPI only' security profile.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Change…", action: showGeneral)
+                                        .controlSize(.small)
                                 }
                             }
-                            .padding(.vertical, 2)
                         }
 
                         switch activeProvider {
+                        case .wallets:
+                            EmptyView()
                         case .boundless:
                             providerBanner(
                                 symbol: "arrow.triangle.branch",
@@ -2101,6 +2212,8 @@ private struct PrivateCloudPane: View {
         let running = supervisor.phase == .running
         let tokenReady = !settings.tokenTor || running
         switch activeProvider {
+        case .wallets:
+            break
         case .boundless:
             guard settings.walletTermsAccepted else { return }
             Task {

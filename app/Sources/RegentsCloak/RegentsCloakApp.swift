@@ -143,9 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #endif
             return ChatView.window(
                 conversations, showDetails: { self.showDetails() }, showAgents: { self.showAgents() },
-                showNearSettings: { self.showPrivateCloudSettings(.near) }, showLlamaSettings: { self.showSettings(on: .llama) },
-                showLocalAccessSettings: { self.showSettings(on: .localAccess) },
-                showAdvancedSettings: { self.showSettings(on: .advanced) },
+                showNearSettings: { self.showPrivateCloudSettings(.near) }, showLlamaSettings: { self.showLocalModelsSettings(.models) },
+                showLocalAccessSettings: { self.showLocalModelsSettings(.localAccess) },
+                showAdvancedSettings: { self.showGeneralSettings(.advanced) },
                 showServingSettings: showServing)
         }
         window.onBecomeKey = { [weak self] in
@@ -1178,7 +1178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showDetails() {
-        showSettings(on: .status)
+        showGeneralSettings(.status)
     }
 
     func showSettings() {
@@ -1191,7 +1191,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Settings, on `pane`.
     func showSettings(on pane: SettingsView.Pane) {
+        if pane == .general {
+            settingsSelection.generalTab = .preferences
+        } else if pane == .llama {
+            settingsSelection.localTab = .models
+        }
         settingsSelection.pane = pane
+        settings.show()
+    }
+
+    /// Settings, on General with a specific sub-tab selected.
+    func showGeneralSettings(_ tab: SettingsView.GeneralSubTab) {
+        settingsSelection.generalTab = tab
+        settingsSelection.pane = .general
+        settings.show()
+    }
+
+    /// Settings, on Local Models with a specific sub-tab selected.
+    func showLocalModelsSettings(_ tab: SettingsView.LocalSubTab) {
+        settingsSelection.localTab = tab
+        settingsSelection.pane = .llama
         settings.show()
     }
 
