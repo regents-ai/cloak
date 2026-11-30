@@ -30,26 +30,36 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **ID:** `boundless`
 - **Status:** Active
 - **User benefit:** Let a user or agent buy cloud inference from a local wallet without manually managing a provider API key.
-- **Cloak baseline:** Shipped in Token Inference using Tempo USDC.e and MPP (Tor-routed by default, optional direct HTTPS via host `cloak-sender` shipped in `0.2.5-303`). Connected Apps billing via Token Inference (Boundless) is implemented and unit-tested in the `v0.3` working tree (`app/Sources/CloakDoor/Door.swift`, `AgentsView.swift`). OpenAI Responses endpoint support is not yet implemented.
-- **Primary sources:** [MPP documentation](https://inference.boundless.network/docs/mpp), [API compatibility](https://inference.boundless.network/docs/api-compatibility), [product updates](https://boundless.network/news).
+- **Cloak baseline:** Shipped in Token Inference using Tempo USDC.e and MPP (Tor-routed by default, optional direct HTTPS via host `cloak-sender` shipped in `0.2.5-303`). Connected Apps billing via Token Inference (Boundless) is implemented and unit-tested (`app/Sources/CloakDoor/Door.swift`, `AgentsView.swift`). OpenAI Responses endpoint support is not yet implemented.
+- **Primary sources:** [Docs index (`llms.txt`)](https://inference.boundless.network/llms.txt), [Sitemap](https://inference.boundless.network/sitemap.xml), [MPP documentation](https://inference.boundless.network/docs/mpp), [API compatibility](https://inference.boundless.network/docs/api-compatibility), [product updates](https://boundless.network/news).
 - **Watch for:** New usable models; Responses/tool/streaming compatibility; session recovery; refunds and billing changes; changes affecting Connected Apps billing or model aliases.
 - **Boundary:** Check the actual payment challenge, asset, chain, and session behavior. Wallet/session reuse can correlate activity. Do not infer confidential execution from wallet-paid access.
 
-### NEAR AI Cloud and Gateway
+### NEAR AI Cloud and Gateway *(deepened protocol contract — audited `2026-11-29` at Cloak `f7b1278`)*
 - **ID:** `near-ai`
 - **Status:** Active
 - **User benefit:** Provide fast cloud inference with client-side hardware TEE attestation verification and end-to-end encryption, plus optional user-reviewed trace export.
-- **Cloak baseline:** Shipped with native NEAR helper (`guest/near/`, `app/Sources/CloakChat/Near.swift`, `reference/near-pins.json`), API-key authentication, Intel TDX + NVIDIA GPU attestation verification, optional Tor routing, and opt-in local Letta Trajectory v1 trace export (`NearTraces.swift`, RFC 3339 `Z` timestamps unit-tested in `StateMachineTests.swift`). `CloakDoor` routing (`Door.MacRoute.near`, `Near.complete`) is implemented and unit-tested in the `v0.3.0` working tree (available under the `Private Cloud AI` security profile).
-- **Primary sources:** [Cloud documentation](https://docs.near.ai), [Gateway](https://gateway.near.ai/), [inference SDK](https://github.com/nearai/inference-sdk).
-- **Watch for:** Verifier/encryption changes; attestation measurement rotations; model availability; endpoint compatibility; local trace formats; changes that simplify setup or reduce cost.
-- **Boundary:** Distinguish gateway verification from model-execution verification. Identify what the account key and operational metadata reveal. Trace sharing stays an explicit user decision; never auto-approve changed measurements.
+- **Cloak baseline & contract:**
+  - **Code:** Native Rust helper `guest/near/` (`src/e2ee.rs`, `src/chat.rs`, `src/gate.rs`, `src/verify.rs`, `src/fetch.rs`, `src/gpu.rs`, `src/helper.rs`, `src/lib.rs`) + Swift layer (`app/Sources/CloakChat/Near.swift`, `NearTraceExporter.swift`, `app/Sources/RegentsCloak/NearMode.swift`, `NearTraces.swift`) + pinned Intel/Gateway/model trust inputs (`reference/near-pins.json`).
+  - **Current E2EE wire contract (`implemented`, `fixture/unit-tested`):** Currently implements **E2EE protocol v2** for Ed25519 keys (`X-Signing-Algo: ed25519`, `X-Encryption-Version: 2`, `X-Encrypt-All-Fields: true`, `X-No-Aliasing: true`, `X-Model-Pub-Key`, `X-Client-Pub-Key`) using X25519 ECDH + HKDF-SHA256 (`info = "ed25519_encryption"`) + XChaCha20-Poly1305 with **empty AAD**, verified against `guest/near/tests/fixtures/near-inference-sdk/e2ee-v2.json`. Refuses unencrypted reply fields and enforces gateway TLS SPKI pin + optional strict `require_pq` hybrid ML-KEM TLS (`0.4.0`).
+  - **Endpoint & verification:** Targets Gateway `https://cloud-api.near.ai` (`/v1/attestation/report`, `/v1/attestation/ita-token`, `/v1/chat/completions`) — **verified unaffected** by NEAR's Direct-endpoint sunset on `2026-12-06` (`docs.near.ai/cloud/guides/direct-to-gateway.md`). Verifies Intel TDX quotes + NVIDIA GPU ITA tokens + opt-in local Letta Trajectory v1 trace export (`NearTraces.swift`). Does **not** yet verify post-completion `GET /v1/signature/{id}` (`signatureKind == "provider_tee"`) receipts or dynamic multi-model selection from `/v1/models`.
+  - **Active upstream findings (`observed 2026-11-29`, `documented`):**
+    1. **E2EE Protocol v3 upgrade (`Fix` / `Build`):** `docs.near.ai/cloud/guides/e2ee-chat-completions.md` (updated `2026-11-27`) and `nearai/inference-proxy/docs/e2ee.md` (PR `#321` on `2026-10-28`, updated PR `#374` on `2026-11-13`) upgraded E2EE to **version 3** (`X-Encryption-Version: 3`), authenticating BOTH the canonical reply public key and the field label in every encrypted request field's AAD: `UTF8("nearai-e2ee-request-v3") || 0x02 || reply_public_key_32B || 0x00 || UTF8(field_label)` (e.g. `messages[].content`, `tools[].function.name`, etc.), with explicit no-downgrade requirement and official test vectors at `nearai/inference-proxy/tests/fixtures/e2ee-v3.json`. Upgrading `guest/near/src/{e2ee.rs,chat.rs,gate.rs}` closes reply-key swapping / cross-field substitution attacks and keeps Cloak current with NEAR's proxy wire contract.
+    2. **Model-TEE response signatures (`Investigate` / `Build`):** `docs.near.ai/cloud/verification/cloud-api/response-signatures.md` (updated `2026-11-27`) documents verifying `GET /v1/signature/{id}` (`provider_tee`) against exact request/response bytes.
+    3. **Public model catalog & pricing (`Build`):** `docs.near.ai/cloud/models.md` (updated `2026-11-27`) + `/v1/models` unblock moving Cloak beyond a single hardcoded NEAR model.
+- **Primary sources:** [Docs index (`llms.txt`)](https://docs.near.ai/llms.txt), [Docs sitemap (`<lastmod>`)](https://docs.near.ai/sitemap.xml), [E2EE guide (`.md`)](https://docs.near.ai/cloud/guides/e2ee-chat-completions.md), [Proxy E2EE wire spec](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md), [E2EE v3 test vectors](https://github.com/nearai/inference-proxy/blob/main/tests/fixtures/e2ee-v3.json), [Verification docs](https://docs.near.ai/cloud/verification/index.md), [inference-proxy commits](https://github.com/nearai/inference-proxy/commits/main), [inference-sdk releases](https://github.com/nearai/inference-sdk/releases).
+- **Watch for (decision triggers):**
+  - *Fix triggers:* E2EE protocol version bumps, AAD/header/field-label changes, v2 deprecation notices, attestation report/ITA schema or measurement pin changes, TLS SPKI/gateway endpoint changes, Direct/legacy endpoint sunsets.
+  - *Investigate / Build triggers:* Response signature (`provider_tee`) endpoints, multi-model catalog updates (`/v1/models`), Stateless Responses API, prompt caching, staking-for-inference, or new attested backup providers.
+  - *Ignore by default:* Admin-only org endpoints, marketing copy edits, or dependency-bump PRs with no wire/protocol change.
+- **Boundary:** Distinguish gateway verification from model-execution verification. Never downgrade E2EE protocol version on failure. Identify what the account key and operational metadata reveal. Trace sharing stays an explicit user decision; never auto-approve changed measurements.
 
 ### Venice
 - **ID:** `venice`
 - **Status:** Active
 - **User benefit:** Offer another private model route with clear per-model privacy tiers and convenient Base USDC funding.
-- **Cloak baseline:** Shipped in Token Inference using Base USDC/x402 or a user-supplied Venice API key, with Tor-routed or optional direct HTTPS transport. `CloakDoor` routing (`Door.MacRoute.venice`, `Venice.complete`, Base USDC spend-ledger receipts) is implemented and unit-tested in the `v0.3.0` working tree (available under the `Private Cloud AI` security profile). See `app/Sources/CloakChat/Venice.swift`, `VeniceWallet.swift`, and `docs/venice.md`.
-- **Primary sources:** [API documentation](https://docs.venice.ai), [privacy overview](https://docs.venice.ai/overview/privacy).
+- **Cloak baseline:** Shipped in Token Inference using Base USDC/x402 or a user-supplied Venice API key, with Tor-routed or optional direct HTTPS transport. `CloakDoor` routing (`Door.MacRoute.venice`, `Venice.complete`, Base USDC spend-ledger receipts) is implemented and unit-tested (`app/Sources/CloakChat/Venice.swift`, `VeniceWallet.swift`, and `docs/venice.md`).
+- **Primary sources:** [Docs index (`llms.txt`)](https://docs.venice.ai/llms.txt), [Docs sitemap](https://docs.venice.ai/sitemap.xml), [API documentation](https://docs.venice.ai), [privacy overview](https://docs.venice.ai/overview/privacy).
 - **Watch for:** Per-model privacy/availability changes; deprecations; TEE/E2EE support; x402 requirements; streaming and tool compatibility; significant pricing changes.
 - **Boundary:** Evaluate the selected model and request path. Do not generalize one route's privacy properties to all Venice models or assume a referral header earns cash.
 
@@ -58,7 +68,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Status:** Active
 - **User benefit:** Support unlinkable pay-per-prompt cloud inference using fresh one-time ZK spend credentials without a provider account key.
 - **Cloak baseline:** Shipped with a dedicated Ethereum mainnet ETH wallet, 30-day deposit lifecycle, optional auto-withdraw guard before expiry, fresh one-time keys over Tor, and zkAPI billing for Connected Apps. See `docs/zkapi-mac-side.md` and `docs/wallet-security.md`.
-- **Primary sources:** [zkAPI](https://zkapi.openanonymity.ai), [documentation](https://zkapi.openanonymity.ai/docs).
+- **Primary sources:** [Docs index (`llms.txt`)](https://zkapi.openanonymity.ai/llms.txt), [zkAPI](https://zkapi.openanonymity.ai), [documentation](https://zkapi.openanonymity.ai/docs).
 - **Watch for:** Credential/proof compatibility; deposit and recovery rules; expiry changes; model/API availability; security notices; improvements to setup and payment recovery.
 - **Boundary:** Keep payment unlinkability separate from prompt-content, history, and timing correlation. A monitoring run never funds, withdraws, or exercises a paid request.
 
@@ -143,7 +153,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Status:** Active
 - **User benefit:** Keep existing Base USDC payments simple and reliable, and enable compatible Regents service purchases and CCTP/Gateway funding.
 - **Cloak baseline:** Shipped with Base USDC (`chainID: 8453`, Circle domain `6` in `PaymentNetworks.swift`) for Venice x402 payments. Other Base merchant services require their own integration evidence.
-- **Primary sources:** [Base docs](https://docs.base.org), [Venice API docs](https://docs.venice.ai), [Circle supported merchant networks](https://developers.circle.com/facilitator-service/supported-networks).
+- **Primary sources:** [Docs index (`llms.txt`)](https://docs.base.org/llms.txt), [Base docs](https://docs.base.org), [Venice API docs](https://docs.venice.ai/llms.txt), [Circle supported merchant networks](https://developers.circle.com/facilitator-service/supported-networks).
 - **Watch for:** Relevant USDC/x402 changes; fee sponsorship; wallet and settlement behavior; supported schemes (`exact` / `upto`); funding paths that reduce user steps.
 - **Boundary:** Verify recipient, token, network, approvals, and finality behavior. A chain appearing in a support table does not establish merchant acceptance.
 
@@ -152,7 +162,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Status:** Active
 - **User benefit:** Maintain and improve the payment path used by Boundless and future MPP-compatible services.
 - **Cloak baseline:** Shipped with Tempo USDC.e (`chainID: 4217`, outside Circle CCTP/Gateway domain tables in `PaymentNetworks.swift`) and MPP for Boundless Token Inference. Keep chain support and provider acceptance as separate facts.
-- **Primary sources:** [Tempo developer docs](https://tempo.xyz/developers), [node releases](https://github.com/tempoxyz/tempo/releases), [Boundless MPP contract](https://inference.boundless.network/docs/mpp).
+- **Primary sources:** [Tempo `llms.txt`](https://tempo.xyz/llms.txt), [Tempo developer docs](https://tempo.xyz/developers), [node releases](https://github.com/tempoxyz/tempo/releases), [Boundless MPP contract](https://inference.boundless.network/docs/mpp).
 - **Watch for:** MPP/session changes; wallet APIs; fee and token requirements; network changes affecting signing or RPCs; easier funding or recovery.
 - **Boundary:** Do not treat USDC.e as interchangeable with native USDC or infer Circle support from EVM compatibility. Node-operator-only changes are usually irrelevant to Cloak.
 
@@ -161,7 +171,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Status:** Planned
 - **User benefit:** Add Arc (`chainID: 5042`, Circle domain `26`, USDC gas) to Cloak's four-network model (`Ethereum`, `Base`, `Tempo`, `Arc`) for bounded agent purchases, fast USDC settlement, and cross-network funding via CCTP/Gateway.
 - **Cloak baseline:** The 4-network manifest (`PaymentNetworks.swift` with exact 18/6-decimal `ArcUSDC` conversion and dual-event deduplication) and deterministic local `SpendLedger` / Spend Guardrails (`SpendGuard.swift`) are implemented and unit-tested in the `v0.3` working tree. Live Arc RPC balance reading, CCTP/Gateway deposit execution, and live x402 Arc merchant settlement are not yet shipped.
-- **Primary sources:** [Arc docs](https://docs.arc.io), [Gateway network support](https://developers.circle.com/gateway/references/supported-blockchains), [Circle Agent Stack](https://developers.circle.com/agent-stack).
+- **Primary sources:** [Arc `llms.txt`](https://docs.arc.io/llms.txt), [Arc sitemap](https://docs.arc.io/sitemap.xml), [Circle `llms.txt`](https://developers.circle.com/llms.txt), [Gateway network support](https://developers.circle.com/gateway/references/supported-blockchains), [Circle Agent Stack](https://developers.circle.com/agent-stack).
 - **Watch for:** Changes in network/asset support; Gateway and CCTP capabilities; x402/Nanopayments; wallet policies; mainnet availability of Arc Privacy Sector features; pricing and withdrawal rules.
 - **Boundary:** Separate funding, signing, merchant acceptance, and inference privacy. Arc mainnet is currently a public ledger (`supportsOnChainPrivacy == false`) — never claim confidential Arc balances before deployment. Confirm current Tempo support rather than assuming a four-network Circle balance. Keep native 18-decimal and ERC-20 6-decimal USDC units explicit, avoid double-counting dual ERC-20/native events, and preserve local Keychain signing as the default product choice.
 
@@ -256,7 +266,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Status:** Planned
 - **User benefit:** Give Cloak's local/connected agents a clean, single-binary localhost web-reading and document-parsing tool (`Read websites`) without bundling a full server stack or leaking queries to a hosted scraper.
 - **Cloak baseline:** Not yet implemented. Candidate everyday local utility after `OpenCode`/`Goose` presets and `Tinfoil`.
-- **Primary sources:** [Firecrawl Local quickstart](https://docs.firecrawl.dev/quickstarts/firecrawl-local).
+- **Primary sources:** [Firecrawl `llms.txt`](https://docs.firecrawl.dev/llms.txt), [Firecrawl sitemap](https://docs.firecrawl.dev/sitemap.xml), [Firecrawl Local quickstart](https://docs.firecrawl.dev/quickstarts/firecrawl-local).
 - **Watch for:** Single-binary macOS ARM64 releases, `FIRECRAWL_CLOUD=off` behavior, localhost MCP/HTTP API stability, and Tor SOCKS5 routing support.
 - **Boundary:** Must enforce `FIRECRAWL_CLOUD=off` (otherwise defaults permit cloud search and blocked-page fallback) and explicitly verify whether outbound fetches route through Tor before claiming network-level anonymity.
 
@@ -276,7 +286,12 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 Daily operation runs in two stages: **lightweight change detection first**, then **deep code + contract analysis only when a relevant upstream change appears**.
 
 1. **Read current context.** Load `INTEGRATIONS.md`, record the exact Cloak checkout revision (`git rev-parse HEAD` and working-tree status), read relevant approved decisions in `docs/plan.md`, and load persistent review state (`var/integration-review/state.json`). Treat a stale baseline as something to reconcile against code, not proof of a missing feature.
-2. **Check primary sources (Stage 1 — lightweight).** Inspect listed releases, changelogs, versioned contracts, and free public capability endpoints. Use conditional requests (`ETag` / `Last-Modified`) or release tags/commit SHAs when available. Ignore navigation, generated timestamps, marketing-only edits, and previously assessed items. Do not restrict discovery to "published in the last 24 hours" — record both publication date and observed-change date. Never execute upstream setup scripts.
+2. **Check primary sources (Stage 1 — lightweight, automated via `scripts/integration_watch.py`).** Run `python3 scripts/integration_watch.py` (stdlib-only, read-only, storing durable cursors in git-ignored `var/integration-review/state.json`). Stage 1 MUST monitor **four** classes of primary sources — never GitHub Releases alone, because critical protocol/guide changes (like NEAR E2EE v3 in `docs.near.ai/cloud/guides/e2ee-chat-completions.md` and `nearai/inference-proxy/docs/e2ee.md`) often ship in docs or wire-spec repos weeks before an SDK release tag:
+   - **Documentation indexes (`/llms.txt`)** — detects brand-new guide pages, deprecated endpoints, and protocol docs across `docs.near.ai`, `docs.venice.ai`, `inference.boundless.network`, `docs.arc.io`, `developers.circle.com`, `docs.base.org`, `tempo.xyz`, `docs.firecrawl.dev`, `opencode.ai`, `zed.dev`, and `zkapi.openanonymity.ai`.
+   - **Sitemaps (`/sitemap.xml` `<lastmod>`)** — detects modified guide/verification/API pages filtered to high-signal paths (ignoring marketing/admin noise).
+   - **Pinned raw protocol/guide Markdown docs** — conditional `ETag` / `Last-Modified` + SHA-256 content hashes on critical specs (e.g., `e2ee-chat-completions.md`, `nearai/inference-proxy/docs/e2ee.md`, `desktop-control.md`).
+   - **GitHub releases, wire-spec commits, and free public capability JSON endpoints** (e.g., `/v1/pricing`, `nearai/inference-proxy` commits on `docs/e2ee.md`, `Layr-Labs/d-inference` releases, local runtime releases).
+   Use conditional requests (`ETag` / `Last-Modified`) or release tags/commit SHAs when available. Ignore navigation, generated timestamps, marketing-only edits, and previously assessed items. Do not restrict discovery to "published in the last 24 hours" — record both publication date and observed-change date. Never execute upstream setup scripts.
 3. **Trace against Cloak's contract (Stage 2 — only on relevant diff).** When a source changed, inspect the exact upstream diff (`git diff`, GitHub compare, or normalized schema diff) alongside the affected Cloak call site, config assumption, or test. Ask:
    - What exact upstream behavior changed, and what is the primary artifact?
    - Which specific Cloak code, assumption, or known user blocker does it affect?
