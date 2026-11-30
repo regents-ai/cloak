@@ -2,6 +2,11 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.5.2 (Beta) — 2026-11-30
+
+### UI Polish
+- **Chat toolbar `Funds` pill spacing**: Switched `WalletButton` to an `HStack(spacing: 6)` with `.padding(.horizontal, 6)` so the **Funds** Liquid Glass capsule matches the horizontal breathing room of the adjacent **Run on** selector.
+
 ## v0.5.1 (Beta) — 2026-11-30
 
 ### UI & State Polish (Post-v0.5.0 Visual QA)

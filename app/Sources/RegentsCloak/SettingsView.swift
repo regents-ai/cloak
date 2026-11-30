@@ -1231,7 +1231,7 @@ private struct FeedbackPane: View {
     @State private var recentCrash: DiagnosticReport.CrashInfo?
 
     /// The release, which `build.sh` writes into the app.
-    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.1"
+    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.2"
     private static let email = "build@regents.sh"
     private static let emailURL = URL(string: "mailto:build@regents.sh?subject=Cloak%20\(release)%20Feedback")!
     private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
