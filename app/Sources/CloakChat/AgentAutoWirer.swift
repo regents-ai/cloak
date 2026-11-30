@@ -1,0 +1,459 @@
+import Foundation
+
+/// Safe, reversible 1-click config wirer for local coding agents detected on
+/// this Mac (`Claude Code`, `OpenCode`, `Goose`, `Codex`, `Grok Build`, `Cursor`).
+///
+/// Safety invariants:
+/// - Always saves a timestamped/original backup under `backupDir` before modifying
+///   any user config file so `unwire` restores prior settings cleanly.
+/// - Never overwrites unrelated keys in JSON/YAML/TOML configs — only merges
+///   Cloak's scoped keys or `# >>> cloak-managed >>>` blocks.
+/// - Sensitive env files written under `~/.cloak/agents/` use `0600` permissions.
+public enum AgentAutoWirer {
+    public enum WiringMode: String, Sendable, Equatable {
+        /// Modifies the tool's native config file directly with reversible backup.
+        case nativeConfig
+        /// Writes a scoped `0600` env file + ready-to-paste command (e.g., Cursor GUI or Grok Build CLI).
+        case envProfile
+    }
+
+    public struct WireOutcome: Sendable, Equatable {
+        public let toolID: String
+        public let toolName: String
+        public let mode: WiringMode
+        public let configPath: String
+        public let summary: String
+        public let launchHint: String?
+
+        public init(
+            toolID: String,
+            toolName: String,
+            mode: WiringMode,
+            configPath: String,
+            summary: String,
+            launchHint: String?
+        ) {
+            self.toolID = toolID
+            self.toolName = toolName
+            self.mode = mode
+            self.configPath = configPath
+            self.summary = summary
+            self.launchHint = launchHint
+        }
+    }
+
+    private struct JSONBackup: Codable {
+        let existed: Bool
+        let previousValues: [String: String?]
+    }
+
+    private struct TextBackup: Codable {
+        let existed: Bool
+        let previousContent: String?
+    }
+
+    private static let managedStart = "# >>> cloak-managed >>>"
+    private static let managedEnd = "# <<< cloak-managed <<<"
+
+    /// Returns whether `toolID` currently has an active Cloak config or env profile on disk.
+    public static func isWired(
+        toolID: String,
+        baseURL: String,
+        openAIBaseURL: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        let fm = FileManager.default
+        switch toolID {
+        case "claude-code":
+            let path = home.appending(path: ".claude/settings.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let env = root["env"] as? [String: Any],
+                  let configured = env["ANTHROPIC_BASE_URL"] as? String
+            else { return false }
+            return configured == baseURL
+        case "opencode":
+            let path = home.appending(path: ".config/opencode/opencode.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = root["provider"] as? [String: Any],
+                  let cloak = providers["cloak"] as? [String: Any],
+                  let options = cloak["options"] as? [String: Any],
+                  let configured = options["baseURL"] as? String
+            else { return false }
+            return configured == openAIBaseURL
+        case "goose":
+            let path = home.appending(path: ".config/goose/config.yaml")
+            guard let text = try? String(contentsOf: path, encoding: .utf8) else { return false }
+            return text.contains(managedStart) && text.contains(baseURL)
+        case "codex":
+            let path = home.appending(path: ".codex/config.toml")
+            guard let text = try? String(contentsOf: path, encoding: .utf8) else { return false }
+            return text.contains(managedStart) && text.contains(openAIBaseURL)
+        default:
+            let envPath = home.appending(path: ".cloak/agents/\(toolID).env").path
+            guard fm.fileExists(atPath: envPath),
+                  let text = try? String(contentsOfFile: envPath, encoding: .utf8)
+            else { return false }
+            return text.contains(openAIBaseURL) || text.contains(baseURL)
+        }
+    }
+
+    /// Safely wires `tool` to route through Cloak's localhost endpoint using its dedicated `apiKey`.
+    public static func wire(
+        tool: DetectedCodingTool,
+        baseURL: String,
+        openAIBaseURL: String,
+        apiKey: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> WireOutcome {
+        let backups = backupDir ?? home.appending(path: ".cloak/agent-backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+        switch tool.id {
+        case "claude-code":
+            let target = home.appending(path: ".claude/settings.json")
+            try mergeClaudeCodeSettings(at: target, baseURL: baseURL, apiKey: apiKey, backupFile: backups.appending(path: "claude-code.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Configured ~/.claude/settings.json with Cloak's local Anthropic endpoint and nonessential telemetry disabled.",
+                launchHint: "Run `claude` in any terminal — requests now route through Cloak automatically."
+            )
+
+        case "opencode":
+            let target = home.appending(path: ".config/opencode/opencode.json")
+            try mergeOpenCodeSettings(at: target, openAIBaseURL: openAIBaseURL, apiKey: apiKey, backupFile: backups.appending(path: "opencode.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Added the `cloak` provider to ~/.config/opencode/opencode.json.",
+                launchHint: "Open OpenCode and select the Cloak provider."
+            )
+
+        case "goose":
+            let target = home.appending(path: ".config/goose/config.yaml")
+            let block = """
+            \(managedStart)
+            GOOSE_PROVIDER: openai
+            OPENAI_HOST: "\(baseURL)"
+            OPENAI_BASE_PATH: "v1/chat/completions"
+            OPENAI_API_KEY: "\(apiKey)"
+            \(managedEnd)
+            """
+            try mergeManagedBlock(at: target, block: block, backupFile: backups.appending(path: "goose.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Added Cloak's localhost OpenAI configuration block to ~/.config/goose/config.yaml.",
+                launchHint: "Run `goose session` — requests now route through Cloak."
+            )
+
+        case "codex":
+            let target = home.appending(path: ".codex/config.toml")
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                    "export CLOAK_CODEX_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            let block = """
+            \(managedStart)
+            [model_providers.cloak]
+            name = "Cloak"
+            base_url = "\(openAIBaseURL)"
+            env_key = "CLOAK_CODEX_API_KEY"
+            wire_api = "chat"
+            \(managedEnd)
+            """
+            try mergeManagedBlock(at: target, block: block, backupFile: backups.appending(path: "codex.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Added `[model_providers.cloak]` to ~/.codex/config.toml and saved scoped env to \(envFile.path).",
+                launchHint: "Run `source ~/.cloak/agents/codex.env && codex -c model_provider=cloak`."
+            )
+
+        case "grok-build":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                    "export XAI_API_BASE=\"\(openAIBaseURL)\"",
+                    "export XAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak credentials to ~/.cloak/agents/grok-build.env (0600).",
+                launchHint: "source ~/.cloak/agents/grok-build.env && grok"
+            )
+
+        default:
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            let hint = tool.id == "cursor"
+                ? "In Cursor Settings → Models → Override OpenAI Base URL, paste \(openAIBaseURL) and your Cloak API key."
+                : "source ~/.cloak/agents/\(tool.id).env"
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/\(tool.id).env (0600).",
+                launchHint: hint
+            )
+        }
+    }
+
+    /// Reverses Cloak's wiring for `toolID`, restoring any backed-up values cleanly.
+    @discardableResult
+    public static func unwire(
+        toolID: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> Bool {
+        let fm = FileManager.default
+        let backups = backupDir ?? home.appending(path: ".cloak/agent-backups")
+        var changed = false
+
+        switch toolID {
+        case "claude-code":
+            let target = home.appending(path: ".claude/settings.json")
+            let backupFile = backups.appending(path: "claude-code.json")
+            changed = try restoreClaudeCodeSettings(at: target, backupFile: backupFile)
+        case "opencode":
+            let target = home.appending(path: ".config/opencode/opencode.json")
+            let backupFile = backups.appending(path: "opencode.json")
+            changed = try restoreOpenCodeSettings(at: target, backupFile: backupFile)
+        case "goose":
+            let target = home.appending(path: ".config/goose/config.yaml")
+            changed = try removeManagedBlock(at: target, backupFile: backups.appending(path: "goose.json"))
+        case "codex":
+            let target = home.appending(path: ".codex/config.toml")
+            changed = try removeManagedBlock(at: target, backupFile: backups.appending(path: "codex.json"))
+            let envFile = home.appending(path: ".cloak/agents/codex.env")
+            if fm.fileExists(atPath: envFile.path) {
+                try? fm.removeItem(at: envFile)
+                changed = true
+            }
+        default:
+            let envFile = home.appending(path: ".cloak/agents/\(toolID).env")
+            if fm.fileExists(atPath: envFile.path) {
+                try fm.removeItem(at: envFile)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // MARK: - Helpers
+
+    private static func writeEnvProfile(toolID: String, lines: [String], home: URL) throws -> URL {
+        let dir = home.appending(path: ".cloak/agents")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = dir.appending(path: "\(toolID).env")
+        let content = "# Generated by Regents Cloak (127.0.0.1 local privacy gateway)\n" + lines.joined(separator: "\n") + "\n"
+        try writeAtomic(Data(content.utf8), to: file, permissions: 0o600)
+        return file
+    }
+
+    private static func mergeClaudeCodeSettings(at target: URL, baseURL: String, apiKey: String, backupFile: URL) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        var root: [String: Any] = [:]
+        if existed, let data = try? Data(contentsOf: target),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = parsed
+        }
+        var env = (root["env"] as? [String: Any]) ?? [:]
+
+        // Save original values once (don't overwrite original backup on re-wire).
+        if !fm.fileExists(atPath: backupFile.path) {
+            let backup = JSONBackup(
+                existed: existed,
+                previousValues: [
+                    "ANTHROPIC_BASE_URL": env["ANTHROPIC_BASE_URL"] as? String,
+                    "ANTHROPIC_API_KEY": env["ANTHROPIC_API_KEY"] as? String,
+                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] as? String,
+                ]
+            )
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+
+        env["ANTHROPIC_BASE_URL"] = baseURL
+        env["ANTHROPIC_API_KEY"] = apiKey
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+        root["env"] = env
+
+        let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+    }
+
+    private static func restoreClaudeCodeSettings(at target: URL, backupFile: URL) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path),
+              let data = try? Data(contentsOf: target),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var env = root["env"] as? [String: Any]
+        else { return false }
+
+        let backup: JSONBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(JSONBackup.self, from: $0) }
+        for key in ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] {
+            if let prev = backup?.previousValues[key], let value = prev {
+                env[key] = value
+            } else {
+                env.removeValue(forKey: key)
+            }
+        }
+        if env.isEmpty {
+            root.removeValue(forKey: "env")
+        } else {
+            root["env"] = env
+        }
+        if root.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func mergeOpenCodeSettings(at target: URL, openAIBaseURL: String, apiKey: String, backupFile: URL) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        var root: [String: Any] = [:]
+        if existed, let data = try? Data(contentsOf: target),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = parsed
+        }
+        if !fm.fileExists(atPath: backupFile.path) {
+            let prevContent = existed ? (try? String(contentsOf: target, encoding: .utf8)) : nil
+            let backup = TextBackup(existed: existed, previousContent: prevContent)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        var providers = (root["provider"] as? [String: Any]) ?? [:]
+        providers["cloak"] = [
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Cloak",
+            "options": [
+                "baseURL": openAIBaseURL,
+                "apiKey": apiKey,
+            ],
+        ]
+        root["provider"] = providers
+
+        let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+    }
+
+    private static func restoreOpenCodeSettings(at target: URL, backupFile: URL) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path),
+              let data = try? Data(contentsOf: target),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var providers = root["provider"] as? [String: Any]
+        else { return false }
+
+        let backup: TextBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(TextBackup.self, from: $0) }
+        providers.removeValue(forKey: "cloak")
+        if providers.isEmpty {
+            root.removeValue(forKey: "provider")
+        } else {
+            root["provider"] = providers
+        }
+        if root.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func mergeManagedBlock(at target: URL, block: String, backupFile: URL) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        let existing = existed ? (try String(contentsOf: target, encoding: .utf8)) : ""
+        if !fm.fileExists(atPath: backupFile.path) {
+            let backup = TextBackup(existed: existed, previousContent: existed ? existing : nil)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        let cleaned = stripManagedBlock(from: existing)
+        let separator = cleaned.isEmpty ? "" : (cleaned.hasSuffix("\n") ? "\n" : "\n\n")
+        let updated = cleaned + separator + block + "\n"
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(Data(updated.utf8), to: target, permissions: 0o600)
+    }
+
+    private static func removeManagedBlock(at target: URL, backupFile: URL) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path) else { return false }
+        let existing = try String(contentsOf: target, encoding: .utf8)
+        guard existing.contains(managedStart) else { return false }
+        let backup: TextBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(TextBackup.self, from: $0) }
+        let cleaned = stripManagedBlock(from: existing).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            try writeAtomic(Data((cleaned.isEmpty ? "" : cleaned + "\n").utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func stripManagedBlock(from text: String) -> String {
+        guard let startRange = text.range(of: managedStart),
+              let endRange = text.range(of: managedEnd, range: startRange.upperBound..<text.endIndex)
+        else { return text }
+        var result = text
+        var removalEnd = endRange.upperBound
+        if removalEnd < result.endIndex && result[removalEnd] == "\n" {
+            removalEnd = result.index(after: removalEnd)
+        }
+        result.removeSubrange(startRange.lowerBound..<removalEnd)
+        return result.trimmingCharacters(in: .newlines)
+    }
+
+    private static func writeAtomic(_ data: Data, to url: URL, permissions: Int) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let temp = dir.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        try data.write(to: temp, options: .withoutOverwriting)
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: temp.path)
+        guard rename(temp.path, url.path) == 0 else {
+            let err = errno
+            try? fm.removeItem(at: temp)
+            throw POSIXError(.init(rawValue: err) ?? .EIO)
+        }
+    }
+}

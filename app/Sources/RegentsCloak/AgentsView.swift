@@ -34,6 +34,11 @@ struct AgentsView: View {
     @State private var checkingConnection = false
     @State private var connectionCheck: Door.ConnectionCheck?
     @State private var showAdvancedDetails = false
+    @State private var detectedTools: [DetectedCodingTool] = []
+    @State private var wiredToolIDs: Set<String> = []
+    @State private var wiringToolID: String?
+    @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
+    @State private var wireError: String?
 
     private var anyAppUsesNoVMRail: Bool {
         let isNoVM: (Door.MacRoute) -> Bool = { route in
@@ -72,6 +77,11 @@ struct AgentsView: View {
                 }
             }
 
+            // 0. Detected Coding Agents — 1-Click Reversible Wiring
+            if !detectedTools.isEmpty {
+                detectedToolsSection
+            }
+
             // 1. App → Model/provider → Spending
             appsSection(snapshot: snapshot, globalDailyLimit: dailyLimit)
 
@@ -93,6 +103,7 @@ struct AgentsView: View {
         .task {
             await door.load()
             await door.refreshSpendSnapshot()
+            await refreshDetectedTools()
             if case .refused = line {
                 showAdvancedDetails = true
             }
@@ -202,6 +213,160 @@ struct AgentsView: View {
         case .opening: "Opening local gateway…"
         case .stopped: "Tor required for current cloud routes"
         case .refused: "Local gateway couldn't open"
+        }
+    }
+
+    // MARK: - 0. Detected Coding Agents (1-Click Wiring)
+
+    @ViewBuilder
+    private var detectedToolsSection: some View {
+        Section {
+            ForEach(detectedTools) { tool in
+                let isWired = wiredToolIDs.contains(tool.id)
+                let isBusy = wiringToolID == tool.id
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: isWired ? "checkmark.shield.fill" : "terminal")
+                        .font(.callout)
+                        .foregroundStyle(isWired ? Color.green : Color.secondary)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(tool.name)
+                                .font(.callout.weight(.medium))
+                            if isWired {
+                                Text("Wired")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text(tool.path)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    if isWired {
+                        Button("Disconnect") {
+                            disconnectTool(tool)
+                        }
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                    } else {
+                        Button(isBusy ? "Connecting…" : "Connect 1-Click") {
+                            connectTool(tool)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            if let outcome = lastWireOutcome {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.caption)
+                        Text(outcome.summary)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let hint = outcome.launchHint {
+                        HStack(spacing: 8) {
+                            Text(hint)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 4)
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(hint, forType: .string)
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            if let wireError {
+                Text(wireError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Detected on This Mac")
+        } footer: {
+            Text("1-Click Connect creates a scoped Cloak API key and backs up existing settings before editing, so Disconnect restores them cleanly.")
+        }
+    }
+
+    private func refreshDetectedTools() async {
+        let baseURL = door.baseURL
+        let openAIBaseURL = door.address
+        let (tools, wired) = await Task.detached(priority: .utility) {
+            let found = LocalToolDetector.detectInstalled()
+            var wiredSet = Set<String>()
+            for tool in found {
+                if AgentAutoWirer.isWired(toolID: tool.id, baseURL: baseURL, openAIBaseURL: openAIBaseURL) {
+                    wiredSet.insert(tool.id)
+                }
+            }
+            return (found, wiredSet)
+        }.value
+        detectedTools = tools
+        wiredToolIDs = wired
+    }
+
+    private func connectTool(_ tool: DetectedCodingTool) {
+        wiringToolID = tool.id
+        wireError = nil
+        Task { @MainActor in
+            defer { wiringToolID = nil }
+            // Revoke any existing duplicate pass with the exact same name before creating a fresh pass.
+            if let existing = door.apps.first(where: { $0.name == tool.name }) {
+                door.remove(existing.id)
+            }
+            guard let pass = await door.add(tool.name) else {
+                wireError = door.problem ?? "Couldn't issue a Cloak API key for \(tool.name)."
+                return
+            }
+            do {
+                let outcome = try AgentAutoWirer.wire(
+                    tool: tool,
+                    baseURL: door.baseURL,
+                    openAIBaseURL: door.address,
+                    apiKey: pass
+                )
+                lastWireOutcome = outcome
+                wiredToolIDs.insert(tool.id)
+            } catch {
+                wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func disconnectTool(_ tool: DetectedCodingTool) {
+        wiringToolID = tool.id
+        wireError = nil
+        Task { @MainActor in
+            defer { wiringToolID = nil }
+            do {
+                _ = try AgentAutoWirer.unwire(toolID: tool.id)
+                if let existing = door.apps.first(where: { $0.name == tool.name }) {
+                    door.remove(existing.id)
+                }
+                wiredToolIDs.remove(tool.id)
+                if lastWireOutcome?.toolID == tool.id {
+                    lastWireOutcome = nil
+                }
+            } catch {
+                wireError = "Couldn't restore \(tool.name) config: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -595,6 +760,27 @@ struct AgentsView: View {
                     Text("Stops a request when Cloak detects a credential or recovery phrase.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+            if settings.doorBlockSecrets {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Button("Preview HUD") {
+                            PrivacyTripwireHUDController.shared.preview()
+                        }
+                        .controlSize(.small)
+                        Toggle("Interactive Tripwire HUD", isOn: $settings.doorTripwireHUD)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Interactive Tripwire HUD")
+                        Text("Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a secret is caught. Automatically blocks if you don't respond.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             LabeledContent {
@@ -1303,7 +1489,7 @@ private extension Door.Refusal {
     }
 }
 
-private extension Door {
+extension Door {
     func sender(of request: AgentRequest) -> String {
         switch request.sender {
         case .app(let id): apps.first { $0.id == id }?.name ?? "Removed app"

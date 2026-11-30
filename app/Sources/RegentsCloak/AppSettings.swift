@@ -64,6 +64,7 @@ final class AppSettings {
         case doorPayment
         case doorModel
         case doorBlockSecrets
+        case doorTripwireHUD
         case doorMaskEntities
         case doorNeuralPII
         case doorNeuralPIIFailurePolicy
@@ -1168,6 +1169,25 @@ final class AppSettings {
         defaults.object(forKey: Key.doorBlockSecrets.rawValue) as? Bool ?? true
     }
 
+    /// Whether `CloakDoor` shows a floating interactive Privacy Tripwire HUD
+    /// (`Block` / `Scrub & Send` / `Reroute Locally`) on detected secrets before
+    /// failing closed. On by default.
+    var doorTripwireHUD: Bool {
+        get {
+            access(keyPath: \.doorTripwireHUD)
+            return Self.doorTripwireHUD(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.doorTripwireHUD) {
+                defaults.set(newValue, forKey: Key.doorTripwireHUD.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func doorTripwireHUD(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Key.doorTripwireHUD.rawValue) as? Bool ?? true
+    }
+
     /// Whether `CloakDoor` masks private terms, wallets, ENS names, home paths, and
     /// emails with reversible per-app aliases before sending and restores them on replies.
     var doorMaskEntities: Bool {
@@ -1404,6 +1424,7 @@ final class AppSettings {
             case .doorPayment: withMutation(keyPath: \.doorPayment, remove)
             case .doorModel: withMutation(keyPath: \.doorModel, remove)
             case .doorBlockSecrets: withMutation(keyPath: \.doorBlockSecrets, remove)
+            case .doorTripwireHUD: withMutation(keyPath: \.doorTripwireHUD, remove)
             case .doorMaskEntities: withMutation(keyPath: \.doorMaskEntities, remove)
             case .doorNeuralPII: withMutation(keyPath: \.doorNeuralPII, remove)
             case .doorNeuralPIIFailurePolicy: withMutation(keyPath: \.doorNeuralPIIFailurePolicy, remove)

@@ -190,7 +190,7 @@ final class MenuPanelController: NSObject {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator] in
             for await _ in Observations({
-                (supervisor.phase, supervisor.startStep, download.state, door.isPaused, door.apps.count, indicator.isDarkbloomServing)
+                (supervisor.phase, supervisor.startStep, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
             }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
@@ -477,6 +477,10 @@ private struct MenuPanelView: View {
                 connectedAppsStatusRow
             }
 
+            if !door.requests.isEmpty {
+                liveTrafficFeedSection
+            }
+
             #if DARKBLOOM
             if indicator.isDarkbloomServing {
                 Button {
@@ -718,6 +722,110 @@ private struct MenuPanelView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(settings.doorPaused ? Color.orange.opacity(0.30) : surfaceStroke, lineWidth: 1)
         )
+    }
+
+    private var liveTrafficFeedSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("Live AI Traffic")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Inspect") {
+                    dismiss()
+                    actions.showConnectedApps()
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+            }
+
+            ForEach(door.requests.prefix(3)) { req in
+                Button {
+                    dismiss()
+                    actions.showConnectedApps()
+                } label: {
+                    HStack(alignment: .center, spacing: 7) {
+                        trafficStatusIcon(for: req)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text(door.sender(of: req))
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                if let dest = req.destination ?? req.route?.providerName {
+                                    Text("→ \(dest)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            HStack(spacing: 5) {
+                                if let secret = req.blockedSecret {
+                                    Text("Blocked: \(secret)")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.red)
+                                        .lineLimit(1)
+                                } else {
+                                    if let masked = req.shielded, masked > 0 {
+                                        Text("\(masked) PII masked")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.teal)
+                                    }
+                                    if let charged = req.chargedMicroUSD, charged > 0 {
+                                        Text(Self.formatMicroUSD(charged))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    } else if req.route == .local {
+                                        Text("$0 local")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .hover(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func trafficStatusIcon(for req: AgentRequest) -> some View {
+        if req.blockedSecret != nil {
+            Image(systemName: "shield.slash.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .frame(width: 14)
+        } else {
+            switch req.stage {
+            case .rewording, .sending:
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 14)
+            case .answered:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .frame(width: 14)
+            case .stopped, .left:
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(width: 14)
+            }
+        }
     }
 
     private var footerRow: some View {

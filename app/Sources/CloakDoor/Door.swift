@@ -236,6 +236,44 @@ public final class Door {
         case address
     }
 
+    /// Interactive prompt delivered when `CloakDoor`'s Secret Tripwire catches
+    /// credentials or private keys in a Connected App request.
+    public struct TripwirePrompt: Identifiable, Sendable, Equatable {
+        public let id: UUID
+        public let appName: String
+        public let destination: String
+        public let secretKinds: [String]
+        public let canRerouteLocal: Bool
+        public let timeoutSeconds: TimeInterval
+
+        public init(
+            id: UUID = UUID(),
+            appName: String,
+            destination: String,
+            secretKinds: [String],
+            canRerouteLocal: Bool,
+            timeoutSeconds: TimeInterval = 8
+        ) {
+            self.id = id
+            self.appName = appName
+            self.destination = destination
+            self.secretKinds = secretKinds
+            self.canRerouteLocal = canRerouteLocal
+            self.timeoutSeconds = timeoutSeconds
+        }
+    }
+
+    /// Decision returned by the interactive Privacy Tripwire HUD (or fail-closed `.block`).
+    public enum TripwireDecision: Sendable, Equatable {
+        case block
+        case scrubAndSend
+        case rerouteLocal
+    }
+
+    /// Optional interactive hook called when a Mac Connected App triggers the
+    /// Secret Tripwire. When nil (headless/CLI/disabled), Door fails closed immediately.
+    @ObservationIgnored public var onSecretTripwire: (@MainActor (TripwirePrompt) async -> TripwireDecision)?
+
     /// Where Mac apps connected through `CloakDoor` route their requests.
     public enum MacRoute: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
         case local
@@ -1445,7 +1483,7 @@ public final class Door {
         anthropic: Bool, listed: AgentRequest.ID
     ) async throws(Failure) -> Ready {
         try Asked.check(type: request.headers["content-type"])
-        let openAIBytes: [UInt8]
+        var openAIBytes: [UInt8]
         let requestedModel: String
         if anthropic {
             let translated = try Anthropic.translateRequest(body)
@@ -1455,7 +1493,7 @@ public final class Door {
             openAIBytes = body
             requestedModel = ""
         }
-        let asked = try await Asked.read(openAIBytes)
+        var asked = try await Asked.read(openAIBytes)
         let clientModel = anthropic ? requestedModel : asked.model
         let appRecord = side == .mac ? apps.first(where: { $0.id == app }) : nil
         let (policy, projectName) = parts.privacyPolicyForProject(appRecord?.policy.projectID)
@@ -1463,20 +1501,64 @@ public final class Door {
             $0.model = clientModel
             $0.projectName = projectName
         }
+        var effectivePrimaryRoute = primaryRoute
+        var scrubbedSecretCount = 0
+        var reroutedLocallyOnTripwire = false
         // Enforce Privacy Shield on BOTH Mac Connected Apps AND the built-in Guest Agent Box
         // so autonomous agent tool results (e.g. reading `.env` or private keys) can never leak.
         if policy.blockSecrets {
             let findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if !findings.isEmpty {
-                let summary = findings.map(\.kind).joined(separator: ", ")
-                note(listed) { $0.blockedSecret = summary }
-                throw Failure(
-                    400,
-                    "secret_blocked",
-                    CloudRequestInspector.secretBlockedMessage(kinds: findings.map(\.kind)))
+                let kinds = findings.map(\.kind)
+                let summary = kinds.joined(separator: ", ")
+                let decision: TripwireDecision
+                let hasLocalModel: Bool
+                if side == .mac, primaryRoute != .local, let hook = onSecretTripwire {
+                    hasLocalModel = !((try? await parts.localModels()).flatMap { Self.orderedIDs($0) } ?? []).isEmpty
+                    let prompt = TripwirePrompt(
+                        appName: appRecord?.name ?? "Connected App",
+                        destination: primaryRoute.providerName,
+                        secretKinds: kinds,
+                        canRerouteLocal: hasLocalModel
+                    )
+                    decision = await hook(prompt)
+                } else {
+                    hasLocalModel = false
+                    decision = .block
+                }
+                switch decision {
+                case .block:
+                    note(listed) { $0.blockedSecret = summary }
+                    throw Failure(
+                        400,
+                        "secret_blocked",
+                        CloudRequestInspector.secretBlockedMessage(kinds: kinds))
+                case .scrubAndSend:
+                    guard let scrubbed = PrivacyShield.scrubSecretsInRequestJSON(Data(openAIBytes)) else {
+                        note(listed) { $0.blockedSecret = summary }
+                        throw Failure(
+                            400,
+                            "secret_blocked",
+                            CloudRequestInspector.secretBlockedMessage(kinds: kinds))
+                    }
+                    openAIBytes = Array(scrubbed.data)
+                    asked = try await Asked.read(openAIBytes)
+                    scrubbedSecretCount = scrubbed.scrubbedCount
+                    note(listed) { $0.shielded = ($0.shielded ?? 0) + scrubbed.scrubbedCount }
+                case .rerouteLocal:
+                    guard hasLocalModel else {
+                        note(listed) { $0.blockedSecret = summary }
+                        throw Failure(
+                            400,
+                            "secret_blocked",
+                            CloudRequestInspector.secretBlockedMessage(kinds: kinds))
+                    }
+                    effectivePrimaryRoute = .local
+                    reroutedLocallyOnTripwire = true
+                }
             }
         }
-        let resolved = try await resolveRouteAndModels(primary: primaryRoute, for: app, from: side)
+        let resolved = try await resolveRouteAndModels(primary: effectivePrimaryRoute, for: app, from: side)
         let route = resolved.route
         let modelList = resolved.modelList
         let ordered = resolved.ordered
@@ -1598,6 +1680,9 @@ public final class Door {
         if route == .local {
             // Local inference never leaves this Mac; do not block local prompts on cloud neural PII availability.
             effectivePolicy.neuralPII = false
+            if reroutedLocallyOnTripwire {
+                effectivePolicy.blockSecrets = false
+            }
         }
         var degradedPrivacyReason: String?
         var appliedMapSnapshot = RedactionMap()
@@ -1634,8 +1719,9 @@ public final class Door {
                 }
                 if protection.maskedCount > 0 {
                     let snapshotMap = map
+                    let totalShielded = scrubbedSecretCount + protection.maskedCount
                     note(listed) { entry in
-                        entry.shielded = protection.maskedCount
+                        entry.shielded = totalShielded
                         entry.messages = entry.messages.map { pair in
                             AgentRequest.Message(
                                 written: pair.written,

@@ -1087,6 +1087,80 @@ public enum PrivacyShield {
         return all
     }
 
+    /// Replaces detected secret credentials and `.env` secret assignments in `text`
+    /// with `[REDACTED_SECRET]` placeholders. Returns the scrubbed string and replacement count.
+    public static func scrubSecrets(in text: String) -> (scrubbed: String, count: Int) {
+        guard text.utf8.count >= 12 else { return (text, 0) }
+        var current = stripInvisibleSmugglingChars(text)
+        var total = 0
+
+        for rule in secretRules {
+            guard rule.mayMatch(current) else { continue }
+            let ns = current as NSString
+            let matches = rule.regex.matches(in: current, options: [], range: NSRange(location: 0, length: ns.length))
+            guard !matches.isEmpty else { continue }
+            let mutable = NSMutableString(string: current)
+            for match in matches.reversed() {
+                mutable.replaceCharacters(in: match.range, with: "[REDACTED_SECRET]")
+                total += 1
+            }
+            current = mutable as String
+        }
+
+        if RedactionMap.utf8ContainsByte(current, 0x3D) || RedactionMap.utf8ContainsByte(current, 0x3A) {
+            let ns = current as NSString
+            let matches = envSecretKeyRegex.matches(in: current, options: [], range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let mutable = NSMutableString(string: current)
+                for match in matches.reversed() {
+                    mutable.replaceCharacters(in: match.range, with: "[REDACTED_SECRET]")
+                    total += 1
+                }
+                current = mutable as String
+            }
+        }
+        return (total > 0 ? current : text, total)
+    }
+
+    /// Deterministically scrubs every detected secret string across an outbound OpenAI JSON
+    /// request and re-scans the serialized output to prove zero secrets remain.
+    /// Returns `nil` (fail closed) if the payload cannot be cleanly parsed or any secret remains.
+    public static func scrubSecretsInRequestJSON(_ body: Data) -> (data: Data, scrubbedCount: Int)? {
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return nil
+        }
+        var total = 0
+        let scrubbedObj = scrubSecretsObject(root, count: &total)
+        guard total > 0,
+              let updated = try? JSONSerialization.data(withJSONObject: scrubbedObj, options: [])
+        else { return nil }
+        // Fail closed: re-verify zero secrets remain in the final serialized wire bytes.
+        guard scanRequestJSONForSecrets(updated).isEmpty else { return nil }
+        return (updated, total)
+    }
+
+    private static func scrubSecretsObject(_ value: Any, count: inout Int) -> Any {
+        if let str = value as? String {
+            if str.hasPrefix("data:image/") || str.hasPrefix("data:audio/") {
+                return str
+            }
+            let (cleaned, n) = scrubSecrets(in: str)
+            count += n
+            return cleaned
+        }
+        if let dict = value as? [String: Any] {
+            var out: [String: Any] = Dictionary(minimumCapacity: dict.count)
+            for (k, v) in dict {
+                out[k] = scrubSecretsObject(v, count: &count)
+            }
+            return out
+        }
+        if let arr = value as? [Any] {
+            return arr.map { scrubSecretsObject($0, count: &count) }
+        }
+        return value
+    }
+
     /// Result of applying `PrivacyShield` to an outbound OpenAI JSON request.
     public struct RequestProtection: Sendable, Equatable {
         public let data: Data

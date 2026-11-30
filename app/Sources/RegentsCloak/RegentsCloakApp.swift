@@ -257,7 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var updates = Updates()
     lazy var door: Door = {
         let supervisor = Launch.supervisor, conversations = Launch.layout.conversations, manifest = Launch.manifest, near = self.near, nearMode = self.nearMode
-        return Door(
+        let instance = Door(
             file: Launch.layout.agents, wallet: Launch.layout.wallet,
             parts: Door.Parts(
                 reword: { texts throws(RewriteStop) in try await supervisor.rewrite(texts) },
@@ -518,6 +518,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
                 neuralDetector: NeuralPIIManager.shared.detector),
             port: { AppSettings.standard.doorPort })
+        instance.onSecretTripwire = { prompt in
+            guard AppSettings.standard.doorTripwireHUD else { return .block }
+            return await PrivacyTripwireHUDController.shared.decide(for: prompt)
+        }
+        return instance
     }()
     /// The door's latest open or close, which the next one waits for, so
     /// the two never cross: the app's own as Cloak starts and stops, and
