@@ -10,24 +10,29 @@ import Foundation
 /// sampling.
 public struct Conversation: Decodable, Sendable {
     public struct Message: Decodable, Sendable {
+        public static let maxImagesPerMessage = 4
+
         public let role: String
         public let content: String
         public let reasoningContent: String?
+        /// Optional base64-encoded JPEG/PNG image bytes for local VLM user turns.
+        public let images: [String]?
 
         enum CodingKeys: String, CodingKey {
-            case role, content
+            case role, content, images
             case reasoningContent = "reasoning_content"
         }
 
-        public init(role: String, content: String, reasoningContent: String? = nil) {
+        public init(role: String, content: String, reasoningContent: String? = nil, images: [String]? = nil) {
             self.role = role
             self.content = content
             self.reasoningContent = reasoningContent.flatMap { $0.isEmpty ? nil : $0 }
+            self.images = images.flatMap { $0.isEmpty ? nil : $0 }
         }
 
         public init(from decoder: any Decoder) throws {
             let raw = try decoder.container(keyedBy: AnyKey.self)
-            let allowed: Set<String> = ["role", "content", "reasoning_content"]
+            let allowed: Set<String> = ["role", "content", "reasoning_content", "images"]
             let present = Set(raw.allKeys.map(\.stringValue))
             guard present.isSubset(of: allowed), present.contains("role"), present.contains("content") else {
                 throw WorkerError("unexpected fields in conversation message")
@@ -40,6 +45,18 @@ public struct Conversation: Decodable, Sendable {
                 throw WorkerError("reasoning_content is only allowed on assistant messages")
             }
             reasoningContent = reasoning.flatMap { $0.isEmpty ? nil : $0 }
+            let decodedImages = try container.decodeIfPresent([String].self, forKey: .images)
+            if let decodedImages {
+                guard role == "user" else {
+                    throw WorkerError("images are only allowed on user messages")
+                }
+                guard decodedImages.count <= Self.maxImagesPerMessage else {
+                    throw WorkerError("too many images in one conversation message")
+                }
+                images = decodedImages.isEmpty ? nil : decodedImages
+            } else {
+                images = nil
+            }
         }
     }
 

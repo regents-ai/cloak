@@ -12,7 +12,10 @@ import Foundation
 /// Out: `Y` ready (empty), `P` partial streamed Local Llama answer (UTF-8),
 /// `A` an answer: 2-byte big-endian HTTP status, then the reply body.
 public enum Frames {
-    static let maxPayload = 1 << 20
+    /// Rewrite frames (`R`) stay strictly bounded at 1 MiB (daemon contract).
+    static let maxRewritePayload = 1 << 20
+    /// Local chat frames (`L`) allow up to 8 MiB so bounded photo attachments travel to local VLM workers.
+    static let maxConversationPayload = 8 << 20
 
     public struct Incoming: Sendable {
         public enum Kind: UInt8, Sendable { case request = 0x52, conversation = 0x4C, cancel = 0x43 }
@@ -76,7 +79,8 @@ public enum Frames {
         guard let header = try readExactly(5) else { return nil }
         guard let kind = Incoming.Kind(rawValue: header[0]) else { throw ProtocolFault("unknown frame kind") }
         let length = header.dropFirst().reduce(0) { $0 << 8 | Int($1) }
-        guard length <= maxPayload else { throw ProtocolFault("frame too large") }
+        let limit = (kind == .conversation) ? maxConversationPayload : maxRewritePayload
+        guard length <= limit else { throw ProtocolFault("frame too large") }
         guard let payload = try readExactly(length) else { throw ProtocolFault("channel closed inside a frame") }
         return Incoming(kind: kind, payload: payload)
     }

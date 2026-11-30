@@ -2,6 +2,14 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+### Local AI Capabilities & Tested Model Catalog (Phase 1)
+- **Offline audio & video audio-track transcription (`SpeechAnalyzer`, 0 MB download)**: Drop or attach `.m4a`, `.mp3`, `.wav`, `.aiff`, `.caf`, `.flac`, `.aac`, `.ogg`, `.opus`, `.mp4`, `.mov`, or `.m4v` files in Local Chat to transcribe speech locally on Apple Silicon with `[MM:SS]` timestamps (extracting audio tracks via `AVAssetReader` for video containers) into an inspectable transcript popover for local Q&A and summarization. Explicitly separates transcription from translation and speaker diarization.
+- **Structured document & scanned table reading (`RecognizeDocumentsRequest`, 0 MB)**: Upgraded `LocalContext` PDF and document-image extraction to preserve explicit `--- Page X of Y ---` references, Markdown tables, paragraphs, and lists directly on Apple Silicon (with scanned-page OCR scaling tuned for accurate numeric tables), accessible via clickable draft/sent attachment preview popovers with one-click copy.
+- **End-to-end local photo / visual Q&A path**: Removed the `imageNoText` rejection on non-text photos; retained bounded JPEG visual payloads (`≤ 1600 px`, `≤ 1.5 MB`) across `LocalAttachment`, `LocalMessage`, `RewriterKit` (`8 MiB` `.conversation` frames while keeping `.request` rewrite frames capped at `1 MiB`), and loopback multimodal OpenAI `image_url` payloads; linked `MLXVLM` into `cloak-worker-vmlx` on pinned `vmlx-swift` (`52fdb628`) with automatic `VLMModelFactory` / `LLMModelFactory` routing; and added honest warnings when attaching pure photos to text-only models.
+- **Role-based Tested Model Catalog & Batch #1 qualification harness**: Replaced filename sorting for built-ins in **Settings → Local Models** with a **Choose by Task** layout (**Everyday**, **Fast & small**, **Coding & tools**, plus collapsed **More models & Evaluation Catalog…** covering `Inkling 2 Mini`, `Prime`, `Aion 2.3B`, `Bonsai 2.5 27B`, `Qwen3.6-35B-A3B`, `Qwen3.8-27B`, `DaisyRose-27B`, `Qwen3.8 Super-Adapter`, `Unbound`, `Inkling EXL3` experimental, and `Kolibri 1.1`), right-sized by Apple Silicon generation, bandwidth tier (`Base`/`Pro`/`Max`/`Ultra`), and RAM, separating **Download size**, **Working RAM**, and **Tested context**, gating `Photos` and `Coding tools` capability pills strictly on end-to-end verification, and adding a reproducible 5-suite local evaluation harness (`scripts/eval_local_batch1.py`).
+
 ## v0.4.0 (Beta) — 2026-11-29
 
 ### Fail-Closed Privacy, Spend Guardrail & Local Only Hardening

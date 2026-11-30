@@ -1869,28 +1869,41 @@ private struct LlamaPane: View {
     let rewording: Manifest.Model
     @State private var discovered: [DiscoveredLocalModel] = []
     @State private var scanningServers = false
+    @State private var showMoreModels = false
 
-    /// Sorts Cloak's curated built-in models by hardware fit, then recency + quality descending.
+    /// Sorts Cloak's built-in models by hardware fit, then tested catalog recommendation status.
     private static func ranked(_ models: [ModelDownload]) -> [ModelDownload] {
         models.sorted { lhs, rhs in
             if lhs.fits != rhs.fits { return lhs.fits && !rhs.fits }
-            let lScore = LocalModelRanking.score(
-                identifier: lhs.model.name,
-                label: lhs.model.label,
-                memoryBytes: lhs.model.memory,
-                isMLX: lhs.model.engine == .vmlx)
-            let rScore = LocalModelRanking.score(
-                identifier: rhs.model.name,
-                label: rhs.model.label,
-                memoryBytes: rhs.model.memory,
-                isMLX: rhs.model.engine == .vmlx)
-            if lScore.combined != rScore.combined { return lScore.combined > rScore.combined }
-            return lhs.model.memory > rhs.model.memory
+            let lRec = LocalModelCatalog.builtInRecord(for: lhs.model.name)
+            let rRec = LocalModelCatalog.builtInRecord(for: rhs.model.name)
+            let lRank: Int = switch lRec?.status {
+            case .verifiedDefault: 0
+            case .verifiedAlternative: 1
+            case .evaluationCandidate: 2
+            case .experimentalEngine: 3
+            case nil: 4
+            }
+            let rRank: Int = switch rRec?.status {
+            case .verifiedDefault: 0
+            case .verifiedAlternative: 1
+            case .evaluationCandidate: 2
+            case .experimentalEngine: 3
+            case nil: 4
+            }
+            if lRank != rRank { return lRank < rRank }
+            return lhs.model.memory < rhs.model.memory
         }
     }
 
     var body: some View {
         let hardware = MacHardwareProfile.current
+        let chipTier: LocalChipTier = switch hardware.tier {
+        case .base: .base
+        case .pro: .pro
+        case .max: .max
+        case .ultra: .ultra
+        }
         let guidance = hardware.localModelGuidance
         let chatDownloads = Self.ranked(downloads.filter { !$0.rewords })
         let rewriterDownload = downloads.first(where: \.rewords)
@@ -1904,16 +1917,17 @@ private struct LlamaPane: View {
         let hosts = downloads.flatMap(\.hosts).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let bullets = [
             "Downloads fetch verified weights straight from \(hosts.joined(separator: " and ")), which sees this Mac's IP address.",
-            "Sorted by recency & quality for \(hardware.summaryBadge). MLX models run with RAM-only KV prefix caching (~74 tok/s on M4 Max, ~125+ tok/s on M5 Max).",
+            "Download size, working memory (weights + KV cache + runtime buffers), and tested Cloak context are listed separately.",
+            "Inkling 2 Mini JANGH2 measured on M4 Max 48 GB: 74.1 tok/s lean (5.6 GB RSS; ~10.3 GB peak autoregressive, ~12.9 GB peak with DSpark MTP on ≥24 GB).",
             "Prompt rewriting always uses \(rewording.label) separately from your Local chat model.",
         ]
         Form {
             Section {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
                         Image(systemName: "cpu")
                             .foregroundStyle(.tint)
-                        Text(guidance.headline)
+                        Text("Recommended for This Mac")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         Text(hardware.summaryBadge)
@@ -1923,14 +1937,97 @@ private struct LlamaPane: View {
                             .padding(.vertical, 2)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                     }
-                    Text(guidance.detail)
+                    Text(
+                        LocalModelCatalog.hardwareGuidance(
+                            memoryGiB: hardware.memoryGiB,
+                            chipTier: chipTier,
+                            chipGeneration: hardware.generation
+                        )
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.vertical, 2)
+
+                ForEach([LocalModelRole.everyday, .fastSmall, .codingTools]) { role in
+                    if let rec = LocalModelCatalog.recommended(
+                        for: role,
+                        memoryGiB: hardware.memoryGiB,
+                        chipTier: chipTier,
+                        chipGeneration: hardware.generation
+                    ) {
+                        let matchingDownload = rec.builtInModelName.flatMap { name in
+                            chatDownloads.first(where: { $0.model.name == name })
+                        }
+                        let isSelected = externalSelection == nil && matchingDownload?.model.name == chosenBuiltIn
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: role.symbol)
+                                .foregroundStyle(.tint)
+                                .frame(width: 16)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(role.title)
+                                        .font(.callout.weight(.semibold))
+                                    Text("· \(rec.name)")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Text(rec.status.badge)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(rec.status == .verifiedDefault ? .green : .secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            (rec.status == .verifiedDefault ? Color.green : Color.primary).opacity(0.10),
+                                            in: Capsule())
+                                }
+                                Text(rec.resourceSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                if !rec.capabilities.badges.isEmpty {
+                                    HStack(spacing: 4) {
+                                        ForEach(rec.capabilities.badges, id: \.self) { pill in
+                                            Text(pill)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(Color.primary.opacity(0.05), in: Capsule())
+                                        }
+                                    }
+                                    .padding(.top, 1)
+                                }
+                            }
+                            Spacer(minLength: 6)
+                            if let matchingDownload, matchingDownload.fits {
+                                if isSelected {
+                                    Text("Active")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.green)
+                                } else {
+                                    Button("Use") {
+                                        settings.selectExternalLocal(nil)
+                                        settings.answerModel = matchingDownload.model.name
+                                    }
+                                    .controlSize(.small)
+                                }
+                            } else if let url = rec.repositoryURL {
+                                Link(destination: url) {
+                                    Image(systemName: "arrow.up.right.square")
+                                }
+                                .help("View \(rec.repo) on Hugging Face")
+                            }
+                        }
+                        .padding(.vertical, 1)
+                    }
+                }
             } header: {
-                Text("Right-Sized for This Mac")
+                Text("Choose by Task")
+            } footer: {
+                Text("Capability badges (Photos, Coding tools) only appear when the complete Cloak engine path is verified end-to-end.")
             }
 
             if hardware.isM5OrNewer || hardware.canRunInkling2Small {
@@ -1996,13 +2093,13 @@ private struct LlamaPane: View {
                 }
             } header: {
                 HStack(spacing: 2) {
-                    Text("Built-in Models (By Recency & Quality)")
+                    Text("Built-in Pinned Models")
                     InfoButton("About Model", hint: bullets.joined(separator: " ")) {
                         BulletNote("Local Models", bullets: bullets)
                     }
                 }
             } footer: {
-                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (MLX · RAM-only KV cache) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
+                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
             }
 
             Section {
@@ -2058,6 +2155,7 @@ private struct LlamaPane: View {
                 } else {
                     ForEach(discovered) { model in
                         let selected = externalSelection?.baseURL == model.baseURL && externalSelection?.modelID == model.modelID
+                        let caps = LocalModelCatalog.externalCapabilities(server: model.server, modelID: model.modelID)
                         Button {
                             settings.selectExternalLocal(model)
                         } label: {
@@ -2067,9 +2165,21 @@ private struct LlamaPane: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(model.displayName)
                                         .fontWeight(selected ? .semibold : .regular)
-                                    Text("\(model.server.rawValue) · \(model.baseURL.absoluteString)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    HStack(spacing: 5) {
+                                        Text("\(model.server.rawValue) · \(model.baseURL.absoluteString)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        ForEach(caps.badges, id: \.self) { pill in
+                                            Text(pill)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(pill == "Photos" ? Color.accentColor : .secondary)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    (pill == "Photos" ? Color.accentColor : Color.primary).opacity(0.08),
+                                                    in: Capsule())
+                                        }
+                                    }
                                 }
                                 Spacer()
                                 Text(model.server.rawValue)
@@ -2106,7 +2216,88 @@ private struct LlamaPane: View {
                     .tip("Scan loopback ports (127.0.0.1) for running local servers.")
                 }
             } footer: {
-                Text("Strictly loopback-only (127.0.0.1). Reuse models already downloaded in Splash, TensorFold, LM Studio, mlx-serve, Ollama, or Darkbloom Local in both Local Chat and Connected Apps without duplicating multi-GB weights.")
+                Text("\(LocalModelCatalog.externalServerBoundaryNote) Connect Splash 1.7.3+, mlx-serve, or LM Studio with a vision model for Photos Q&A and tool calls.")
+            }
+
+            Section {
+                let catalogExtras = LocalModelCatalog.records.filter { $0.builtInModelName == nil }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showMoreModels.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showMoreModels ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                        Text("More models & Evaluation Catalog…")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(catalogExtras.count) models")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showMoreModels {
+                    ForEach(catalogExtras) { rec in
+                        let fits = rec.fits(memoryGiB: hardware.memoryGiB)
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: rec.role.symbol)
+                                .foregroundStyle(fits ? .secondary : .tertiary)
+                                .frame(width: 16)
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(rec.name)
+                                        .font(.callout.weight(.medium))
+                                    Text(rec.status.badge)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(rec.status == .experimentalEngine ? .orange : .secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            (rec.status == .experimentalEngine ? Color.orange : Color.primary).opacity(0.10),
+                                            in: Capsule())
+                                    if !fits {
+                                        Text("Needs ≥\(rec.minMacRAMGiB) GB")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    } else if let bwNote = rec.bandwidthNote(chipTier: chipTier) {
+                                        Text(bwNote)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Text("\(rec.role.title) · \(rec.resourceSummary) · \(rec.engine)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Text(rec.evidence)
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 6)
+                            if let url = rec.repositoryURL {
+                                Link(destination: url) {
+                                    Image(systemName: "arrow.up.right.square")
+                                }
+                                .help("View \(rec.repo) on Hugging Face")
+                            }
+                        }
+                        .opacity(fits ? 1.0 : 0.78)
+                        .padding(.vertical, 3)
+                    }
+                }
+            } header: {
+                Text("Evaluation & Experimental Track")
+            } footer: {
+                Text("Candidates are evaluated on this hardware (task completion, latency, peak RAM, loop rate, and cancellation) before promotion into the Built-in list.")
             }
 
             if externalSelection == nil,
@@ -2309,12 +2500,35 @@ private struct ModelRow: View {
     }
 
     private func rowText(_ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
+        let record = LocalModelCatalog.builtInRecord(for: download.model.name)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                Text(label)
+                if let record {
+                    InfoButton(
+                        record.name,
+                        note: "\(record.engine) · \(record.license) · rev \(record.revision.prefix(8))\n\n\(record.evidence)"
+                    )
+                }
+            }
             if let subtitle {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            if let record, !record.capabilities.badges.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(record.capabilities.badges, id: \.self) { pill in
+                        Text(pill)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                }
+                .padding(.top, 1)
             }
             if let problem {
                 Text(problem)
@@ -2328,6 +2542,10 @@ private struct ModelRow: View {
     private var subtitle: String? {
         if !selectable && download.rewords {
             return "Local prompt rewriter · GGUF"
+        }
+        if let record = LocalModelCatalog.builtInRecord(for: download.model.name) {
+            let prefix = best ? "Recommended for this Mac · " : "\(record.role.title) · "
+            return prefix + record.resourceSummary
         }
         var parts: [String] = []
         if download.model.engine == .vmlx { parts.append("MLX · RAM-only KV cache") }

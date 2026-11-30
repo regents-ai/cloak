@@ -1,11 +1,15 @@
 import AppKit
+import AVFoundation
 import CloakControl
 import Contacts
+import CoreMedia
 import Darwin
 import EventKit
 import Foundation
 import ImageIO
 import PDFKit
+import Speech
+import UniformTypeIdentifiers
 import Vision
 
 /// Hermes-compatible local memory (`USER.md` and `MEMORY.md`), stored owner-only
@@ -196,19 +200,22 @@ public enum MacSnapshot {
     }
 }
 
-/// A local file, PDF, document, or OCR'd image explicitly attached to one Local Mode turn.
+/// A local file, PDF, document, photo/scan, or audio/video recording explicitly attached to one Local Mode turn.
 public struct LocalAttachment: Identifiable, Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable {
         case file
         case pdf
         case document
         case image
+        case audio
+        case video
     }
 
     public enum ReadError: LocalizedError, Sendable {
         case unreadable(String)
         case empty(String)
         case imageNoText(String)
+        case speechUnavailable(String)
         case unsupportedBinary(String)
 
         public var errorDescription: String? {
@@ -216,22 +223,40 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
             case .unreadable(let name):
                 "Couldn't read \"\(name)\"."
             case .empty(let name):
-                "\"\(name)\" has no extractable text."
+                "\"\(name)\" has no extractable text or speech."
             case .imageNoText(let name):
-                "\"\(name)\" has no readable text. Local models are text-only — attach images with text (OCR), PDFs, documents, or text/code files."
+                "\"\(name)\" has no readable text. Switch to a Photos-capable local model for visual Q&A."
+            case .speechUnavailable(let detail):
+                detail
             case .unsupportedBinary(let name):
-                "\"\(name)\" isn't a supported PDF, document, image, or text file."
+                "\"\(name)\" isn't a supported PDF, document, photo, audio/video recording, or text file."
             }
         }
     }
 
     public static let maxCharacters = 12_000
+    /// Generous transcript cap so a 30–60 minute local meeting recording stays intact for summarization.
+    public static let maxTranscriptCharacters = 48_000
     public static let maxFileBytes = 25 * 1024 * 1024
-    private static let imageExtensions: Set<String> = [
+    /// Audio/video recordings can be larger on disk while only their audio track is streamed through SpeechAnalyzer.
+    public static let maxMediaFileBytes = 500 * 1024 * 1024
+    /// Maximum media duration accepted in one local transcription pass (4 hours).
+    public static let maxMediaDurationSeconds: Double = 4 * 3600
+    /// Maximum encoded image payload retained per attached photo for local VLM inference.
+    public static let maxVisionImageBytes = 1_500_000
+    public static let maxVisionImageEdge = 1_600
+
+    public static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "heic", "heif", "webp", "tiff", "tif", "bmp", "gif",
     ]
-    private static let richDocumentExtensions: Set<String> = [
+    public static let richDocumentExtensions: Set<String> = [
         "rtf", "rtfd", "docx", "doc", "odt",
+    ]
+    public static let audioExtensions: Set<String> = [
+        "m4a", "mp3", "wav", "aiff", "aif", "caf", "flac", "aac", "ogg", "opus",
+    ]
+    public static let videoExtensions: Set<String> = [
+        "mp4", "mov", "m4v",
     ]
 
     public let id: UUID
@@ -239,50 +264,181 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
     public let kind: Kind
     public let text: String
     public let truncated: Bool
+    /// Total PDF page count when `kind == .pdf`.
+    public let pageCount: Int?
+    /// Number of structured Markdown tables detected via `RecognizeDocumentsRequest`.
+    public let tableCount: Int
+    /// Recording duration in seconds when `kind == .audio` or `.video`.
+    public let durationSeconds: Double?
+    /// Bounded local visual bytes (JPEG/PNG) retained for end-to-end local VLM photo Q&A.
+    public let imageData: Data?
+    /// MIME type of `imageData` (e.g. `"image/jpeg"` or `"image/png"`).
+    public let imageMIMEType: String?
+    /// Original pixel dimensions label (e.g. `"1600×900"`) for photo attachments.
+    public let imageDimensions: String?
 
-    public init(id: UUID = UUID(), name: String, kind: Kind, text: String, truncated: Bool = false) {
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        kind: Kind,
+        text: String,
+        truncated: Bool = false,
+        pageCount: Int? = nil,
+        tableCount: Int = 0,
+        durationSeconds: Double? = nil,
+        imageData: Data? = nil,
+        imageMIMEType: String? = nil,
+        imageDimensions: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.text = text
         self.truncated = truncated
+        self.pageCount = pageCount
+        self.tableCount = tableCount
+        self.durationSeconds = durationSeconds
+        self.imageData = imageData
+        self.imageMIMEType = imageMIMEType
+        self.imageDimensions = imageDimensions
     }
 
+    /// True when this attachment carries extracted prose, OCR, tables, or transcript text.
+    public var hasExtractedText: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// True when this photo attachment carries encoded visual bytes ready for local VLM inference.
+    public var hasImagePayload: Bool {
+        kind == .image && !(imageData?.isEmpty ?? true)
+    }
+
+    /// Base64 `data:<mime>;base64,...` URI for OpenAI-compatible local VLM servers (loopback only).
+    public var imageDataURI: String? {
+        guard let imageData, !imageData.isEmpty else { return nil }
+        let mime = imageMIMEType ?? "image/jpeg"
+        return "data:\(mime);base64,\(imageData.base64EncodedString())"
+    }
+
+    /// Compact metadata badge shown on attachment chips and the inspection popover.
+    public var detailBadge: String? {
+        switch kind {
+        case .audio:
+            if let dur = durationSeconds {
+                return "\(Self.formatDuration(dur)) · Transcript"
+            }
+            return "Transcript"
+        case .video:
+            if let dur = durationSeconds {
+                return "\(Self.formatDuration(dur)) · Audio track"
+            }
+            return "Audio track"
+        case .pdf:
+            var parts: [String] = []
+            if let pages = pageCount {
+                parts.append("\(pages) \(pages == 1 ? "page" : "pages")")
+            }
+            if tableCount > 0 {
+                parts.append("\(tableCount) \(tableCount == 1 ? "table" : "tables")")
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        case .image:
+            var parts: [String] = []
+            if let dims = imageDimensions { parts.append(dims) }
+            if tableCount > 0 {
+                parts.append("\(tableCount) \(tableCount == 1 ? "table" : "tables")")
+            } else if hasExtractedText {
+                parts.append("OCR")
+            } else {
+                parts.append("Photo")
+            }
+            return parts.joined(separator: " · ")
+        case .document, .file:
+            return nil
+        }
+    }
+
+    /// Synchronous attachment loader for text, PDF, rich documents, and photos.
+    /// Audio/video files require `fromAsync(url:)` (which runs on-device `SpeechAnalyzer`).
     public static func from(url: URL) throws -> LocalAttachment {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
+        let (resolved, name, ext) = try resolveAndValidateFile(url: url, allowLargeMedia: false)
+
+        if audioExtensions.contains(ext) || videoExtensions.contains(ext) {
+            throw ReadError.speechUnavailable("Use async transcription for audio/video recording \"\(name)\".")
+        }
+        if ext == "pdf" {
+            return try fromPDFSync(url: resolved, name: name)
+        }
+        if imageExtensions.contains(ext) {
+            return try fromImageSync(url: resolved, name: name)
+        }
+        if richDocumentExtensions.contains(ext) {
+            return try fromRichDocument(url: resolved, name: name)
+        }
+        return try fromPlainText(url: resolved, name: name)
+    }
+
+    /// Full async local attachment loader supporting:
+    /// - Offline audio & video audio-track transcription (`SpeechAnalyzer`, 0 MB extra model bloat)
+    /// - Structured PDF & scan extraction with Markdown tables & page references (`RecognizeDocumentsRequest`)
+    /// - Photos with both structured OCR/tables and bounded visual bytes for local VLM inference
+    /// - Rich documents (`RTF`/`DOCX`/`ODT`) and plain text / source code files.
+    public static func fromAsync(url: URL) async throws -> LocalAttachment {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let (resolved, name, ext) = try resolveAndValidateFile(url: url, allowLargeMedia: true)
+
+        if audioExtensions.contains(ext) {
+            return try await fromMediaAudioTrack(url: resolved, name: name, kind: .audio)
+        }
+        if videoExtensions.contains(ext) {
+            return try await fromMediaAudioTrack(url: resolved, name: name, kind: .video)
+        }
+        if ext == "pdf" {
+            return try await fromPDFAsync(url: resolved, name: name)
+        }
+        if imageExtensions.contains(ext) {
+            return try await fromImageAsync(url: resolved, name: name)
+        }
+        if richDocumentExtensions.contains(ext) {
+            return try fromRichDocument(url: resolved, name: name)
+        }
+        return try fromPlainText(url: resolved, name: name)
+    }
+
+    // MARK: - File Validation & Plain Text
+
+    private static func resolveAndValidateFile(url: URL, allowLargeMedia: Bool) throws -> (URL, String, String) {
         // Resolve symlinks before inspecting directory/file size so a tiny
-        // symlink cannot bypass the 25 MB size cap or directory guard.
+        // symlink cannot bypass size caps or directory guards.
         let resolved = url.resolvingSymlinksInPath()
         let name = url.lastPathComponent
         let ext = resolved.pathExtension.lowercased().isEmpty ? url.pathExtension.lowercased() : resolved.pathExtension.lowercased()
+        let isMedia = allowLargeMedia && (audioExtensions.contains(ext) || videoExtensions.contains(ext))
+        let byteCap = isMedia ? maxMediaFileBytes : maxFileBytes
+        let capLabel = isMedia ? "500 MB" : "25 MB"
+
         let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
         if values?.isDirectory == true {
             guard ext == "rtfd" else {
                 throw ReadError.unsupportedBinary(name)
             }
-            let bundleSize = directoryByteSize(at: resolved, limit: maxFileBytes + 1)
-            if bundleSize > maxFileBytes {
-                throw ReadError.unreadable("\(name) (exceeds 25 MB)")
+            let bundleSize = directoryByteSize(at: resolved, limit: byteCap + 1)
+            if bundleSize > byteCap {
+                throw ReadError.unreadable("\(name) (exceeds \(capLabel))")
             }
-        } else if let size = values?.fileSize, size > maxFileBytes {
-            throw ReadError.unreadable("\(name) (exceeds 25 MB)")
+        } else if let size = values?.fileSize, size > byteCap {
+            throw ReadError.unreadable("\(name) (exceeds \(capLabel))")
         }
+        return (resolved, name, ext)
+    }
 
-        if ext == "pdf" {
-            return try fromPDF(url: resolved, name: name)
-        }
-
-        if imageExtensions.contains(ext) {
-            return try fromImage(url: resolved, name: name)
-        }
-
-        if richDocumentExtensions.contains(ext) {
-            return try fromRichDocument(url: resolved, name: name)
-        }
-
-        guard let data = try? Data(contentsOf: resolved) else {
+    private static func fromPlainText(url: URL, name: String) throws -> LocalAttachment {
+        guard let data = try? Data(contentsOf: url) else {
             throw ReadError.unreadable(name)
         }
         // Check UTF-16 BOM before rejecting NUL bytes so UTF-16 text files work.
@@ -321,32 +477,93 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         return total
     }
 
-    private static func fromPDF(url: URL, name: String) throws -> LocalAttachment {
+    // MARK: - PDF & Structured Document Extraction (RecognizeDocumentsRequest)
+
+    private static func fromPDFSync(url: URL, name: String) throws -> LocalAttachment {
         guard let doc = PDFDocument(url: url) else {
             throw ReadError.unreadable(name)
         }
         if doc.isLocked {
             throw ReadError.unreadable("\(name) (password-protected PDF)")
         }
-        var extracted = ""
-        for pageIndex in 0..<doc.pageCount {
-            if let pageText = doc.page(at: pageIndex)?.string, !pageText.isEmpty {
-                if !extracted.isEmpty { extracted += "\n\n" }
-                extracted += pageText
-                if extracted.count >= maxCharacters + 200 { break }
+        let totalPages = doc.pageCount
+        var pages: [String] = []
+        var totalLen = 0
+        for pageIndex in 0..<totalPages {
+            if let pageText = doc.page(at: pageIndex)?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !pageText.isEmpty
+            {
+                let block = "--- Page \(pageIndex + 1) of \(totalPages) ---\n\(pageText)"
+                pages.append(block)
+                totalLen += block.count
+                if totalLen >= maxCharacters + 200 { break }
             }
         }
-        var cleaned = extracted.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Fall back to on-device Vision OCR for scanned/image-only PDFs.
+        var cleaned = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty {
-            cleaned = ocrPDF(doc, maxPages: 6).trimmingCharacters(in: .whitespacesAndNewlines)
+            cleaned = ocrPDFSync(doc, maxPages: 12).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !cleaned.isEmpty else { throw ReadError.empty(name) }
         let truncated = cleaned.count > maxCharacters
         return LocalAttachment(
             name: name, kind: .pdf,
             text: truncated ? String(cleaned.prefix(maxCharacters)) : cleaned,
-            truncated: truncated)
+            truncated: truncated,
+            pageCount: totalPages)
+    }
+
+    private static func fromPDFAsync(url: URL, name: String) async throws -> LocalAttachment {
+        guard let doc = PDFDocument(url: url) else {
+            throw ReadError.unreadable(name)
+        }
+        if doc.isLocked {
+            throw ReadError.unreadable("\(name) (password-protected PDF)")
+        }
+        let totalPages = doc.pageCount
+        var pages: [String] = []
+        var totalLen = 0
+        var totalTables = 0
+        var ocrPagesUsed = 0
+        let maxOCRPages = 12
+
+        for pageIndex in 0..<totalPages {
+            try Task.checkCancellation()
+            let nativeText = doc.page(at: pageIndex)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            var pageBody = nativeText
+
+            // Use macOS 26 RecognizeDocumentsRequest for scanned/image-only pages or sparse pages
+            // so tables, lists, and receipts retain exact row/column structure.
+            if (nativeText.isEmpty || nativeText.count < 80), ocrPagesUsed < maxOCRPages,
+                let cgImage = renderPDFPage(doc, at: pageIndex)
+            {
+                ocrPagesUsed += 1
+                let structured = await extractStructuredDocument(from: cgImage)
+                if !structured.text.isEmpty {
+                    totalTables += structured.tableCount
+                    if structured.tableCount > 0 || structured.text.count > nativeText.count {
+                        pageBody = structured.text
+                    }
+                }
+            }
+
+            if !pageBody.isEmpty {
+                let block = "--- Page \(pageIndex + 1) of \(totalPages) ---\n\(pageBody)"
+                pages.append(block)
+                totalLen += block.count
+                if totalLen >= maxCharacters + 400 { break }
+            }
+        }
+
+        let cleaned = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw ReadError.empty(name) }
+        let truncated = cleaned.count > maxCharacters
+        return LocalAttachment(
+            name: name,
+            kind: .pdf,
+            text: truncated ? String(cleaned.prefix(maxCharacters)) : cleaned,
+            truncated: truncated,
+            pageCount: totalPages,
+            tableCount: totalTables)
     }
 
     private static func fromRichDocument(url: URL, name: String) throws -> LocalAttachment {
@@ -372,50 +589,219 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
             truncated: truncated)
     }
 
-    private static func fromImage(url: URL, name: String) throws -> LocalAttachment {
+    // MARK: - Photos & Document Images (Structured Vision + Visual Payload)
+
+    private static func fromImageSync(url: URL, name: String) throws -> LocalAttachment {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
             let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else {
             throw ReadError.unreadable(name)
         }
         let ocrText = recognizeText(in: cgImage).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !ocrText.isEmpty else {
-            throw ReadError.imageNoText(name)
+        let encoded = encodeImageForVision(cgImage)
+        let dims = "\(cgImage.width)×\(cgImage.height)"
+        let body: String
+        if !ocrText.isEmpty {
+            body = "Image: \(name) (\(dims))\nExtracted text (on-device OCR):\n\(ocrText)"
+        } else {
+            body = ""
         }
-        let body = "Image: \(name) (\(cgImage.width)×\(cgImage.height))\nExtracted text (on-device OCR):\n\(ocrText)"
         let truncated = body.count > maxCharacters
         return LocalAttachment(
-            name: name, kind: .image,
+            name: name,
+            kind: .image,
             text: truncated ? String(body.prefix(maxCharacters)) : body,
-            truncated: truncated)
+            truncated: truncated,
+            imageData: encoded?.data,
+            imageMIMEType: encoded?.mimeType,
+            imageDimensions: dims)
     }
 
-    private static func ocrPDF(_ doc: PDFDocument, maxPages: Int) -> String {
+    private static func fromImageAsync(url: URL, name: String) async throws -> LocalAttachment {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+        else {
+            throw ReadError.unreadable(name)
+        }
+        try Task.checkCancellation()
+        let structured = await extractStructuredDocument(from: cgImage)
+        let encoded = encodeImageForVision(cgImage)
+        let dims = "\(cgImage.width)×\(cgImage.height)"
+        let body: String
+        if !structured.text.isEmpty {
+            let method = structured.tableCount > 0 ? "on-device document & table OCR" : "on-device document OCR"
+            body = "Image: \(name) (\(dims))\nExtracted content (\(method)):\n\(structured.text)"
+        } else {
+            body = ""
+        }
+        let truncated = body.count > maxCharacters
+        return LocalAttachment(
+            name: name,
+            kind: .image,
+            text: truncated ? String(body.prefix(maxCharacters)) : body,
+            truncated: truncated,
+            tableCount: structured.tableCount,
+            imageData: encoded?.data,
+            imageMIMEType: encoded?.mimeType,
+            imageDimensions: dims)
+    }
+
+    /// Encodes a downscaled JPEG copy (max 1600px edge, <= 1.5 MB) strictly in memory for local VLM inference.
+    static func encodeImageForVision(_ cgImage: CGImage) -> (data: Data, mimeType: String)? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0 else { return nil }
+        let longest = max(w, h)
+        let targetImage: CGImage
+        if longest > maxVisionImageEdge {
+            let scale = CGFloat(maxVisionImageEdge) / CGFloat(longest)
+            let tw = max(1, Int((CGFloat(w) * scale).rounded()))
+            let th = max(1, Int((CGFloat(h) * scale).rounded()))
+            if let ctx = CGContext(
+                data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: tw, height: th))
+                targetImage = ctx.makeImage() ?? cgImage
+            } else {
+                targetImage = cgImage
+            }
+        } else {
+            targetImage = cgImage
+        }
+
+        for quality in [0.85, 0.72, 0.58] as [CGFloat] {
+            let buffer = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
+                continue
+            }
+            let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+            CGImageDestinationAddImage(dest, targetImage, opts as CFDictionary)
+            if CGImageDestinationFinalize(dest), buffer.length > 0, buffer.length <= maxVisionImageBytes {
+                return (buffer as Data, "image/jpeg")
+            }
+        }
+        return nil
+    }
+
+    private static func renderPDFPage(_ doc: PDFDocument, at index: Int) -> CGImage? {
+        guard let page = doc.page(at: index) else { return nil }
+        let bounds = page.bounds(for: .mediaBox)
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        // Keep rendered page dimensions near RecognizeDocumentsRequest's optimal ~1280px working band
+        // (1.5x for standard US Letter 792pt PDFs; avoids over-upscaling embedded bitmap scans).
+        let longest = max(bounds.width, bounds.height)
+        let scale: CGFloat = longest >= 800 ? min(1.0, 1280.0 / longest) : min(1.5, 1280.0 / longest)
+        let width = max(Int((bounds.width * scale).rounded()), 1)
+        let height = max(Int((bounds.height * scale).rounded()), 1)
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: ctx)
+        return ctx.makeImage()
+    }
+
+    private static func ocrPDFSync(_ doc: PDFDocument, maxPages: Int) -> String {
         var pages: [String] = []
         let limit = min(doc.pageCount, maxPages)
         for index in 0..<limit {
-            guard let page = doc.page(at: index) else { continue }
-            let bounds = page.bounds(for: .mediaBox)
-            guard bounds.width > 0, bounds.height > 0 else { continue }
-            let scale: CGFloat = min(2.0, 2000.0 / max(bounds.width, bounds.height))
-            let width = max(Int((bounds.width * scale).rounded()), 1)
-            let height = max(Int((bounds.height * scale).rounded()), 1)
-            guard let ctx = CGContext(
-                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { continue }
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            ctx.scaleBy(x: scale, y: scale)
-            page.draw(with: .mediaBox, to: ctx)
-            guard let cgImage = ctx.makeImage() else { continue }
+            guard let cgImage = renderPDFPage(doc, at: index) else { continue }
             let text = recognizeText(in: cgImage).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
-                pages.append(text)
+                pages.append("--- Page \(index + 1) of \(doc.pageCount) ---\n\(text)")
             }
         }
         return pages.joined(separator: "\n\n")
+    }
+
+    /// Runs macOS 26 `RecognizeDocumentsRequest` on `cgImage` to preserve Markdown tables,
+    /// lists, and paragraphs; falls back to `VNRecognizeTextRequest` when unavailable or empty.
+    public static func extractStructuredDocument(from cgImage: CGImage) async -> (text: String, tableCount: Int) {
+        var request = RecognizeDocumentsRequest()
+        request.textRecognitionOptions.useLanguageCorrection = true
+        // Use the user's configured macOS preferred languages (plus en-US) instead of
+        // unconstrained auto-detection, which can hallucinate diacritics on compressed PDF digits.
+        request.textRecognitionOptions.automaticallyDetectLanguage = false
+        var langs = Locale.preferredLanguages.prefix(3).map { Locale.Language(identifier: $0) }
+        let enUS = Locale.Language(identifier: "en-US")
+        if !langs.contains(enUS) { langs.append(enUS) }
+        request.textRecognitionOptions.recognitionLanguages = langs
+        if let observations = try? await request.perform(on: cgImage), !observations.isEmpty {
+            var sections: [String] = []
+            var tableCount = 0
+            for obs in observations {
+                let doc = obs.document
+                let prose = doc.text.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                var markdownTables: [String] = []
+                for table in doc.tables {
+                    let md = renderMarkdownTable(table)
+                    if !md.isEmpty {
+                        markdownTables.append(md)
+                        tableCount += 1
+                    }
+                }
+                var markdownLists: [String] = []
+                for list in doc.lists {
+                    let lines = list.items.compactMap { item -> String? in
+                        let t = item.content.text.transcript
+                            .replacingOccurrences(of: "\n", with: " ")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        return t.isEmpty ? nil : "- \(t)"
+                    }
+                    if !lines.isEmpty {
+                        markdownLists.append(lines.joined(separator: "\n"))
+                    }
+                }
+                var blockParts: [String] = []
+                if !prose.isEmpty {
+                    blockParts.append(prose)
+                }
+                if !markdownTables.isEmpty {
+                    blockParts.append("Structured tables:\n\n" + markdownTables.joined(separator: "\n\n"))
+                }
+                if prose.isEmpty, !markdownLists.isEmpty {
+                    blockParts.append(markdownLists.joined(separator: "\n\n"))
+                }
+                if !blockParts.isEmpty {
+                    sections.append(blockParts.joined(separator: "\n\n"))
+                }
+            }
+            let combined = sections.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !combined.isEmpty {
+                return (combined, tableCount)
+            }
+        }
+        let fallback = recognizeText(in: cgImage).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (fallback, 0)
+    }
+
+    private static func renderMarkdownTable(_ table: DocumentObservation.Container.Table) -> String {
+        guard !table.rows.isEmpty else { return "" }
+        let width = table.rows.map(\.count).max() ?? 0
+        guard width > 0 else { return "" }
+        var lines: [String] = []
+        for (rowIdx, row) in table.rows.enumerated() {
+            var cells = row.map { cell -> String in
+                cell.content.text.transcript
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "|", with: "\\|")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            while cells.count < width { cells.append("") }
+            lines.append("| " + cells.joined(separator: " | ") + " |")
+            if rowIdx == 0 {
+                lines.append("| " + Array(repeating: "---", count: width).joined(separator: " | ") + " |")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private static func recognizeText(in cgImage: CGImage) -> String {
@@ -429,6 +815,197 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         return observations
             .compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: "\n")
+    }
+
+    // MARK: - Offline Audio & Video Audio-Track Transcription (macOS 26 SpeechAnalyzer)
+
+    private static func fromMediaAudioTrack(url: URL, name: String, kind: Kind) async throws -> LocalAttachment {
+        guard SpeechTranscriber.isAvailable else {
+            throw ReadError.speechUnavailable("On-device Apple SpeechAnalyzer is unavailable on this Mac.")
+        }
+
+        let asset = AVURLAsset(url: url)
+        let cmDuration = try? await asset.load(.duration)
+        let durationSec = cmDuration.map { CMTimeGetSeconds($0) } ?? 0
+        if durationSec.isFinite, durationSec > maxMediaDurationSeconds {
+            throw ReadError.unreadable("\(name) (exceeds 4-hour local transcription limit)")
+        }
+
+        let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
+            ?? Locale(identifier: "en-US")
+        let reserved = await AssetInventory.reservedLocales
+        if !reserved.contains(where: { $0.identifier == locale.identifier }) {
+            _ = try? await AssetInventory.reserve(locale: locale)
+        }
+
+        let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedTranscriptionWithAlternatives)
+        if let installer = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await installer.downloadAndInstall()
+        }
+        try Task.checkCancellation()
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let showHours = durationSec >= 3600
+
+        let collectTask = Task<[String], Error> {
+            var lines: [String] = []
+            for try await result in transcriber.results {
+                try Task.checkCancellation()
+                guard result.isFinal else { continue }
+                let segmentText = String(result.text.characters)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !segmentText.isEmpty else { continue }
+                let startSec = max(0, result.range.start.seconds.isFinite ? result.range.start.seconds : 0)
+                let stamp = Self.formatTimestamp(startSec, includeHours: showHours)
+                lines.append("[\(stamp)] \(segmentText)")
+            }
+            return lines
+        }
+
+        do {
+            if kind == .audio, let audioFile = try? AVAudioFile(forReading: url) {
+                if let lastSample = try await analyzer.analyzeSequence(from: audioFile) {
+                    try await analyzer.finalizeAndFinish(through: lastSample)
+                } else {
+                    await analyzer.cancelAndFinishNow()
+                }
+            } else {
+                // Video container (.mp4/.mov/.m4v) or audio codec not directly readable by AVAudioFile:
+                // decode ONLY the audio track locally via AVAssetReader into SpeechAnalyzer.
+                let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                guard let audioTrack = audioTracks.first else {
+                    collectTask.cancel()
+                    await analyzer.cancelAndFinishNow()
+                    throw ReadError.empty(name)
+                }
+                let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+                    ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+                let reader = try AVAssetReader(asset: asset)
+                let outputSettings: [String: Any] = [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: targetFormat.sampleRate,
+                    AVNumberOfChannelsKey: Int(targetFormat.channelCount),
+                    AVLinearPCMBitDepthKey: 32,
+                    AVLinearPCMIsFloatKey: true,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: !targetFormat.isInterleaved,
+                ]
+                let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: outputSettings)
+                output.alwaysCopiesSampleData = false
+                guard reader.canAdd(output) else {
+                    collectTask.cancel()
+                    await analyzer.cancelAndFinishNow()
+                    throw ReadError.unreadable(name)
+                }
+                reader.add(output)
+                guard reader.startReading() else {
+                    collectTask.cancel()
+                    await analyzer.cancelAndFinishNow()
+                    throw ReadError.unreadable(name)
+                }
+
+                let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+                try await analyzer.prepareToAnalyze(in: targetFormat)
+                try await analyzer.start(inputSequence: stream)
+
+                let channels = Int(targetFormat.channelCount)
+                let interleaved = targetFormat.isInterleaved
+                while reader.status == .reading {
+                    if Task.isCancelled {
+                        reader.cancelReading()
+                        continuation.finish()
+                        await analyzer.cancelAndFinishNow()
+                        collectTask.cancel()
+                        throw CancellationError()
+                    }
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
+                    if let pcm = Self.pcmBuffer(from: sampleBuffer, format: targetFormat, channels: channels, interleaved: interleaved) {
+                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                        continuation.yield(AnalyzerInput(buffer: pcm, bufferStartTime: pts.isValid ? pts : nil))
+                    }
+                }
+                continuation.finish()
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        } catch {
+            collectTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+
+        let transcriptLines = try await collectTask.value
+        guard !transcriptLines.isEmpty else {
+            throw ReadError.empty(name)
+        }
+
+        let durText = durationSec > 0 ? Self.formatDuration(durationSec) : "local recording"
+        let header: String = if kind == .video {
+            "Video audio-track transcript: \(name) (\(durText), \(locale.identifier), Apple SpeechAnalyzer — audio track transcription only; no translation or speaker labels)"
+        } else {
+            "Audio transcript: \(name) (\(durText), \(locale.identifier), Apple SpeechAnalyzer — transcription only; no translation or speaker labels)"
+        }
+        let body = header + "\n\n" + transcriptLines.joined(separator: "\n")
+        let truncated = body.count > maxTranscriptCharacters
+        return LocalAttachment(
+            name: name,
+            kind: kind,
+            text: truncated ? String(body.prefix(maxTranscriptCharacters)) : body,
+            truncated: truncated,
+            durationSeconds: durationSec > 0 ? durationSec : nil)
+    }
+
+    private static func pcmBuffer(
+        from sampleBuffer: CMSampleBuffer,
+        format: AVAudioFormat,
+        channels: Int,
+        interleaved: Bool
+    ) -> AVAudioPCMBuffer? {
+        let frameCount = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard frameCount > 0, let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            return nil
+        }
+        pcm.frameLength = frameCount
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &totalLength, dataPointerOut: &dataPointer) == kCMBlockBufferNoErr,
+            let src = dataPointer,
+            let floatChannels = pcm.floatChannelData
+        else { return nil }
+
+        let bytesPerChannel = Int(frameCount) * MemoryLayout<Float>.size
+        if interleaved {
+            let copyLen = min(totalLength, bytesPerChannel * channels)
+            memcpy(floatChannels[0], src, copyLen)
+        } else {
+            for ch in 0..<channels {
+                let offset = ch * bytesPerChannel
+                guard offset + bytesPerChannel <= totalLength else { break }
+                memcpy(floatChannels[ch], src.advanced(by: offset), bytesPerChannel)
+            }
+        }
+        return pcm
+    }
+
+    public static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return "\(h)h \(m)m" }
+        if m > 0 { return "\(m)m \(s)s" }
+        return "\(s)s"
+    }
+
+    public static func formatTimestamp(_ seconds: Double, includeHours: Bool) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if includeHours || h > 0 {
+            return String(format: "%02d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
     }
 }
 
@@ -883,6 +1460,7 @@ public enum LocalContextBuilder {
         query: String,
         options: LocalContextOptions,
         attachments: [LocalAttachment] = [],
+        visionIncluded: Bool = false,
         memoryStore: LocalMemoryStore = LocalMemoryStore(),
         now: Date = .now
     ) async -> String? {
@@ -935,12 +1513,8 @@ public enum LocalContextBuilder {
             }
         }
 
-        if !attachments.isEmpty {
-            let body = attachments.map { item -> String in
-                let note = item.truncated ? " (truncated)" : ""
-                return "### \(item.name)\(note)\n\(item.text)"
-            }.joined(separator: "\n\n")
-            sections.append("## Attached Local Files\n" + body)
+        if let attachmentsSection = formatAttachments(attachments, visionIncluded: visionIncluded) {
+            sections.append("## Attached Local Files\n" + attachmentsSection)
         }
 
         guard !sections.isEmpty else { return nil }
@@ -953,18 +1527,33 @@ public enum LocalContextBuilder {
 
     /// Formats only the explicitly attached files into a context block so
     /// follow-up turns in the same Local session retain prior attached files.
-    public static func attachmentsBlock(for attachments: [LocalAttachment]) -> String? {
-        guard !attachments.isEmpty else { return nil }
-        let body = attachments.map { item -> String in
-            let note = item.truncated ? " (truncated)" : ""
-            return "### \(item.name)\(note)\n\(item.text)"
-        }.joined(separator: "\n\n")
+    public static func attachmentsBlock(for attachments: [LocalAttachment], visionIncluded: Bool = false) -> String? {
+        guard let body = formatAttachments(attachments, visionIncluded: visionIncluded) else { return nil }
         return """
             [Local Context — stays strictly on this Mac; use when relevant to answer the user's request]
             ## Attached Local Files
             \(body)
             [/Local Context]
             """
+    }
+
+    private static func formatAttachments(_ attachments: [LocalAttachment], visionIncluded: Bool) -> String? {
+        let blocks = attachments.compactMap { item -> String? in
+            let note = item.truncated ? " (truncated)" : ""
+            let badge = item.detailBadge.map { " [\($0)]" } ?? ""
+            if item.hasExtractedText {
+                return "### \(item.name)\(badge)\(note)\n\(item.text)"
+            }
+            if item.hasImagePayload {
+                if visionIncluded {
+                    return "### \(item.name)\(badge)\n[Attached image included in this message for visual analysis.]"
+                }
+                return "### \(item.name)\(badge)\n[Image attached with no OCR text; the active local model is text-only and cannot inspect raw pixels.]"
+            }
+            return nil
+        }
+        guard !blocks.isEmpty else { return nil }
+        return blocks.joined(separator: "\n\n")
     }
 
     /// Prepends `context` onto the latest user message in `prompt`, preserving

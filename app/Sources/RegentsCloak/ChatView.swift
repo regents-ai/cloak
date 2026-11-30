@@ -1469,36 +1469,11 @@ private struct LlamaCard: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(attachments) { item in
-                                    HStack(spacing: 5) {
-                                        Image(systemName: Self.attachmentSymbol(for: item.kind))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Text(item.name)
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
-                                        if item.kind == LocalAttachment.Kind.image.rawValue {
-                                            Text("· OCR")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if item.truncated {
-                                            Text("· excerpt")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if !hasText {
-                                            Text("· Reattach to use")
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(.orange)
-                                        }
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(.quaternary.opacity(0.65), in: Capsule())
-                                    .help(
-                                        hasText
-                                            ? item.name
-                                            : "Extracted file text is cleared when Cloak quits for privacy. Reattach this file if you want follow-up turns to reference it.")
+                                    SentAttachmentChip(
+                                        file: item,
+                                        loaded: chat.localAttachment(id: item.id, in: turn.id),
+                                        hasText: hasText,
+                                        modelSupportsImages: chat.localModelSupportsImages)
                                 }
                             }
                         }
@@ -1543,12 +1518,146 @@ private struct LlamaCard: View {
         }
     }
 
-    private static func attachmentSymbol(for kind: String) -> String {
+    static func attachmentSymbol(for kind: String) -> String {
         switch kind {
         case LocalAttachment.Kind.image.rawValue: "photo"
+        case LocalAttachment.Kind.audio.rawValue: "waveform"
+        case LocalAttachment.Kind.video.rawValue: "film"
         case LocalAttachment.Kind.pdf.rawValue, LocalAttachment.Kind.document.rawValue: "doc.richtext"
         default: "doc.text"
         }
+    }
+}
+
+/// Interactive attachment chip on a sent Local turn; clicking opens the extracted text/tables/transcript
+/// or photo preview while still in memory.
+private struct SentAttachmentChip: View {
+    let file: AttachedFile
+    let loaded: LocalAttachment?
+    let hasText: Bool
+    let modelSupportsImages: Bool
+    @State private var inspecting = false
+
+    var body: some View {
+        Button {
+            if loaded != nil { inspecting = true }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: LlamaCard.attachmentSymbol(for: file.kind))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(file.name)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                if let detail = file.detail ?? loaded?.detailBadge {
+                    Text("· \(detail)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if file.truncated {
+                    Text("· excerpt")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if !hasText {
+                    Text("· Reattach to use")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(.quaternary.opacity(0.65), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $inspecting, arrowEdge: .bottom) {
+            if let loaded {
+                LocalAttachmentPreviewPopover(attachment: loaded, modelSupportsImages: modelSupportsImages)
+            }
+        }
+        .help(
+            loaded != nil
+                ? "Click to inspect extracted text, tables, transcript, or photo for \(file.name)."
+                : "Extracted file text is cleared when Cloak quits for privacy. Reattach this file if you want follow-up turns to reference it.")
+    }
+}
+
+/// Inspectable popover for a local attachment (transcript, PDF pages/tables, OCR, or photo)
+/// so users can verify extracted numbers, tables, or timestamps before or after sending.
+private struct LocalAttachmentPreviewPopover: View {
+    let attachment: LocalAttachment
+    let modelSupportsImages: Bool
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: LlamaCard.attachmentSymbol(for: attachment.kind.rawValue))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(attachment.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if let badge = attachment.detailBadge {
+                        Text(badge + (attachment.truncated ? " · truncated" : ""))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                if attachment.hasExtractedText {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(attachment.text, forType: .string)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            if let data = attachment.imageData, let nsImage = NSImage(data: data) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 420, maxHeight: 180)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if attachment.hasImagePayload && !modelSupportsImages {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "eye.slash")
+                        .foregroundStyle(.orange)
+                    Text(
+                        attachment.hasExtractedText
+                            ? "Active local model is text-only — Cloak will send the extracted OCR/table text below, not raw pixels. Switch to a Photos-capable model in Settings → Local Models for visual Q&A."
+                            : "No text found in this photo and the active local model is text-only. Switch to a Photos-capable model (e.g. Splash 1.7.3+ or a VLM) in Settings → Local Models to ask about photos."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if attachment.hasExtractedText {
+                ScrollView {
+                    Text(attachment.text)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+                .padding(8)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.75))
+            }
+        }
+        .padding(14)
+        .frame(width: 460)
     }
 }
 
@@ -1995,42 +2104,16 @@ private struct Compose: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(chat.localAttachments) { item in
-                                    HStack(spacing: 5) {
-                                        Image(systemName: Self.localAttachmentSymbol(for: item.kind))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Text(item.name)
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
-                                        if item.kind == .image {
-                                            Text("· OCR")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if item.truncated {
-                                            Text("· excerpt")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Button {
-                                            chat.removeLocalAttachment(item.id)
-                                        } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 9, weight: .semibold))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .tip("Remove \(item.name)")
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(.quaternary.opacity(0.65), in: Capsule())
+                                    DraftAttachmentChip(
+                                        item: item,
+                                        modelSupportsImages: chat.localModelSupportsImages,
+                                        onRemove: { chat.removeLocalAttachment(item.id) })
                                 }
                                 if chat.attachingLocalFiles {
                                     HStack(spacing: 5) {
                                         ProgressView()
                                             .controlSize(.mini)
-                                        Text("Reading file…")
+                                        Text(chat.attachingMediaFiles ? "Transcribing locally…" : "Reading file…")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -2039,6 +2122,17 @@ private struct Compose: View {
                                     .background(.quaternary.opacity(0.5), in: Capsule())
                                 }
                             }
+                        }
+                        if !chat.localModelSupportsImages,
+                            chat.localAttachments.contains(where: { $0.hasImagePayload && !$0.hasExtractedText })
+                        {
+                            HStack(spacing: 6) {
+                                Image(systemName: "eye.slash")
+                                    .foregroundStyle(.orange)
+                                Text("No text detected in photo. Active local model is text-only — switch to a Photos-capable model in Settings → Local Models for visual Q&A.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
                         }
                     }
                     if let error = chat.localAttachmentError {
@@ -2150,7 +2244,7 @@ private struct Compose: View {
             )
             .overlay(alignment: .center) {
                 if llama && isDroppingLocalFiles {
-                    Label("Drop files to attach locally", systemImage: "paperclip")
+                    Label("Drop PDFs, photos, audio/video, or files locally", systemImage: "paperclip")
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -2282,18 +2376,10 @@ private struct Compose: View {
         }
     }
 
-    private static func localAttachmentSymbol(for kind: LocalAttachment.Kind) -> String {
-        switch kind {
-        case .image: "photo"
-        case .pdf, .document: "doc.richtext"
-        case .file: "doc.text"
-        }
-    }
-
     private func pickLocalFiles() {
         let panel = NSOpenPanel()
         panel.title = "Attach Local Files"
-        panel.message = "Selected PDF, document, image (OCR), Markdown, text, or code files stay strictly on this Mac in Local Mode."
+        panel.message = "PDFs & scans (tables/pages), photos, audio/video recordings (audio-track transcription via Apple SpeechAnalyzer), Markdown, text, or code stay strictly on this Mac in Local Mode."
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -2343,9 +2429,60 @@ private struct Compose: View {
     }
 }
 
+/// Clickable draft attachment pill in the Local Mode composer: click to inspect
+/// extracted tables, pages, transcripts, or photo previews before sending.
+private struct DraftAttachmentChip: View {
+    let item: LocalAttachment
+    let modelSupportsImages: Bool
+    let onRemove: () -> Void
+    @State private var inspecting = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button {
+                inspecting = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: LlamaCard.attachmentSymbol(for: item.kind.rawValue))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(item.name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    if let badge = item.detailBadge {
+                        Text("· \(badge)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if item.truncated {
+                        Text("· excerpt")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .tip("Inspect extracted text, tables, transcript, or photo for \(item.name)")
+            .popover(isPresented: $inspecting, arrowEdge: .top) {
+                LocalAttachmentPreviewPopover(attachment: item, modelSupportsImages: modelSupportsImages)
+            }
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .tip("Remove \(item.name)")
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(.quaternary.opacity(0.65), in: Capsule())
+    }
+}
+
 /// Compact offline-only controls in the Local Mode composer bar: attach local
-/// files (PDF, documents, images via OCR, Markdown, text, code), choose thinking depth,
-/// or configure Local Access.
+/// files (PDFs/tables, photos, audio/video transcripts, Markdown, text, code),
+/// choose thinking depth, or configure Local Access.
 private struct LocalComposeControls: View {
     let activeCount: Int
     @Binding var effort: LocalReasoningEffort

@@ -267,6 +267,7 @@ final class Chat {
     var localAttachmentError: String?
     private var attachingLocalFileCount = 0
     var attachingLocalFiles: Bool { attachingLocalFileCount > 0 }
+    var attachingMediaFiles = false
     @ObservationIgnored private var attachGeneration: UInt64 = 0
     @ObservationIgnored private var attachTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var turnLocalAttachments: [UUID: [LocalAttachment]] = [:]
@@ -275,6 +276,26 @@ final class Chat {
     /// (cleared when Cloak quits so file contents are not persisted on disk).
     func hasLocalAttachments(for turn: UUID) -> Bool {
         !(turnLocalAttachments[turn] ?? []).isEmpty
+    }
+
+    /// Looks up a loaded attachment from a sent turn (while still in memory) for inspection preview.
+    func localAttachment(id: UUID, in turn: UUID) -> LocalAttachment? {
+        turnLocalAttachments[turn]?.first(where: { $0.id == id })
+    }
+
+    /// Verified end-to-end capabilities of the currently selected Local Mode model & engine.
+    var localModelCapabilities: LocalModelCapabilities {
+        if let ext = settings.externalLocalSelection {
+            let server = DiscoveredLocalModel.ServerKind(rawValue: ext.serverName) ?? .lmStudio
+            return LocalModelCatalog.externalCapabilities(server: server, modelID: ext.modelID)
+        }
+        return LocalModelCatalog.builtInRecord(for: answerDownload?.model.name)?.capabilities
+            ?? LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true)
+    }
+
+    /// True only when the active Local Mode engine delivers raw image pixels end-to-end.
+    var localModelSupportsImages: Bool {
+        localModelCapabilities.images
     }
     /// The details of the message being written, from the model on this Mac
     /// (decision 13), and what is picked for them. Cleared when the draft is
@@ -536,17 +557,23 @@ final class Chat {
         for task in attachTasks.values { task.cancel() }
         attachTasks.removeAll()
         attachingLocalFileCount = 0
+        attachingMediaFiles = false
         localAttachments = []
         localAttachmentError = nil
     }
 
-    /// Attaches one or more local PDF, document, image (OCR), or text/code files
-    /// to the next Local Mode turn. Extraction runs off the main thread so PDF
-    /// parsing and on-device Vision OCR never block the UI.
+    /// Attaches one or more local PDF, document, photo, audio/video recording, or text/code files
+    /// to the next Local Mode turn. Runs off the main thread so SpeechAnalyzer transcription,
+    /// RecognizeDocumentsRequest table extraction, and image encoding never block the UI.
     func attachLocalFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         localAttachmentError = nil
         attachingLocalFileCount += 1
+        let hasMedia = urls.contains { url in
+            let ext = url.pathExtension.lowercased()
+            return LocalAttachment.audioExtensions.contains(ext) || LocalAttachment.videoExtensions.contains(ext)
+        }
+        if hasMedia { attachingMediaFiles = true }
         let generation = attachGeneration
         let targetConversation = selection
         let taskID = UUID()
@@ -557,7 +584,9 @@ final class Chat {
                 for url in urls {
                     guard !Task.isCancelled else { break }
                     do {
-                        items.append(try LocalAttachment.from(url: url))
+                        items.append(try await LocalAttachment.fromAsync(url: url))
+                    } catch is CancellationError {
+                        break
                     } catch {
                         errors.append(error.localizedDescription)
                     }
@@ -570,6 +599,9 @@ final class Chat {
             // or submitted a turn while reading so stale work never leaks back.
             guard self.attachGeneration == generation, !Task.isCancelled else { return }
             self.attachingLocalFileCount = max(0, self.attachingLocalFileCount - 1)
+            if self.attachingLocalFileCount == 0 {
+                self.attachingMediaFiles = false
+            }
             guard self.selection == targetConversation,
                 let selected = self.selected, self.kind(of: selected) == .llama
             else { return }
@@ -1346,15 +1378,28 @@ final class Chat {
             let attachments = localAttachments
             resetLocalAttachments()
             let trimmed = written.trimmingCharacters(in: .whitespacesAndNewlines)
-            let messageText = trimmed.isEmpty && !attachments.isEmpty
-                ? "Summarize the attached local files."
-                : trimmed
+            let messageText: String
+            if trimmed.isEmpty && !attachments.isEmpty {
+                if attachments.allSatisfy({ $0.kind == .audio || $0.kind == .video }) {
+                    messageText = "Summarize the attached transcript and list key takeaways."
+                } else if attachments.allSatisfy({ $0.kind == .image && !$0.hasExtractedText }) {
+                    messageText = "Describe what you see in the attached image."
+                } else {
+                    messageText = "Summarize the attached local files."
+                }
+            } else {
+                messageText = trimmed
+            }
             let turn = Turn(
                 original: messageText,
                 reworded: nil,
                 attachments: attachments.isEmpty
                     ? nil
-                    : attachments.map { AttachedFile(id: $0.id, name: $0.name, kind: $0.kind.rawValue, truncated: $0.truncated) })
+                    : attachments.map {
+                        AttachedFile(
+                            id: $0.id, name: $0.name, kind: $0.kind.rawValue,
+                            truncated: $0.truncated, detail: $0.detailBadge)
+                    })
             if !attachments.isEmpty {
                 turnLocalAttachments[turn.id] = attachments
             }
@@ -1842,22 +1887,24 @@ final class Chat {
         let external = settings.externalLocalSelection
         let builtInModel = answerDownload?.model
         guard external != nil || builtInModel != nil else { return }
+        let supportsImages = localModelSupportsImages
         let priorMessages: [LocalMessage] = conversation.turns[..<index].flatMap { earlier -> [LocalMessage] in
             guard let answer = earlier.answer else { return [] }
+            let earlierAttachments = turnLocalAttachments[earlier.id] ?? []
             let userContent: String
-            if let earlierAttachments = turnLocalAttachments[earlier.id],
-                let block = LocalContextBuilder.attachmentsBlock(for: earlierAttachments)
-            {
+            if let block = LocalContextBuilder.attachmentsBlock(for: earlierAttachments, visionIncluded: supportsImages) {
                 userContent = LocalContextBuilder.inject(block, into: earlier.original)
             } else {
                 userContent = earlier.original
             }
-            return [.user(userContent), .assistant(answer, thinking: earlier.thinking)]
+            let earlierImages: [Data] = supportsImages ? earlierAttachments.compactMap(\.imageData) : []
+            return [.user(userContent, images: earlierImages), .assistant(answer, thinking: earlier.thinking)]
         }
         let promptText = conversation.turns[index].original
         let contextOptions = settings.localContextOptions
         let projectNotesBlock = settings.activeProjectProfile?.localContextBlock
         let attachments = turnLocalAttachments[turn] ?? []
+        let currentImages: [Data] = supportsImages ? attachments.compactMap(\.imageData) : []
         let reasoningEffort = settings.localReasoningEffort
         answerStops[turn] = nil
         let lora = activeUnfilteredLora
@@ -1868,7 +1915,8 @@ final class Chat {
             let builtContext = await LocalContextBuilder.build(
                 query: promptText,
                 options: contextOptions,
-                attachments: attachments)
+                attachments: attachments,
+                visionIncluded: supportsImages)
             let localContext: String? = switch (projectNotesBlock, builtContext) {
             case (let notes?, let ctx?): "\(notes)\n\n\(ctx)"
             case (let notes?, nil): notes
@@ -1876,7 +1924,7 @@ final class Chat {
             case (nil, nil): nil
             }
             let finalPrompt = LocalContextBuilder.inject(localContext, into: promptText)
-            let messages = priorMessages + [.user(finalPrompt)]
+            let messages = priorMessages + [.user(finalPrompt, images: currentImages)]
             let result: Result<LocalAnswer, AnswerStop>
             if let external {
                 do {
@@ -1885,7 +1933,19 @@ final class Chat {
                         "stream": false,
                         "reasoning_effort": reasoningEffort.rawValue,
                         "messages": messages.map { msg -> [String: Any] in
-                            var dict: [String: Any] = ["role": msg.role, "content": msg.content]
+                            var dict: [String: Any] = ["role": msg.role]
+                            if msg.role == "user", !msg.images.isEmpty {
+                                var parts: [[String: Any]] = [["type": "text", "text": msg.content]]
+                                for imgData in msg.images.prefix(4) {
+                                    parts.append([
+                                        "type": "image_url",
+                                        "image_url": ["url": "data:image/jpeg;base64,\(imgData.base64EncodedString())"],
+                                    ])
+                                }
+                                dict["content"] = parts
+                            } else {
+                                dict["content"] = msg.content
+                            }
                             if let thinking = msg.thinking, !thinking.isEmpty {
                                 dict["reasoning_content"] = thinking
                             }

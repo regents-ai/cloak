@@ -25,6 +25,7 @@ let package = Package(
                 .product(name: "RewriterKit", package: "rewriter-kit"),
                 .product(name: "MLX", package: "vmlx-swift"),
                 .product(name: "MLXLLM", package: "vmlx-swift"),
+                .product(name: "MLXVLM", package: "vmlx-swift"),
                 .product(name: "MLXLMCommon", package: "vmlx-swift"),
                 .product(name: "MLXHuggingFace", package: "vmlx-swift"),
                 .product(name: "VMLXTokenizers", package: "vmlx-swift"),

@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let ext = AppSettings.externalLocalSelection(in: .standard) {
                         return try await LocalServerDiscovery.complete(baseURL: ext.baseURL, modelID: ext.modelID, body: body)
                     }
-                    let (requestedModel, messages) = AppDelegate.parseOpenAILocalMessages(from: body)
+                    let requestedModel = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["model"] as? String
                     let chatModels = manifest.answerModels.filter { $0.name != manifest.model }
                     let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
                     guard let model = (requestedModel.flatMap { id in chatModels.first(where: { $0.name == id }) })
@@ -300,6 +300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("No local model is configured in Settings → Local Models.")
                     }
+                    let supportsVision = LocalModelCatalog.builtInRecord(for: model.name)?.capabilities.images ?? false
+                    let (_, messages) = AppDelegate.parseOpenAILocalMessages(from: body, supportsVision: supportsVision)
                     let useUnfiltered = UserDefaults.standard.bool(forKey: AppSettings.Key.unfilteredLocal.rawValue)
                     let lora = useUnfiltered ? model.unfilteredLora : nil
                     let effort = AppSettings.localReasoningEffort(in: .standard)
@@ -819,19 +821,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Converts an OpenAI Chat Completions JSON request into alternating `LocalMessage`s
-    /// for Cloak's sandboxed local workers.
-    private nonisolated static func parseOpenAILocalMessages(from body: Data) -> (model: String?, messages: [LocalMessage]) {
+    /// for Cloak's sandboxed local workers, preserving inline base64 image parts when
+    /// `supportsVision == true`.
+    private nonisolated static func parseOpenAILocalMessages(
+        from body: Data,
+        supportsVision: Bool = false
+    ) -> (model: String?, messages: [LocalMessage]) {
         guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             return (nil, [.user("")])
         }
         let model = root["model"] as? String
         let rawMessages = root["messages"] as? [[String: Any]] ?? []
         var systemParts: [String] = []
-        var normalized: [(role: String, text: String, thinking: String?)] = []
+        var normalized: [(role: String, text: String, thinking: String?, images: [Data])] = []
 
         for item in rawMessages {
             let role = (item["role"] as? String ?? "user").lowercased()
             var chunks: [String] = []
+            var messageImages: [Data] = []
             if let s = item["content"] as? String {
                 let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !t.isEmpty { chunks.append(t) }
@@ -841,7 +848,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         let cleaned = t.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !cleaned.isEmpty { chunks.append(cleaned) }
                     } else if let kind = part["type"] as? String, kind.contains("image") {
-                        chunks.append("[image omitted: local model is text-only]")
+                        if supportsVision,
+                            messageImages.count < 4,
+                            let imageURLObj = part["image_url"] as? [String: Any],
+                            let rawURL = imageURLObj["url"] as? String,
+                            let marker = rawURL.range(of: ";base64,"),
+                            rawURL.hasPrefix("data:image/"),
+                            let decoded = Data(base64Encoded: String(rawURL[marker.upperBound...])),
+                            !decoded.isEmpty, decoded.count <= LocalAttachment.maxVisionImageBytes
+                        {
+                            messageImages.append(decoded)
+                        } else if !supportsVision {
+                            chunks.append("[image omitted: active local model is text-only]")
+                        }
                     }
                 }
             }
@@ -858,9 +877,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let callID = (item["tool_call_id"] as? String).map { " \($0)" } ?? ""
                 trimmed = "[tool_result\(callID)]: \(trimmed)"
             }
-            guard !trimmed.isEmpty else { continue }
+            guard !trimmed.isEmpty || !messageImages.isEmpty else { continue }
             if role == "system" || role == "developer" {
-                systemParts.append(trimmed)
+                if !trimmed.isEmpty { systemParts.append(trimmed) }
                 continue
             }
             let mappedRole = (role == "assistant") ? "assistant" : "user"
@@ -868,14 +887,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ? (item["reasoning_content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 : nil
             let nonEmptyThinking = (thinking?.isEmpty == false) ? thinking : nil
+            let userImages = mappedRole == "user" ? messageImages : []
             if let last = normalized.last, last.role == mappedRole {
-                normalized[normalized.count - 1].text += "\n\n" + trimmed
+                if !trimmed.isEmpty {
+                    normalized[normalized.count - 1].text = normalized[normalized.count - 1].text.isEmpty
+                        ? trimmed
+                        : normalized[normalized.count - 1].text + "\n\n" + trimmed
+                }
                 if let nonEmptyThinking {
                     let existing = normalized[normalized.count - 1].thinking
                     normalized[normalized.count - 1].thinking = existing.map { $0 + "\n\n" + nonEmptyThinking } ?? nonEmptyThinking
                 }
+                if !userImages.isEmpty {
+                    normalized[normalized.count - 1].images.append(contentsOf: userImages)
+                }
             } else {
-                normalized.append((mappedRole, trimmed, nonEmptyThinking))
+                normalized.append((mappedRole, trimmed, nonEmptyThinking, userImages))
             }
         }
 
@@ -884,21 +911,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if normalized.first?.role == "user" {
                 normalized[0].text = prefix + "\n\n" + normalized[0].text
             } else {
-                normalized.insert(("user", prefix, nil), at: 0)
+                normalized.insert(("user", prefix, nil, []), at: 0)
             }
         }
         if normalized.isEmpty {
-            normalized.append(("user", "Hello", nil))
+            normalized.append(("user", "Hello", nil, []))
         } else {
             if normalized.first?.role != "user" {
-                normalized.insert(("user", "Continue.", nil), at: 0)
+                normalized.insert(("user", "Continue.", nil, []), at: 0)
             }
             if normalized.last?.role != "user" {
-                normalized.append(("user", "Continue.", nil))
+                normalized.append(("user", "Continue.", nil, []))
             }
         }
         let localMessages: [LocalMessage] = normalized.map { entry in
-            entry.role == "assistant" ? .assistant(entry.text, thinking: entry.thinking) : .user(entry.text)
+            entry.role == "assistant"
+                ? .assistant(entry.text, thinking: entry.thinking)
+                : .user(entry.text, images: Array(entry.images.prefix(4)))
         }
         return (model, localMessages)
     }

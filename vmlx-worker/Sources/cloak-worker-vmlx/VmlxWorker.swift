@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import MLX
 import MLXLLM
@@ -33,14 +34,23 @@ final class VmlxWorker: @unchecked Sendable {
     /// Enables DSpark MTP speculative decoding on >=24 GB Macs (~12.9 GiB peak);
     /// uses lean autoregressive JANGH2 (~10.3 GiB peak, 57-63 tok/s) on 16 GB Macs.
     let useDSpark: Bool
+    /// True only when loaded through `VLMModelFactory` with a working vision tower.
+    let supportsImages: Bool
     private let state = Mutex(State.idle)
 
-    init(pin: ModelPin, directory: URL, container: ModelContainer, batchEngine: BatchEngine) {
+    init(
+        pin: ModelPin,
+        directory: URL,
+        container: ModelContainer,
+        batchEngine: BatchEngine,
+        supportsImages: Bool = false
+    ) {
         self.pin = pin
         self.directory = directory
         self.container = container
         self.batchEngine = batchEngine
-        self.useDSpark = ProcessInfo.processInfo.physicalMemory >= (24 << 30)
+        self.supportsImages = supportsImages
+        self.useDSpark = !supportsImages && ProcessInfo.processInfo.physicalMemory >= (24 << 30)
     }
 
     func receive(_ frame: Frames.Incoming) throws(ProtocolFault) {
@@ -108,6 +118,15 @@ final class VmlxWorker: @unchecked Sendable {
                     if msg.role == "assistant" {
                         return Chat.Message(
                             role: .assistant, content: msg.content, reasoningContent: msg.reasoningContent)
+                    }
+                    if self.supportsImages, let encodedImages = msg.images, !encodedImages.isEmpty {
+                        let decoded: [UserInput.Image] = encodedImages.compactMap { b64 in
+                            guard let data = Data(base64Encoded: b64), let ci = CIImage(data: data) else { return nil }
+                            return .ciImage(ci)
+                        }
+                        if !decoded.isEmpty {
+                            return .user(msg.content, images: decoded)
+                        }
                     }
                     return .user(msg.content)
                 }

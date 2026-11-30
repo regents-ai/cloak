@@ -1,0 +1,635 @@
+import Foundation
+
+/// Plain-English everyday job role used to organize Cloak's local model picker.
+/// Users pick by what they want to do; quantization and runtime sit underneath.
+public enum LocalModelRole: String, CaseIterable, Identifiable, Codable, Sendable {
+    case everyday
+    case fastSmall
+    case codingTools
+    case specialist
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .everyday: "Everyday"
+        case .fastSmall: "Fast & small"
+        case .codingTools: "Coding & tools"
+        case .specialist: "More models…"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .everyday: "Daily chat, writing, summaries, and local document assistance"
+        case .fastSmall: "Quick replies, extraction, and tight-memory Macs (8–16 GB)"
+        case .codingTools: "Multi-step coding, debugging, and Connected Apps (CloakDoor)"
+        case .specialist: "Community variants, high-RAM specialists, and experimental engines"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .everyday: "sparkles"
+        case .fastSmall: "bolt"
+        case .codingTools: "chevron.left.forwardslash.chevron.right"
+        case .specialist: "flask"
+        }
+    }
+}
+
+/// Verified end-to-end capabilities through the *complete* Cloak integration path.
+/// A `Photos` or `Coding tools` badge is only shown when the active engine actually
+/// delivers raw image bytes or structured tool calls end-to-end.
+public struct LocalModelCapabilities: Equatable, Hashable, Codable, Sendable {
+    public let images: Bool
+    public let tools: Bool
+    public let streaming: Bool
+    public let reasoningEffort: Bool
+
+    public init(
+        images: Bool = false,
+        tools: Bool = false,
+        streaming: Bool = true,
+        reasoningEffort: Bool = false
+    ) {
+        self.images = images
+        self.tools = tools
+        self.streaming = streaming
+        self.reasoningEffort = reasoningEffort
+    }
+
+    /// Plain-English capability pills derived strictly from verified booleans.
+    public var badges: [String] {
+        var out: [String] = []
+        if images { out.append("Photos") }
+        if tools { out.append("Coding tools") }
+        if reasoningEffort { out.append("Thinking depth") }
+        return out
+    }
+}
+
+/// Apple Silicon memory-bandwidth tier used to avoid recommending bandwidth-bound
+/// dense 27B+ checkpoints on Base/Pro chips when a sparse MoE or ternary model runs 3–5× faster.
+public enum LocalChipTier: Int, Comparable, Codable, Sendable {
+    case base = 0
+    case pro = 1
+    case max = 2
+    case ultra = 3
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// Structured, evidence-backed record for a local model package in Cloak's catalog.
+/// Keeps download size, working memory, and tested context strictly separate so users
+/// never mistake a checkpoint file size for total RAM usage or advertised max context.
+public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
+    public enum QualificationStatus: String, Equatable, Codable, Sendable {
+        case verifiedDefault
+        case verifiedAlternative
+        case evaluationCandidate
+        case experimentalEngine
+
+        public var badge: String {
+            switch self {
+            case .verifiedDefault: "Recommended"
+            case .verifiedAlternative: "Verified"
+            case .evaluationCandidate: "Eval candidate"
+            case .experimentalEngine: "Experimental"
+            }
+        }
+    }
+
+    public let id: String
+    /// Matches `Manifest.Model.name` when directly downloadable inside Cloak today.
+    public let builtInModelName: String?
+    public let name: String
+    public let role: LocalModelRole
+    public let usedFor: String
+    public let repo: String
+    public let revision: String
+    public let license: String
+    public let engine: String
+    public let status: QualificationStatus
+    /// On-disk weight download size in GB.
+    public let downloadGB: Double
+    /// Expected working memory in GB (weights + KV cache + runtime buffers at `testedContextTokens`).
+    public let workingMemoryGB: Double
+    /// Context length actually allocated and tested inside Cloak (not the paper's max window).
+    public let testedContextTokens: Int
+    /// Conservative minimum unified memory tier in GiB for comfortable macOS coexistence.
+    public let minMacRAMGiB: Int
+    /// Minimum Apple Silicon bandwidth tier for responsive decode (e.g. `.max` for dense 27B+).
+    public let recommendedMinChipTier: LocalChipTier
+    public let capabilities: LocalModelCapabilities
+    /// Concise evidence summary or the exact runtime/qualification gate before promotion.
+    public let evidence: String
+
+    public init(
+        id: String,
+        builtInModelName: String?,
+        name: String,
+        role: LocalModelRole,
+        usedFor: String,
+        repo: String,
+        revision: String,
+        license: String,
+        engine: String,
+        status: QualificationStatus,
+        downloadGB: Double,
+        workingMemoryGB: Double,
+        testedContextTokens: Int,
+        minMacRAMGiB: Int,
+        recommendedMinChipTier: LocalChipTier = .base,
+        capabilities: LocalModelCapabilities,
+        evidence: String
+    ) {
+        self.id = id
+        self.builtInModelName = builtInModelName
+        self.name = name
+        self.role = role
+        self.usedFor = usedFor
+        self.repo = repo
+        self.revision = revision
+        self.license = license
+        self.engine = engine
+        self.status = status
+        self.downloadGB = downloadGB
+        self.workingMemoryGB = workingMemoryGB
+        self.testedContextTokens = testedContextTokens
+        self.minMacRAMGiB = minMacRAMGiB
+        self.recommendedMinChipTier = recommendedMinChipTier
+        self.capabilities = capabilities
+        self.evidence = evidence
+    }
+
+    public var repositoryURL: URL? {
+        URL(string: "https://huggingface.co/\(repo)")
+    }
+
+    /// Formatted resource line separating download size, working memory, and tested context.
+    public var resourceSummary: String {
+        let dl = downloadGB < 1.0
+            ? String(format: "%.0f MB", downloadGB * 1000)
+            : String(format: "%.1f GB", downloadGB)
+        let ram = String(format: "%.1f GB RAM", workingMemoryGB)
+        let ctx = testedContextTokens >= 1000
+            ? "\(testedContextTokens / 1000)K ctx"
+            : "\(testedContextTokens) ctx"
+        return "\(dl) download · ~\(ram) · \(ctx)"
+    }
+
+    public func fits(memoryGiB: Int) -> Bool {
+        memoryGiB >= minMacRAMGiB
+    }
+
+    public func runsComfortably(memoryGiB: Int, chipTier: LocalChipTier) -> Bool {
+        fits(memoryGiB: memoryGiB) && chipTier >= recommendedMinChipTier
+    }
+
+    public func bandwidthNote(chipTier: LocalChipTier) -> String? {
+        guard chipTier < recommendedMinChipTier else { return nil }
+        switch recommendedMinChipTier {
+        case .max: return "Best on Max/Ultra"
+        case .ultra: return "Best on Ultra"
+        case .pro: return "Best on Pro+"
+        case .base: return nil
+        }
+    }
+}
+
+/// Curated, role-based catalog of verified Cloak built-ins and queued evaluation candidates,
+/// paired with honest capability detection for external loopback local servers.
+public enum LocalModelCatalog {
+    /// Honest privacy disclosure shown whenever an external localhost server is selected.
+    public static let externalServerBoundaryNote =
+        "Detecting a localhost server establishes a local 127.0.0.1 connection, not independent verification of how that external process handles data."
+
+    /// Full evaluation & verified catalog ordered by primary user role.
+    public static let records: [TestedModelRecord] = [
+        // MARK: Everyday
+        TestedModelRecord(
+            id: "inkling-mini-jangh2",
+            builtInModelName: "inkling-mini-jangh2",
+            name: "Inkling 2 Mini (Fast · JANGH2)",
+            role: .everyday,
+            usedFor: "Everyday chat, writing, summaries, and local document assistance",
+            repo: "OsaurusAI/Inkling-2-Mini-JANGH2",
+            revision: "4bed4746061177a898320525f4da9aa1a53cde8c",
+            license: "Apache-2.0",
+            engine: "vmlx-swift (52fdb628)",
+            status: .verifiedDefault,
+            downloadGB: 10.2,
+            workingMemoryGB: 12.9,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Batch #1 verified on M4 Max 48 GB: 5/5 suites PASS, 0 loops, 12.90 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-ud-q3-gguf",
+            builtInModelName: "inkling-mini-ud-q3-gguf",
+            name: "Inkling 2 Mini (24 GB · GGUF)",
+            role: .everyday,
+            usedFor: "Mid-tier llama.cpp fallback with optional Unfiltered LoRA support",
+            repo: "unsloth/Inkling-2-Mini-GGUF",
+            revision: "45fd08764f2b0bf16b03a5483a80e5c7aaec8772",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12633)",
+            status: .verifiedAlternative,
+            downloadGB: 13.6,
+            workingMemoryGB: 15.2,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 24,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Dynamic UD-Q3_K_XL GGUF on Cloak's sandboxed llama.cpp worker (PR #32704 loop-pass scale fix). Supports optional 44 MB Unfiltered LoRA."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-prime",
+            builtInModelName: nil,
+            name: "Inkling 2 Mini Prime",
+            role: .everyday,
+            usedFor: "First Everyday upgrade candidate — shorter thinking with stock refusal behavior",
+            repo: "nokeepai/Inkling-2-Mini-Prime",
+            revision: "pending-pin-v1.1",
+            license: "Apache-2.0",
+            engine: "llama.cpp / vmlx-swift",
+            status: .evaluationCandidate,
+            downloadGB: 10.5,
+            workingMemoryGB: 11.5,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Author SGLang eval cut median reasoning tokens 318 → 174 while preserving stock refusal behavior. Needs pinned macOS head-to-head eval inside Cloak; retains reasoning budgets and stall recovery."
+        ),
+        TestedModelRecord(
+            id: "ternary-bonsai-2.5-27b",
+            builtInModelName: nil,
+            name: "Ternary Bonsai 2.5 27B",
+            role: .everyday,
+            usedFor: "Memory-efficient 27B assistant challenger for 16–24 GB Macs",
+            repo: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+            revision: "pending-q2-eval",
+            license: "Apache-2.0",
+            engine: "llama.cpp (Q2_0 + Hadamard)",
+            status: .evaluationCandidate,
+            downloadGB: 7.7,
+            workingMemoryGB: 11.0,
+            testedContextTokens: 16_384,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
+            evidence: "7.67 GB GGUF / 8.86 GB multimodal MLX download (working RAM is higher). Evaluate on Cloak's llama.cpp path first after confirming Q2_0 Hadamard transform compatibility."
+        ),
+
+        // MARK: Fast & small
+        TestedModelRecord(
+            id: "aion-1.0-instruct-2.3b",
+            builtInModelName: nil,
+            name: "Aion 1.0 Instruct 2.3B",
+            role: .fastSmall,
+            usedFor: "Quick replies, rewrites, summaries, extraction, and 8 GB Macs",
+            repo: "microsoft/Aion-1.0-Instruct-2.3B",
+            revision: "pending-mac-pin",
+            license: "MIT",
+            engine: "llama.cpp / MLX",
+            status: .evaluationCandidate,
+            downloadGB: 1.6,
+            workingMemoryGB: 2.8,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 8,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
+            evidence: "2.29B MIT-licensed text model with 32K context. Best lightweight candidate for 8 GB Macs and instant summaries; limited on deep multi-step reasoning."
+        ),
+
+        // MARK: Coding & tools
+        TestedModelRecord(
+            id: "inkling-mini-nvfp4-gguf",
+            builtInModelName: "inkling-mini-nvfp4-gguf",
+            name: "Inkling 2 Mini (Full Quality · NVFP4)",
+            role: .codingTools,
+            usedFor: "Higher-precision built-in coding & reasoning on ≥32 GB Macs",
+            repo: "Xylolabs/Inkling-2-Mini-GGUF",
+            revision: "5535fb27f7d218d871095d344f144671ef9aa7db",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12633)",
+            status: .verifiedAlternative,
+            downloadGB: 17.6,
+            workingMemoryGB: 19.4,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 32,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Native NVFP4-Q8_0 GGUF preserving native NVFP4 experts without double-quantization loss on ≥32 GB Macs."
+        ),
+        TestedModelRecord(
+            id: "qwen3.6-35b-a3b",
+            builtInModelName: nil,
+            name: "Qwen3.6-35B-A3B (Fast MoE)",
+            role: .codingTools,
+            usedFor: "Ultra-fast sparse MoE (3B active) coding & vision for ≥32 GB Base/Pro/Max Macs",
+            repo: "mlx-community/Qwen3.6-35B-A3B-4bit",
+            revision: "pending-pin",
+            license: "Apache-2.0",
+            engine: "Splash / mlx-serve",
+            status: .evaluationCandidate,
+            downloadGB: 20.0,
+            workingMemoryGB: 22.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 32,
+            recommendedMinChipTier: .base,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Measured on M4 Max 48 GB: 180 tok/s on mlx-serve and 261 tok/s BS=1 / 519 tok/s BS=4 on Splash 1.7.3 (18.4 GB RSS). Sparse 3B-active MoE stays snappy even on 32 GB Base/Pro Macs."
+        ),
+        TestedModelRecord(
+            id: "qwen3.8-27b",
+            builtInModelName: nil,
+            name: "Qwen3.8-27B",
+            role: .codingTools,
+            usedFor: "Dense coding, reasoning, and visual comparison baseline on ≥32 GB Max/Ultra Macs",
+            repo: "Qwen/Qwen3.8-27B",
+            revision: "pending-eval",
+            license: "Qwen Community",
+            engine: "llama.cpp / Splash / mlx-serve",
+            status: .evaluationCandidate,
+            downloadGB: 16.5,
+            workingMemoryGB: 22.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 32,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Dense 27B coding reference baseline (best on Max/Ultra bandwidth). Supports vision & tools via Splash or mlx-serve; head-to-head eval compares stock Qwen vs DaisyRose."
+        ),
+        TestedModelRecord(
+            id: "daisyrose-27b",
+            builtInModelName: nil,
+            name: "DaisyRose-27B",
+            role: .codingTools,
+            usedFor: "First RL coding & multi-step agent challenger to Qwen3.8-27B",
+            repo: "RadixArk/DaisyRose-27B",
+            revision: "pending-eval",
+            license: "Apache-2.0",
+            engine: "llama.cpp / mlx-serve",
+            status: .evaluationCandidate,
+            downloadGB: 16.5,
+            workingMemoryGB: 22.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 32,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "RadixArk RL derivative preserving Qwen3.8 architecture and image support (best on Max/Ultra bandwidth). Head-to-head CloakDoor coding eval vs stock Qwen3.8-27B required before promotion."
+        ),
+        TestedModelRecord(
+            id: "qwen3.8-27b-super-adapter",
+            builtInModelName: nil,
+            name: "Qwen3.8-27B Super-Adapter",
+            role: .codingTools,
+            usedFor: "App-specific adapter for pi, Hermes Agent, and OpenCode workflows",
+            repo: "harness-hub/Qwen3.8-27B-super-adapter-GGUF",
+            revision: "pending-gguf-eval",
+            license: "Apache-2.0",
+            engine: "llama.cpp (requires Qwen3.8-27B Q8 base)",
+            status: .evaluationCandidate,
+            downloadGB: 0.96,
+            workingMemoryGB: 31.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 48,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
+            evidence: "956 MB adapter only (needs base model; authors recommend Q8). Published scores used BF16/vLLM — needs CloakDoor OpenCode/pi validation on llama.cpp."
+        ),
+
+        // MARK: More models… (specialists, community variants, experimental acceleration)
+        TestedModelRecord(
+            id: "inkling-mini-unbound",
+            builtInModelName: nil,
+            name: "Inkling 2 Mini Unbound",
+            role: .specialist,
+            usedFor: "Opt-in community variant with altered refusal behavior",
+            repo: "nokeepai/Inkling-2-Mini-Unbound",
+            revision: "pending-pin-v3.1",
+            license: "Apache-2.0",
+            engine: "llama.cpp",
+            status: .evaluationCandidate,
+            downloadGB: 10.5,
+            workingMemoryGB: 11.5,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Deliberately opt-in community variant kept separate from Prime so users get efficiency gains without mandatory behavioral changes."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-exl3",
+            builtInModelName: nil,
+            name: "Inkling 2 Mini EXL3 (Experimental)",
+            role: .specialist,
+            usedFor: "Experimental high-speed acceleration with bundled DFlash2 drafter",
+            repo: "grantoverton/Inkling-2-Mini-EXL3",
+            revision: "522bdd770c0f152e89ef1f684b6a7936f9ac7890",
+            license: "Apache-2.0",
+            engine: "TensorFold (PR #5610 fork)",
+            status: .experimentalEngine,
+            downloadGB: 10.1,
+            workingMemoryGB: 13.5,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 24,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "10.10 GB package + DFlash2 drafter (259.8 tok/s 1-stream code / 154.3 tok/s chat on 64-core M5 Ultra). Requires TensorFold PR #5610 fork; evaluate independently from Prime."
+        ),
+        TestedModelRecord(
+            id: "kolibri-1.1",
+            builtInModelName: nil,
+            name: "Kolibri 1.1 (64 GB+ Specialist)",
+            role: .specialist,
+            usedFor: "Long documents and English/German reasoning on 64 GB+ Macs",
+            repo: "Aleph-Alpha/Kolibri-1.1-GGUF",
+            revision: "pending-llamacpp",
+            license: "Aleph Alpha",
+            engine: "llama.cpp (upstream pending)",
+            status: .evaluationCandidate,
+            downloadGB: 40.2,
+            workingMemoryGB: 48.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 64,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
+            evidence: "40.2 GB IQ4_XS / 45.5 GB Q4_K_M weights before KV cache & buffers — starts at 64 GB tier once mainstream llama.cpp integration lands."
+        ),
+    ]
+
+    /// Looks up the tested catalog record for a built-in `models.json` model name.
+    public static func builtInRecord(for modelName: String?) -> TestedModelRecord? {
+        guard let modelName else { return nil }
+        return records.first { $0.builtInModelName == modelName }
+    }
+
+    /// Returns all records for a given plain-English role, ranked by:
+    /// 1) fits unified RAM, 2) matches chip memory-bandwidth tier, 3) qualification status, 4) working RAM.
+    public static func records(
+        for role: LocalModelRole,
+        memoryGiB: Int,
+        chipTier: LocalChipTier = .pro
+    ) -> [TestedModelRecord] {
+        records
+            .filter { $0.role == role }
+            .sorted { lhs, rhs in
+                let lFits = lhs.fits(memoryGiB: memoryGiB)
+                let rFits = rhs.fits(memoryGiB: memoryGiB)
+                if lFits != rFits { return lFits && !rFits }
+                let lBand = lhs.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier)
+                let rBand = rhs.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier)
+                if lBand != rBand { return lBand && !rBand }
+                let lRank = statusSortOrder(lhs.status)
+                let rRank = statusSortOrder(rhs.status)
+                if lRank != rRank { return lRank < rRank }
+                return lhs.workingMemoryGB < rhs.workingMemoryGB
+            }
+    }
+
+    /// Best right-sized recommendation for `role` on this Mac's `(memoryGiB, chipTier, chipGeneration)`.
+    /// Never recommends an OOM model on 8–24 GB Macs: gracefully steps down to the best fitting tier.
+    public static func recommended(
+        for role: LocalModelRole,
+        memoryGiB: Int,
+        chipTier: LocalChipTier = .pro,
+        chipGeneration: Int? = nil
+    ) -> TestedModelRecord? {
+        _ = chipGeneration
+        let candidates = records(for: role, memoryGiB: memoryGiB, chipTier: chipTier)
+        if let comfortable = candidates.first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) }) {
+            return comfortable
+        }
+        if let fitting = candidates.first(where: { $0.fits(memoryGiB: memoryGiB) }) {
+            return fitting
+        }
+        // Smart step-down so 8–24 GB Macs never get an unrunnable recommendation in Everyday or Coding.
+        switch role {
+        case .everyday:
+            return records(for: .fastSmall, memoryGiB: memoryGiB, chipTier: chipTier)
+                .first(where: { $0.fits(memoryGiB: memoryGiB) }) ?? candidates.first
+        case .codingTools:
+            return records(for: .everyday, memoryGiB: memoryGiB, chipTier: chipTier)
+                .first(where: { $0.runsComfortably(memoryGiB: memoryGiB, chipTier: chipTier) })
+                ?? records(for: .fastSmall, memoryGiB: memoryGiB, chipTier: chipTier)
+                .first(where: { $0.fits(memoryGiB: memoryGiB) })
+                ?? candidates.first
+        case .fastSmall, .specialist:
+            return candidates.first
+        }
+    }
+
+    /// Plain-English hardware recommendation tailored to RAM, chip bandwidth tier, and M-series generation.
+    public static func hardwareGuidance(
+        memoryGiB: Int,
+        chipTier: LocalChipTier = .pro,
+        chipGeneration: Int? = nil
+    ) -> String {
+        let isM1M2 = (chipGeneration ?? 99) <= 2
+        let isM5Plus = (chipGeneration ?? 0) >= 5
+        switch memoryGiB {
+        case ..<12:
+            return "8 GB tier: use Aion 2.3B for fast local replies plus 0 MB native transcription & document reading; use Private Cloud for heavy coding."
+        case 12..<20:
+            let chipNote = isM1M2 ? " (pure Swift vmlx-swift / llama.cpp on M1/M2)" : ""
+            return "16 GB tier: lean Inkling 2 Mini (JANGH2) with one active generation\(chipNote); Bonsai 2.5 is the top memory challenger."
+        case 20..<30:
+            return "24 GB tier: Inkling 2 Mini (Fast) runs comfortably with DSpark headroom; Bonsai 2.5 & Prime are top evaluation upgrades."
+        case 30..<60:
+            if chipTier >= .max {
+                return "32–48 GB Max tier: Inkling 2 Mini for Everyday use, with Max bandwidth for Qwen3.6-35B-A3B (180–261 tok/s) and dense Qwen3.8-27B / DaisyRose-27B coding & vision."
+            }
+            return "32–48 GB Base/Pro tier: Inkling 2 Mini for Everyday use, and sparse MoE models (Inkling NVFP4 / Qwen3.6-35B-A3B) so coding stays fast on Base/Pro bandwidth."
+        case 60..<192:
+            let nax = isM5Plus ? " with M5 Neural Accelerator fast prefill" : ""
+            return "64–128 GB tier: room for Everyday + dense Coding/Vision (DaisyRose-27B / Qwen3.8-27B / Kolibri 1.1) and Darkbloom concurrently\(nax)."
+        default:
+            return "192 GB+ tier: fits 594B/17B-active Inkling 2 Small alongside Everyday & Coding models with generous context and Darkbloom headroom."
+        }
+    }
+
+    /// Backwards-compatible RAM-only wrapper for `hardwareGuidance`.
+    public static func memoryTierGuidance(memoryGiB: Int) -> String {
+        hardwareGuidance(memoryGiB: memoryGiB)
+    }
+
+    /// Honest end-to-end capability assessment for an external loopback server model.
+    /// OpenAI-compatible loopback servers receive full `tools` JSON via CloakDoor, while
+    /// `images` is reported true only for known multimodal architectures/engines (e.g. Splash 1.7.3+
+    /// with Inkling/Qwen, or VL/Gemma4/Pixtral/FastVLM models on mlx-serve/LM Studio/Ollama).
+    public static func externalCapabilities(
+        server: DiscoveredLocalModel.ServerKind,
+        modelID: String
+    ) -> LocalModelCapabilities {
+        let lower = modelID.lowercased()
+        let explicitlyTextOnly = lower.contains("aion")
+            || lower.contains("coder-only")
+            || lower.contains("text-only")
+            || lower.contains("embed")
+            || lower.contains("rerank")
+
+        let knownVisionFamily = lower.contains("-vl")
+            || lower.contains("_vl")
+            || lower.contains("vision")
+            || lower.contains("vlm")
+            || lower.contains("gemma-4")
+            || lower.contains("gemma4")
+            || lower.contains("gemma-3")
+            || lower.contains("qwen3.8")
+            || lower.contains("qwen3.5")
+            || lower.contains("qwen2.5-vl")
+            || lower.contains("daisyrose")
+            || lower.contains("pixtral")
+            || lower.contains("fastvlm")
+            || lower.contains("minicpm-v")
+            || lower.contains("smolvlm")
+            || lower.contains("llava")
+            || lower.contains("internvl")
+            || lower.contains("glm-4v")
+            || (lower.contains("inkling-2") && (server == .splash || server == .mlxServe || server == .lmStudio))
+
+        let supportsImages = !explicitlyTextOnly && knownVisionFamily
+        let knownToolFamily = lower.contains("qwen")
+            || lower.contains("daisyrose")
+            || lower.contains("inkling")
+            || lower.contains("llama3")
+            || lower.contains("llama-3")
+            || lower.contains("llama4")
+            || lower.contains("mistral")
+            || lower.contains("devstral")
+            || lower.contains("codestral")
+            || lower.contains("deepseek")
+            || lower.contains("gemma-4")
+            || lower.contains("gemma4")
+            || lower.contains("glm")
+            || lower.contains("nemotron")
+            || lower.contains("gpt-oss")
+            || lower.contains("command-r")
+            || lower.contains("hermes")
+            || lower.contains("kimi")
+            || lower.contains("minimax")
+            || lower.contains("bonsai")
+            || lower.contains("kolibri")
+        let supportsTools = !explicitlyTextOnly && knownToolFamily
+        let supportsReasoning = lower.contains("inkling")
+            || lower.contains("qwen3")
+            || lower.contains("deepseek-r1")
+            || lower.contains("daisyrose")
+            || lower.contains("gpt-oss")
+
+        return LocalModelCapabilities(
+            images: supportsImages,
+            tools: supportsTools,
+            streaming: true,
+            reasoningEffort: supportsReasoning
+        )
+    }
+
+    private static func statusSortOrder(_ status: TestedModelRecord.QualificationStatus) -> Int {
+        switch status {
+        case .verifiedDefault: 0
+        case .verifiedAlternative: 1
+        case .evaluationCandidate: 2
+        case .experimentalEngine: 3
+        }
+    }
+}

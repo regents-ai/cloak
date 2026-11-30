@@ -153,12 +153,15 @@ public struct AttachedFile: Codable, Identifiable, Sendable, Equatable {
     public let name: String
     public let kind: String
     public let truncated: Bool
+    /// Compact metadata badge (e.g. `"6 pages · 2 tables"`, `"42m 10s · Transcript"`, `"1200×800 · Photo"`).
+    public let detail: String?
 
-    public init(id: UUID = UUID(), name: String, kind: String, truncated: Bool = false) {
+    public init(id: UUID = UUID(), name: String, kind: String, truncated: Bool = false, detail: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
         self.truncated = truncated
+        self.detail = detail
     }
 }
 

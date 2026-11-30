@@ -3,6 +3,7 @@ import MLX
 import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
+import MLXVLM
 import RewriterKit
 import VMLXTokenizers
 import os
@@ -52,10 +53,34 @@ struct CloakVmlxWorkerMain {
         // macOS memory pressure limits (~10.3 GiB peak for JANGH2).
         Memory.cacheLimit = 512 * 1024 * 1024
 
+        let isVisionBundle: Bool = {
+            let configURL = directory.appending(path: "config.json")
+            guard let data = try? Data(contentsOf: configURL),
+                let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return false }
+            return root["vision_config"] != nil || root["visual"] != nil
+        }()
+
         let container: ModelContainer
+        let supportsImages: Bool
         do {
-            container = try await LLMModelFactory.shared.loadContainer(
-                from: directory, using: #huggingFaceTokenizerLoader())
+            if isVisionBundle {
+                do {
+                    container = try await VLMModelFactory.shared.loadContainer(
+                        from: directory, using: #huggingFaceTokenizerLoader())
+                    supportsImages = true
+                } catch {
+                    // Some bundles carry a `vision_config` block in config.json without shipping
+                    // vision weights (e.g. text-only JANGH2 conversions) — fall back cleanly to LLM.
+                    container = try await LLMModelFactory.shared.loadContainer(
+                        from: directory, using: #huggingFaceTokenizerLoader())
+                    supportsImages = false
+                }
+            } else {
+                container = try await LLMModelFactory.shared.loadContainer(
+                    from: directory, using: #huggingFaceTokenizerLoader())
+                supportsImages = false
+            }
         } catch {
             stop("cannot load \(name): \(error)")
         }
@@ -73,9 +98,11 @@ struct CloakVmlxWorkerMain {
         await container.enableCachingAsync(config: cacheConfig)
         let batchEngine = await container.makeBatchEngine(maxBatchSize: 1)
 
-        let worker = VmlxWorker(pin: pin, directory: directory, container: container, batchEngine: batchEngine)
+        let worker = VmlxWorker(
+            pin: pin, directory: directory, container: container, batchEngine: batchEngine,
+            supportsImages: supportsImages)
         log.info(
-            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, dspark=\(worker.useDSpark), pagedKV=true"
+            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, dspark=\(worker.useDSpark), vision=\(supportsImages), pagedKV=true"
         )
         guard Frames.ready() else {
             stop("supervisor channel closed")
