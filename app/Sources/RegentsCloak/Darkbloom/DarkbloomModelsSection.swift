@@ -6,6 +6,7 @@ import SwiftUI
 /// Payout-ranked eligible models, download progress, and model switching.
 struct DarkbloomModelsSection: View {
     let mode: DarkbloomMode
+    var idleMaxRAMGB: Int = 0
     let flashDownload: Bool
     let onRequestSwitch: () -> Void
     let onRequestCancelDownload: (String) -> Void
@@ -68,8 +69,17 @@ struct DarkbloomModelsSection: View {
             }
         } header: {
             HStack(spacing: 6) {
-                Text("Model")
-                InfoButton("About Model", note: modelNote)
+                Text("Model to Serve")
+                InfoButton("About Model to Serve", note: modelNote)
+                if idleMaxRAMGB > 0 {
+                    Text("≤ \(idleMaxRAMGB) GB cap")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
                 if MacHardwareProfile.current.isM5OrNewer {
                     Text("\(MacHardwareProfile.current.brandString) · NAX")
                         .font(.caption2.weight(.medium))
@@ -230,6 +240,9 @@ struct DarkbloomModelsSection: View {
     private var noModel: String {
         if mode.snapshot?.catalogError != nil { return "Darkbloom's model list is unavailable." }
         if mode.room == nil { return "Darkbloom doesn't say what fits." }
+        if idleMaxRAMGB > 0 {
+            return "No Darkbloom model fits within your \(idleMaxRAMGB) GB idle RAM cap. Raise Max RAM below to see fitting models."
+        }
         return "No model fits beside Cloak."
     }
 

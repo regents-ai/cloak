@@ -34,6 +34,10 @@ final class VmlxWorker: @unchecked Sendable {
     /// Enables DSpark MTP speculative decoding on >=24 GB Macs (~12.9 GiB peak);
     /// uses lean autoregressive JANGH2 (~10.3 GiB peak, 57-63 tok/s) on 16 GB Macs.
     let useDSpark: Bool
+    /// Resolved speculative decoding strategy (Inkling DSpark or bundle-native MTP such as Qwen 3.8 Flash Next).
+    let defaultDraftStrategy: DraftStrategy?
+    /// Human-readable label for startup diagnostics.
+    let draftStrategyLabel: String
     /// True only when loaded through `VLMModelFactory` with a working vision tower.
     let supportsImages: Bool
     private let state = Mutex(State.idle)
@@ -55,6 +59,30 @@ final class VmlxWorker: @unchecked Sendable {
             && (FileManager.default.fileExists(atPath: directory.appending(path: "jang_config.json").path)
                 || FileManager.default.fileExists(atPath: directory.appending(path: "mtp.safetensors").path))
         self.useDSpark = !supportsImages && hasDSparkWeights && ProcessInfo.processInfo.physicalMemory >= (24 << 30)
+        if self.useDSpark {
+            self.defaultDraftStrategy = .dspark(drafterPath: directory)
+            self.draftStrategyLabel = "dspark"
+        } else if !pin.name.contains("inkling") {
+            let configData = try? Data(contentsOf: directory.appending(path: "config.json"))
+            let jangConfig: JangConfig? = JangLoader.isJangModel(at: directory)
+                ? (try? JangLoader.loadConfig(at: directory))
+                : nil
+            let mtpStatus = try? MTPBundleInspector.inspect(modelDirectory: directory, jangConfig: jangConfig)
+            let resolved = VMLXServerRuntimeSettings().resolvedMTPDraftStrategy(
+                configData: configData,
+                jangConfig: jangConfig,
+                status: mtpStatus,
+                bundleDirectory: directory)
+            self.defaultDraftStrategy = resolved
+            if let resolved {
+                self.draftStrategyLabel = String(describing: resolved)
+            } else {
+                self.draftStrategyLabel = "none"
+            }
+        } else {
+            self.defaultDraftStrategy = nil
+            self.draftStrategyLabel = "none"
+        }
     }
 
     func receive(_ frame: Frames.Incoming) throws(ProtocolFault) {
@@ -188,8 +216,8 @@ final class VmlxWorker: @unchecked Sendable {
                     topP: 0.95
                 )
                 params.cacheChainId = "cloak-local"
-                if useDSpark {
-                    params.draftStrategy = .dspark(drafterPath: directory)
+                if let defaultDraftStrategy {
+                    params.draftStrategy = defaultDraftStrategy
                 }
                 let generateParams = params
 

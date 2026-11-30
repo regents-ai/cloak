@@ -45,6 +45,12 @@ OPTIONAL_VMLX_PARTS = [
     ("vmlx_metallib", "worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"),
 ]
 
+OPTIONAL_NANO_PARTS = [
+    ("nano_worker", "worker/cloak-worker-nano"),
+    ("nano_engine", "worker/nano"),
+    ("nano_preset", "worker/inkling-safe.json"),
+]
+
 
 def digest(path: Path) -> str:
     h = hashlib.sha256()
@@ -85,13 +91,24 @@ def main() -> None:
         return out
 
     has_vmlx = all((resources / path).is_file() for _, path in OPTIONAL_VMLX_PARTS)
+    has_nano = all((resources / path).is_file() for _, path in OPTIONAL_NANO_PARTS)
     answer_models = sorted(
-        (answer_model(m) for m in models.values() if "answers" in m and (has_vmlx or m.get("engine", "llama") != "vmlx")),
+        (
+            answer_model(m)
+            for m in models.values()
+            if "answers" in m
+            and (has_vmlx or m.get("engine", "llama") != "vmlx")
+            and (has_nano or m.get("engine", "llama") != "nano")
+        ),
         key=lambda m: m["memory"],
     )
     if release["model"] not in [m["name"] for m in answer_models]:
         raise SystemExit(f"{release['model']}, the model that rewords, is not a model that answers in reference/models.json")
-    parts = list(PARTS) + (list(OPTIONAL_VMLX_PARTS) if has_vmlx else [])
+    parts = (
+        list(PARTS)
+        + (list(OPTIONAL_VMLX_PARTS) if has_vmlx else [])
+        + (list(OPTIONAL_NANO_PARTS) if has_nano else [])
+    )
     manifest = {
         "release": release["release"],
         "build": build,

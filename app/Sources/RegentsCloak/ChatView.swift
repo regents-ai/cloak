@@ -676,8 +676,22 @@ private struct Detail: View {
     private var modeSettingsPane: SettingsView.Pane {
         switch kind {
         case .llama: .llama
-        case .near: .near
-        case .token, .v: .wallets
+        case .near, .token, .v: .privateCloud
+        }
+    }
+
+    /// Opens Settings directly on the active local or Private Cloud provider tab.
+    private func openModeSettings() {
+        switch kind {
+        case .llama:
+            AppDelegate.current.showSettings(on: .llama)
+        case .near:
+            AppDelegate.current.showPrivateCloudSettings(.near)
+        case .token:
+            AppDelegate.current.showPrivateCloudSettings(
+                chat.usesVenice(for: chat.selected) ? .venice : .boundless)
+        case .v:
+            AppDelegate.current.showPrivateCloudSettings(.zkapi)
         }
     }
 
@@ -699,7 +713,7 @@ private struct Detail: View {
                 }
                 ToolbarItem {
                     Button {
-                        AppDelegate.current.showSettings(on: modeSettingsPane)
+                        openModeSettings()
                     } label: {
                         Label("Settings", systemImage: "gearshape")
                     }
@@ -3427,9 +3441,13 @@ private struct TitlebarModePill: View {
                         ForEach(pickerDownloads, id: \.model.name) { dl in
                             let selected = kind == .llama && chat.settings.externalLocalSelection == nil
                                 && chat.answerDownload?.model.name == dl.model.name
-                            let caps = LocalModelCatalog.builtInRecord(for: dl.model.name)?.capabilities
+                            let rec = LocalModelCatalog.builtInRecord(for: dl.model.name)
+                            let caps = rec?.capabilities
                             let capsNote: String = {
                                 var tags: [String] = []
+                                if let highlight = rec?.highlightBadge {
+                                    tags.append(highlight)
+                                }
                                 if dl.state == .installed {
                                     tags.append("Ready")
                                 } else if dl.isUnderWay {
@@ -3495,53 +3513,33 @@ private struct TitlebarModePill: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 4)
                         } else {
+                            // Equal alphabetical peer rows for all four Private Cloud partners
+                            if profile.allowsTokenInference {
+                                RoutePickerRow(
+                                    symbol: "arrow.triangle.branch",
+                                    tint: .orange,
+                                    title: "Boundless · \(Chat.shortModelName(chat.wallet.model))",
+                                    subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
+                                    selected: kind == .token && !chat.usesVenice(for: chat.selected)
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.token)
+                                    chat.selectPayProvider(.boundless)
+                                    showingPicker = false
+                                }
+                            }
                             if profile.allowsNear {
                                 let activeNearModel = chat.nearMode.selectedModel
-                                VStack(alignment: .leading, spacing: 4) {
-                                    RoutePickerRow(
-                                        symbol: Chat.Kind.near.symbol,
-                                        tint: .accentColor,
-                                        title: "NEAR · \(activeNearModel.name)",
-                                        subtitle: "Hardware-attested TEE · \(Near.encryptionLabel) · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
-                                        selected: kind == .near
-                                    ) {
-                                        chat.agentOn = false
-                                        chat.selectMode(.near)
-                                        showingPicker = false
-                                    }
-                                    let quickModels = Array(chat.nearMode.standardModels.prefix(4))
-                                    if quickModels.count > 1 {
-                                        ScrollView(.horizontal, showsIndicators: false) {
-                                            HStack(spacing: 4) {
-                                                ForEach(quickModels) { model in
-                                                    let isSelectedModel = model.id == chat.settings.nearModel
-                                                    Button {
-                                                        chat.settings.nearModel = model.id
-                                                        chat.agentOn = false
-                                                        if kind != .near { chat.selectMode(.near) }
-                                                        showingPicker = false
-                                                    } label: {
-                                                        Text(model.name)
-                                                            .font(.caption2.weight(isSelectedModel ? .semibold : .regular))
-                                                            .foregroundStyle(isSelectedModel ? Color.accentColor : Color.secondary)
-                                                            .padding(.horizontal, 7)
-                                                            .padding(.vertical, 3)
-                                                            .background(
-                                                                isSelectedModel
-                                                                    ? Color.accentColor.opacity(0.14)
-                                                                    : Color.primary.opacity(0.05),
-                                                                in: Capsule()
-                                                            )
-                                                    }
-                                                    .buttonStyle(.plain)
-                                                    .tip(model.compactSummary.isEmpty ? model.id : "\(model.id) · \(model.compactSummary)")
-                                                }
-                                            }
-                                            .padding(.leading, 26)
-                                            .padding(.trailing, 6)
-                                            .padding(.bottom, 2)
-                                        }
-                                    }
+                                RoutePickerRow(
+                                    symbol: Chat.Kind.near.symbol,
+                                    tint: .accentColor,
+                                    title: "NEAR AI · \(activeNearModel.name)",
+                                    subtitle: "Hardware-attested TEE · \(Near.encryptionLabel) · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
+                                    selected: kind == .near
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.near)
+                                    showingPicker = false
                                 }
                             }
                             if profile.allowsTokenInference {
@@ -3555,18 +3553,6 @@ private struct TitlebarModePill: View {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
                                     chat.selectPayProvider(.venice)
-                                    showingPicker = false
-                                }
-                                RoutePickerRow(
-                                    symbol: "arrow.triangle.branch",
-                                    tint: .orange,
-                                    title: "Boundless · \(Chat.shortModelName(chat.wallet.model))",
-                                    subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
-                                    selected: kind == .token && !chat.usesVenice(for: chat.selected)
-                                ) {
-                                    chat.agentOn = false
-                                    chat.selectMode(.token)
-                                    chat.selectPayProvider(.boundless)
                                     showingPicker = false
                                 }
                             }
@@ -4007,7 +3993,7 @@ extension Chat.Kind {
         case .v: "Powered by [zkAPI](https://zkapi.openanonymity.ai) ([GitHub](https://github.com/ethereum/zkapi)). Inspired by Vitalik's [X post](https://x.com/VitalikButerin/status/2111046730959433793)."
         case .token: "Powered by [Boundless](https://boundless.network) on [Tempo](https://tempo.xyz) via [MPP](https://mpp.dev) ([GitHub](https://github.com/tempoxyz/mpp-rs))."
         case .near: "Powered by [NEAR AI Cloud](https://cloud.near.ai) and [Trace Commons](https://github.com/TraceCommons/trace-commons) ([NEAR AI Gateway](https://gateway.near.ai))."
-        case .llama: "Powered by [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) and [llama.cpp](https://github.com/ggml-org/llama.cpp) ([X post](https://x.com/ggerganov/status/2121246103312212124))."
+        case .llama: "Powered by [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift), [nanoattention](https://github.com/justrach/nanoattention), and [llama.cpp](https://github.com/ggml-org/llama.cpp) ([X post](https://x.com/ggerganov/status/2121246103312212124))."
         }
     }
 }
@@ -4215,7 +4201,9 @@ private struct LocalOnboardingCard: View {
                             }
                             .popover(isPresented: $showingInfo, arrowEdge: .bottom) {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    if download.model.engine == .vmlx {
+                                    if download.model.engine == .nano {
+                                        Text("Inkling 2 Mini Full Quality + Vision with DFlash 2 (127–151 tok/s on ≥32 GB Macs). Downloads from [HuggingFace](\(repoURL.absoluteString)).")
+                                    } else if download.model.engine == .vmlx {
                                         Text("Best recent model is the Inkling 2 Mini (Fast, runs on 16 GB+ Macs at 60+ tok/s). Downloads from [HuggingFace](\(repoURL.absoluteString)).")
                                     } else if isInkling {
                                         Text("Best recent model is the Inkling 2 Mini. Downloads from [HuggingFace](\(repoURL.absoluteString)).")

@@ -21,38 +21,41 @@ import SwiftUI
 /// to pay. The wallet is read each time this opens on a chat it pays for.
 struct WalletView: View {
     enum FundsTab: String, CaseIterable, Identifiable {
-        case payPerPrompt
-        case paranoid
-        case privateCloud
+        case boundless
+        case near
+        case venice
+        case zkapi
         case arcBridge
 
         var id: Self { self }
 
         var title: String {
             switch self {
-            case .payPerPrompt: "Token Inference"
-            case .paranoid: "zkAPI Anon"
-            case .privateCloud: "NEAR AI"
-            case .arcBridge: "Arc · Circle"
+            case .boundless: "Boundless"
+            case .near: "NEAR AI"
+            case .venice: "Venice"
+            case .zkapi: "zkAPI"
+            case .arcBridge: "Arc Bridge"
             }
         }
 
         static func visibleTabs(for profile: SecurityProfile) -> [FundsTab] {
             switch profile {
             case .localOnly: []
-            case .anonCloud: [.paranoid]
-            case .privateCloud: [.payPerPrompt, .paranoid, .privateCloud, .arcBridge]
+            case .anonCloud: [.zkapi]
+            case .privateCloud: [.boundless, .near, .venice, .zkapi, .arcBridge]
             }
         }
 
-        init(kind: Chat.Kind, profile: SecurityProfile = .privateCloud) {
+        init(kind: Chat.Kind, payProvider: PayProvider = .boundless, profile: SecurityProfile = .privateCloud) {
             let preferred: FundsTab = switch kind {
-            case .token, .llama: .payPerPrompt
-            case .v: .paranoid
-            case .near: .privateCloud
+            case .token: payProvider == .venice ? .venice : .boundless
+            case .near: .near
+            case .v: .zkapi
+            case .llama: .boundless
             }
             let allowed = Self.visibleTabs(for: profile)
-            self = allowed.contains(preferred) ? preferred : (allowed.first ?? .paranoid)
+            self = allowed.contains(preferred) ? preferred : (allowed.first ?? .zkapi)
         }
     }
 
@@ -92,7 +95,7 @@ struct WalletView: View {
         self.tokens = tokens
         self.showDetails = showDetails
         self.showNearSettings = showNearSettings
-        _tab = State(initialValue: FundsTab(kind: kind, profile: settings.securityProfile))
+        _tab = State(initialValue: FundsTab(kind: kind, payProvider: settings.payProvider, profile: settings.securityProfile))
     }
 
     var body: some View {
@@ -175,12 +178,12 @@ struct WalletView: View {
             Divider()
             ScrollViewReader { proxy in
                 Form {
-                    if tab == .paranoid || tab == .payPerPrompt {
+                    if tab == .zkapi || tab == .boundless || tab == .venice {
                         Section {
-                            BetaWalletNotice(includeZkAPILimit: tab == .paranoid)
+                            BetaWalletNotice(includeZkAPILimit: tab == .zkapi)
                         }
                     }
-                    if (tab == .paranoid && !running) || (tab == .payPerPrompt && !tokenReady) {
+                    if (tab == .zkapi && !running) || ((tab == .boundless || tab == .venice) && !tokenReady) {
                         Section {
                             StartRow(supervisor: wallet.supervisor, download: download) {
                                 dismiss()
@@ -189,23 +192,23 @@ struct WalletView: View {
                         }
                     }
                     switch tab {
-                    case .paranoid:
-                        VWallet(payer: payer, settings: settings, running: running)
-                    case .payPerPrompt:
+                    case .boundless:
                         Section {
-                            TokenInferenceProviderControls(settings: settings)
+                            TokenTorToggleRow(settings: settings)
                         }
-                        switch settings.payProvider {
-                        case .venice:
-                            VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady)
-                        case .boundless:
-                            WalletSections(wallet: wallet, running: tokenReady)
-                        }
-                    case .privateCloud:
+                        WalletSections(wallet: wallet, running: tokenReady)
+                    case .near:
                         NearPayment(mode: nearMode, tokens: tokens) {
                             dismiss()
                             showNearSettings()
                         }
+                    case .venice:
+                        Section {
+                            TokenTorToggleRow(settings: settings)
+                        }
+                        VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady)
+                    case .zkapi:
+                        VWallet(payer: payer, settings: settings, running: running)
                     case .arcBridge:
                         ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
                     }
@@ -231,33 +234,32 @@ struct WalletView: View {
             }
             .refreshable {
                 switch tab {
-                case .paranoid:
+                case .boundless:
+                    guard tokenReady else { return }
+                    await wallet.refresh()
+                case .near:
+                    break
+                case .venice:
+                    guard tokenReady else { return }
+                    await veniceMode.refresh()
+                case .zkapi:
                     guard running else { return }
                     payer.follow()
-                case .payPerPrompt:
-                    guard tokenReady else { return }
-                    if settings.payProvider == .venice {
-                        await veniceMode.refresh()
-                    } else {
-                        await wallet.refresh()
-                    }
-                case .privateCloud:
-                    break
                 case .arcBridge:
                     await arcMode.refresh()
                 }
             }
             Divider()
             HStack(spacing: 10) {
-                if tab == .payPerPrompt {
-                    if (settings.payProvider == .venice && veniceMode.working > 0)
-                        || (settings.payProvider == .boundless && (wallet.working > 0 || wallet.presence == .creating))
-                    {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
+                if tab == .boundless, wallet.working > 0 || wallet.presence == .creating {
+                    ProgressView()
+                        .controlSize(.small)
                 }
-                if tab == .paranoid, payer.working > 0, payer.activity == nil {
+                if tab == .venice, veniceMode.working > 0 {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                if tab == .zkapi, payer.working > 0, payer.activity == nil {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -280,15 +282,15 @@ struct WalletView: View {
                 .font(.callout)
                 // Only while there is something to read again.
                 switch tab {
-                case .paranoid where running:
-                    SymbolButton("Refresh", symbol: "arrow.clockwise") { payer.follow() }
-                case .payPerPrompt where tokenReady && settings.payProvider == .venice:
-                    SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await veniceMode.refresh() } }
-                case .payPerPrompt where tokenReady && settings.payProvider == .boundless && wallet.presence.address != nil:
+                case .boundless where tokenReady && wallet.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await wallet.refresh() } }
+                case .venice where tokenReady:
+                    SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await veniceMode.refresh() } }
+                case .zkapi where running:
+                    SymbolButton("Refresh", symbol: "arrow.clockwise") { payer.follow() }
                 case .arcBridge where arcMode.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await arcMode.refresh() } }
-                case .paranoid, .payPerPrompt, .privateCloud, .arcBridge:
+                case .boundless, .near, .venice, .zkapi, .arcBridge:
                     EmptyView()
                 }
                 Button("Done") { dismiss() }
@@ -299,10 +301,10 @@ struct WalletView: View {
             .padding(.vertical, 16)
         }
         // As tall as what it shows, up to 660 points; past that, the form scrolls.
-        .frame(width: 720)
+        .frame(width: 740)
         .textSelection(.enabled)
         .onChange(of: kind) { _, newKind in
-            tab = FundsTab(kind: newKind, profile: settings.securityProfile)
+            tab = FundsTab(kind: newKind, payProvider: settings.payProvider, profile: settings.securityProfile)
         }
         .onChange(of: settings.securityProfile) { _, newProfile in
             let allowed = FundsTab.visibleTabs(for: newProfile)
@@ -311,18 +313,19 @@ struct WalletView: View {
             }
         }
         .frame(maxHeight: 660)
-        // As it opens, when tabs or provider switch, and when Cloak or Tor changes under it.
-        .task(id: "\(settings.walletTermsAccepted)-\(tab.rawValue)-\(settings.payProvider.rawValue)-\(running)-\(tokenReady)") {
+        // As it opens, when tabs switch, and when Cloak or Tor changes under it.
+        .task(id: "\(settings.walletTermsAccepted)-\(tab.rawValue)-\(running)-\(tokenReady)") {
             guard settings.walletTermsAccepted else { return }
             switch tab {
-            case .paranoid: payer.follow()
-            case .payPerPrompt:
-                if settings.payProvider == .venice {
-                    await veniceMode.refresh()
-                } else {
-                    await wallet.refresh()
-                }
-            case .privateCloud: break
+            case .boundless:
+                await wallet.ensureLoaded()
+                if tokenReady { await wallet.refresh() }
+            case .near:
+                break
+            case .venice:
+                if tokenReady { await veniceMode.refresh() }
+            case .zkapi:
+                payer.follow()
             case .arcBridge:
                 await arcMode.refresh()
             }
@@ -418,20 +421,11 @@ struct WalletAddressRow: View {
     }
 }
 
-/// Shared Token Inference provider picker + Tor routing toggle used in Funds and Settings → Wallets.
-struct TokenInferenceProviderControls: View {
+/// Shared Tor routing toggle for pay-per-prompt HTTPS providers (Boundless and Venice).
+struct TokenTorToggleRow: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        LabeledContent("Provider") {
-            Picker("Provider", selection: $settings.payProvider) {
-                Text("Venice (Base)").tag(PayProvider.venice)
-                Text("Boundless + Tempo").tag(PayProvider.boundless)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        }
         Toggle(isOn: $settings.tokenTor) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Route through Tor")
@@ -453,12 +447,14 @@ private struct WhyCryptoButton: View {
 
     var body: some View {
         let note: String = switch tab {
-        case .payPerPrompt:
-            "Credit cards tie prompts to your name. A local USDC wallet pays per prompt over Tor with no account."
-        case .paranoid:
+        case .boundless:
+            "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
+        case .near:
+            "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
+        case .venice:
+            "Zero-data-retention inference paid per prompt via a local Base USDC wallet (x402) with no account, or with your own Venice API key."
+        case .zkapi:
             "zkAPI Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
-        case .privateCloud:
-            "Runs in hardware-verified remote enclaves using a standard NEAR API key — no crypto required."
         case .arcBridge:
             "Arc (chainID 5042) uses native USDC for gas with ~0.5s finality. It is a public ledger (not anonymous) — use Circle Gateway or CCTP V2 to move USDC into Base to fund Venice AI."
         }

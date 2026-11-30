@@ -4,7 +4,7 @@ import Foundation
 /// `{"messages":[...], "reasoning_effort":"...", "tools_json":"[...]"}`.
 /// Standard chat turns alternate user and assistant (first and last from user);
 /// when structured tool calling (`tools_json` or `system`/`tool` roles) is used
-/// on the `vmlx` worker, optional leading `system`, `assistant` with `tool_calls`,
+/// on the `vmlx` and `nano` workers, optional leading `system`, `assistant` with `tool_calls`,
 /// and `tool` responses with `tool_call_id` are accepted while enforcing strict
 /// field allowlists and ending on a `user` or `tool` turn.
 public struct Conversation: Decodable, Sendable {
@@ -129,7 +129,7 @@ public struct Conversation: Decodable, Sendable {
     /// Optional reasoning effort hint for reasoning-capable local models such as Inkling 2 Mini
     /// (`"low"`, `"medium"`, `"high"`). Omitted or ignored by models without effort controls.
     public let reasoningEffort: String?
-    /// Optional JSON-encoded OpenAI `tools` array for native structured tool calling on `vmlx`.
+    /// Optional JSON-encoded OpenAI `tools` array for native structured tool calling on `vmlx` and `nano`.
     public let toolsJSON: String?
 
     enum CodingKeys: String, CodingKey, CaseIterable {

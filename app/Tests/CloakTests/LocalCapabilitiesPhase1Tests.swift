@@ -226,13 +226,31 @@ struct LocalCapabilitiesPhase1Tests {
     // MARK: - 4. Role-Based Tested Model Catalog Invariants
 
     @Test func testedCatalogSeparatesMetricsAndEnforcesHonestCapabilityBadges() throws {
-        // Every built-in model record must separate download, working memory (>= download), and tested context.
-        for name in ["qwen35-4b-vmlx", "inkling-mini-jangh2", "inkling-mini-ud-q3-gguf", "inkling-mini-nvfp4-gguf", "qwen38-27b-vmlx"] {
+        // Every built-in model record must separate download, working memory, and tested context.
+        // Standard resident models require workingMemoryGB >= downloadGB; SSD-streamed n-gram models
+        // explicitly label their lower resident working memory in `resourceSummary`.
+        let ssdStreamedIDs: Set<String> = ["qwen38-flash-next-jang2l", "qwen38-flash-next-jang4m"]
+        for name in [
+            "qwen35-4b-vmlx",
+            "inkling-mini-jangh2",
+            "inkling-mini-nano",
+            "inkling-mini-ud-q3-gguf",
+            "inkling-mini-nvfp4-gguf",
+            "qwen38-27b-vmlx",
+            "qwen38-flash-next-jang2l",
+            "qwen38-flash-next-jang4m",
+        ] {
             let rec = LocalModelCatalog.builtInRecord(for: name)
             #expect(rec != nil, "Missing tested catalog record for built-in model \(name)")
             if let rec {
                 #expect(rec.downloadGB > 0)
-                #expect(rec.workingMemoryGB >= rec.downloadGB)
+                #expect(rec.workingMemoryGB > 0)
+                if ssdStreamedIDs.contains(name) {
+                    #expect(rec.workingMemoryGB < rec.downloadGB)
+                    #expect(rec.resourceSummary.contains("SSD n-gram"))
+                } else {
+                    #expect(rec.workingMemoryGB >= rec.downloadGB)
+                }
                 #expect(rec.testedContextTokens > 0)
             }
         }
@@ -249,10 +267,32 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(!inklingFast.capabilities.badges.contains("Photos"))
         #expect(inklingFast.capabilities.badges.contains("Coding tools"))
 
+        let inklingNano = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-nano"))
+        #expect(inklingNano.capabilities.images && inklingNano.capabilities.tools)
+        #expect(inklingNano.capabilities.badges.contains("Photos"))
+        #expect(inklingNano.capabilities.badges.contains("Coding tools"))
+        #expect(inklingNano.minMacRAMGiB == 32)
+        #expect(inklingNano.status == .verifiedAlternative)
+
         let qwen27b = try #require(LocalModelCatalog.builtInRecord(for: "qwen38-27b-vmlx"))
         #expect(qwen27b.capabilities.images && qwen27b.capabilities.tools)
         #expect(qwen27b.minMacRAMGiB == 36)
         #expect(qwen27b.recommendedMinChipTier == .max)
+
+        let qwenFlash2L = try #require(LocalModelCatalog.builtInRecord(for: "qwen38-flash-next-jang2l"))
+        #expect(qwenFlash2L.capabilities.images && qwenFlash2L.capabilities.tools)
+        #expect(qwenFlash2L.capabilities.badges.contains("Photos"))
+        #expect(qwenFlash2L.capabilities.badges.contains("Coding tools"))
+        #expect(qwenFlash2L.highlightBadge == "Best local coding model")
+        #expect(qwenFlash2L.minMacRAMGiB == 64)
+        #expect(qwenFlash2L.license == "qwen-community-1.0")
+
+        let qwenFlash4M = try #require(LocalModelCatalog.builtInRecord(for: "qwen38-flash-next-jang4m"))
+        #expect(qwenFlash4M.capabilities.images && qwenFlash4M.capabilities.tools)
+        #expect(qwenFlash4M.highlightBadge == "Best local coding model")
+        #expect(qwenFlash4M.minMacRAMGiB == 128)
+        #expect(qwenFlash4M.recommendedMinChipTier == .max)
+        #expect(qwenFlash4M.license == "qwen-community-1.0")
 
         let inklingGGUF = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-nvfp4-gguf"))
         #expect(!inklingGGUF.capabilities.images && !inklingGGUF.capabilities.tools)
@@ -304,9 +344,20 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 48, chipTier: .max, chipGeneration: 4).contains("Max tier"))
         #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 32, chipTier: .base, chipGeneration: 4).contains("Base/Pro tier"))
 
+        // 64 GB & 128 GB+ Macs: Qwen 3.8 Flash Next wins Coding & tools ("Best local coding model").
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 64, chipTier: .pro, chipGeneration: 4)?.id == "qwen38-flash-next-jang2l")
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 64, chipTier: .max, chipGeneration: 5)?.id == "qwen38-flash-next-jang2l")
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 128, chipTier: .max, chipGeneration: 4)?.id == "qwen38-flash-next-jang4m")
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 256, chipTier: .ultra, chipGeneration: 5)?.id == "qwen38-flash-next-jang4m")
+
         // 64 GB M5 Max & 256 GB M5 Ultra guidance.
-        #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 64, chipTier: .max, chipGeneration: 5).contains("M5 Neural Accelerator"))
-        #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 256, chipTier: .ultra, chipGeneration: 5).contains("Inkling 2 Small"))
+        let m5Guidance64 = LocalModelCatalog.hardwareGuidance(memoryGiB: 64, chipTier: .max, chipGeneration: 5)
+        #expect(m5Guidance64.contains("M5 Neural Accelerator"))
+        #expect(m5Guidance64.contains("Qwen 3.8 Flash Next"))
+        #expect(m5Guidance64.contains("best local coding model"))
+        let m5Guidance256 = LocalModelCatalog.hardwareGuidance(memoryGiB: 256, chipTier: .ultra, chipGeneration: 5)
+        #expect(m5Guidance256.contains("Inkling 2 Small"))
+        #expect(m5Guidance256.contains("Qwen 3.8 Flash Next 4M"))
         #expect(LocalModelCatalog.records(for: .specialist, memoryGiB: 64, chipTier: .max).contains(where: { $0.id == "kolibri-1.1" }))
     }
 }

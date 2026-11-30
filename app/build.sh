@@ -48,6 +48,9 @@ sign() {
 worker=llama-worker/.xcode/Build/Products/Release/cloak-rewriter-llama
 vmlx_worker=vmlx-worker/.build/release/cloak-worker-vmlx
 vmlx_bundle=vmlx-worker/.build/release/mlx-swift_Cmlx.bundle
+nano_worker=nano-worker/.build/release/cloak-worker-nano
+nano_engine=nano-worker/.build/release/nano
+nano_preset=nano-worker/.build/release/inkling-safe.json
 ls guest/build/Image guest/build/initrd.gz host/.build/tor/tor host/.build/tor/libevent-2.1.7.dylib "$worker" > /dev/null
 
 # The cd matters: rustup reads rust-toolchain.toml from the working folder.
@@ -94,6 +97,13 @@ if [ -f "$vmlx_worker" ] && [ -d "$vmlx_bundle" ]; then
 	ditto "$vmlx_worker" "$app/Contents/Resources/worker/cloak-worker-vmlx"
 	ditto "$vmlx_bundle" "$app/Contents/Resources/worker/mlx-swift_Cmlx.bundle"
 	sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$app/Contents/Resources/worker/cloak-worker-vmlx"
+fi
+if [ -f "$nano_worker" ] && [ -f "$nano_engine" ] && [ -f "$nano_preset" ]; then
+	ditto "$nano_worker" "$app/Contents/Resources/worker/cloak-worker-nano"
+	ditto "$nano_engine" "$app/Contents/Resources/worker/nano"
+	cp "$nano_preset" "$app/Contents/Resources/worker/inkling-safe.json"
+	sign --entitlements nano-worker/cloak-nano-engine.entitlements "$app/Contents/Resources/worker/nano"
+	sign --entitlements nano-worker/cloak-nano.entitlements "$app/Contents/Resources/worker/cloak-worker-nano"
 fi
 # Signed before the manifest pins them: signing rewrites the file. The
 # worker is already signed so, into its sandbox, by llama-worker/install.sh.

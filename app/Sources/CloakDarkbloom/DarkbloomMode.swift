@@ -175,8 +175,13 @@ public final class DarkbloomMode {
     public private(set) var runningDiagnostic = false
     /// The key while the person has it shown; hidden again when the window closes.
     public private(set) var shownKey: String?
-    /// Latest Smart Mac QoS guardrail evaluation (battery, thermal, quiet hours).
+    /// Latest Smart Mac QoS guardrail evaluation (battery, thermal, quiet hours, in-use RAM cap).
     public private(set) var qosDecision: ServingQoSDecision = .allow
+    /// Latest sampled host condition (including macOS idle seconds) for live UI status.
+    public private(set) var lastHostCondition: ServingHostCondition?
+    /// Launch-flag signature active when Cloak last started Darkbloom, so the UI
+    /// can show an explicit "Apply" button if in-use/idle behavior changed while serving.
+    public private(set) var appliedLaunchSignature: String?
     /// True when Cloak automatically paused network serving due to a Mac QoS guardrail
     /// and will resume automatically once the guardrail clears.
     public private(set) var pausedByQoS = false
@@ -354,8 +359,27 @@ public final class DarkbloomMode {
 
     private static func need(_ model: DarkbloomSnapshot.Model) -> Double? { model.memoryGb ?? model.sizeGb }
 
-    public var room: Double? {
+    /// Unclipped hardware RAM room (GB) left for Darkbloom beside Cloak.
+    public var hardwareRoom: Double? {
         snapshot?.memory.pinBudgetGb.map { $0 - Double(cloakMemory) / 1_073_741_824 }
+    }
+
+    /// Effective model RAM budget (GB) honoring both Darkbloom's hardware budget
+    /// beside Cloak and the user's configured idle RAM ceiling.
+    public var room: Double? {
+        hardwareRoom.map { ServingQoS.effectiveIdleRAMBudgetGB(policy: parts.qosPolicy(), hardwareRoomGB: $0) }
+    }
+
+    /// Memory footprint (GB) of the currently selected or serving model, if known.
+    public var selectedModelMemoryGB: Double? {
+        recommended.flatMap(Self.need)
+    }
+
+    /// True when the user changed in-use/idle serving policy while Darkbloom is
+    /// already running on the network, so pressing Apply restarts with updated flags.
+    public var resourcePolicyNeedsApply: Bool {
+        guard isOn, alsoServe, let appliedLaunchSignature else { return false }
+        return appliedLaunchSignature != parts.qosPolicy().launchFlagSignature
     }
 
     public var cloakMemory: UInt64 {
@@ -562,7 +586,16 @@ public final class DarkbloomMode {
         lastCloakActionAt = .now
         lastChangeFromCLI = false
         starting = true
-        let arguments = Darkbloom.startArguments(model: model.id, alsoServe: alsoServe)
+        let policy = parts.qosPolicy()
+        let allowWhileInUse = ServingQoS.shouldServeWhileInUse(policy: policy, modelMemoryGB: Self.need(model))
+        let arguments = Darkbloom.startArguments(
+            model: model.id,
+            alsoServe: alsoServe,
+            allowWhileInUse: allowWhileInUse,
+            meFirstIdleMinutes: policy.idleAfterMinutes,
+            availableFlags: found.flags
+        )
+        appliedLaunchSignature = policy.launchFlagSignature
         startTask = Task {
             do throws(DarkbloomFailure) {
                 try await parts.run(found.binary, arguments, "Couldn't start")
@@ -692,11 +725,17 @@ public final class DarkbloomMode {
         diagnosticOutput = nil
     }
 
-    /// Evaluates Mac QoS guardrails (battery, thermal safety, quiet hours).
+    /// Evaluates Mac QoS guardrails (battery, thermal safety, quiet hours, in-use RAM cap).
     /// Auto-pauses network serving when a guardrail triggers and auto-resumes
     /// once host conditions return to `.allow`.
     public func evaluateQoS() {
-        let decision = ServingQoS.evaluate(policy: parts.qosPolicy(), condition: parts.hostCondition())
+        let policy = parts.qosPolicy()
+        var condition = parts.hostCondition()
+        if condition.selectedModelMemoryGB == nil {
+            condition.selectedModelMemoryGB = selectedModelMemoryGB
+        }
+        lastHostCondition = condition
+        let decision = ServingQoS.evaluate(policy: policy, condition: condition)
         qosDecision = decision
         switch decision {
         case .pause:

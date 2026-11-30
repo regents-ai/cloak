@@ -7,11 +7,12 @@ import SwiftUI
 /// settled earnings, and external setup warnings.
 struct DarkbloomServingSection: View {
     let mode: DarkbloomMode
+    @Bindable var settings: AppSettings = .standard
     let onSelectMode: (DarkbloomMode.ServingMode) -> Void
 
     private static let networkBullets = [
         "Your local requests stay on this Mac and always take priority.",
-        "Network serving pauses while you use this Mac and resumes when idle.",
+        "Control whether Darkbloom pauses while you use this Mac or stays within your active RAM & compute caps below.",
         "Requires a one-time browser sign-in — Cloak never sees your password or account key.",
         "Earnings accrue to your linked Darkbloom account and are managed on console.darkbloom.dev.",
     ]
@@ -19,11 +20,15 @@ struct DarkbloomServingSection: View {
     private var servingModeSubtitle: String {
         switch mode.servingMode {
         case .off:
-            "Darkbloom is stopped. Pick Local Only for apps on this Mac, or Network + Local to earn payouts while idle."
+            "Darkbloom is stopped. Pick Local Only for apps on this Mac, or Network + Local to serve inference and earn."
         case .localOnly:
-            "Serving local apps on this Mac only (not earning). Switch to Network + Local to earn payouts while idle."
+            "Serving local apps on this Mac only (not earning). Switch to Network + Local to earn payouts."
         case .network:
-            "Earning payouts on Darkbloom's network while your Mac is idle (pauses when you use it) and prioritizing your local apps."
+            if settings.servingInUseComputePercent > 0 {
+                "Earning payouts on Darkbloom's network within your active & idle compute/RAM caps below."
+            } else {
+                "Earning payouts on Darkbloom's network while your Mac is idle (paused while in use) and prioritizing your local apps."
+            }
         }
     }
 

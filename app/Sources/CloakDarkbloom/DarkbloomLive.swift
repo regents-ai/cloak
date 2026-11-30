@@ -272,11 +272,36 @@ public enum Darkbloom {
 
     /// The arguments of Cloak's Start: this Mac's model, its address on
     /// 127.0.0.1 only, the person's requests never sent on to another Mac or
-    /// the network (`--route this-mac`), and either this Mac alone
-    /// (`--local`, Darkbloom's Only me) or also Darkbloom's network with the
-    /// person's requests first (`--me-first`).
-    public static func startArguments(model: String, alsoServe: Bool) -> [String] {
-        ["start", alsoServe ? "--me-first" : "--local", "--route", "this-mac", "--bind", "127.0.0.1", "--model", model]
+    /// the network (`--route this-mac`), and either this Mac alone (`--local`,
+    /// Darkbloom's Only me) or also Darkbloom's network — pausing while this Mac
+    /// is in use (`--me-first`, with optional `--me-first-idle <minutes>`) or
+    /// continuing while in use (`--local-endpoint --no-me-first`) when the user's
+    /// active compute & RAM limits permit it.
+    public static func startArguments(
+        model: String,
+        alsoServe: Bool,
+        allowWhileInUse: Bool = false,
+        meFirstIdleMinutes: Int = 2,
+        availableFlags: Set<String> = []
+    ) -> [String] {
+        var args = ["start"]
+        if alsoServe {
+            if allowWhileInUse,
+                availableFlags.contains("--local-endpoint"),
+                availableFlags.contains("--no-me-first")
+            {
+                args += ["--local-endpoint", "--no-me-first"]
+            } else {
+                args += ["--me-first"]
+                if meFirstIdleMinutes != 2, availableFlags.contains("--me-first-idle") {
+                    args += ["--me-first-idle", String(max(1, min(120, meFirstIdleMinutes)))]
+                }
+            }
+        } else {
+            args += ["--local"]
+        }
+        args += ["--route", "this-mac", "--bind", "127.0.0.1", "--model", model]
+        return args
     }
 
     /// Checks whether a Darkbloom provider daemon is currently alive on this

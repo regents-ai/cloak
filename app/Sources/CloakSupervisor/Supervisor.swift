@@ -494,6 +494,9 @@ public final class Supervisor {
                 case .vmlx:
                     try await Self.placeVmlxWorker(manifest, layout)
                     executable = layout.vmlxWorker
+                case .nano:
+                    try await Self.placeNanoWorker(manifest, layout)
+                    executable = layout.nanoWorker
                 }
                 try Task.checkCancellation()
                 do {
@@ -838,6 +841,22 @@ public final class Supervisor {
         }
         try await placeFile(pin: metalPin, bundled: layout.url(metalPin), target: layout.vmlxMetallib, permissions: 0o644)
         try await placeFile(pin: workerPin, bundled: layout.url(workerPin), target: layout.vmlxWorker, permissions: 0o755)
+    }
+
+    /// Places the nanoattention worker bridge, sandbox-inheriting `nano` binary,
+    /// and memory-safe `inkling-safe.json` preset into `Application Support/.../worker/`,
+    /// verifying all three against their SHA-256 pins before launch.
+    @concurrent
+    private static func placeNanoWorker(_ manifest: Manifest, _ layout: Layout) async throws(Failure) {
+        guard let workerPin = manifest.pins.first(where: { $0.part == .nanoWorker }),
+            let enginePin = manifest.pins.first(where: { $0.part == .nanoEngine }),
+            let presetPin = manifest.pins.first(where: { $0.part == .nanoPreset })
+        else {
+            throw Failure(.partMissing, "nano_worker: not bundled in this build")
+        }
+        try await placeFile(pin: presetPin, bundled: layout.url(presetPin), target: layout.nanoPreset, permissions: 0o644)
+        try await placeFile(pin: enginePin, bundled: layout.url(enginePin), target: layout.nanoEngine, permissions: 0o755)
+        try await placeFile(pin: workerPin, bundled: layout.url(workerPin), target: layout.nanoWorker, permissions: 0o755)
     }
 
     @concurrent

@@ -10,6 +10,7 @@ llama-worker/.llama/
 llama-worker/.xcode/
 llama-worker/.build/
 vmlx-worker/.build/
+nano-worker/.build/
 rewriter-kit/.build/
 
 # Local Apple Developer provisioning profile (dropped in before profiled builds/releases)

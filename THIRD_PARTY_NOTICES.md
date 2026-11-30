@@ -209,6 +209,36 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **License:** MIT License (Copyright Matt Carey)
 - **Role:** Native statically-linked Linux arm64 TLA+ model checker, PlusCal translator, and trace conformance verifier bundled read-only inside the Pi guest microVM (`/usr/local/bin/everystate` and `/usr/local/share/cloak/skills/formal-verification/`) and used by `formal/` to check Cloak's bounded privacy and payment state-machine specifications.
 
+### 12. nanoattention (`v0.3.4`)
+- **Source:** https://github.com/justrach/nanoattention
+- **Pinned Binary SHA-256 (`nano`):** `8367fff7c5be0f1293aa563a8d1c36eda6b6d97974c453235ea71e34ccb0e4af`
+- **License:** MIT License
+- **Role:** Sandboxed Zig + Metal local inference engine with Single-Sync DFlash 2 speculative decoding, persistent KV prefix reuse, and native Metal vision for Inkling 2 Mini.
+- **Notice:**
+```text
+MIT License
+
+Copyright (c) 2026 nanoattention contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ---
 
 ## Optional Downloaded Open-Weight Local Models
@@ -217,10 +247,14 @@ Local model weights are downloaded directly from HuggingFace on user request and
 
 | Model | Maintainer / Quantizer | Repository | License |
 |---|---|---|---|
-| **Inkling 2 Mini (Base)** | Thinking Machines | https://huggingface.co/thinkingmachines/Inkling-2-Mini | Apache-2.0 |
+| **Inkling 2 Mini (Base & Native NVFP4)** | Thinking Machines | https://huggingface.co/thinkingmachines/Inkling-2-Mini | Apache-2.0 |
+| **Inkling 2 Mini DFlash 2 Draft** | incoai | https://huggingface.co/incoai/Inkling-2-Mini-DFlash2 | Apache-2.0 |
 | **Inkling 2 Mini (Fast / JANGH2)** | OsaurusAI | https://huggingface.co/OsaurusAI/Inkling-2-Mini-JANGH2 | Apache-2.0 |
 | **Inkling 2 Mini (GGUF tiers)** | Unsloth · Xylolabs · ggml-org | https://huggingface.co/unsloth/Inkling-2-Mini-GGUF · https://huggingface.co/Xylolabs/Inkling-2-Mini-GGUF | Apache-2.0 |
 | **Inkling 2 Mini Uncensored LoRA** | AtomicChat | https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF | Apache-2.0 |
+| **Qwen 3.8 Flash Next (64 GB+ JANG_2L & 128 GB+ JANG_4M)** | Qwen · OsaurusAI · JANGQ-AI | https://huggingface.co/Qwen/Qwen3.8-Flash-Next · https://huggingface.co/OsaurusAI/Qwen3.8-Flash-Next-JANG_2L · https://huggingface.co/JANGQ-AI/Qwen3.8-Flash-Next-JANG_4M | `qwen-community-1.0` |
+| **Qwen 3.8 27B (Coding + Vision)** | Qwen · lmstudio-community | https://huggingface.co/Qwen/Qwen3.8-27B · https://huggingface.co/lmstudio-community/Qwen3.8-27B-MLX-4bit | Apache-2.0 |
+| **Qwen 3.5 4B (Fast + Vision)** | Qwen · mlx-community | https://huggingface.co/Qwen/Qwen3.5-4B · https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit | Apache-2.0 |
 | **Qwen 3.5 9B (Prompt Rewriter)** | Qwen · Unsloth | https://huggingface.co/Qwen/Qwen3.5-9B · https://huggingface.co/unsloth/Qwen3.5-9B-GGUF | Apache-2.0 |
 | **Newmean PII Medium (`v1.1.0`)** | Newmean AI | https://huggingface.co/newmean-ai/pii-medium | Apache-2.0 |
 

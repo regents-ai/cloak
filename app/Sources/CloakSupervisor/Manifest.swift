@@ -21,6 +21,11 @@ public struct Manifest: Codable, Sendable, Equatable {
         /// compiled Metal shader library for fast JANGH2 / MLX local models.
         case vmlxWorker = "vmlx_worker"
         case vmlxMetallib = "vmlx_metallib"
+        /// Optional Zig + Metal nanoattention v0.3.4 worker (`cloak-worker-nano`),
+        /// sandbox-inheriting `nano` binary, and memory-safe `inkling-safe.json` preset.
+        case nanoWorker = "nano_worker"
+        case nanoEngine = "nano_engine"
+        case nanoPreset = "nano_preset"
         /// NEAR mode's helper, cloak-near.
         case near
         /// Direct (no-Tor) host helper for Token Inference, cloak-sender.
@@ -93,12 +98,13 @@ public struct Manifest: Codable, Sendable, Equatable {
         public enum Engine: String, Codable, Sendable, Equatable {
             case llama
             case vmlx
+            case nano
         }
 
         public var name: String
         /// The model in plain words, such as "Qwen 3.5 9B".
         public var label: String
-        /// Local worker engine (`llama` by default, or `vmlx` for JANGH2/MLX models).
+        /// Local worker engine (`llama` by default, `vmlx` for JANGH2/MLX models, or `nano` for nanoattention).
         public var engine: Engine
         /// The bytes the model needs, which the graphics must hold.
         public var memory: UInt64
@@ -197,7 +203,11 @@ public struct Manifest: Codable, Sendable, Equatable {
         let url = Bundle.main.resourceURL!.appending(path: "manifest.json")
         let manifest = try JSONDecoder.snakeCase.decode(Manifest.self, from: Data(contentsOf: url))
         let hasVmlx = manifest.answerModels.contains { $0.engine == .vmlx }
-        let expectedParts = Part.core + (hasVmlx ? [.vmlxWorker, .vmlxMetallib] : [])
+        let hasNano = manifest.answerModels.contains { $0.engine == .nano }
+        let expectedParts =
+            Part.core
+            + (hasVmlx ? [.vmlxWorker, .vmlxMetallib] : [])
+            + (hasNano ? [.nanoWorker, .nanoEngine, .nanoPreset] : [])
         guard manifest.pins.map(\.part).sorted(by: { $0.rawValue < $1.rawValue })
             == expectedParts.sorted(by: { $0.rawValue < $1.rawValue }),
             manifest.answerModels.contains(where: { $0.name == manifest.model })
@@ -260,6 +270,12 @@ public struct Layout: Sendable {
     /// Application Support (`worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib`).
     var vmlxWorker: URL { support.appending(path: "worker/cloak-worker-vmlx") }
     var vmlxMetallib: URL { support.appending(path: "worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib") }
+
+    /// The nanoattention worker bridge, sandbox-inheriting `nano` binary, and
+    /// memory-safe `inkling-safe.json` preset inside Application Support (`worker/`).
+    var nanoWorker: URL { support.appending(path: "worker/cloak-worker-nano") }
+    var nanoEngine: URL { support.appending(path: "worker/nano") }
+    var nanoPreset: URL { support.appending(path: "worker/inkling-safe.json") }
 
     /// tor's lasting folder, as the stage 2 and 3 kits use it.
     var torData: URL { support.appending(path: "tor") }

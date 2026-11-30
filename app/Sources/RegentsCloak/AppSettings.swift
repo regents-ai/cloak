@@ -83,6 +83,11 @@ final class AppSettings {
         case servingQuietHoursEnabled
         case servingQuietStartHour
         case servingQuietEndHour
+        case servingInUseComputePercent
+        case servingInUseMaxRAMGB
+        case servingIdleComputePercent
+        case servingIdleMaxRAMGB
+        case servingIdleAfterMinutes
         case projectProfiles
         case activeProjectProfileID
         case securityProfile
@@ -554,6 +559,76 @@ final class AppSettings {
         }
     }
 
+    /// Max compute share (%) Darkbloom may use while this Mac is actively in use (`0` = pause while in use).
+    var servingInUseComputePercent: Int {
+        get {
+            access(keyPath: \.servingInUseComputePercent)
+            return (defaults.object(forKey: Key.servingInUseComputePercent.rawValue) as? Int) ?? 0
+        }
+        set {
+            let clamped = max(0, min(100, newValue))
+            withMutation(keyPath: \.servingInUseComputePercent) {
+                defaults.set(clamped, forKey: Key.servingInUseComputePercent.rawValue)
+            }
+        }
+    }
+
+    /// Max unified RAM (GB) Darkbloom may use while this Mac is actively in use (`0` = Mac-appropriate default).
+    var servingInUseMaxRAMGB: Int {
+        get {
+            access(keyPath: \.servingInUseMaxRAMGB)
+            return (defaults.object(forKey: Key.servingInUseMaxRAMGB.rawValue) as? Int) ?? 0
+        }
+        set {
+            let clamped = max(0, newValue)
+            withMutation(keyPath: \.servingInUseMaxRAMGB) {
+                defaults.set(clamped, forKey: Key.servingInUseMaxRAMGB.rawValue)
+            }
+        }
+    }
+
+    /// Max compute share (%) Darkbloom may use when this Mac is idle (default 100%).
+    var servingIdleComputePercent: Int {
+        get {
+            access(keyPath: \.servingIdleComputePercent)
+            return (defaults.object(forKey: Key.servingIdleComputePercent.rawValue) as? Int) ?? 100
+        }
+        set {
+            let clamped = max(25, min(100, newValue))
+            withMutation(keyPath: \.servingIdleComputePercent) {
+                defaults.set(clamped, forKey: Key.servingIdleComputePercent.rawValue)
+            }
+        }
+    }
+
+    /// Max unified RAM (GB) Darkbloom may use when this Mac is idle (`0` = automatic hardware budget).
+    var servingIdleMaxRAMGB: Int {
+        get {
+            access(keyPath: \.servingIdleMaxRAMGB)
+            return (defaults.object(forKey: Key.servingIdleMaxRAMGB.rawValue) as? Int) ?? 0
+        }
+        set {
+            let clamped = max(0, newValue)
+            withMutation(keyPath: \.servingIdleMaxRAMGB) {
+                defaults.set(clamped, forKey: Key.servingIdleMaxRAMGB.rawValue)
+            }
+        }
+    }
+
+    /// Minutes of keyboard/mouse inactivity before switching from in-use limits to idle limits (1...120, default 2).
+    var servingIdleAfterMinutes: Int {
+        get {
+            access(keyPath: \.servingIdleAfterMinutes)
+            return (defaults.object(forKey: Key.servingIdleAfterMinutes.rawValue) as? Int) ?? 2
+        }
+        set {
+            let clamped = max(1, min(120, newValue))
+            withMutation(keyPath: \.servingIdleAfterMinutes) {
+                defaults.set(clamped, forKey: Key.servingIdleAfterMinutes.rawValue)
+            }
+        }
+    }
+
     #if DARKBLOOM
     nonisolated static func servingQoSPolicy(in defaults: UserDefaults) -> ServingQoSPolicy {
         ServingQoSPolicy(
@@ -561,7 +636,12 @@ final class AppSettings {
             pauseOnHighThermal: defaults.object(forKey: Key.servingPauseOnHighThermal.rawValue) as? Bool ?? true,
             quietHoursEnabled: defaults.bool(forKey: Key.servingQuietHoursEnabled.rawValue),
             quietStartHour: (defaults.object(forKey: Key.servingQuietStartHour.rawValue) as? Int) ?? 9,
-            quietEndHour: (defaults.object(forKey: Key.servingQuietEndHour.rawValue) as? Int) ?? 18)
+            quietEndHour: (defaults.object(forKey: Key.servingQuietEndHour.rawValue) as? Int) ?? 18,
+            inUseComputePercent: (defaults.object(forKey: Key.servingInUseComputePercent.rawValue) as? Int) ?? 0,
+            inUseMaxRAMGB: (defaults.object(forKey: Key.servingInUseMaxRAMGB.rawValue) as? Int) ?? 0,
+            idleComputePercent: (defaults.object(forKey: Key.servingIdleComputePercent.rawValue) as? Int) ?? 100,
+            idleMaxRAMGB: (defaults.object(forKey: Key.servingIdleMaxRAMGB.rawValue) as? Int) ?? 0,
+            idleAfterMinutes: (defaults.object(forKey: Key.servingIdleAfterMinutes.rawValue) as? Int) ?? 2)
     }
     #endif
 
@@ -1342,6 +1422,11 @@ final class AppSettings {
             case .servingQuietHoursEnabled: withMutation(keyPath: \.servingQuietHoursEnabled, remove)
             case .servingQuietStartHour: withMutation(keyPath: \.servingQuietStartHour, remove)
             case .servingQuietEndHour: withMutation(keyPath: \.servingQuietEndHour, remove)
+            case .servingInUseComputePercent: withMutation(keyPath: \.servingInUseComputePercent, remove)
+            case .servingInUseMaxRAMGB: withMutation(keyPath: \.servingInUseMaxRAMGB, remove)
+            case .servingIdleComputePercent: withMutation(keyPath: \.servingIdleComputePercent, remove)
+            case .servingIdleMaxRAMGB: withMutation(keyPath: \.servingIdleMaxRAMGB, remove)
+            case .servingIdleAfterMinutes: withMutation(keyPath: \.servingIdleAfterMinutes, remove)
             case .activeProjectProfileID: withMutation(keyPath: \.activeProjectProfileID, remove)
             case .securityProfile: withMutation(keyPath: \.securityProfile, remove)
             case .doorPaused: withMutation(keyPath: \.doorPaused, remove)

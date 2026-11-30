@@ -3,6 +3,7 @@ import CloakChat
 import CloakControl
 #if DARKBLOOM
 import CloakDarkbloom
+import CoreGraphics
 import IOKit.ps
 #endif
 import CloakDoor
@@ -142,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #endif
             return ChatView.window(
                 conversations, showDetails: { self.showDetails() }, showAgents: { self.showAgents() },
-                showNearSettings: { self.showSettings(on: .near) }, showLlamaSettings: { self.showSettings(on: .llama) },
+                showNearSettings: { self.showPrivateCloudSettings(.near) }, showLlamaSettings: { self.showSettings(on: .llama) },
                 showLocalAccessSettings: { self.showSettings(on: .localAccess) },
                 showAdvancedSettings: { self.showSettings(on: .advanced) },
                 showServingSettings: showServing)
@@ -195,7 +196,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let thermal = ServingHostCondition.ThermalLevel(ProcessInfo.processInfo.thermalState)
         let hour = Calendar.current.component(.hour, from: .now)
-        return ServingHostCondition(onBattery: onBattery, thermal: thermal, hour: hour)
+        let idleSeconds: Double? = CGEventType(rawValue: ~0).map { anyEvent in
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
+        }
+        return ServingHostCondition(onBattery: onBattery, thermal: thermal, hour: hour, idleSeconds: idleSeconds)
     }
 
     func showDarkbloom() {
@@ -276,9 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         if let chosenName, let match = chatModels.first(where: { $0.name == chosenName }) {
                             return [match] + chatModels.filter { $0.name != chosenName }
                         }
-                        let vmlx = chatModels.filter { $0.engine == .vmlx }
-                        let rest = chatModels.filter { $0.engine != .vmlx }
-                        return vmlx.reversed() + rest.reversed()
+                        let accelerated = chatModels.filter { $0.engine == .vmlx || $0.engine == .nano }
+                        let rest = chatModels.filter { $0.engine != .vmlx && $0.engine != .nano }
+                        return accelerated.reversed() + rest.reversed()
                     }()
                     let items: [[String: Any]] = ordered.map { model in
                         ["id": model.name, "object": "model", "owned_by": "cloak-local"]
@@ -295,13 +299,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
                     guard let model = (requestedModel.flatMap { id in chatModels.first(where: { $0.name == id }) })
                         ?? (chosenName.flatMap { id in chatModels.first(where: { $0.name == id }) })
-                        ?? chatModels.last(where: { $0.engine == .vmlx })
+                        ?? chatModels.last(where: { $0.engine == .vmlx || $0.engine == .nano })
                         ?? chatModels.last
                     else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("No local model is configured in Settings → Local Models.")
                     }
                     let supportsVision = LocalModelCatalog.builtInRecord(for: model.name)?.capabilities.images ?? false
-                    let supportsTools = model.engine == .vmlx
+                    let supportsTools = model.engine == .vmlx || model.engine == .nano
                     let (_, messages, toolsJSON) = AppDelegate.parseOpenAILocalMessages(
                         from: body,
                         supportsVision: supportsVision,
@@ -1188,6 +1192,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Settings, on `pane`.
     func showSettings(on pane: SettingsView.Pane) {
         settingsSelection.pane = pane
+        settings.show()
+    }
+
+    /// Settings, on Private Cloud with `provider` selected.
+    func showPrivateCloudSettings(_ provider: SettingsView.CloudProviderTab) {
+        settingsSelection.cloudProvider = provider
+        settingsSelection.pane = .privateCloud
         settings.show()
     }
 

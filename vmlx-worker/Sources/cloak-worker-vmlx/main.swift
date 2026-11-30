@@ -60,19 +60,30 @@ struct CloakVmlxWorkerMain {
             Memory.cacheLimit = 512 * 1024 * 1024
         }
 
-        let isVisionBundle: Bool = {
+        let (isVisionBundle, requiresVLMFactory, hasVisionProcessor): (Bool, Bool, Bool) = {
             let configURL = directory.appending(path: "config.json")
             guard let data = try? Data(contentsOf: configURL),
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return false }
-            return root["vision_config"] != nil || root["visual"] != nil
+            else { return (false, false, false) }
+            let modelType = root["model_type"] as? String
+            let qwen4Exp = modelType == "qwen4_exp"
+            let hasVision = qwen4Exp || root["vision_config"] != nil || root["visual"] != nil
+            let hasProcessor = FileManager.default.fileExists(atPath: directory.appending(path: "preprocessor_config.json").path)
+                || FileManager.default.fileExists(atPath: directory.appending(path: "processor_config.json").path)
+            return (hasVision, qwen4Exp, hasProcessor)
         }()
 
         let tokenizerLoader = CloakTokenizerLoader(inner: #huggingFaceTokenizerLoader())
         let container: ModelContainer
         let supportsImages: Bool
         do {
-            if isVisionBundle {
+            if requiresVLMFactory {
+                // Qwen3.8-Flash-Next (`qwen4_exp`) is registered exclusively in VLMModelFactory
+                // (which also configures the read-only file-backed PLE n-gram table and vision tower).
+                container = try await VLMModelFactory.shared.loadContainer(
+                    from: directory, using: tokenizerLoader)
+                supportsImages = hasVisionProcessor
+            } else if isVisionBundle {
                 do {
                     container = try await VLMModelFactory.shared.loadContainer(
                         from: directory, using: tokenizerLoader)
@@ -117,7 +128,7 @@ struct CloakVmlxWorkerMain {
             pin: pin, directory: directory, container: container, batchEngine: batchEngine,
             supportsImages: supportsImages)
         log.info(
-            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, dspark=\(worker.useDSpark), vision=\(supportsImages), pagedKV=true"
+            "loaded vmlx \(name, privacy: .public); active \(Memory.activeMemory) bytes, peak \(Memory.peakMemory) bytes, draft=\(worker.draftStrategyLabel, privacy: .public), vision=\(supportsImages), pagedKV=true"
         )
         guard Frames.ready() else {
             stop("supervisor channel closed")

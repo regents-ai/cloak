@@ -6,6 +6,7 @@ import SwiftUI
 /// updates never re-evaluate the outer DarkbloomView form or sibling sections.
 struct DarkbloomMonitorSection: View {
     let mode: DarkbloomMode
+    var idleMaxRAMGB: Int = 0
 
     var body: some View {
         if let snapshot = mode.snapshot {
@@ -35,24 +36,25 @@ struct DarkbloomMonitorSection: View {
                     }
                 }
                 if let budget = snapshot.memory.pinBudgetGb {
+                    let effectiveBudget = idleMaxRAMGB > 0 ? min(budget, Double(idleMaxRAMGB)) : budget
                     let cloakGB = Double(mode.cloakMemory) / 1_073_741_824
                     let totalRAMGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
                     let combinedGB = cloakGB + memoryUsed
                     VStack(alignment: .leading, spacing: 5) {
                         LabeledContent("Model Memory") {
                             if snapshot.state == "running", memoryUsed == 0 {
-                                Text("0.0 / \(budget, format: .number.precision(.fractionLength(1))) GB · loads on demand")
+                                Text("0.0 / \(effectiveBudget, format: .number.precision(.fractionLength(1))) GB · loads on demand")
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             } else {
-                                Text("\(memoryUsed, format: .number.precision(.fractionLength(1))) / \(budget, format: .number.precision(.fractionLength(1))) GB")
+                                Text("\(memoryUsed, format: .number.precision(.fractionLength(1))) / \(effectiveBudget, format: .number.precision(.fractionLength(1))) GB")
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
                             }
                         }
                         ProgressView(value: min(combinedGB, max(totalRAMGB, 1)), total: max(totalRAMGB, 1))
                             .tint(combinedGB > totalRAMGB * 0.85 ? .orange : .green)
-                        Text("RAM Budget: Cloak \(cloakGB, format: .number.precision(.fractionLength(1))) GB + Darkbloom \(memoryUsed, format: .number.precision(.fractionLength(1))) GB of \(totalRAMGB, format: .number.precision(.fractionLength(0))) GB unified RAM")
+                        Text("RAM Budget: Cloak \(cloakGB, format: .number.precision(.fractionLength(1))) GB + Darkbloom \(memoryUsed, format: .number.precision(.fractionLength(1))) GB of \(totalRAMGB, format: .number.precision(.fractionLength(0))) GB unified RAM\(idleMaxRAMGB > 0 ? " (cap \(idleMaxRAMGB) GB)" : "")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

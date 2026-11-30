@@ -6,7 +6,7 @@ import CloakDarkbloom
 import CloakSupervisor
 import SwiftUI
 
-/// Thin container for Inference Serving: routes between Setup and the
+/// Thin container for Darkbloom Earn: routes between Setup and the
 /// isolated connected sections so 2s SSE heartbeats never invalidate
 /// unrelated controls or model rows.
 struct DarkbloomView: View {
@@ -14,7 +14,7 @@ struct DarkbloomView: View {
         let window = ClosingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 520, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Inference Serving"
+        window.title = "Darkbloom Earn"
         window.contentViewController = NSHostingController(rootView: DarkbloomView(mode: mode))
         window.setFrameAutosaveName("sh.regents.cloak.window.serving")
         return window
@@ -54,6 +54,7 @@ struct DarkbloomView: View {
                     if mode.connected {
                         DarkbloomServingSection(
                             mode: mode,
+                            settings: settings,
                             onSelectMode: selectServingMode
                         )
                         if !mode.changes.isEmpty {
@@ -61,11 +62,13 @@ struct DarkbloomView: View {
                         }
                         DarkbloomModelsSection(
                             mode: mode,
+                            idleMaxRAMGB: settings.servingIdleMaxRAMGB,
                             flashDownload: flashDownload,
                             onRequestSwitch: requestModelSwitch,
                             onRequestCancelDownload: { cancellingOp = $0 }
                         )
-                        DarkbloomMonitorSection(mode: mode)
+                        DarkbloomResourceLimitsSection(settings: settings, mode: mode)
+                        DarkbloomMonitorSection(mode: mode, idleMaxRAMGB: settings.servingIdleMaxRAMGB)
                         DarkbloomQoSSection(settings: settings, mode: mode)
                         if let endpoint = mode.snapshot?.endpoint {
                             DarkbloomLocalAPISection(mode: mode, endpoint: endpoint)
@@ -76,11 +79,13 @@ struct DarkbloomView: View {
                         )
                     } else {
                         DarkbloomSetupSection(mode: mode)
+                        DarkbloomResourceLimitsSection(settings: settings, mode: mode)
                     }
                     DarkbloomNetworksSection()
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
+                .contentMargins(.top, 8, for: .scrollContent)
             }
         }
         .frame(minWidth: embedded ? nil : 500, minHeight: embedded ? nil : 520)
@@ -272,6 +277,258 @@ struct DarkbloomFailureBadge: View {
             if let detail = failure.detail {
                 InfoButton("About \(failure.words)", note: detail)
             }
+        }
+    }
+}
+
+/// Compute & unified RAM ceilings for Darkbloom Earn while this Mac is in use
+/// versus when it is idle. Directly governs Darkbloom's model RAM ceiling,
+/// `--me-first` / `--no-me-first` + `--me-first-idle` serving behavior, and
+/// live QoS pausing when a loaded model exceeds the active-use RAM cap.
+private struct DarkbloomResourceLimitsSection: View {
+    @Bindable var settings: AppSettings
+    let mode: DarkbloomMode
+
+    private static let inUseComputeOptions: [(percent: Int, title: String)] = [
+        (0, "Paused"),
+        (25, "25%"),
+        (50, "50%"),
+        (100, "100%"),
+    ]
+
+    private static let idleComputeOptions: [(percent: Int, title: String)] = [
+        (25, "25%"),
+        (50, "50%"),
+        (75, "75%"),
+        (100, "100%"),
+    ]
+
+    private static let idleMinutesOptions = [2, 5, 10, 15, 30]
+
+    private var totalRAMGB: Int {
+        max(8, Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824))
+    }
+
+    private var maxRAMCapGB: Int {
+        let hardwareCap = ServingQoS.maxConfigurableRAMGB(totalRAMGB: totalRAMGB)
+        if let pinBudget = mode.snapshot?.memory.pinBudgetGb, pinBudget >= 4 {
+            let flooredEven = max(4, (Int(pinBudget) / 2) * 2)
+            return min(hardwareCap, flooredEven)
+        }
+        return hardwareCap
+    }
+
+    private var effectiveIdleRAMGB: Int {
+        let raw = settings.servingIdleMaxRAMGB > 0
+            ? settings.servingIdleMaxRAMGB
+            : min(maxRAMCapGB, ServingQoS.defaultIdleMaxRAMGB(totalRAMGB: totalRAMGB))
+        return max(4, min(maxRAMCapGB, raw))
+    }
+
+    private var effectiveInUseRAMGB: Int {
+        let raw = settings.servingInUseMaxRAMGB > 0
+            ? settings.servingInUseMaxRAMGB
+            : ServingQoS.defaultInUseMaxRAMGB(totalRAMGB: totalRAMGB)
+        return max(4, min(effectiveIdleRAMGB, raw))
+    }
+
+    private var idleRAMBinding: Binding<Double> {
+        Binding(
+            get: { Double(effectiveIdleRAMGB) },
+            set: { newValue in
+                let rounded = max(4, min(maxRAMCapGB, Int((newValue / 2.0).rounded()) * 2))
+                settings.servingIdleMaxRAMGB = rounded
+                if settings.servingInUseMaxRAMGB > rounded {
+                    settings.servingInUseMaxRAMGB = rounded
+                }
+                mode.evaluateQoS()
+            }
+        )
+    }
+
+    private var inUseRAMBinding: Binding<Double> {
+        Binding(
+            get: { Double(effectiveInUseRAMGB) },
+            set: { newValue in
+                let upper = max(4, effectiveIdleRAMGB)
+                let rounded = max(4, min(upper, Int((newValue / 2.0).rounded()) * 2))
+                settings.servingInUseMaxRAMGB = rounded
+                mode.evaluateQoS()
+            }
+        )
+    }
+
+    private var activeExceedsSelectedModel: Double? {
+        guard settings.servingInUseComputePercent > 0,
+            let modelGB = mode.selectedModelMemoryGB,
+            modelGB > Double(effectiveInUseRAMGB)
+        else { return nil }
+        return modelGB
+    }
+
+    var body: some View {
+        let inUsePaused = settings.servingInUseComputePercent == 0
+        let inUseSliderUpper = Double(max(4, effectiveIdleRAMGB))
+        let idleSliderUpper = Double(max(8, maxRAMCapGB))
+
+        Section {
+            // MARK: While Mac is in use
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Label("While Mac is in use", systemImage: "laptopcomputer")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    if inUsePaused {
+                        Text("Network paused")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Up to \(settings.servingInUseComputePercent)% · \(effectiveInUseRAMGB) GB")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+
+                LabeledContent("Max Compute") {
+                    Picker("In-Use Compute", selection: $settings.servingInUseComputePercent) {
+                        ForEach(Self.inUseComputeOptions, id: \.percent) { opt in
+                            Text(opt.title).tag(opt.percent)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 248)
+                    .onChange(of: settings.servingInUseComputePercent) { _, newValue in
+                        if newValue > 0, settings.servingInUseMaxRAMGB == 0 {
+                            settings.servingInUseMaxRAMGB = effectiveInUseRAMGB
+                        }
+                        mode.evaluateQoS()
+                    }
+                }
+
+                LabeledContent("Max RAM") {
+                    if inUsePaused {
+                        Text("0 GB (paused while active)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    } else {
+                        HStack(spacing: 10) {
+                            Slider(value: inUseRAMBinding, in: 4...max(4, inUseSliderUpper), step: 2)
+                                .frame(width: 170)
+                                .disabled(inUseSliderUpper <= 4)
+                            Text("\(effectiveInUseRAMGB) / \(totalRAMGB) GB")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .frame(minWidth: 74, alignment: .trailing)
+                        }
+                    }
+                }
+
+                if let modelGB = activeExceedsSelectedModel {
+                    Label(
+                        "Selected model (\(modelGB.formatted(.number.precision(.fractionLength(1)))) GB) exceeds your \(effectiveInUseRAMGB) GB active RAM cap — Darkbloom will pause while you work and resume when idle.",
+                        systemImage: "info.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+
+            // MARK: When Mac is idle
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Label("When Mac is idle", systemImage: "moon.zzz")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Text("Up to \(settings.servingIdleComputePercent)% · \(effectiveIdleRAMGB) GB")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                LabeledContent("Idle After") {
+                    Picker("Idle After", selection: $settings.servingIdleAfterMinutes) {
+                        ForEach(Self.idleMinutesOptions, id: \.self) { mins in
+                            Text("\(mins) min").tag(mins)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .onChange(of: settings.servingIdleAfterMinutes) { _, _ in mode.evaluateQoS() }
+                }
+
+                LabeledContent("Max Compute") {
+                    Picker("Idle Compute", selection: $settings.servingIdleComputePercent) {
+                        ForEach(Self.idleComputeOptions, id: \.percent) { opt in
+                            Text(opt.title).tag(opt.percent)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 248)
+                    .onChange(of: settings.servingIdleComputePercent) { _, _ in mode.evaluateQoS() }
+                }
+
+                LabeledContent("Max RAM") {
+                    HStack(spacing: 10) {
+                        Slider(value: idleRAMBinding, in: 4...idleSliderUpper, step: 2)
+                            .frame(width: 170)
+                        Text(
+                            settings.servingIdleMaxRAMGB == 0
+                                ? "Auto (\(effectiveIdleRAMGB) GB)"
+                                : "\(effectiveIdleRAMGB) / \(totalRAMGB) GB"
+                        )
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(minWidth: 88, alignment: .trailing)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+
+            if mode.resourcePolicyNeedsApply {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.tint)
+                    Text("Serving limits changed — apply to update the running Darkbloom service.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Apply") { mode.start() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Text("Compute & RAM Limits")
+                Spacer(minLength: 0)
+                if settings.servingIdleMaxRAMGB > 0 || settings.servingInUseComputePercent > 0 || settings.servingIdleComputePercent < 100 || settings.servingIdleAfterMinutes != 2 {
+                    Button("Reset") {
+                        settings.servingInUseComputePercent = 0
+                        settings.servingInUseMaxRAMGB = 0
+                        settings.servingIdleComputePercent = 100
+                        settings.servingIdleMaxRAMGB = 0
+                        settings.servingIdleAfterMinutes = 2
+                        mode.evaluateQoS()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+            }
+        } footer: {
+            Text("Idle Max RAM filters which models above can run on your \(totalRAMGB) GB Mac. While in use, Cloak pauses network serving by default and automatically resumes after your idle delay.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }

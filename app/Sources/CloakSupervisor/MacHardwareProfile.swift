@@ -163,7 +163,7 @@ public struct MacHardwareProfile: Sendable, Equatable {
             if memoryGiB >= 32 {
                 return ModelGuidance(
                     headline: "Recommended: Inkling 2 Mini (Fast MLX / Full Quality)",
-                    detail: "Inkling 2 Small is a 594B MoE (150 GB GGUF / 195 GB MLX oQ2e) requiring ≥192 GB unified memory, so it cannot fit in \(memoryGiB) GB RAM. Use Inkling 2 Mini (Fast MLX ~125+ tok/s or Full Quality NVFP4 17.6 GB) locally, and check Inference Serving for M5 Neural Accelerator (mlx_nax) models.",
+                    detail: "Inkling 2 Small is a 594B MoE (150 GB GGUF / 195 GB MLX oQ2e) requiring ≥192 GB unified memory, so it cannot fit in \(memoryGiB) GB RAM. Use Inkling 2 Mini (Fast MLX ~125+ tok/s or Full Quality NVFP4 17.6 GB) locally, and check Darkbloom Earn for M5 Neural Accelerator (mlx_nax) models.",
                     prefersInkling2Small: false,
                     recommendedBuiltInID: "inkling-mini-jangh2",
                     recommendedSmallQuant: Self.verifiedInkling2SmallQuants.first { $0.id == "hygaard-oq2e" }

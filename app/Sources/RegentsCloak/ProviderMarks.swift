@@ -154,9 +154,10 @@ struct BoundlessTempoNote: View {
     }
 }
 
-/// Header section for the Inference Serving page: displays Darkbloom's
+/// Header section for the Darkbloom Earn settings page: displays Darkbloom's
 /// official geometric mark (#1456ff) and vector wordmark alongside the
-/// Eigen Labs attribution badge and link to darkbloom.dev.
+/// Eigen Labs attribution badge, link to darkbloom.dev, and clear summary of
+/// earning with model and in-use / idle compute & RAM controls.
 struct DarkbloomBrandHeader: View {
     private static let eigenBlue = Color(red: 0x14 / 255.0, green: 0x56 / 255.0, blue: 0xFF / 255.0)
     private static let site = URL(string: "https://darkbloom.dev")!
@@ -164,7 +165,7 @@ struct DarkbloomBrandHeader: View {
 
     var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 10) {
                     BrandMark.darkbloomMark
                         .fill(Self.eigenBlue)
@@ -216,10 +217,16 @@ struct DarkbloomBrandHeader: View {
                         .tip("Open Layr-Labs/d-inference on GitHub")
                     }
                 }
-                Text("Serve local AI inference on Apple Silicon — for your own apps on this Mac, or on Darkbloom's decentralized compute network.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Serve inference from your machine and earn.")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Choose which model to serve and set how much compute and unified RAM Darkbloom can max out at while your Mac is in use versus when it's idle.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.vertical, 2)
         }

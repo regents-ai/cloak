@@ -1,0 +1,128 @@
+import Foundation
+import NanoWorkerCore
+import RewriterKit
+import Testing
+
+@Suite("NanoWorkerCore — Inkling Template, Parser & KV Prefix Planner")
+struct NanoWorkerTests {
+    @Test func templateRendersEffortToolsImagesAndToolResults() throws {
+        let tools = """
+        [{"type":"function","function":{"name":"read_file","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]
+        """
+        let pngB64 = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).base64EncodedString()
+        let messages: [Conversation.Message] = [
+            .init(role: "system", content: "You are concise."),
+            .init(role: "user", content: "Inspect this screenshot and read Cargo.toml", images: [pngB64]),
+            .init(
+                role: "assistant",
+                content: "",
+                reasoningContent: "Let me read Cargo.toml first.",
+                toolCalls: [.init(id: "call_0", function: .init(name: "read_file", arguments: "{\"path\":\"Cargo.toml\"}"))]
+            ),
+            .init(role: "tool", content: "version = \"0.5.2\"", toolCallId: "call_0"),
+        ]
+        let rendered = InklingTemplate.render(messages: messages, reasoningEffort: "low", toolsJSON: tools)
+        #expect(rendered.declaredToolNames == ["read_file"])
+        #expect(rendered.imageDataURIs == ["data:image/png;base64,\(pngB64)"])
+        #expect(rendered.prompt.contains("<|message_system|>tool_declare<|content_xml|>"))
+        #expect(rendered.prompt.contains("<|message_system|><|content_text|>Thinking effort level: 0.2<|end_message|>"))
+        #expect(rendered.prompt.contains("<|message_user|><|content_image|><|unused_200054|><|end_message|>"))
+        #expect(rendered.prompt.contains("<|message_model|>read_file<|content_invoke_tool_json|>{\"name\":\"read_file\",\"args\":{\"path\":\"Cargo.toml\"}}<|end_message|>"))
+        #expect(rendered.prompt.contains("<|content_model_end_sampling|>"))
+        #expect(rendered.prompt.contains("<|message_tool|>read_file<|content_text|>version = \"0.5.2\"<|end_message|>"))
+        #expect(!rendered.prompt.hasSuffix("<|message_model|>"))
+    }
+
+    @Test func parserExtractsThinkingVisibleTextAndValidatedToolCalls() {
+        let raw = "<|message_model|><|content_thinking|>Need to read release.json.<|end_message|><|message_model|>read_file<|content_invoke_tool_json|>{\"name\":\"read_file\",\"args\":{\"path\":\"app/release.json\"}}<|end_message|><|content_model_end_sampling|>"
+        let parsed = InklingParser.parse(specialText: raw, declaredTools: ["read_file"], stoppedByEOS: true)
+        #expect(parsed.reasoning == "Need to read release.json.")
+        #expect(parsed.text.isEmpty)
+        #expect(parsed.finishReason == "tool_calls")
+        #expect(parsed.toolCalls.count == 1)
+        #expect(parsed.toolCalls[0].function.name == "read_file")
+        #expect(parsed.toolCalls[0].function.arguments == "{\"path\":\"app/release.json\"}")
+    }
+
+    @Test func parserRejectsUndeclaredOrTruncatedToolCallsFailClosed() {
+        let undeclared = "<|message_model|>rm_rf<|content_invoke_tool_json|>{\"name\":\"rm_rf\",\"args\":{\"path\":\"/\"}}<|end_message|><|content_model_end_sampling|>"
+        let p1 = InklingParser.parse(specialText: undeclared, declaredTools: ["read_file"], stoppedByEOS: true)
+        #expect(p1.toolCalls.isEmpty)
+        #expect(p1.finishReason == "stop")
+
+        let truncated = "<|message_model|>read_file<|content_invoke_tool_json|>{\"name\":\"read_file\",\"args\":{\"path\":\"a\"}}<|end_message|>"
+        let p2 = InklingParser.parse(specialText: truncated, declaredTools: ["read_file"], stoppedByEOS: false)
+        #expect(p2.toolCalls.isEmpty)
+        #expect(p2.finishReason == "length")
+    }
+
+    @Test func kvPrefixPlannerReusesExactSuffixAndResetsOnDivergence() {
+        let cached: [UInt32] = [10, 20, 30, 40]
+        let nextSamePrefix: [UInt32] = [10, 20, 30, 40, 50, 60]
+        let p1 = NanoSessionBridge.planSuffix(
+            promptTokens: nextSamePrefix, imageDataURIs: [],
+            cachedTokens: cached, cachedImageURIs: []
+        )
+        #expect(p1.reset == false)
+        #expect(p1.tokensToSend == [50, 60])
+        #expect(p1.reusedPrefix == 4)
+
+        let diverged: [UInt32] = [10, 99, 30, 40, 50]
+        let p2 = NanoSessionBridge.planSuffix(
+            promptTokens: diverged, imageDataURIs: [],
+            cachedTokens: cached, cachedImageURIs: []
+        )
+        #expect(p2.reset == true)
+        #expect(p2.tokensToSend == diverged)
+        #expect(p2.reusedPrefix == 0)
+
+        // New image forces clean reset so vision encoder runs
+        let p3 = NanoSessionBridge.planSuffix(
+            promptTokens: nextSamePrefix, imageDataURIs: ["data:image/jpeg;base64,AAA"],
+            cachedTokens: cached, cachedImageURIs: []
+        )
+        #expect(p3.reset == true)
+        #expect(p3.imagesToSend == ["data:image/jpeg;base64,AAA"])
+    }
+
+    @Test func modelPinLoadsInklingMiniNanoAndSafePresetCapsMemory() throws {
+        let pin = try ModelPin.load(name: "inkling-mini-nano")
+        #expect(pin.engine == .nano)
+        #expect(pin.files.count == 11)
+        #expect(pin.answers?.contextTokens == 19_456)
+        #expect(pin.files.contains(where: { $0.path == "dflash2/model.safetensors" }))
+        #expect(pin.files.contains(where: { $0.path == "model-00001-of-00001.safetensors" }))
+
+        let presetURL = URL(filePath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appending(path: "presets/inkling-safe.json")
+        let data = try Data(contentsOf: presetURL)
+        let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let batch = try #require(obj["batch"] as? Int)
+        let expertTileRows = try #require(obj["expert_tile_rows"] as? Int)
+        let d2Gate = try #require(obj["d2_gate"] as? Bool)
+        let tailTrim = try #require(obj["tail_trim"] as? Int)
+        #expect(batch <= 256)
+        #expect(expertTileRows <= 256)
+        #expect(d2Gate == false)
+        #expect(tailTrim <= 128)
+    }
+
+    @Test func modelPinLoadsQwen38FlashNextJangTiers() throws {
+        let jang2l = try ModelPin.load(name: "qwen38-flash-next-jang2l")
+        #expect(jang2l.engine == .vmlx)
+        #expect(jang2l.files.count == 32)
+        #expect(jang2l.answers?.contextTokens == 32_768)
+        #expect(jang2l.files.contains(where: { $0.path == "mtp_draft/vmlx_mtp_proposal_head.safetensors" }))
+        #expect(jang2l.files.contains(where: { $0.path == "preprocessor_config.json" }))
+
+        let jang4m = try ModelPin.load(name: "qwen38-flash-next-jang4m")
+        #expect(jang4m.engine == .vmlx)
+        #expect(jang4m.files.count == 39)
+        #expect(jang4m.answers?.contextTokens == 32_768)
+        #expect(jang4m.files.contains(where: { $0.path == "mtp_draft/vmlx_mtp_proposal_head.safetensors" }))
+        #expect(jang4m.files.contains(where: { $0.path == "preprocessor_config.json" }))
+    }
+}

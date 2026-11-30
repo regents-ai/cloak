@@ -55,6 +55,7 @@ public struct ModelPin: Sendable {
     public enum EngineKind: String, Decodable, Sendable, Equatable {
         case llama
         case vmlx
+        case nano
     }
 
     public let name: String

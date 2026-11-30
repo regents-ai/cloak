@@ -109,6 +109,14 @@ struct CreditsView: View {
             ]
         ),
         Entry(
+            name: "nanoattention (v0.3.4)",
+            summary: "Zero-dependency Zig + Metal inference engine with Single-Sync DFlash 2, persistent KV prefix caching, and native Metal vision for Inkling 2 Mini.",
+            license: "MIT",
+            links: [
+                .init("GitHub", "https://github.com/justrach/nanoattention"),
+            ]
+        ),
+        Entry(
             name: "llama.cpp (ggml-org)",
             summary: "Local GGUF inference engine with Metal acceleration and GBNF grammar prompt rewriting.",
             license: "MIT",
@@ -121,21 +129,33 @@ struct CreditsView: View {
     private static let models: [Entry] = [
         Entry(
             name: "Inkling 2 Mini",
-            summary: "Local chat weights (OsaurusAI JANGH2, Unsloth & Xylolabs GGUFs, optional AtomicChat LoRA).",
+            summary: "Local chat weights (native NVFP4 + incoai DFlash 2, OsaurusAI JANGH2, Unsloth & Xylolabs GGUFs, optional AtomicChat LoRA).",
             license: "Apache-2.0",
             links: [
                 .init("Base", "https://huggingface.co/thinkingmachines/Inkling-2-Mini"),
+                .init("DFlash 2", "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2"),
                 .init("JANGH2", "https://huggingface.co/OsaurusAI/Inkling-2-Mini-JANGH2"),
                 .init("LoRA", "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF"),
             ]
         ),
         Entry(
-            name: "Qwen 3.5 9B",
-            summary: "On-device prompt rewriter model used to strip writing style and personal metadata.",
+            name: "Qwen 3.8 Flash Next",
+            summary: "Best local coding model (181B MoE / 6B active, vision + tools + native MTP) for 64 GB+ (OsaurusAI JANG_2L) and 128 GB+ (JANGQ-AI JANG_4M) Macs.",
+            license: "qwen-community-1.0",
+            links: [
+                .init("Base", "https://huggingface.co/Qwen/Qwen3.8-Flash-Next"),
+                .init("JANG_2L", "https://huggingface.co/OsaurusAI/Qwen3.8-Flash-Next-JANG_2L"),
+                .init("JANG_4M", "https://huggingface.co/JANGQ-AI/Qwen3.8-Flash-Next-JANG_4M"),
+            ]
+        ),
+        Entry(
+            name: "Qwen 3.5 & 3.8 (4B / 9B / 27B)",
+            summary: "On-device prompt rewriter (Qwen 3.5 9B) plus built-in Qwen 3.5 4B (Fast + Vision) and Qwen 3.8 27B (Coding + Vision) MLX weights.",
             license: "Apache-2.0",
             links: [
-                .init("Qwen", "https://huggingface.co/Qwen/Qwen3.5-9B"),
-                .init("GGUF", "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF"),
+                .init("Qwen 3.5 9B", "https://huggingface.co/Qwen/Qwen3.5-9B"),
+                .init("Qwen 3.5 4B", "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit"),
+                .init("Qwen 3.8 27B", "https://huggingface.co/lmstudio-community/Qwen3.8-27B-MLX-4bit"),
             ]
         ),
     ]

@@ -22,11 +22,48 @@ import SwiftUI
 /// port on 127.0.0.1 that the door answers on, how Cloak started its
 /// parts, this session's log, and Restore Defaults).
 struct SettingsView: View {
+    /// Equal peer tabs inside Settings → Private Cloud (alphabetical, zero favoritism).
+    enum CloudProviderTab: String, CaseIterable, Identifiable {
+        case boundless
+        case near
+        case venice
+        case zkapi
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .boundless: "Boundless"
+            case .near: "NEAR AI"
+            case .venice: "Venice"
+            case .zkapi: "zkAPI"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .boundless: "arrow.triangle.branch"
+            case .near: "cpu"
+            case .venice: "bolt.shield"
+            case .zkapi: "theatermasks"
+            }
+        }
+
+        func isAllowed(in profile: SecurityProfile) -> Bool {
+            switch self {
+            case .boundless, .venice: profile.allowsTokenInference
+            case .near: profile.allowsNear
+            case .zkapi: profile.allowsZkAPI
+            }
+        }
+    }
+
     /// The pane shown, kept with the window, so the app can show it on one.
     @MainActor
     @Observable
     final class Selection {
         var pane: Pane? = .general
+        var cloudProvider: CloudProviderTab = .boundless
     }
 
     let settings: AppSettings
@@ -101,7 +138,7 @@ struct SettingsView: View {
     #endif
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, llama, localAccess, projects, wallets, near, connectedApps
+        case general, llama, localAccess, projects, privateCloud, wallets, connectedApps
         #if DARKBLOOM
         case serving
         #endif
@@ -115,11 +152,11 @@ struct SettingsView: View {
             case .llama: "Local Models"
             case .localAccess: "Local Access"
             case .projects: "Projects"
+            case .privateCloud: "Private Cloud"
             case .wallets: "Wallets"
-            case .near: "NEAR AI Gateway"
             case .connectedApps: "Connected Apps"
             #if DARKBLOOM
-            case .serving: "Serve while idle"
+            case .serving: "Darkbloom Earn"
             #endif
             case .offlineData: "Offline Data"
             case .status: "Status"
@@ -138,8 +175,8 @@ struct SettingsView: View {
             case .llama: "laptopcomputer"
             case .localAccess: "person.crop.rectangle.stack"
             case .projects: "folder.badge.gearshape"
+            case .privateCloud: "cloud"
             case .wallets: "wallet.bifold"
-            case .near: "cpu"
             case .connectedApps: "cable.connector"
             #if DARKBLOOM
             case .serving: "server.rack"
@@ -185,6 +222,19 @@ struct SettingsView: View {
                     LocalAccessPane(settings: settings)
                 case .projects:
                     ProjectsPane(settings: settings)
+                case .privateCloud:
+                    PrivateCloudPane(
+                        selectedProvider: $selection.cloudProvider,
+                        settings: settings,
+                        wallet: wallet,
+                        veniceMode: veniceMode,
+                        payer: payer,
+                        nearMode: near,
+                        supervisor: supervisor,
+                        download: download,
+                        showFunds: showFunds,
+                        showGeneral: { selection.pane = .general },
+                        showStatus: { selection.pane = .status })
                 case .wallets:
                     WalletsPane(
                         wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
@@ -192,9 +242,10 @@ struct SettingsView: View {
                         showFunds: showFunds,
                         showGeneral: { selection.pane = .general },
                         showStatus: { selection.pane = .status },
-                        showNearSettings: { selection.pane = .near })
-                case .near:
-                    NearPane(settings: settings, mode: near, showGeneral: { selection.pane = .general })
+                        openCloudProvider: { provider in
+                            selection.cloudProvider = provider
+                            selection.pane = .privateCloud
+                        })
                 case .connectedApps:
                     AgentsView(
                         door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
@@ -226,9 +277,10 @@ struct SettingsView: View {
     }
 }
 
-/// Unified Wallets settings pane displaying all four funding rails at once:
-/// zkAPI Anon Inference (ETH Mainnet), Cloud Inference · Venice (Base USDC / API Key),
-/// Cloud Inference · Boundless (Tempo USDC.e), and NEAR AI Gateway (API Key).
+/// Unified Wallets settings pane focused strictly on balances, self-custodial
+/// funding status, encrypted `.cloakvault` backup, and the Arc / Circle USDC bridge.
+/// Provider-specific setup (keys, models, Tor toggles) lives on equal footing in
+/// Settings → Private Cloud.
 private struct WalletsPane: View {
     @Bindable var wallet: Wallet
     let veniceMode: VeniceMode
@@ -241,9 +293,65 @@ private struct WalletsPane: View {
     let showFunds: () -> Void
     let showGeneral: () -> Void
     let showStatus: () -> Void
-    let showNearSettings: () -> Void
+    let openCloudProvider: (SettingsView.CloudProviderTab) -> Void
     @State private var showingTerms = false
     @State private var showingRecovery = false
+
+    private var boundlessStatus: String {
+        if let deposit = wallet.look?.deposit, deposit.gone != true, deposit.left.units > 0 {
+            return "\(deposit.left.text) active"
+        }
+        if let balance = wallet.look?.balance {
+            return "\(balance.text) Tempo"
+        }
+        switch wallet.presence {
+        case .held: return "Wallet ready"
+        case .absent: return "Not created"
+        case .creating: return "Creating…"
+        case .looking: return "Checking…"
+        case .unreadable: return "Unavailable"
+        }
+    }
+
+    private var nearStatus: String {
+        switch nearMode.hasKey {
+        case true: return "API key saved"
+        case false: return "Key not saved"
+        case nil: return "Checking…"
+        }
+    }
+
+    private var veniceStatus: String {
+        if settings.venicePays == .key {
+            if let usd = veniceMode.keyAccount?.usd {
+                return "API key · \(usd.formatted(.currency(code: "USD")))"
+            }
+            return veniceMode.hasKey == true ? "API key saved" : "Key not saved"
+        }
+        if let usd = veniceMode.credit?.usd, usd > 0 {
+            return "\(usd.formatted(.currency(code: "USD"))) credit"
+        }
+        if let funds = veniceMode.funds {
+            return "\(funds.text) Base"
+        }
+        switch veniceMode.presence {
+        case .held: return "Wallet ready"
+        case .absent: return "Not created"
+        case .creating: return "Creating…"
+        case .looking: return "Checking…"
+        case .unreadable: return "Unavailable"
+        }
+    }
+
+    private var zkAPIStatus: String {
+        if let balance = payer.withdrawal?.privateBalance, balance > 0 {
+            return "\(Ether.text(gwei: balance)) deposit"
+        }
+        if let funding = payer.funding, let eth = Ether.text(wei: funding.ethBalance) {
+            return eth
+        }
+        return supervisor.phase == .running ? "No active deposit" : "Start Cloak to read"
+    }
 
     var body: some View {
         let running = supervisor.phase == .running
@@ -274,148 +382,118 @@ private struct WalletsPane: View {
             } else if !settings.walletTermsAccepted {
                 WalletTermsGateView(settings: settings, embeddedInForm: true)
             } else {
-                ScrollViewReader { proxy in
-            Form {
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "creditcard")
-                            .foregroundStyle(.tint)
-                        Text("Simple menu for wallet funds and API connections")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Button("Open", action: showFunds)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .textSelection(.disabled)
-                            .tip("Open the Funds menu")
-                    }
-                }
-                Section {
-                    BetaWalletNotice(includeZkAPILimit: true)
-                    HStack(spacing: 8) {
-                        Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            showingRecovery = true
-                        } label: {
-                            Label("Encrypted Backup…", systemImage: "lock.shield")
-                        }
-                        .controlSize(.small)
-                        .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
-                        Button("Terms & Privacy") {
-                            showingTerms = true
-                        }
-                        .controlSize(.small)
-                        if running || tokenReady {
-                            Button {
-                                refreshAll()
-                            } label: {
-                                Label("Refresh All", systemImage: "arrow.clockwise")
-                            }
-                            .controlSize(.small)
+                Form {
+                    Section {
+                        HStack(spacing: 10) {
+                            Image(systemName: "creditcard")
+                                .foregroundStyle(.tint)
+                            Text("Manage balances, top-ups, and keys from the Funds menu.")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Button("Open Funds", action: showFunds)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .textSelection(.disabled)
+                                .tip("Open the Funds menu")
                         }
                     }
-                } header: {
-                    HStack(spacing: 10) {
-                        Rectangle()
-                            .fill(.separator)
-                            .frame(height: 1)
-                        Text("More Wallet Details")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                        Rectangle()
-                            .fill(.separator)
-                            .frame(height: 1)
-                    }
-                    .padding(.top, 4)
-                }
-                if !running {
-                    Section {
-                        StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
-                    }
-                }
 
-                // 1. zkAPI Mode (zkAPI Anon Inference)
-                Section {
-                    WalletGroupHeader(
-                        symbol: "theatermasks",
-                        title: "zkAPI Mode · zkAPI Anon Inference",
-                        subtitle: "Ethereum Mainnet ETH wallet & zero-knowledge deposit for fresh one-time keys over Tor.")
-                }
-                VWallet(payer: payer, settings: settings, running: running)
-
-                // 2. Token Inference — Venice (left) / Boundless (right), Boundless selected for new users, last toggle persisted
-                if settings.securityProfile.allowsTokenInference {
                     Section {
-                        WalletGroupHeader(
-                            symbol: "dollarsign.circle",
-                            title: "Token Inference",
-                            subtitle: settings.tokenTor
-                                ? "Pay per call over Tor with Venice (Base USDC / API key) or Boundless + Tempo (USDC.e)."
-                                : "Pay per call directly over HTTPS (faster, no Tor/VM) with Venice (Base USDC / API key) or Boundless + Tempo (USDC.e).")
-                        TokenInferenceProviderControls(settings: settings)
-                    }
-                    switch settings.payProvider {
-                    case .venice:
-                        VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady)
-                    case .boundless:
-                        WalletSections(wallet: wallet, running: tokenReady)
-                    }
-                }
-
-                // 3. NEAR AI Gateway (API Key)
-                if settings.securityProfile.allowsNear {
-                    Section {
-                        WalletGroupHeader(
-                            symbol: "cpu",
-                            title: "NEAR AI Gateway",
-                            subtitle: "Hardware-attested Intel TDX + NVIDIA GPU enclaves paid with your NEAR AI Cloud API key.")
-                    }
-                    NearPayment(mode: nearMode, tokens: nil, openSettings: showNearSettings)
-                }
-
-                // 4. Arc Mainnet (chainID: 5042) & Circle CCTP V2 / Gateway Bridge
-                if settings.securityProfile == .privateCloud {
-                    Section {
-                        WalletGroupHeader(
-                            symbol: "arrow.triangle.2.circlepath.circle",
-                            title: "Arc Mainnet · Circle Gateway & CCTP V2",
-                            subtitle: "Live Arc (chainID 5042) USDC wallet & instant Circle bridge to Base USDC (public ledger).")
-                    }
-                    ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
-                }
-
-                if settings.securityProfile == .anonCloud {
-                    Section {
+                        BetaWalletNotice(includeZkAPILimit: true)
                         HStack(spacing: 8) {
-                            Image(systemName: "theatermasks")
-                                .foregroundStyle(.secondary)
-                            Text("NEAR, Venice, and Boundless are hidden while Allowed connections is set to zkAPI only.")
-                                .font(.caption)
+                            Text("All Cloak wallets stay on this Mac only (never synced to iCloud).")
+                                .font(.callout)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Change…", action: showGeneral)
+                            Button {
+                                showingRecovery = true
+                            } label: {
+                                Label("Encrypted Backup…", systemImage: "lock.shield")
+                            }
+                            .controlSize(.small)
+                            .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                            Button("Terms & Privacy") {
+                                showingTerms = true
+                            }
+                            .controlSize(.small)
+                            if running || tokenReady {
+                                Button {
+                                    refreshAll()
+                                } label: {
+                                    Label("Refresh All", systemImage: "arrow.clockwise")
+                                }
                                 .controlSize(.small)
+                            }
+                        }
+                    } header: {
+                        Text("Backup & Safety")
+                    }
+
+                    if !running {
+                        Section {
+                            StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
                         }
                     }
-                }
-            }
-            .onChange(of: payer.review) { _, review in
-                guard review != nil else { return }
-                DispatchQueue.main.async {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("v-review-actions", anchor: .bottom)
+
+                    // Equal alphabetical overview of all 4 Private Cloud rails
+                    Section {
+                        if settings.securityProfile.allowsTokenInference {
+                            walletOverviewRow(
+                                provider: .boundless,
+                                rail: "Tempo USDC.e · MPP pay-per-prompt",
+                                status: boundlessStatus
+                            )
+                        }
+                        if settings.securityProfile.allowsNear {
+                            walletOverviewRow(
+                                provider: .near,
+                                rail: "NEAR AI Cloud API key · hardware TEE",
+                                status: nearStatus
+                            )
+                        }
+                        if settings.securityProfile.allowsTokenInference {
+                            walletOverviewRow(
+                                provider: .venice,
+                                rail: settings.venicePays == .key ? "Venice API key · zero-retention" : "Base USDC (x402) · zero-retention",
+                                status: veniceStatus
+                            )
+                        }
+                        if settings.securityProfile.allowsZkAPI {
+                            walletOverviewRow(
+                                provider: .zkapi,
+                                rail: "Ethereum Mainnet ETH · unlinkable ZK proofs",
+                                status: zkAPIStatus
+                            )
+                        }
+                    } header: {
+                        Text("Provider Funding & Connections")
+                    } footer: {
+                        Text("Configure models, Tor routing, and provider details on equal footing in Private Cloud.")
+                            .foregroundStyle(.secondary)
                     }
-                }
-            }
-                    .onChange(of: payer.stop) { _, stop in
-                        guard stop != nil else { return }
-                        DispatchQueue.main.async {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo("v-stop-banner", anchor: .center)
+
+                    // Arc Mainnet (chainID: 5042) & Circle CCTP V2 / Gateway Bridge
+                    if settings.securityProfile == .privateCloud {
+                        Section {
+                            WalletGroupHeader(
+                                symbol: "arrow.triangle.2.circlepath.circle",
+                                title: "Arc Mainnet · Circle Gateway & CCTP V2",
+                                subtitle: "Live Arc (chainID 5042) USDC wallet & instant Circle bridge to Base USDC (public ledger).")
+                        }
+                        ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
+                    }
+
+                    if settings.securityProfile == .anonCloud {
+                        Section {
+                            HStack(spacing: 8) {
+                                Image(systemName: "theatermasks")
+                                    .foregroundStyle(.secondary)
+                                Text("Boundless, NEAR AI, and Venice are hidden while Allowed connections is set to zkAPI only.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Change…", action: showGeneral)
+                                    .controlSize(.small)
                             }
                         }
                     }
@@ -431,7 +509,7 @@ private struct WalletsPane: View {
         .sheet(isPresented: $showingRecovery) {
             WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
         }
-        .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(settings.payProvider.rawValue)-\(running)-\(tokenReady)") {
+        .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(running)-\(tokenReady)") {
             guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
             if settings.securityProfile.allowsTokenInference {
                 await wallet.ensureLoaded()
@@ -451,17 +529,46 @@ private struct WalletsPane: View {
         }
     }
 
+    private func walletOverviewRow(
+        provider: SettingsView.CloudProviderTab,
+        rail: String,
+        status: String
+    ) -> some View {
+        LabeledContent {
+            HStack(spacing: 10) {
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Button("Configure…") {
+                    openCloudProvider(provider)
+                }
+                .controlSize(.small)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: provider.symbol)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(provider.title)
+                        .fontWeight(.medium)
+                    Text(rail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private func refreshAll() {
         guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }
         if supervisor.phase == .running && settings.securityProfile.allowsZkAPI {
             payer.follow()
         }
         if settings.securityProfile.allowsTokenInference, !settings.tokenTor || supervisor.phase == .running {
-            if settings.payProvider == .venice {
-                Task { await veniceMode.refresh() }
-            } else {
-                Task { await wallet.refresh() }
-            }
+            Task { await veniceMode.refresh() }
+            Task { await wallet.refresh() }
         }
         if settings.securityProfile == .privateCloud {
             Task { await arcMode.refresh() }
@@ -1231,7 +1338,7 @@ private struct FeedbackPane: View {
     @State private var recentCrash: DiagnosticReport.CrashInfo?
 
     /// The release, which `build.sh` writes into the app.
-    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.2"
+    private static let release = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.3"
     private static let email = "build@regents.sh"
     private static let emailURL = URL(string: "mailto:build@regents.sh?subject=Cloak%20\(release)%20Feedback")!
     private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
@@ -1595,154 +1702,422 @@ private struct OfflineDatasetSection: View {
     }
 }
 
-/// NEAR mode's key, kept in the keychain and never shown again, removed
-/// only once asked; whether it goes through Tor; how long a passed check is
-/// used again; and its one model.
-private struct NearPane: View {
+/// Unified Private Cloud pane placing all four private cloud inference partners
+/// (Boundless, NEAR AI, Venice, zkAPI) on equal footing under a single segmented
+/// switcher — zero implied favoritism in the Settings sidebar while preserving
+/// every provider's native controls (models, Tor routing, keys/wallets, and
+/// NEAR's TEE attestation & Trace Commons).
+private struct PrivateCloudPane: View {
+    @Binding var selectedProvider: SettingsView.CloudProviderTab
     @Bindable var settings: AppSettings
-    let mode: NearMode
+    @Bindable var wallet: Wallet
+    let veniceMode: VeniceMode
+    let payer: Payer
+    let nearMode: NearMode
+    let supervisor: Supervisor
+    let download: ModelDownload
+    let showFunds: () -> Void
     let showGeneral: () -> Void
+    let showStatus: () -> Void
     @State private var confirmingDisableTraces = false
 
-    var body: some View {
-        let traces = mode.traces
-        Form {
-            if !settings.securityProfile.allowsNear {
-                Section {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: settings.securityProfile.symbol)
-                            .font(.title3)
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("NEAR AI Gateway disabled in \(settings.securityProfile.title)")
-                                .font(.headline)
-                            Text("NEAR AI Gateway uses a personal account API key and is only enabled under the Private Cloud AI security profile.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Button("Open Security Profile…", action: showGeneral)
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            Section {
-                Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") {
-                    KeyRow(mode: mode)
-                }
-            } footer: {
-                if mode.hasKey != true {
-                    Text("Get a free or paid API key at [cloud.near.ai](https://cloud.near.ai).")
-                }
-            }
-            .disabled(!settings.securityProfile.allowsNear)
-            Section {
-                Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
-                    Switch("Route through Tor", isOn: $settings.nearTor)
-                }
-            }
-            .disabled(!settings.securityProfile.allowsNear)
-            Section {
-                Row("Share traces", note: "Export selected NEAR AI Gateway chats to Cloak's local Traces folder for handoff to NEAR AI Gateway.") {
-                    Switch(
-                        "Share traces",
-                        isOn: Binding(
-                            get: { settings.nearShareTraces },
-                            set: { on in
-                                if on {
-                                    traces.setEnabled(true)
-                                } else if traces.exportedCount > 0 {
-                                    confirmingDisableTraces = true
-                                } else {
-                                    traces.setEnabled(false)
-                                }
-                            }
-                        )
-                    )
-                }
-                if settings.nearShareTraces {
-                    LabeledContent("Traces folder") {
-                        HStack(spacing: 4) {
-                            Text(traces.exportedCount == 0 ? "Empty" : "\(traces.exportedCount) exported")
-                                .foregroundStyle(.secondary)
-                            SymbolButton("Copy Path", symbol: "doc.on.doc") { traces.copyFolderPath() }
-                                .overhanging()
-                            SymbolButton("Show in Finder", symbol: "folder") { traces.revealInFinder() }
-                                .overhanging()
-                        }
-                    }
-                }
-            } footer: {
-                Text("Cloak keeps chats end-to-end encrypted and uploads nothing itself. Add the folder as Exported traces in [NEAR AI Gateway](https://gateway.near.ai) ([Trace Commons](https://github.com/TraceCommons/trace-commons)).")
-            }
-            .disabled(!settings.securityProfile.allowsNear)
-            Section {
-                Row("Model", note: "Confidential TEE models on NEAR's hardware-attested GPU fleet. Incognito third-party models are excluded.") {
-                    HStack(spacing: 6) {
-                        Picker("NEAR model", selection: $settings.nearModel) {
-                            ForEach(mode.standardModels) { model in
-                                Text(model.name).tag(model.id)
-                            }
-                            if !mode.redTeamModels.isEmpty {
-                                Divider()
-                                ForEach(mode.redTeamModels) { model in
-                                    Text(model.name).tag(model.id)
-                                }
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(maxWidth: 230)
+    private var allowedProviders: [SettingsView.CloudProviderTab] {
+        SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+    }
 
-                        if mode.loadingModels {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            SymbolButton("Refresh NEAR models", symbol: "arrow.clockwise") {
-                                Task { await mode.refreshModels(force: true) }
+    private var activeProvider: SettingsView.CloudProviderTab {
+        if allowedProviders.contains(selectedProvider) {
+            return selectedProvider
+        }
+        return allowedProviders.first ?? .zkapi
+    }
+
+    var body: some View {
+        let running = supervisor.phase == .running
+        let tokenReady = !settings.tokenTor || running
+        let traces = nearMode.traces
+
+        Group {
+            if !settings.securityProfile.allowsAnyCloud {
+                Form {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: settings.securityProfile.symbol)
+                                .font(.title2)
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Private Cloud disabled in \(settings.securityProfile.title)")
+                                    .font(.headline)
+                                Text("All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) are blocked while Allowed connections is set to On this Mac only.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button("Open Allowed Connections…", action: showGeneral)
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                             }
-                            .overhanging()
-                            .disabled(mode.route == nil)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            } else {
+                ScrollViewReader { proxy in
+                    Form {
+                        // Top provider bar — all 4 cloud partners on equal footing (alphabetical)
+                        Section {
+                            VStack(alignment: .leading, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("Private Cloud Providers")
+                                        .font(.headline)
+                                    Text("Configure your private cloud inference partners. Each offers distinct privacy protections and payment rails.")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if allowedProviders.count > 1 {
+                                    Picker("Provider", selection: $selectedProvider) {
+                                        ForEach(allowedProviders) { provider in
+                                            Text(provider.title).tag(provider)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "theatermasks")
+                                            .foregroundStyle(.secondary)
+                                        Text("Only zkAPI is enabled while Allowed connections is set to zkAPI only.")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button("Change…", action: showGeneral)
+                                            .controlSize(.small)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+
+                        switch activeProvider {
+                        case .boundless:
+                            providerBanner(
+                                symbol: "arrow.triangle.branch",
+                                title: "Boundless",
+                                summary: "Pay-per-prompt open-weight inference over HTTP 402 MPP sessions using Tempo USDC.e.",
+                                siteTitle: "boundless.network",
+                                siteURL: URL(string: "https://boundless.network")!
+                            )
+                            if !settings.walletTermsAccepted {
+                                Section {
+                                    walletTermsPrompt
+                                }
+                            } else {
+                                Section {
+                                    tokenTorToggle
+                                }
+                                if !tokenReady {
+                                    Section {
+                                        StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
+                                    }
+                                }
+                                WalletSections(wallet: wallet, running: tokenReady)
+                            }
+
+                        case .near:
+                            providerBanner(
+                                symbol: "cpu",
+                                title: "NEAR AI",
+                                summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with XChaCha20-Poly1305 encryption and optional Trace Commons export.",
+                                siteTitle: "cloud.near.ai",
+                                siteURL: URL(string: "https://cloud.near.ai")!
+                            )
+                            Section {
+                                Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") {
+                                    KeyRow(mode: nearMode)
+                                }
+                            } footer: {
+                                if nearMode.hasKey != true {
+                                    Text("Get a free or paid API key at [cloud.near.ai](https://cloud.near.ai).")
+                                }
+                            }
+                            Section {
+                                Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
+                                    Switch("Route through Tor", isOn: $settings.nearTor)
+                                }
+                            }
+                            Section {
+                                Row("Share traces", note: "Export selected NEAR AI Gateway chats to Cloak's local Traces folder for handoff to NEAR AI Gateway.") {
+                                    Switch(
+                                        "Share traces",
+                                        isOn: Binding(
+                                            get: { settings.nearShareTraces },
+                                            set: { on in
+                                                if on {
+                                                    traces.setEnabled(true)
+                                                } else if traces.exportedCount > 0 {
+                                                    confirmingDisableTraces = true
+                                                } else {
+                                                    traces.setEnabled(false)
+                                                }
+                                            }
+                                        )
+                                    )
+                                }
+                                if settings.nearShareTraces {
+                                    LabeledContent("Traces folder") {
+                                        HStack(spacing: 4) {
+                                            Text(traces.exportedCount == 0 ? "Empty" : "\(traces.exportedCount) exported")
+                                                .foregroundStyle(.secondary)
+                                            SymbolButton("Copy Path", symbol: "doc.on.doc") { traces.copyFolderPath() }
+                                                .overhanging()
+                                            SymbolButton("Show in Finder", symbol: "folder") { traces.revealInFinder() }
+                                                .overhanging()
+                                        }
+                                    }
+                                }
+                            } footer: {
+                                Text("Cloak keeps chats end-to-end encrypted and uploads nothing itself. Add the folder as Exported traces in [NEAR AI Gateway](https://gateway.near.ai) ([Trace Commons](https://github.com/TraceCommons/trace-commons)).")
+                            }
+                            Section {
+                                Row("Model", note: "Confidential TEE models on NEAR's hardware-attested GPU fleet. Incognito third-party models are excluded.") {
+                                    HStack(spacing: 6) {
+                                        Picker("NEAR model", selection: $settings.nearModel) {
+                                            ForEach(nearMode.standardModels) { model in
+                                                Text(model.name).tag(model.id)
+                                            }
+                                            if !nearMode.redTeamModels.isEmpty {
+                                                Divider()
+                                                ForEach(nearMode.redTeamModels) { model in
+                                                    Text(model.name).tag(model.id)
+                                                }
+                                            }
+                                        }
+                                        .labelsHidden()
+                                        .frame(maxWidth: 230)
+
+                                        if nearMode.loadingModels {
+                                            ProgressView()
+                                                .controlSize(.small)
+                                        } else {
+                                            SymbolButton("Refresh NEAR models", symbol: "arrow.clockwise") {
+                                                Task { await nearMode.refreshModels(force: true) }
+                                            }
+                                            .overhanging()
+                                            .disabled(nearMode.route == nil)
+                                        }
+                                    }
+                                }
+                                if !nearMode.selectedModel.compactSummary.isEmpty {
+                                    LabeledContent("Details") {
+                                        Text(nearMode.selectedModel.compactSummary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                if let err = nearMode.modelsError {
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Row(
+                                    "Require response signature",
+                                    note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
+                                ) {
+                                    Switch("Require response signature", isOn: $settings.nearRequireSignature)
+                                }
+                                Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
+                                    Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
+                                        .foregroundStyle(.secondary)
+                                }
+                            } footer: {
+                                Text("Hardware attestation verifies the enclave server and its Ed25519 signing/encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
+                            }
+
+                        case .venice:
+                            providerBanner(
+                                symbol: "bolt.shield",
+                                title: "Venice",
+                                summary: "Zero-data-retention cloud inference paid per prompt via Base USDC (x402) or your own Venice API key.",
+                                siteTitle: "venice.ai",
+                                siteURL: URL(string: "https://venice.ai")!
+                            )
+                            if !settings.walletTermsAccepted {
+                                Section {
+                                    walletTermsPrompt
+                                }
+                            } else {
+                                Section {
+                                    tokenTorToggle
+                                }
+                                if !tokenReady {
+                                    Section {
+                                        StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
+                                    }
+                                }
+                                VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady)
+                            }
+
+                        case .zkapi:
+                            providerBanner(
+                                symbol: "theatermasks",
+                                title: "zkAPI",
+                                summary: "Unlinkable zero-knowledge ETH credentials minted freshly per prompt over Tor with Cover Traffic and local prompt rewriting.",
+                                siteTitle: "zkapi.openanonymity.ai",
+                                siteURL: URL(string: "https://zkapi.openanonymity.ai")!
+                            )
+                            if !settings.walletTermsAccepted {
+                                Section {
+                                    walletTermsPrompt
+                                }
+                            } else {
+                                if !running {
+                                    Section {
+                                        StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
+                                    }
+                                }
+                                VWallet(payer: payer, settings: settings, running: running)
+                            }
+                        }
+                    }
+                    .onChange(of: payer.review) { _, review in
+                        guard activeProvider == .zkapi, review != nil else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("v-review-actions", anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: payer.stop) { _, stop in
+                        guard activeProvider == .zkapi, stop != nil else { return }
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("v-stop-banner", anchor: .center)
+                            }
                         }
                     }
                 }
-                if !mode.selectedModel.compactSummary.isEmpty {
-                    LabeledContent("Details") {
-                        Text(mode.selectedModel.compactSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if let err = mode.modelsError {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Row(
-                    "Require response signature",
-                    note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
-                ) {
-                    Switch("Require response signature", isOn: $settings.nearRequireSignature)
-                }
-                Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
-                    Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
-                        .foregroundStyle(.secondary)
-                }
-            } footer: {
-                Text("Hardware attestation verifies the enclave server and its Ed25519 signing/encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
             }
-            .disabled(!settings.securityProfile.allowsNear)
         }
         .onAppear {
-            traces.refresh()
-            Task { await mode.refreshModels() }
+            if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first {
+                selectedProvider = first
+            }
+            refreshActiveProvider()
+        }
+        .onChange(of: selectedProvider) { _, _ in
+            refreshActiveProvider()
+        }
+        .onChange(of: settings.securityProfile) { _, _ in
+            if !allowedProviders.contains(selectedProvider), let first = allowedProviders.first {
+                selectedProvider = first
+            }
+        }
+        .task(id: "\(activeProvider.rawValue)-\(settings.walletTermsAccepted)-\(running)-\(tokenReady)") {
+            refreshActiveProvider()
         }
         .alert("Remove \(traces.exportedCount) exported \(traces.exportedCount == 1 ? "trace" : "traces")?", isPresented: $confirmingDisableTraces) {
             Button("Remove Traces", role: .destructive) { traces.setEnabled(false, deleteFiles: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The copies in Cloak's Traces folder are deleted. Traces NEAR AI Gateway already submitted stay with Trace Commons until you withdraw them there.")
+        }
+    }
+
+    private func providerBanner(
+        symbol: String,
+        title: String,
+        summary: String,
+        siteTitle: String,
+        siteURL: URL
+    ) -> some View {
+        Section {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(title)
+                            .font(.headline)
+                        Spacer(minLength: 6)
+                        Link(destination: siteURL) {
+                            HStack(spacing: 3) {
+                                Text(siteTitle)
+                                    .font(.caption)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        Button("Funds…", action: showFunds)
+                            .controlSize(.small)
+                    }
+                    Text(summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var tokenTorToggle: some View {
+        Toggle(isOn: $settings.tokenTor) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Route through Tor")
+                Text(
+                    settings.tokenTor
+                        ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)."
+                        : "Direct HTTPS — faster, no Tor/VM needed (provider sees your IP)."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var walletTermsPrompt: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.text")
+                .foregroundStyle(.secondary)
+            Text("Review and accept the Beta Wallet Terms in Funds or Wallets to use wallet-funded inference.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Review Terms…", action: showFunds)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func refreshActiveProvider() {
+        guard settings.securityProfile.allowsAnyCloud else { return }
+        let running = supervisor.phase == .running
+        let tokenReady = !settings.tokenTor || running
+        switch activeProvider {
+        case .boundless:
+            guard settings.walletTermsAccepted else { return }
+            Task {
+                await wallet.ensureLoaded()
+                if tokenReady { await wallet.refresh() }
+            }
+        case .near:
+            nearMode.traces.refresh()
+            Task { await nearMode.refreshModels() }
+        case .venice:
+            guard settings.walletTermsAccepted else { return }
+            if tokenReady {
+                Task { await veniceMode.refresh() }
+            }
+        case .zkapi:
+            guard settings.walletTermsAccepted, running else { return }
+            payer.follow()
         }
     }
 }
@@ -1954,6 +2329,9 @@ private struct LlamaPane: View {
             let lRole = roleOrder(lRec?.role)
             let rRole = roleOrder(rRec?.role)
             if lRole != rRole { return lRole < rRole }
+            let lHighlight = lRec?.highlightBadge != nil
+            let rHighlight = rRec?.highlightBadge != nil
+            if lHighlight != rHighlight { return lHighlight && !rHighlight }
             return lhs.model.memory < rhs.model.memory
         }
     }
@@ -2036,14 +2414,24 @@ private struct LlamaPane: View {
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    Text(rec.status.badge)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(rec.status == .verifiedDefault ? .green : .secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            (rec.status == .verifiedDefault ? Color.green : Color.primary).opacity(0.10),
-                                            in: Capsule())
+                                    if let highlight = rec.highlightBadge {
+                                        Text(highlight)
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.tint)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(.tint.opacity(0.14), in: Capsule())
+                                            .fixedSize()
+                                    } else {
+                                        Text(rec.status.badge)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(rec.status == .verifiedDefault ? .green : .secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                (rec.status == .verifiedDefault ? Color.green : Color.primary).opacity(0.10),
+                                                in: Capsule())
+                                    }
                                 }
                                 Text(rec.resourceSummary)
                                     .font(.caption)
@@ -2161,7 +2549,7 @@ private struct LlamaPane: View {
                     }
                 }
             } footer: {
-                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
+                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [nanoattention](https://github.com/justrach/nanoattention) (v0.3.4 · Zig + Metal · DFlash 2) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
             }
 
             Section {
@@ -2564,8 +2952,18 @@ private struct ModelRow: View {
     private func rowText(_ label: String) -> some View {
         let record = LocalModelCatalog.builtInRecord(for: download.model.name)
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Text(label)
+                if let highlight = record?.highlightBadge {
+                    Label(highlight, systemImage: "star.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(.tint.opacity(0.14), in: Capsule())
+                }
                 if let record {
                     InfoButton(
                         record.name,
@@ -2579,14 +2977,26 @@ private struct ModelRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            if let record, !record.capabilities.badges.isEmpty {
+            if let record, !record.capabilities.badges.isEmpty || !download.fits {
                 HStack(spacing: 4) {
+                    if !download.fits {
+                        Text("Needs ≥\(record.minMacRAMGiB) GB RAM")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                    }
                     ForEach(record.capabilities.badges, id: \.self) { pill in
                         Text(pill)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
+                            .padding(.vertical, 1.5)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                     }
                 }
@@ -2611,6 +3021,7 @@ private struct ModelRow: View {
         }
         var parts: [String] = []
         if download.model.engine == .vmlx { parts.append("MLX · RAM-only KV cache") }
+        if download.model.engine == .nano { parts.append("Zig + Metal · DFlash 2 · KV cache") }
         if best { parts.append("Best for this Mac") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

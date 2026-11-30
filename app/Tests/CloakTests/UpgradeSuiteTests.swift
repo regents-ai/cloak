@@ -141,6 +141,51 @@ struct UpgradeSuiteTests {
         #expect(ServingNetworkDescriptor.catalog.dropFirst().allSatisfy { $0.status == .evaluating })
     }
 
+    @Test func servingResourceLimitsEnforceInUseVsIdleRAMAndCLIFlags() {
+        // Hardware RAM cap bounds always leave macOS headroom across Mac memory tiers.
+        #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 16) == 12)
+        #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 32) == 28)
+        #expect(ServingQoS.maxConfigurableRAMGB(totalRAMGB: 48) == 44)
+        #expect(ServingQoS.defaultIdleMaxRAMGB(totalRAMGB: 48) == 40)
+        #expect(ServingQoS.defaultInUseMaxRAMGB(totalRAMGB: 48) == 16)
+
+        // Idle RAM ceiling shrinks eligible hardware room when explicitly set.
+        let capped = ServingQoSPolicy(
+            pauseOnBattery: false, pauseOnHighThermal: false,
+            inUseComputePercent: 50, inUseMaxRAMGB: 16,
+            idleComputePercent: 100, idleMaxRAMGB: 28,
+            idleAfterMinutes: 5)
+        #expect(ServingQoS.effectiveIdleRAMBudgetGB(policy: capped, hardwareRoomGB: 36.0) == 28.0)
+        #expect(ServingQoS.effectiveIdleRAMBudgetGB(policy: capped, hardwareRoomGB: 20.0) == 20.0)
+        #expect(ServingQoS.effectiveIdleRAMBudgetGB(policy: .default, hardwareRoomGB: 36.0) == 36.0)
+
+        // In-use serving permits models <= inUseMaxRAMGB and falls back to idle-only when larger.
+        #expect(!ServingQoS.shouldServeWhileInUse(policy: .default, modelMemoryGB: 10.0))
+        #expect(ServingQoS.shouldServeWhileInUse(policy: capped, modelMemoryGB: 14.0))
+        #expect(!ServingQoS.shouldServeWhileInUse(policy: capped, modelMemoryGB: 24.0))
+
+        // Active Mac + model > inUseMaxRAMGB pauses; once idle >= idleAfterMinutes, allows.
+        let activeTooBig = ServingHostCondition(
+            onBattery: false, thermal: .nominal, hour: 14, idleSeconds: 30, selectedModelMemoryGB: 24.0)
+        #expect(ServingQoS.evaluate(policy: capped, condition: activeTooBig) == .pause(reason: .exceedsInUseRAMLimit(modelGB: 24.0, limitGB: 16)))
+
+        let idleEnough = ServingHostCondition(
+            onBattery: false, thermal: .nominal, hour: 14, idleSeconds: 305, selectedModelMemoryGB: 24.0)
+        #expect(ServingQoS.evaluate(policy: capped, condition: idleEnough) == .allow)
+
+        // CLI arguments wire --me-first, --me-first-idle, and --local-endpoint --no-me-first accurately.
+        let allFlags: Set<String> = ["--local", "--local-endpoint", "--me-first", "--no-me-first", "--me-first-idle", "--route", "--bind", "--model"]
+        #expect(
+            Darkbloom.startArguments(model: "m1", alsoServe: true)
+                == ["start", "--me-first", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "m1"])
+        #expect(
+            Darkbloom.startArguments(model: "m1", alsoServe: true, allowWhileInUse: false, meFirstIdleMinutes: 10, availableFlags: allFlags)
+                == ["start", "--me-first", "--me-first-idle", "10", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "m1"])
+        #expect(
+            Darkbloom.startArguments(model: "m1", alsoServe: true, allowWhileInUse: true, meFirstIdleMinutes: 5, availableFlags: allFlags)
+                == ["start", "--local-endpoint", "--no-me-first", "--route", "this-mac", "--bind", "127.0.0.1", "--model", "m1"])
+    }
+
     // MARK: - CloakDoor Local ($0) Routing + PrivacyShield
 
     @Test func doorLocalRouteServesZeroCostCompletionsWithPrivacyShieldAndNoRemoteSpend() async throws {

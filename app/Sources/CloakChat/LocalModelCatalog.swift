@@ -124,6 +124,8 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
     /// Minimum Apple Silicon bandwidth tier for responsive decode (e.g. `.max` for dense 27B+).
     public let recommendedMinChipTier: LocalChipTier
     public let capabilities: LocalModelCapabilities
+    /// Optional standout highlight pill shown in Local Models and Chat pickers (e.g. "Best local coding model").
+    public let highlightBadge: String?
     /// Concise evidence summary or the exact runtime/qualification gate before promotion.
     public let evidence: String
 
@@ -144,6 +146,7 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
         minMacRAMGiB: Int,
         recommendedMinChipTier: LocalChipTier = .base,
         capabilities: LocalModelCapabilities,
+        highlightBadge: String? = nil,
         evidence: String
     ) {
         self.id = id
@@ -162,6 +165,7 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
         self.minMacRAMGiB = minMacRAMGiB
         self.recommendedMinChipTier = recommendedMinChipTier
         self.capabilities = capabilities
+        self.highlightBadge = highlightBadge
         self.evidence = evidence
     }
 
@@ -174,7 +178,9 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
         let dl = downloadGB < 1.0
             ? String(format: "%.0f MB", downloadGB * 1000)
             : String(format: "%.1f GB", downloadGB)
-        let ram = String(format: "%.1f GB RAM", workingMemoryGB)
+        let ram = workingMemoryGB < downloadGB
+            ? String(format: "%.1f GB RAM (SSD n-gram)", workingMemoryGB)
+            : String(format: "%.1f GB RAM", workingMemoryGB)
         let ctx = testedContextTokens >= 1000
             ? "\(testedContextTokens / 1000)K ctx"
             : "\(testedContextTokens) ctx"
@@ -227,6 +233,24 @@ public enum LocalModelCatalog {
             minMacRAMGiB: 16,
             capabilities: LocalModelCapabilities(images: false, tools: true, streaming: true, reasoningEffort: true),
             evidence: "Batch #1 + Tool Calling verified on M4 Max 48 GB: 6/6 suites PASS (tool_calling_roundtrip 2.60 s), 0 loops, 12.91 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-nano",
+            builtInModelName: "inkling-mini-nano",
+            name: "Inkling 2 Mini (Full Quality + Vision · DFlash 2)",
+            role: .everyday,
+            usedFor: "Full-quality NVFP4 chat, native Metal Photos Q&A, CloakDoor tools, and Single-Sync DFlash 2 speed on ≥32 GB Macs",
+            repo: "thinkingmachines/Inkling-2-Mini",
+            revision: "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+            license: "Apache-2.0",
+            engine: "nanoattention v0.3.4 (Zig + Metal · DFlash 2)",
+            status: .verifiedAlternative,
+            downloadGB: 20.5,
+            workingMemoryGB: 22.0,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 32,
+            capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
+            evidence: "Verified on M4 Max 48 GB with Cloak safe preset (batch=256, d2_gate=false): 127.6 tok/s coding (2.44x DFlash 2, 512/512 greedy parity), 151.2 tok/s JSON, 105.1 tok/s native Metal Photos Q&A (0.34 s TTFT), 125 ms Turn-2 KV-cached TTFT at 8K context, 166-184 tok/s multi-turn tool calling, 4.05 GB peak private footprint (+18 GiB clean mmap cache)."
         ),
         TestedModelRecord(
             id: "inkling-mini-ud-q3-gguf",
@@ -322,6 +346,46 @@ public enum LocalModelCatalog {
         ),
 
         // MARK: Coding & tools
+        TestedModelRecord(
+            id: "qwen38-flash-next-jang2l",
+            builtInModelName: "qwen38-flash-next-jang2l",
+            name: "Qwen 3.8 Flash Next (64 GB+)",
+            role: .codingTools,
+            usedFor: "Best local coding model — 181B MoE (6B active) with SSD-streamed n-gram table, Photos Q&A, native MTP, and CloakDoor tools on ≥64 GB Macs",
+            repo: "OsaurusAI/Qwen3.8-Flash-Next-JANG_2L",
+            revision: "c58e138449a3cd1afc3f5511e8a88f75ecb47040",
+            license: "qwen-community-1.0",
+            engine: "vmlx-swift (52fdb628 · MLXVLM + MTP)",
+            status: .verifiedDefault,
+            downloadGB: 70.5,
+            workingMemoryGB: 48.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 64,
+            recommendedMinChipTier: .base,
+            capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
+            highlightBadge: "Best local coding model",
+            evidence: "Best local coding model for ≥64 GB Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. OsaurusAI JANG_2L (88.2% top-1, 70.5 GB on disk, ~48 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head (depth 3)."
+        ),
+        TestedModelRecord(
+            id: "qwen38-flash-next-jang4m",
+            builtInModelName: "qwen38-flash-next-jang4m",
+            name: "Qwen 3.8 Flash Next 4M (128 GB+)",
+            role: .codingTools,
+            usedFor: "Best local coding model (higher-precision 4M tier) — 181B MoE (6B active) with Photos Q&A, native MTP, and CloakDoor tools on ≥128 GB Macs",
+            repo: "JANGQ-AI/Qwen3.8-Flash-Next-JANG_4M",
+            revision: "94ce0e3e868dc8c54c9a0eeca435bea3889d9d0d",
+            license: "qwen-community-1.0",
+            engine: "vmlx-swift (52fdb628 · MLXVLM + MTP)",
+            status: .verifiedDefault,
+            downloadGB: 103.5,
+            workingMemoryGB: 73.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 128,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
+            highlightBadge: "Best local coding model",
+            evidence: "Higher-precision 4M tier of the best local coding model for ≥128 GB Max/Ultra Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. JANGQ-AI JANG_4M (94.4% top-1, 103.5 GB on disk, ~73 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head."
+        ),
         TestedModelRecord(
             id: "qwen38-27b-vmlx",
             builtInModelName: "qwen38-27b-vmlx",
@@ -500,6 +564,12 @@ public enum LocalModelCatalog {
                 let lRank = statusSortOrder(lhs.status)
                 let rRank = statusSortOrder(rhs.status)
                 if lRank != rRank { return lRank < rRank }
+                let lHighlight = lhs.highlightBadge != nil
+                let rHighlight = rhs.highlightBadge != nil
+                if lHighlight != rHighlight { return lHighlight && !rHighlight }
+                if lHighlight && rHighlight {
+                    return lhs.workingMemoryGB > rhs.workingMemoryGB
+                }
                 return lhs.workingMemoryGB < rhs.workingMemoryGB
             }
     }
@@ -559,9 +629,12 @@ public enum LocalModelCatalog {
             return "32–48 GB Base/Pro tier: Inkling 2 Mini for Everyday, Qwen 3.5 4B for Photos Q&A, and sparse MoE models (Inkling NVFP4 / Qwen3.6-35B-A3B) so coding stays fast on Base/Pro bandwidth."
         case 60..<192:
             let nax = isM5Plus ? " with M5 Neural Accelerator fast prefill" : ""
-            return "64–128 GB tier: room for Everyday + built-in Qwen 3.8 27B (Coding + Vision) / DaisyRose-27B / Kolibri 1.1 and Darkbloom concurrently\(nax)."
+            let codingPick = memoryGiB >= 128 && chipTier >= .max
+                ? "built-in Qwen 3.8 Flash Next 4M (best local coding model)"
+                : "built-in Qwen 3.8 Flash Next (best local coding model)"
+            return "64–128 GB tier: room for Everyday + \(codingPick), Qwen 3.8 27B, and Darkbloom concurrently\(nax)."
         default:
-            return "192 GB+ tier: fits 594B/17B-active Inkling 2 Small alongside Everyday & Coding + Vision models with generous context and Darkbloom headroom."
+            return "192 GB+ tier: fits built-in Qwen 3.8 Flash Next 4M (best local coding model) and 594B/17B-active Inkling 2 Small alongside Everyday models with generous context and Darkbloom headroom."
         }
     }
 

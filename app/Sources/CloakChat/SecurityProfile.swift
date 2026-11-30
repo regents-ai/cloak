@@ -70,7 +70,7 @@ public enum SecurityProfile: String, CaseIterable, Identifiable, Codable, Sendab
             [
                 "On this Mac and Cloud providers (NEAR, Venice, Boundless, zkAPI) — each keeps its own distinct protections",
                 "Connected Apps on every route (local or cloud)",
-                "Optional background serving (Serve while idle) and cloud integrations",
+                "Optional background serving (Darkbloom Earn) and cloud integrations",
             ]
         }
     }
