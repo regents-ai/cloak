@@ -187,6 +187,15 @@ public struct MacHardwareProfile: Sendable, Equatable {
                 recommendedSmallQuant: nil
             )
         }
+        if memoryGiB < 12 {
+            return ModelGuidance(
+                headline: "Recommended: Qwen 3.5 4B (Fast + Vision)",
+                detail: "Qwen 3.5 4B (3.1 GB MLX) runs cleanly on \(memoryGiB) GB \(brandString) with built-in Photos Q&A and tool calling alongside macOS.",
+                prefersInkling2Small: false,
+                recommendedBuiltInID: "qwen35-4b-vmlx",
+                recommendedSmallQuant: nil
+            )
+        }
         return ModelGuidance(
             headline: "Recommended: Inkling 2 Mini (Fast MLX)",
             detail: "Inkling 2 Mini (Fast · 10.2 GB JANGH2 MLX) delivers the highest speed and quality within \(memoryGiB) GB unified memory.",

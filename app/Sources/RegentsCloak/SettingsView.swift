@@ -1892,6 +1892,18 @@ private struct LlamaPane: View {
             case nil: 4
             }
             if lRank != rRank { return lRank < rRank }
+            let roleOrder: (LocalModelRole?) -> Int = { role in
+                switch role {
+                case .everyday: 0
+                case .fastSmall: 1
+                case .codingTools: 2
+                case .specialist: 3
+                case nil: 4
+                }
+            }
+            let lRole = roleOrder(lRec?.role)
+            let rRole = roleOrder(rRec?.role)
+            if lRole != rRole { return lRole < rRole }
             return lhs.model.memory < rhs.model.memory
         }
     }

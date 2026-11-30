@@ -30,6 +30,7 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 import json
 import os
@@ -41,8 +42,47 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def make_test_vision_png_b64() -> str:
+    """Create a crisp 192x192 PNG: bright red centered square on a solid blue background."""
+    w, h = 192, 192
+    rows = bytearray()
+    for y in range(h):
+        rows.append(0)  # filter type None
+        for x in range(w):
+            if 48 <= x < 144 and 48 <= y < 144:
+                rows.extend((235, 20, 20))  # bright red
+            else:
+                rows.extend((20, 60, 235))  # solid blue
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+    return base64.b64encode(png).decode("ascii")
+
+
+TOOL_EVAL_SPEC = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get the current weather for a city.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {"type": "string", "description": "City name, e.g. Austin"}
+                },
+                "required": ["city"],
+            },
+        },
+    }
+]
 
 
 SUITES: List[Dict[str, Any]] = [
@@ -263,8 +303,12 @@ class WorkerClient:
         messages: List[Dict[str, Any]],
         effort: str,
         cancel_after_partials: Optional[int] = None,
+        tools_json: Optional[str] = None,
     ) -> Tuple[int, Dict[str, Any], Optional[float], float, Optional[float]]:
-        body = json.dumps({"messages": messages, "reasoning_effort": effort}).encode("utf-8")
+        req_obj: Dict[str, Any] = {"messages": messages, "reasoning_effort": effort}
+        if tools_json:
+            req_obj["tools_json"] = tools_json
+        body = json.dumps(req_obj).encode("utf-8")
         t0 = time.monotonic()
         self._write_frame(ord("L"), body)
         ttft: Optional[float] = None
@@ -390,6 +434,11 @@ def run_eval(args: argparse.Namespace) -> Dict[str, Any]:
                         error=None if status == 200 else str(reply.get("error", status)),
                     )
                 )
+                print(
+                    f"[eval] {suite['id']}#{t_idx}: status={status} total={total:.2f}s vis={len(visible)} think={len(reasoning)} pass={passed}",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 assistant_msg: Dict[str, Any] = {"role": "assistant", "content": visible}
                 if reasoning:
                     assistant_msg["reasoning_content"] = reasoning
@@ -424,6 +473,97 @@ def run_eval(args: argparse.Namespace) -> Dict[str, Any]:
                     loop_suspected=False,
                     peak_footprint_mb=r_rss,
                     error=None if cancel_recovered else f"cancel={c_status} recover={r_status}",
+                )
+            )
+        # Suite 6 (optional): Built-in native tool calling round-trip (`tools_json` -> `tool_calls` -> `tool` result).
+        if worker and args.test_tools:
+            tools_str = json.dumps(TOOL_EVAL_SPEC)
+            t_msgs: List[Dict[str, Any]] = [
+                {"role": "system", "content": "You have tools available. Call get_weather when asked about live weather."},
+                {"role": "user", "content": "What is the current weather in Austin?"},
+            ]
+            t_status, t_reply, t_ttft, t_total, t_mem = worker.ask(t_msgs, args.effort, tools_json=tools_str)
+            t_msg = (t_reply.get("choices") or [{}])[0].get("message", {})
+            t_calls = t_msg.get("tool_calls") or []
+            called_weather = (
+                t_status == 200
+                and len(t_calls) >= 1
+                and ((t_calls[0].get("function") or {}).get("name") == "get_weather")
+                and ("austin" in ((t_calls[0].get("function") or {}).get("arguments") or "").lower())
+            )
+            t_ok = False
+            final_vis = ""
+            final_total = t_total
+            final_mem = t_mem
+            if called_weather:
+                t_msgs.append(
+                    {
+                        "role": "assistant",
+                        "content": t_msg.get("content") or "",
+                        "tool_calls": t_calls,
+                    }
+                )
+                t_msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": t_calls[0].get("id") or "call_0",
+                        "content": json.dumps({"city": "Austin", "temp_f": 72, "condition": "sunny"}),
+                    }
+                )
+                t2_status, t2_reply, _, t2_total, t2_mem = worker.ask(t_msgs, args.effort, tools_json=tools_str)
+                final_vis = ((t2_reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                final_total = t_total + t2_total
+                final_mem = max(t_mem or 0.0, t2_mem or 0.0) or None
+                t_ok = (t2_status == 200) and ("72" in final_vis) and ("sunny" in final_vis.lower())
+            metrics.append(
+                TurnMetric(
+                    suite="tool_calling_roundtrip",
+                    turn_index=0,
+                    status=t_status,
+                    ttft_s=round(t_ttft, 3) if t_ttft is not None else None,
+                    total_s=round(final_total, 3),
+                    prompt_tokens=None,
+                    completion_tokens=None,
+                    eff_tok_per_s=None,
+                    visible_chars=len(final_vis),
+                    reasoning_chars=len(t_msg.get("reasoning_content") or ""),
+                    passed_checks=t_ok,
+                    loop_suspected=False,
+                    peak_footprint_mb=final_mem,
+                    error=None if t_ok else f"called={called_weather} calls={t_calls!r} reply={final_vis[:120]!r}",
+                )
+            )
+
+        # Suite 7 (optional): Built-in VLM Photos Q&A (base64 PNG -> accurate color identification).
+        if worker and args.test_vision:
+            v_msgs = [
+                {
+                    "role": "user",
+                    "content": "What color is the square in the center of this image, and what color is the background? Reply in one short sentence.",
+                    "images": [make_test_vision_png_b64()],
+                }
+            ]
+            v_status, v_reply, v_ttft, v_total, v_mem = worker.ask(v_msgs, args.effort)
+            v_msg = (v_reply.get("choices") or [{}])[0].get("message", {})
+            v_vis = v_msg.get("content") or ""
+            v_low = v_vis.lower()
+            v_ok = (v_status == 200) and ("red" in v_low) and ("blue" in v_low)
+            metrics.append(
+                TurnMetric(
+                    suite="vision_photo_qa",
+                    turn_index=0,
+                    status=v_status,
+                    ttft_s=round(v_ttft, 3) if v_ttft is not None else None,
+                    total_s=round(v_total, 3),
+                    prompt_tokens=(v_reply.get("usage") or {}).get("prompt_tokens"),
+                    completion_tokens=(v_reply.get("usage") or {}).get("completion_tokens"),
+                    eff_tok_per_s=None,
+                    visible_chars=len(v_vis),
+                    reasoning_chars=len(v_msg.get("reasoning_content") or ""),
+                    passed_checks=v_ok,
+                    loop_suspected=detect_repetition_loop(v_vis),
+                    peak_footprint_mb=v_mem,
+                    error=None if v_ok else f"status={v_status} reply={v_vis[:140]!r}",
                 )
             )
     finally:
@@ -468,6 +608,8 @@ def main() -> int:
     parser.add_argument("--base-url", help="Loopback OpenAI-compatible server URL (e.g. http://127.0.0.1:8000)")
     parser.add_argument("--model", required=True, help="Model name (worker pin name or OpenAI model ID)")
     parser.add_argument("--effort", default="low", choices=["low", "medium", "high"])
+    parser.add_argument("--test-tools", action="store_true", help="Also run end-to-end native tool-calling round-trip suite")
+    parser.add_argument("--test-vision", action="store_true", help="Also run end-to-end VLM Photos Q&A suite")
     parser.add_argument("--json-out", help="Optional path to write full JSON report")
     args = parser.parse_args()
 

@@ -50,7 +50,11 @@ final class VmlxWorker: @unchecked Sendable {
         self.container = container
         self.batchEngine = batchEngine
         self.supportsImages = supportsImages
-        self.useDSpark = !supportsImages && ProcessInfo.processInfo.physicalMemory >= (24 << 30)
+        // DSpark MTP speculative decoding is Inkling-specific (JANGH2 / mtp.safetensors) on >=24 GB Macs.
+        let hasDSparkWeights = pin.name.contains("inkling")
+            && (FileManager.default.fileExists(atPath: directory.appending(path: "jang_config.json").path)
+                || FileManager.default.fileExists(atPath: directory.appending(path: "mtp.safetensors").path))
+        self.useDSpark = !supportsImages && hasDSparkWeights && ProcessInfo.processInfo.physicalMemory >= (24 << 30)
     }
 
     func receive(_ frame: Frames.Incoming) throws(ProtocolFault) {
@@ -101,9 +105,17 @@ final class VmlxWorker: @unchecked Sendable {
         let maxContext = Int(answers.contextTokens)
         let rawMessages = conversation.messages
         let reasoningEffort = conversation.reasoningEffort ?? "medium"
+        let toolSpecs = Self.parseToolSpecs(from: conversation.toolsJSON)
 
         enum Outcome: Sendable {
-            case ok(text: String, reasoning: String?, promptTokens: Int, completionTokens: Int, finishReason: String)
+            case ok(
+                text: String,
+                reasoning: String?,
+                toolCalls: [Conversation.ToolCallWire],
+                promptTokens: Int,
+                completionTokens: Int,
+                finishReason: String
+            )
             case tooLong
             case thinkingExhausted
             case cancelled
@@ -115,24 +127,47 @@ final class VmlxWorker: @unchecked Sendable {
         do {
             let lmInput: LMInput = try await container.perform { context in
                 let chatMessages: [Chat.Message] = rawMessages.map { msg in
-                    if msg.role == "assistant" {
+                    switch msg.role {
+                    case "system":
+                        return .system(msg.content)
+                    case "tool":
                         return Chat.Message(
-                            role: .assistant, content: msg.content, reasoningContent: msg.reasoningContent)
-                    }
-                    if self.supportsImages, let encodedImages = msg.images, !encodedImages.isEmpty {
-                        let decoded: [UserInput.Image] = encodedImages.compactMap { b64 in
-                            guard let data = Data(base64Encoded: b64), let ci = CIImage(data: data) else { return nil }
-                            return .ciImage(ci)
+                            role: .tool,
+                            content: msg.content,
+                            toolCallId: msg.toolCallId
+                        )
+                    case "assistant":
+                        let priorToolCalls: [ToolCall]? = msg.toolCalls.map { calls in
+                            calls.map { wire in
+                                let args = Self.parseToolArguments(from: wire.function.arguments)
+                                return ToolCall(function: .init(name: wire.function.name, arguments: args))
+                            }
                         }
-                        if !decoded.isEmpty {
-                            return .user(msg.content, images: decoded)
+                        return Chat.Message(
+                            role: .assistant,
+                            content: msg.content,
+                            reasoningContent: msg.reasoningContent,
+                            toolCalls: priorToolCalls
+                        )
+                    default:
+                        if self.supportsImages, let encodedImages = msg.images, !encodedImages.isEmpty {
+                            let decoded: [UserInput.Image] = encodedImages.compactMap { b64 in
+                                guard let data = Data(base64Encoded: b64), let ci = CIImage(data: data) else { return nil }
+                                return .ciImage(ci)
+                            }
+                            if !decoded.isEmpty {
+                                return .user(msg.content, images: decoded)
+                            }
                         }
+                        return .user(msg.content)
                     }
-                    return .user(msg.content)
                 }
+                var additionalContext: [String: any Sendable] = ["reasoning_effort": reasoningEffort]
+                additionalContext["enable_thinking"] = !(reasoningEffort == "low" || reasoningEffort == "none" || reasoningEffort == "minimal")
                 let userInput = UserInput(
                     chat: chatMessages,
-                    additionalContext: ["reasoning_effort": reasoningEffort])
+                    tools: toolSpecs,
+                    additionalContext: additionalContext)
                 return try await context.processor.prepare(input: userInput)
             }
             let promptCount = lmInput.text.tokens.size
@@ -140,8 +175,13 @@ final class VmlxWorker: @unchecked Sendable {
                 outcome = .tooLong
             } else {
                 let availableTokens = maxContext - promptCount
-                let effectiveMaxTokens = min(Self.answerTokens + Self.thinkingTokens, availableTokens)
-                let effectiveThinkingTokens = min(Self.thinkingTokens, max(0, availableTokens - Self.answerTokens))
+                let effortThinkingCap: Int = switch reasoningEffort {
+                case "none", "minimal", "low": 1_536
+                case "medium": 4_096
+                default: Self.thinkingTokens
+                }
+                let effectiveThinkingTokens = min(effortThinkingCap, max(0, availableTokens - Self.answerTokens))
+                let effectiveMaxTokens = min(Self.answerTokens + effectiveThinkingTokens, availableTokens)
                 var params = GenerateParameters(
                     maxTokens: effectiveMaxTokens,
                     temperature: 0.7,
@@ -156,6 +196,7 @@ final class VmlxWorker: @unchecked Sendable {
                 let stream = await batchEngine.generate(input: lmInput, parameters: generateParams)
                 var visible = ""
                 var reasoning = ""
+                var emittedToolCalls: [Conversation.ToolCallWire] = []
                 var lastEmitted = ""
                 var lastEmit = ContinuousClock.now
                 var thinkingChunks = 0
@@ -194,12 +235,21 @@ final class VmlxWorker: @unchecked Sendable {
                         guard !text.isEmpty else { continue }
                         reasoning += text
                         thinkingChunks += 1
-                        if visible.isEmpty && thinkingChunks >= effectiveThinkingTokens {
+                        if visible.isEmpty && emittedToolCalls.isEmpty && thinkingChunks >= effectiveThinkingTokens {
                             break streamLoop
                         }
                     case .info(let completionInfo):
                         info = completionInfo
-                    case .toolCall, .prefillProgress, .toolCallProgress:
+                    case .toolCall(let call):
+                        let callID = "call_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
+                        let argsJSON = Self.encodeToolArguments(call.function.arguments)
+                        emittedToolCalls.append(
+                            Conversation.ToolCallWire(
+                                id: callID,
+                                function: .init(name: call.function.name, arguments: argsJSON)
+                            )
+                        )
+                    case .prefillProgress, .toolCallProgress:
                         break
                     @unknown default:
                         break
@@ -208,24 +258,33 @@ final class VmlxWorker: @unchecked Sendable {
 
                 if Task.isCancelled || channelClosed {
                     outcome = .cancelled
-                } else if visible.isEmpty && thinkingChunks >= effectiveThinkingTokens {
+                } else if visible.isEmpty && emittedToolCalls.isEmpty && thinkingChunks >= effectiveThinkingTokens {
                     outcome = .thinkingExhausted
                 } else {
                     let trimmed = visible.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
+                    if trimmed.isEmpty && emittedToolCalls.isEmpty {
                         outcome = thinkingChunks > 0 ? .thinkingExhausted : .failed("empty answer")
                     } else {
-                        if visible != lastEmitted {
+                        if !visible.isEmpty, visible != lastEmitted {
                             _ = Frames.partial(Data(visible.utf8))
                         }
                         let completionTokens = info?.generationTokenCount ?? (thinkingChunks + answerChunks)
                         let promptTokens = info?.promptTokenCount ?? promptCount
+                        let finishReason: String
+                        if !emittedToolCalls.isEmpty {
+                            finishReason = "tool_calls"
+                        } else if stoppedByBudget {
+                            finishReason = "length"
+                        } else {
+                            finishReason = "stop"
+                        }
                         outcome = .ok(
                             text: visible,
                             reasoning: reasoning.isEmpty ? nil : reasoning,
+                            toolCalls: emittedToolCalls,
                             promptTokens: promptTokens,
                             completionTokens: completionTokens,
-                            finishReason: stoppedByBudget ? "length" : "stop"
+                            finishReason: finishReason
                         )
                     }
                 }
@@ -237,16 +296,21 @@ final class VmlxWorker: @unchecked Sendable {
         }
 
         switch outcome {
-        case .ok(let text, let reasoning, let promptTokens, let completionTokens, let finishReason):
+        case .ok(let text, let reasoning, let toolCalls, let promptTokens, let completionTokens, let finishReason):
             let elapsed = started.duration(to: .now)
             log.info(
-                "vmlx answer \(finishReason, privacy: .public): \(promptTokens) prompt tokens, \(completionTokens) generated in \(elapsed, privacy: .public); active \(Memory.activeMemory) bytes"
+                "vmlx answer \(finishReason, privacy: .public): \(promptTokens) prompt tokens, \(completionTokens) generated, \(toolCalls.count) tool_calls in \(elapsed, privacy: .public); active \(Memory.activeMemory) bytes"
             )
             return (
                 200,
                 Reply.completion(
-                    model: pin.name, text: text, reasoning: reasoning, promptTokens: promptTokens,
-                    completionTokens: completionTokens, finishReason: finishReason)
+                    model: pin.name,
+                    text: text,
+                    reasoning: reasoning,
+                    toolCalls: toolCalls.isEmpty ? nil : toolCalls,
+                    promptTokens: promptTokens,
+                    completionTokens: completionTokens,
+                    finishReason: finishReason)
             )
         case .tooLong:
             log.info("vmlx answer too long for pinned context")
@@ -260,6 +324,59 @@ final class VmlxWorker: @unchecked Sendable {
         case .failed(let detail):
             log.error("vmlx answer failed: \(detail, privacy: .public)")
             return (500, Reply.error("answer failed"))
+        }
+    }
+
+    private static func parseToolSpecs(from json: String?) -> [ToolSpec]? {
+        guard let json, let data = json.data(using: .utf8),
+            let raw = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+            !raw.isEmpty
+        else {
+            return nil
+        }
+        return raw.map { dict in
+            dict.mapValues { convertToSendable($0) }
+        }
+    }
+
+    private static func parseToolArguments(from json: String) -> [String: JSONValue] {
+        guard let data = json.data(using: .utf8),
+            let decoded = try? JSONDecoder().decode([String: JSONValue].self, from: data)
+        else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func encodeToolArguments(_ arguments: [String: JSONValue]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(arguments),
+            let text = String(data: data, encoding: .utf8)
+        else {
+            return "{}"
+        }
+        return text
+    }
+
+    private static func convertToSendable(_ value: Any) -> any Sendable {
+        switch value {
+        case let dict as [String: Any]:
+            return dict.mapValues { convertToSendable($0) }
+        case let array as [Any]:
+            return array.map { convertToSendable($0) }
+        case let s as String:
+            return s
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() {
+                return n.boolValue
+            }
+            if Double(n.intValue) == n.doubleValue {
+                return n.intValue
+            }
+            return n.doubleValue
+        default:
+            return String(describing: value)
         }
     }
 }

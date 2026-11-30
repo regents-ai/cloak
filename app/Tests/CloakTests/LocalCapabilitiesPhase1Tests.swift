@@ -197,26 +197,65 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(messages[1]["reasoning_content"] as? String == "checked shape")
         // Text-only user turns omit the images field cleanly.
         #expect(messages[2]["images"] == nil)
+
+        // Native tool-calling wire round-trip (CloakDoor -> LocalLlama -> VmlxWorker -> LocalAnswer).
+        let toolsJSON = #"[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object"}}}]"#
+        let toolReq = try #require(LocalLlama.request([
+            .system("You have tools."),
+            .user("Weather in Austin?"),
+            .assistant("", toolCalls: [LocalToolCall(id: "call_1", name: "get_weather", argumentsJSON: #"{"city":"Austin"}"#)]),
+            .tool(#"{"temp_f":72}"#, toolCallID: "call_1"),
+        ], reasoningEffort: .fast, toolsJSON: toolsJSON))
+        let toolRoot = try #require(try JSONSerialization.jsonObject(with: toolReq) as? [String: Any])
+        #expect(toolRoot["tools_json"] as? String == toolsJSON)
+        let toolMsgs = try #require(toolRoot["messages"] as? [[String: Any]])
+        #expect(toolMsgs.count == 4)
+        #expect(toolMsgs[0]["role"] as? String == "system")
+        #expect((toolMsgs[2]["tool_calls"] as? [[String: Any]])?.count == 1)
+        #expect(toolMsgs[3]["role"] as? String == "tool")
+        #expect(toolMsgs[3]["tool_call_id"] as? String == "call_1")
+
+        let replyJSON = Data(#"{"choices":[{"message":{"content":"","tool_calls":[{"id":"call_9","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Austin\"}"}}]},"finish_reason":"tool_calls"}]}"#.utf8)
+        let decodedReply = try #require(LocalLlama.answer(replyJSON))
+        #expect(decodedReply.finishReason == "tool_calls")
+        #expect(decodedReply.toolCalls.count == 1)
+        #expect(decodedReply.toolCalls[0].name == "get_weather")
+        #expect(decodedReply.toolCalls[0].argumentsJSON.contains("Austin"))
     }
 
     // MARK: - 4. Role-Based Tested Model Catalog Invariants
 
     @Test func testedCatalogSeparatesMetricsAndEnforcesHonestCapabilityBadges() throws {
         // Every built-in model record must separate download, working memory (>= download), and tested context.
-        for name in ["inkling-mini-jangh2", "inkling-mini-ud-q3-gguf", "inkling-mini-nvfp4-gguf"] {
+        for name in ["qwen35-4b-vmlx", "inkling-mini-jangh2", "inkling-mini-ud-q3-gguf", "inkling-mini-nvfp4-gguf", "qwen38-27b-vmlx"] {
             let rec = LocalModelCatalog.builtInRecord(for: name)
             #expect(rec != nil, "Missing tested catalog record for built-in model \(name)")
             if let rec {
                 #expect(rec.downloadGB > 0)
                 #expect(rec.workingMemoryGB >= rec.downloadGB)
                 #expect(rec.testedContextTokens > 0)
-                // Current built-in JANGH2/GGUF models are text-only & do not pass tools: never advertise false badges!
-                #expect(!rec.capabilities.images)
-                #expect(!rec.capabilities.tools)
-                #expect(!rec.capabilities.badges.contains("Photos"))
-                #expect(!rec.capabilities.badges.contains("Coding tools"))
             }
         }
+
+        // Verified built-in capability pills reflect exact end-to-end hardware evals.
+        let qwen4b = try #require(LocalModelCatalog.builtInRecord(for: "qwen35-4b-vmlx"))
+        #expect(qwen4b.capabilities.images && qwen4b.capabilities.tools)
+        #expect(qwen4b.capabilities.badges.contains("Photos"))
+        #expect(qwen4b.capabilities.badges.contains("Coding tools"))
+
+        let inklingFast = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-jangh2"))
+        #expect(!inklingFast.capabilities.images)
+        #expect(inklingFast.capabilities.tools)
+        #expect(!inklingFast.capabilities.badges.contains("Photos"))
+        #expect(inklingFast.capabilities.badges.contains("Coding tools"))
+
+        let qwen27b = try #require(LocalModelCatalog.builtInRecord(for: "qwen38-27b-vmlx"))
+        #expect(qwen27b.capabilities.images && qwen27b.capabilities.tools)
+        #expect(qwen27b.minMacRAMGiB == 36)
+        #expect(qwen27b.recommendedMinChipTier == .max)
+
+        let inklingGGUF = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-nvfp4-gguf"))
+        #expect(!inklingGGUF.capabilities.images && !inklingGGUF.capabilities.tools)
 
         // External loopback vision servers accurately report Photos + Coding tools, while text-only models do not.
         let splashInkling = LocalModelCatalog.externalCapabilities(server: .splash, modelID: "Inkling-2-Mini-IQ4_NL")
@@ -240,25 +279,27 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(qwenCoding.tools)
 
         // Hardware-tier role recommendations work cleanly across chip generation, bandwidth tier, and RAM.
-        // 8 GB Base Mac: gracefully steps Everyday & Coding down to Aion 2.3B instead of recommending OOM models.
-        #expect(LocalModelCatalog.recommended(for: .fastSmall, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "aion-1.0-instruct-2.3b")
-        #expect(LocalModelCatalog.recommended(for: .everyday, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "aion-1.0-instruct-2.3b")
-        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "aion-1.0-instruct-2.3b")
+        // 8 GB Base Mac: built-in Qwen 3.5 4B (Fast + Vision) handles Everyday, Fast & small, and Coding cleanly!
+        #expect(LocalModelCatalog.recommended(for: .fastSmall, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "qwen35-4b-vmlx")
+        #expect(LocalModelCatalog.recommended(for: .everyday, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "qwen35-4b-vmlx")
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 8, chipTier: .base, chipGeneration: 2)?.id == "qwen35-4b-vmlx")
 
-        // 16 GB Base Mac: Everyday is lean Inkling JANGH2; Coding steps down instead of recommending 32 GB+ models.
+        // 16 GB Base Mac: Everyday is Inkling JANGH2; Fast & small is Qwen 3.5 4B; Coding steps down cleanly.
         #expect(LocalModelCatalog.recommended(for: .everyday, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "inkling-mini-jangh2")
+        #expect(LocalModelCatalog.recommended(for: .fastSmall, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "qwen35-4b-vmlx")
         #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 16, chipTier: .base, chipGeneration: 1)?.id == "inkling-mini-jangh2")
 
-        // 32 GB Base/Pro Mac: sparse MoE (Inkling NVFP4 / Qwen3.6-35B-A3B) ranks ahead of dense 27B (Qwen3.8 / DaisyRose).
+        // 32 GB Base/Pro Mac: sparse MoE (Inkling NVFP4 / Qwen3.6-35B-A3B) ranks ahead of dense 27B (Qwen 3.8 / DaisyRose).
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 32, chipTier: .base, chipGeneration: 4)?.id == "inkling-mini-nvfp4-gguf")
         let base32Coding = LocalModelCatalog.records(for: .codingTools, memoryGiB: 32, chipTier: .base)
         let moeIdx = try #require(base32Coding.firstIndex(where: { $0.id == "qwen3.6-35b-a3b" }))
-        let denseIdx = try #require(base32Coding.firstIndex(where: { $0.id == "qwen3.8-27b" }))
+        let denseIdx = try #require(base32Coding.firstIndex(where: { $0.id == "qwen38-27b-vmlx" }))
         #expect(moeIdx < denseIdx)
         #expect(base32Coding[denseIdx].bandwidthNote(chipTier: .base) == "Best on Max/Ultra")
         #expect(base32Coding[moeIdx].bandwidthNote(chipTier: .base) == nil)
 
-        // 48 GB Max Mac: Max bandwidth removes dense 27B warning & surfaces Inkling NVFP4 as verified coding pick.
-        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 48, chipTier: .max, chipGeneration: 4)?.id == "inkling-mini-nvfp4-gguf")
+        // 48 GB Max Mac: built-in Qwen 3.8 27B (Coding + Vision) wins Coding & tools with zero bandwidth warning.
+        #expect(LocalModelCatalog.recommended(for: .codingTools, memoryGiB: 48, chipTier: .max, chipGeneration: 4)?.id == "qwen38-27b-vmlx")
         #expect(base32Coding[denseIdx].bandwidthNote(chipTier: .max) == nil)
         #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 48, chipTier: .max, chipGeneration: 4).contains("Max tier"))
         #expect(LocalModelCatalog.hardwareGuidance(memoryGiB: 32, chipTier: .base, chipGeneration: 4).contains("Base/Pro tier"))

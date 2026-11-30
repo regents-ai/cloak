@@ -1493,6 +1493,177 @@
           "sha256": "bf09342d285139fd37ce10c70878af1d52cb390e9901e10248654293a80ee636"
         }
       ]
+    },
+    {
+      "name": "qwen35-4b-vmlx",
+      "role": "Fast & small multimodal Local answer model for 8 GB+ Apple silicon Macs: mlx-community's 4-bit MLX quantization of Qwen/Qwen3.5-4B (3.06 GB, Apache-2.0), supporting native Photos Q&A (MLXVLM) and structured tool calling on cloak-worker-vmlx.",
+      "repo": "mlx-community/Qwen3.5-4B-MLX-4bit",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "engine": "vmlx",
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen 3.5 4B (Fast + Vision)",
+        "memory_gib": 4.2,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-11-29T00:00:00.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen3.5-4B"
+      ],
+      "library": "mlx",
+      "architectures": [
+        "Qwen3_5ForConditionalGeneration"
+      ],
+      "quantization": "MLX-4bit",
+      "total_bytes": 3061129077,
+      "files": [
+        {
+          "path": "chat_template.jinja",
+          "size": 7756,
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+        },
+        {
+          "path": "config.json",
+          "size": 3366,
+          "sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 3034300695,
+          "sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "size": 101944,
+          "sha256": "52e534c41f7b97708329c85f762e5882bf48bd5955a422c6ae74eba321e6048a"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 390,
+          "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+        },
+        {
+          "path": "processor_config.json",
+          "size": 1300,
+          "sha256": "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 19989343,
+          "sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 1139,
+          "sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182"
+        },
+        {
+          "path": "video_preprocessor_config.json",
+          "size": 385,
+          "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+        },
+        {
+          "path": "vocab.json",
+          "size": 6722759,
+          "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+        }
+      ]
+    },
+    {
+      "name": "qwen38-27b-vmlx",
+      "role": "Coding & Vision baseline for >=36 GB Apple silicon Macs (best on Max/Ultra bandwidth): lmstudio-community's 4-bit MLX quantization of Qwen/Qwen3.8-27B (16.08 GB, Apache-2.0), supporting native Photos Q&A (MLXVLM) and structured tool calling on cloak-worker-vmlx.",
+      "repo": "lmstudio-community/Qwen3.8-27B-MLX-4bit",
+      "revision": "6067b15cf581666a4aecf6af3afaba4bb5efc20c",
+      "engine": "vmlx",
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen 3.8 27B (Coding + Vision)",
+        "memory_gib": 26.0,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-11-29T00:00:00.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen3.8-27B"
+      ],
+      "library": "mlx",
+      "architectures": [
+        "Qwen3_5ForConditionalGeneration"
+      ],
+      "quantization": "MLX-4bit",
+      "total_bytes": 16081498220,
+      "files": [
+        {
+          "path": "chat_template.jinja",
+          "size": 8952,
+          "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+        },
+        {
+          "path": "config.json",
+          "size": 4932,
+          "sha256": "14b65a0ee06517060a6bbd979bb1a8ff54e7b304b1a1f01d54344b88b8285e85"
+        },
+        {
+          "path": "generation_config.json",
+          "size": 202,
+          "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+        },
+        {
+          "path": "model-00001-of-00003.safetensors",
+          "size": 5343268752,
+          "sha256": "471a9a81b54dddbfef43e8a71960ca24ad3c727891c6b0750a9db9a214aab504"
+        },
+        {
+          "path": "model-00002-of-00003.safetensors",
+          "size": 5354185100,
+          "sha256": "e7474b8f968f4078dfd4889925961c5b0da9939219b614dba08eb63c46590de7"
+        },
+        {
+          "path": "model-00003-of-00003.safetensors",
+          "size": 5357087747,
+          "sha256": "1038989bed1346ecdb541a45c078df2aae99a9509f35bfd51e7a04802a5d8402"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "size": 218281,
+          "sha256": "13b840162b4cb35c66fef7df072f7dbb4717908204364f5e5d9f9655a2758fa8"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 390,
+          "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+        },
+        {
+          "path": "processor_config.json",
+          "size": 991,
+          "sha256": "45fc17c8dd2474af6b493b52483c26c0584b0082d368c480f9fa611e73070040"
+        },
+        {
+          "path": "tokenizer.json",
+          "size": 19989325,
+          "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 10404,
+          "sha256": "47a7a8371379b07650b22f3c8a78c32fed85c4e35ea88e3da0c4b7a7611e8082"
+        },
+        {
+          "path": "video_preprocessor_config.json",
+          "size": 385,
+          "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+        },
+        {
+          "path": "vocab.json",
+          "size": 6722759,
+          "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+        }
+      ]
     }
   ]
 }

@@ -49,9 +49,16 @@ struct CloakVmlxWorkerMain {
             stop("cannot load \(name): \(error)", status: 3)
         }
 
-        // Keep MLX buffer cache bounded so 16 GB Macs stay comfortably under
-        // macOS memory pressure limits (~10.3 GiB peak for JANGH2).
-        Memory.cacheLimit = 512 * 1024 * 1024
+        // Scale MLX buffer cache and RAM-only paged KV block pool conservatively to this Mac's RAM
+        // so 8 GB and 16 GB Macs stay well below macOS memory pressure limits.
+        let physRAM = ProcessInfo.processInfo.physicalMemory
+        if physRAM < (12 << 30) {
+            Memory.cacheLimit = 256 * 1024 * 1024
+        } else if physRAM < (24 << 30) {
+            Memory.cacheLimit = 384 * 1024 * 1024
+        } else {
+            Memory.cacheLimit = 512 * 1024 * 1024
+        }
 
         let isVisionBundle: Bool = {
             let configURL = directory.appending(path: "config.json")
@@ -61,24 +68,25 @@ struct CloakVmlxWorkerMain {
             return root["vision_config"] != nil || root["visual"] != nil
         }()
 
+        let tokenizerLoader = CloakTokenizerLoader(inner: #huggingFaceTokenizerLoader())
         let container: ModelContainer
         let supportsImages: Bool
         do {
             if isVisionBundle {
                 do {
                     container = try await VLMModelFactory.shared.loadContainer(
-                        from: directory, using: #huggingFaceTokenizerLoader())
+                        from: directory, using: tokenizerLoader)
                     supportsImages = true
                 } catch {
                     // Some bundles carry a `vision_config` block in config.json without shipping
                     // vision weights (e.g. text-only JANGH2 conversions) — fall back cleanly to LLM.
                     container = try await LLMModelFactory.shared.loadContainer(
-                        from: directory, using: #huggingFaceTokenizerLoader())
+                        from: directory, using: tokenizerLoader)
                     supportsImages = false
                 }
             } else {
                 container = try await LLMModelFactory.shared.loadContainer(
-                    from: directory, using: #huggingFaceTokenizerLoader())
+                    from: directory, using: tokenizerLoader)
                 supportsImages = false
             }
         } catch {
@@ -88,7 +96,14 @@ struct CloakVmlxWorkerMain {
         // Enable strictly in-memory (RAM-only, zero SSD writes) paged KV prefix caching
         // so multi-turn conversations and coding-agent loops reuse prompt prefixes ~12-15x faster
         // without ever persisting prompts or KV tensors to disk.
-        let maxCacheBlocks = ProcessInfo.processInfo.physicalMemory >= (32 << 30) ? 1024 : 512
+        let maxCacheBlocks: Int
+        if physRAM < (12 << 30) {
+            maxCacheBlocks = 128
+        } else if physRAM < (24 << 30) {
+            maxCacheBlocks = 256
+        } else {
+            maxCacheBlocks = 512
+        }
         let cacheConfig = CacheCoordinatorConfig(
             usePagedCache: true,
             enableDiskCache: false,
@@ -116,6 +131,40 @@ struct CloakVmlxWorkerMain {
         } catch {
             await worker.finish()
             stop("\(error)")
+        }
+    }
+}
+
+/// Bridges newer Hugging Face `tokenizer_class` names (e.g. `Qwen3_5Tokenizer` on
+/// Qwen3.8-27B / DaisyRose-27B MLX bundles) to swift-transformers' `Qwen2Tokenizer`
+/// via a temporary symlink shim, leaving the SHA-256-pinned model folder untouched.
+private struct CloakTokenizerLoader: TokenizerLoader {
+    let inner: any TokenizerLoader
+
+    func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
+        let overrideClass = Self.neededOverride(in: directory)
+        let resolved = JangLoader.resolveTokenizerClassSubstitution(
+            for: directory, overrideClass: overrideClass)
+        defer {
+            if resolved != directory {
+                try? FileManager.default.removeItem(at: resolved)
+            }
+        }
+        return try await inner.load(from: resolved)
+    }
+
+    private static func neededOverride(in directory: URL) -> String? {
+        let configURL = directory.appending(path: "tokenizer_config.json")
+        guard let data = try? Data(contentsOf: configURL),
+            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let raw = root["tokenizer_class"] as? String
+        else { return nil }
+        let trimmed = raw.replacingOccurrences(of: "Fast", with: "")
+        switch trimmed {
+        case "Qwen3_5Tokenizer", "Qwen3Tokenizer", "Qwen2VLTokenizer":
+            return "Qwen2Tokenizer"
+        default:
+            return nil
         }
     }
 }

@@ -225,8 +225,8 @@ public enum LocalModelCatalog {
             workingMemoryGB: 12.9,
             testedContextTokens: 19_456,
             minMacRAMGiB: 16,
-            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
-            evidence: "Batch #1 verified on M4 Max 48 GB: 5/5 suites PASS, 0 loops, 12.90 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
+            capabilities: LocalModelCapabilities(images: false, tools: true, streaming: true, reasoningEffort: true),
+            evidence: "Batch #1 + Tool Calling verified on M4 Max 48 GB: 6/6 suites PASS (tool_calling_roundtrip 2.60 s), 0 loops, 12.91 GB measured peak unified footprint with DSpark MTP (~10.3 GB lean without MTP), RAM-only KV prefix cache. Text-only in current JANGH2 MLX bundle."
         ),
         TestedModelRecord(
             id: "inkling-mini-ud-q3-gguf",
@@ -285,25 +285,62 @@ public enum LocalModelCatalog {
 
         // MARK: Fast & small
         TestedModelRecord(
+            id: "qwen35-4b-vmlx",
+            builtInModelName: "qwen35-4b-vmlx",
+            name: "Qwen 3.5 4B (Fast + Vision)",
+            role: .fastSmall,
+            usedFor: "Quick replies, summaries, built-in Photos Q&A, and 8 GB+ Macs",
+            repo: "mlx-community/Qwen3.5-4B-MLX-4bit",
+            revision: "32f3e8ecf65426fc3306969496342d504bfa13f3",
+            license: "Apache-2.0",
+            engine: "vmlx-swift (52fdb628 · MLXVLM)",
+            status: .verifiedDefault,
+            downloadGB: 3.1,
+            workingMemoryGB: 5.0,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 8,
+            capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
+            evidence: "Verified on M4 Max 48 GB: 7/7 suites PASS (2.77 s cold load, 0.19–0.49 s TTFT, 68.9–71.5 tok/s, Photos Q&A 1.85 s, Tool Calling 2.62 s, 0 loops). Unlocks 8 GB Macs and 1-click offline Photos + CloakDoor tools."
+        ),
+        TestedModelRecord(
             id: "aion-1.0-instruct-2.3b",
             builtInModelName: nil,
             name: "Aion 1.0 Instruct 2.3B",
             role: .fastSmall,
-            usedFor: "Quick replies, rewrites, summaries, extraction, and 8 GB Macs",
+            usedFor: "Ultra-lightweight 2.3B text challenger once runtime arch lands",
             repo: "microsoft/Aion-1.0-Instruct-2.3B",
-            revision: "pending-mac-pin",
+            revision: "28902cbfd9f4",
             license: "MIT",
-            engine: "llama.cpp / MLX",
+            engine: "llama.cpp / vmlx-swift (aion arch pending)",
             status: .evaluationCandidate,
             downloadGB: 1.6,
             workingMemoryGB: 2.8,
             testedContextTokens: 32_768,
             minMacRAMGiB: 8,
             capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
-            evidence: "2.29B MIT-licensed text model with 32K context. Best lightweight candidate for 8 GB Macs and instant summaries; limited on deep multi-step reasoning."
+            evidence: "2.29B MIT-licensed text model with 32K context. Requires upstream `aion` / `aion_instruct` architecture support (not yet in llama.cpp b12633 or vmlx-swift 52fdb628)."
         ),
 
         // MARK: Coding & tools
+        TestedModelRecord(
+            id: "qwen38-27b-vmlx",
+            builtInModelName: "qwen38-27b-vmlx",
+            name: "Qwen 3.8 27B (Coding + Vision)",
+            role: .codingTools,
+            usedFor: "Flagship built-in coding, tool calling, and Photos Q&A on ≥36 GB Max/Ultra Macs",
+            repo: "lmstudio-community/Qwen3.8-27B-MLX-4bit",
+            revision: "6067b15cf581666a4aecf6af3afaba4bb5efc20c",
+            license: "Apache-2.0",
+            engine: "vmlx-swift (52fdb628 · MLXVLM)",
+            status: .verifiedDefault,
+            downloadGB: 16.1,
+            workingMemoryGB: 26.9,
+            testedContextTokens: 32_768,
+            minMacRAMGiB: 36,
+            recommendedMinChipTier: .max,
+            capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
+            evidence: "Head-to-head winner on M4 Max 48 GB (won 6/8 metrics vs DaisyRose-27B): 7/7 suites PASS (9.85 s cold load, 14.1–14.8 tok/s, 26.89 GB peak footprint, Photos Q&A 1.42 s, Tool Calling 14.72 s, 0 loops)."
+        ),
         TestedModelRecord(
             id: "inkling-mini-nvfp4-gguf",
             builtInModelName: "inkling-mini-nvfp4-gguf",
@@ -342,42 +379,23 @@ public enum LocalModelCatalog {
             evidence: "Measured on M4 Max 48 GB: 180 tok/s on mlx-serve and 261 tok/s BS=1 / 519 tok/s BS=4 on Splash 1.7.3 (18.4 GB RSS). Sparse 3B-active MoE stays snappy even on 32 GB Base/Pro Macs."
         ),
         TestedModelRecord(
-            id: "qwen3.8-27b",
-            builtInModelName: nil,
-            name: "Qwen3.8-27B",
-            role: .codingTools,
-            usedFor: "Dense coding, reasoning, and visual comparison baseline on ≥32 GB Max/Ultra Macs",
-            repo: "Qwen/Qwen3.8-27B",
-            revision: "pending-eval",
-            license: "Qwen Community",
-            engine: "llama.cpp / Splash / mlx-serve",
-            status: .evaluationCandidate,
-            downloadGB: 16.5,
-            workingMemoryGB: 22.0,
-            testedContextTokens: 32_768,
-            minMacRAMGiB: 32,
-            recommendedMinChipTier: .max,
-            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
-            evidence: "Dense 27B coding reference baseline (best on Max/Ultra bandwidth). Supports vision & tools via Splash or mlx-serve; head-to-head eval compares stock Qwen vs DaisyRose."
-        ),
-        TestedModelRecord(
             id: "daisyrose-27b",
             builtInModelName: nil,
             name: "DaisyRose-27B",
             role: .codingTools,
-            usedFor: "First RL coding & multi-step agent challenger to Qwen3.8-27B",
-            repo: "RadixArk/DaisyRose-27B",
-            revision: "pending-eval",
+            usedFor: "RL coding & multi-step agent alternative to Qwen 3.8 27B",
+            repo: "mlx-community/DaisyRose-27B-4bit",
+            revision: "895983ea8d4244e855f6fbde2c3fa8261af202ef",
             license: "Apache-2.0",
-            engine: "llama.cpp / mlx-serve",
+            engine: "vmlx-swift (52fdb628 · MLXVLM)",
             status: .evaluationCandidate,
-            downloadGB: 16.5,
-            workingMemoryGB: 22.0,
+            downloadGB: 16.1,
+            workingMemoryGB: 26.7,
             testedContextTokens: 32_768,
-            minMacRAMGiB: 32,
+            minMacRAMGiB: 36,
             recommendedMinChipTier: .max,
             capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
-            evidence: "RadixArk RL derivative preserving Qwen3.8 architecture and image support (best on Max/Ultra bandwidth). Head-to-head CloakDoor coding eval vs stock Qwen3.8-27B required before promotion."
+            evidence: "Measured on M4 Max 48 GB: 7/7 suites PASS (10.77 s load, 13.2–14.5 tok/s, 26.70 GB peak, Photos 1.65 s, Tools 15.04 s, 0 loops). Tighter coding answer (14.26 s vs 16.51 s), trailed Qwen 3.8 27B on 6/8 speed metrics."
         ),
         TestedModelRecord(
             id: "qwen3.8-27b-super-adapter",
@@ -528,22 +546,22 @@ public enum LocalModelCatalog {
         let isM5Plus = (chipGeneration ?? 0) >= 5
         switch memoryGiB {
         case ..<12:
-            return "8 GB tier: use Aion 2.3B for fast local replies plus 0 MB native transcription & document reading; use Private Cloud for heavy coding."
+            return "8 GB tier: use built-in Qwen 3.5 4B (Fast + Vision) for chat & Photos Q&A plus 0 MB native transcription & PDF reading; use Private Cloud for heavy coding."
         case 12..<20:
             let chipNote = isM1M2 ? " (pure Swift vmlx-swift / llama.cpp on M1/M2)" : ""
-            return "16 GB tier: lean Inkling 2 Mini (JANGH2) with one active generation\(chipNote); Bonsai 2.5 is the top memory challenger."
+            return "16 GB tier: Inkling 2 Mini (Fast) for Everyday and Qwen 3.5 4B for quick Photos Q&A\(chipNote); Bonsai 2.5 is the top memory challenger."
         case 20..<30:
-            return "24 GB tier: Inkling 2 Mini (Fast) runs comfortably with DSpark headroom; Bonsai 2.5 & Prime are top evaluation upgrades."
+            return "24 GB tier: Inkling 2 Mini (Fast) runs comfortably with DSpark headroom plus Qwen 3.5 4B for Photos Q&A; Bonsai 2.5 & Prime are top evaluation upgrades."
         case 30..<60:
-            if chipTier >= .max {
-                return "32–48 GB Max tier: Inkling 2 Mini for Everyday use, with Max bandwidth for Qwen3.6-35B-A3B (180–261 tok/s) and dense Qwen3.8-27B / DaisyRose-27B coding & vision."
+            if chipTier >= .max, memoryGiB >= 36 {
+                return "36–48 GB Max tier: Inkling 2 Mini (Fast) for Everyday, Qwen 3.5 4B for quick tasks, and built-in Qwen 3.8 27B (Coding + Vision) with Max memory bandwidth."
             }
-            return "32–48 GB Base/Pro tier: Inkling 2 Mini for Everyday use, and sparse MoE models (Inkling NVFP4 / Qwen3.6-35B-A3B) so coding stays fast on Base/Pro bandwidth."
+            return "32–48 GB Base/Pro tier: Inkling 2 Mini for Everyday, Qwen 3.5 4B for Photos Q&A, and sparse MoE models (Inkling NVFP4 / Qwen3.6-35B-A3B) so coding stays fast on Base/Pro bandwidth."
         case 60..<192:
             let nax = isM5Plus ? " with M5 Neural Accelerator fast prefill" : ""
-            return "64–128 GB tier: room for Everyday + dense Coding/Vision (DaisyRose-27B / Qwen3.8-27B / Kolibri 1.1) and Darkbloom concurrently\(nax)."
+            return "64–128 GB tier: room for Everyday + built-in Qwen 3.8 27B (Coding + Vision) / DaisyRose-27B / Kolibri 1.1 and Darkbloom concurrently\(nax)."
         default:
-            return "192 GB+ tier: fits 594B/17B-active Inkling 2 Small alongside Everyday & Coding models with generous context and Darkbloom headroom."
+            return "192 GB+ tier: fits 594B/17B-active Inkling 2 Small alongside Everyday & Coding + Vision models with generous context and Darkbloom headroom."
         }
     }
 
