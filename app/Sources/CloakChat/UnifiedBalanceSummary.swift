@@ -1,0 +1,250 @@
+import Foundation
+
+/// Honest, non-custodial Unified Private Balance summary across Cloak's four
+/// equal Private Cloud rails (`Boundless`, `NEAR AI`, `Venice`, `zkAPI`) plus
+/// the optional `Arc` USDC bridge.
+///
+/// Accounting invariants:
+/// - Sums USD-denominated stablecoin & credit balances in exact integer micro-USD
+///   (`1 USD = 1_000_000` micro-USD) to avoid floating-point drift.
+/// - Never fabricates an ETH/USD exchange rate from an external price oracle:
+///   zkAPI ETH balances are displayed distinctly alongside the USD total.
+/// - Respects `SecurityProfile` strictly (hides disabled rails and excludes
+///   their balances from the active summary).
+public struct UnifiedBalanceSummary: Sendable, Equatable {
+    public enum ProviderID: String, CaseIterable, Identifiable, Sendable {
+        case boundless
+        case near
+        case venice
+        case zkapi
+
+        public var id: String { rawValue }
+
+        public var name: String {
+            switch self {
+            case .boundless: "Boundless"
+            case .near: "NEAR AI"
+            case .venice: "Venice"
+            case .zkapi: "zkAPI"
+            }
+        }
+
+        public var privacyTag: String {
+            switch self {
+            case .boundless: "Tempo USDC.e · MPP"
+            case .near: "Hardware TEE · E2EE"
+            case .venice: "Zero-retention · Base USDC / Key"
+            case .zkapi: "Unlinkable ZK · ETH + Tor"
+            }
+        }
+    }
+
+    public struct ProviderRow: Identifiable, Sendable, Equatable {
+        public let id: ProviderID
+        public let name: String
+        public let privacyTag: String
+        public let statusText: String
+        public let isReady: Bool
+
+        public init(id: ProviderID, name: String, privacyTag: String, statusText: String, isReady: Bool) {
+            self.id = id
+            self.name = name
+            self.privacyTag = privacyTag
+            self.statusText = statusText
+            self.isReady = isReady
+        }
+    }
+
+    public struct Inputs: Sendable, Equatable {
+        public var profile: SecurityProfile
+        public var boundlessDepositMicroUSD: UInt64
+        public var boundlessWalletMicroUSD: UInt64
+        public var veniceCreditMicroUSD: UInt64
+        public var veniceWalletMicroUSD: UInt64
+        public var veniceKeySaved: Bool
+        public var veniceUsesKey: Bool
+        public var arcBridgeMicroUSD: UInt64
+        public var nearKeySaved: Bool
+        public var zkAPIPrivateGwei: UInt64
+        public var zkAPIFundingWei: UInt64
+
+        public init(
+            profile: SecurityProfile = .privateCloud,
+            boundlessDepositMicroUSD: UInt64 = 0,
+            boundlessWalletMicroUSD: UInt64 = 0,
+            veniceCreditMicroUSD: UInt64 = 0,
+            veniceWalletMicroUSD: UInt64 = 0,
+            veniceKeySaved: Bool = false,
+            veniceUsesKey: Bool = false,
+            arcBridgeMicroUSD: UInt64 = 0,
+            nearKeySaved: Bool = false,
+            zkAPIPrivateGwei: UInt64 = 0,
+            zkAPIFundingWei: UInt64 = 0
+        ) {
+            self.profile = profile
+            self.boundlessDepositMicroUSD = boundlessDepositMicroUSD
+            self.boundlessWalletMicroUSD = boundlessWalletMicroUSD
+            self.veniceCreditMicroUSD = veniceCreditMicroUSD
+            self.veniceWalletMicroUSD = veniceWalletMicroUSD
+            self.veniceKeySaved = veniceKeySaved
+            self.veniceUsesKey = veniceUsesKey
+            self.arcBridgeMicroUSD = arcBridgeMicroUSD
+            self.nearKeySaved = nearKeySaved
+            self.zkAPIPrivateGwei = zkAPIPrivateGwei
+            self.zkAPIFundingWei = zkAPIFundingWei
+        }
+    }
+
+    /// Combined USD balance in micro-USD across allowed USD-denominated rails.
+    public let totalSpendableMicroUSD: UInt64
+    /// Separate zkAPI ETH total in gwei (private deposit + funding wallet), nil when zero.
+    public let totalZkAPIGwei: UInt64
+    /// Whether NEAR AI has a saved API key (when allowed by profile).
+    public let nearReady: Bool
+    /// Equal alphabetical provider rows allowed under the current SecurityProfile.
+    public let providers: [ProviderRow]
+    /// Number of allowed providers currently funded or keyed and ready to use.
+    public let readyProviderCount: Int
+    /// True when USD rails hold > $0.00 but < $1.00.
+    public let isLowBalance: Bool
+    /// True when USD rails hold > $50.00 (beta small-balance reminder).
+    public let exceedsBetaGuidance: Bool
+
+    public init(inputs: Inputs) {
+        let allowToken = inputs.profile.allowsTokenInference
+        let allowNear = inputs.profile.allowsNear
+        let allowZk = inputs.profile.allowsZkAPI
+
+        let boundlessTotal = allowToken ? (inputs.boundlessDepositMicroUSD &+ inputs.boundlessWalletMicroUSD) : 0
+        let veniceTotal = allowToken ? (inputs.veniceCreditMicroUSD &+ inputs.veniceWalletMicroUSD) : 0
+        let arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
+
+        let combinedUSD = boundlessTotal &+ veniceTotal &+ arcTotal
+        let fundingGwei = inputs.zkAPIFundingWei / 1_000_000_000
+        let combinedZkGwei = allowZk ? (inputs.zkAPIPrivateGwei &+ fundingGwei) : 0
+        let isNearReady = allowNear && inputs.nearKeySaved
+
+        self.totalSpendableMicroUSD = combinedUSD
+        self.totalZkAPIGwei = combinedZkGwei
+        self.nearReady = isNearReady
+        self.isLowBalance = combinedUSD > 0 && combinedUSD < 1_000_000
+        self.exceedsBetaGuidance = combinedUSD > 50_000_000
+
+        // Build equal alphabetical provider rows: Boundless, NEAR AI, Venice, zkAPI.
+        var rows: [ProviderRow] = []
+        if allowToken {
+            let ready = boundlessTotal > 0
+            let status: String
+            if inputs.boundlessDepositMicroUSD > 0 {
+                status = "\(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit"
+            } else if inputs.boundlessWalletMicroUSD > 0 {
+                status = "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) Tempo"
+            } else {
+                status = "Not funded"
+            }
+            rows.append(ProviderRow(
+                id: .boundless,
+                name: ProviderID.boundless.name,
+                privacyTag: ProviderID.boundless.privacyTag,
+                statusText: status,
+                isReady: ready
+            ))
+        }
+        if allowNear {
+            rows.append(ProviderRow(
+                id: .near,
+                name: ProviderID.near.name,
+                privacyTag: ProviderID.near.privacyTag,
+                statusText: isNearReady ? "API key ready" : "No API key",
+                isReady: isNearReady
+            ))
+        }
+        if allowToken {
+            let ready = veniceTotal > 0 || (inputs.veniceUsesKey && inputs.veniceKeySaved)
+            let status: String
+            if inputs.veniceUsesKey {
+                if inputs.veniceCreditMicroUSD > 0 {
+                    status = "Key · \(Self.formatUSD(inputs.veniceCreditMicroUSD))"
+                } else {
+                    status = inputs.veniceKeySaved ? "API key ready" : "No API key"
+                }
+            } else if inputs.veniceCreditMicroUSD > 0 {
+                status = "\(Self.formatUSD(inputs.veniceCreditMicroUSD)) credit"
+            } else if inputs.veniceWalletMicroUSD > 0 {
+                status = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) Base"
+            } else {
+                status = "Not funded"
+            }
+            rows.append(ProviderRow(
+                id: .venice,
+                name: ProviderID.venice.name,
+                privacyTag: ProviderID.venice.privacyTag,
+                statusText: status,
+                isReady: ready
+            ))
+        }
+        if allowZk {
+            let ready = combinedZkGwei > 0
+            let status = ready ? Self.formatETH(gwei: combinedZkGwei) : "Not funded"
+            rows.append(ProviderRow(
+                id: .zkapi,
+                name: ProviderID.zkapi.name,
+                privacyTag: ProviderID.zkapi.privacyTag,
+                statusText: status,
+                isReady: ready
+            ))
+        }
+
+        self.providers = rows
+        self.readyProviderCount = rows.filter(\.isReady).count
+    }
+
+    /// Formatted combined USD total (e.g. `"$14.20"`).
+    public var formattedTotalUSD: String {
+        Self.formatUSD(totalSpendableMicroUSD)
+    }
+
+    /// Compact menu-bar badge string when USD balance is positive (`"$14.20"`), nil when `$0.00`.
+    public var menuBadge: String? {
+        guard totalSpendableMicroUSD > 0 else { return nil }
+        return formattedTotalUSD
+    }
+
+    /// Formatted zkAPI ETH balance when positive (e.g. `"0.0085 ETH"`), nil when zero.
+    public var zkAPIETHText: String? {
+        guard totalZkAPIGwei > 0 else { return nil }
+        return Self.formatETH(gwei: totalZkAPIGwei)
+    }
+
+    /// Exact integer micro-USD formatter (`1_500_000` -> `"$1.50"`).
+    public static func formatUSD(_ microUSD: UInt64) -> String {
+        let cents = (microUSD + 5_000) / 10_000
+        let dollars = cents / 100
+        let rem = cents % 100
+        return String(format: "$%llu.%02llu", dollars, rem)
+    }
+
+    /// Formats gwei cleanly as ETH (`1_000_000_000` gwei = `1 ETH`).
+    public static func formatETH(gwei: UInt64) -> String {
+        let eth = Double(gwei) / 1_000_000_000.0
+        if eth >= 0.1 {
+            return String(format: "%.3f ETH", eth)
+        }
+        return String(format: "%.4f ETH", eth)
+    }
+
+    /// Converts a floating USD amount into integer micro-USD safely.
+    public static func microUSD(fromDollars usd: Double?) -> UInt64 {
+        guard let usd, usd.isFinite, usd > 0 else { return 0 }
+        return UInt64((usd * 1_000_000.0).rounded())
+    }
+
+    /// Converts a `Decimal` USD balance (e.g. Venice credit/API USD) into exact integer micro-USD.
+    public static func microUSD(fromDecimal usd: Decimal?) -> UInt64 {
+        guard let usd, usd > 0 else { return 0 }
+        let scaled = NSDecimalNumber(decimal: usd * Decimal(1_000_000))
+        let rounded = scaled.rounding(accordingToBehavior: nil)
+        let value = rounded.int64Value
+        return value > 0 ? UInt64(value) : 0
+    }
+}

@@ -27,6 +27,7 @@ final class MenuPanelController: NSObject {
         let tryCloudModel: () -> Void
         let selectMode: (Chat.Kind) -> Void
         let activeMode: () -> Chat.Kind
+        let fundsBadge: () -> String?
         let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
         #if DARKBLOOM
         let showDarkbloom: () -> Void
@@ -652,11 +653,19 @@ private struct MenuPanelView: View {
                     actions.showSettings()
                 }
                 if showFundsShortcut {
-                    PanelTileButton(title: "Funds", symbol: "creditcard", fill: surfaceFill, stroke: surfaceStroke) {
+                    let balanceBadge = actions.fundsBadge()
+                    PanelTileButton(
+                        title: "Funds",
+                        symbol: "creditcard",
+                        badge: balanceBadge,
+                        badgeTint: .green,
+                        fill: surfaceFill,
+                        stroke: surfaceStroke
+                    ) {
                         dismiss()
                         actions.showFunds()
                     }
-                    .frame(width: 108)
+                    .frame(width: balanceBadge == nil ? 108 : 140)
                 }
             }
             if settings.securityProfile.allowsAnyCloud && state.selectedMode == .llama {

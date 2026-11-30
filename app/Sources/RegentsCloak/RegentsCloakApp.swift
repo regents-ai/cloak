@@ -600,6 +600,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             activeMode: { [unowned self] in
                 madeChat?.kind ?? .llama
             },
+            fundsBadge: { [unowned self] in
+                guard let chat = madeChat else { return nil }
+                return UnifiedBalanceBuilder.snapshot(
+                    settings: .standard,
+                    wallet: chat.wallet,
+                    veniceMode: chat.veniceMode,
+                    arcMode: chat.arcMode,
+                    payer: chat.payer,
+                    nearMode: nearMode
+                ).menuBadge
+            },
             menuStatusSnapshot: { [unowned self] in
                 let chatLocal = madeChat?.activeLocalRequestCount ?? 0
                 let chatCloud = madeChat?.activeCloudRequestCount ?? 0

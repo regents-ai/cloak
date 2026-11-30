@@ -36,6 +36,7 @@ final class QuickPrompt {
     @ObservationIgnored private var hosting: NSHostingController<QuickBarView>!
     @ObservationIgnored private var answerTask: Task<Void, Never>?
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
+    @ObservationIgnored private var presentedAt: ContinuousClock.Instant?
 
     init(
         settings: AppSettings,
@@ -75,6 +76,9 @@ final class QuickPrompt {
         panel.contentView = glass
         panel.onResignKey = { [weak self] in
             guard let self else { return }
+            if let presentedAt = self.presentedAt, presentedAt.duration(to: .now) < .milliseconds(350) {
+                return
+            }
             // Keep open while actively dictating or streaming an inline answer.
             if !self.voice.isListening && !self.state.isAnswering {
                 self.dismiss()
@@ -118,6 +122,7 @@ final class QuickPrompt {
     }
 
     func present() {
+        presentedAt = .now
         state.notice = nil
         state.errorText = nil
         state.clipboardAvailable = NSPasteboard.general.string(forType: .string)?

@@ -1,0 +1,71 @@
+import CloakChat
+import Foundation
+import Testing
+
+@Suite("Unified Private Balance (#4)")
+struct UnifiedBalanceTests {
+    @Test("Aggregates Boundless, Venice, and Arc micro-USD accurately without float drift")
+    func aggregatesUSDBalancesAccurately() {
+        let summary = UnifiedBalanceSummary(inputs: .init(
+            profile: .privateCloud,
+            boundlessDepositMicroUSD: 4_250_000,   // $4.25
+            boundlessWalletMicroUSD: 1_000_000,    // $1.00
+            veniceCreditMicroUSD: 3_500_000,       // $3.50
+            veniceWalletMicroUSD: 2_250_000,       // $2.25
+            arcBridgeMicroUSD: 5_000_000,          // $5.00
+            nearKeySaved: true,
+            zkAPIPrivateGwei: 8_500_000            // 0.0085 ETH
+        ))
+
+        #expect(summary.totalSpendableMicroUSD == 16_000_000)
+        #expect(summary.formattedTotalUSD == "$16.00")
+        #expect(summary.menuBadge == "$16.00")
+        #expect(summary.zkAPIETHText == "0.0085 ETH")
+        #expect(summary.nearReady)
+        #expect(summary.readyProviderCount == 4)
+        #expect(!summary.isLowBalance)
+        #expect(!summary.exceedsBetaGuidance)
+        // Strict equal alphabetical order: Boundless, NEAR AI, Venice, zkAPI
+        #expect(summary.providers.map(\.name) == ["Boundless", "NEAR AI", "Venice", "zkAPI"])
+    }
+
+    @Test("Respects SecurityProfile boundaries strictly")
+    func respectsSecurityProfiles() {
+        let localOnly = UnifiedBalanceSummary(inputs: .init(
+            profile: .localOnly,
+            boundlessDepositMicroUSD: 10_000_000,
+            veniceCreditMicroUSD: 10_000_000,
+            nearKeySaved: true,
+            zkAPIPrivateGwei: 5_000_000
+        ))
+        #expect(localOnly.totalSpendableMicroUSD == 0)
+        #expect(localOnly.zkAPIETHText == nil)
+        #expect(!localOnly.nearReady)
+        #expect(localOnly.providers.isEmpty)
+
+        let zkOnly = UnifiedBalanceSummary(inputs: .init(
+            profile: .anonCloud,
+            boundlessDepositMicroUSD: 10_000_000,
+            veniceCreditMicroUSD: 10_000_000,
+            nearKeySaved: true,
+            zkAPIPrivateGwei: 12_000_000
+        ))
+        #expect(zkOnly.totalSpendableMicroUSD == 0)
+        #expect(zkOnly.zkAPIETHText == "0.0120 ETH")
+        #expect(!zkOnly.nearReady)
+        #expect(zkOnly.providers.map(\.id) == [.zkapi])
+    }
+
+    @Test("Flags low balance (<$1) and beta balance guidance (>$50)")
+    func flagsLowAndHighThresholds() {
+        let low = UnifiedBalanceSummary(inputs: .init(profile: .privateCloud, boundlessDepositMicroUSD: 450_000))
+        #expect(low.formattedTotalUSD == "$0.45")
+        #expect(low.isLowBalance)
+        #expect(!low.exceedsBetaGuidance)
+
+        let high = UnifiedBalanceSummary(inputs: .init(profile: .privateCloud, veniceWalletMicroUSD: 75_000_000))
+        #expect(high.formattedTotalUSD == "$75.00")
+        #expect(!high.isLowBalance)
+        #expect(high.exceedsBetaGuidance)
+    }
+}

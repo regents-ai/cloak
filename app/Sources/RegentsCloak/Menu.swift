@@ -68,6 +68,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         tryCloudModel: @escaping () -> Void,
         selectMode: @escaping (Chat.Kind) -> Void,
         activeMode: @escaping () -> Chat.Kind,
+        fundsBadge: @escaping () -> String?,
         menuStatusSnapshot: @escaping () -> CloakMenuStatus.Snapshot
     ) {
         self.supervisor = supervisor
@@ -113,6 +114,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                fundsBadge: fundsBadge,
                 menuStatusSnapshot: menuStatusSnapshot,
                 showDarkbloom: { AppDelegate.current.showDarkbloom() }
             )
@@ -121,6 +123,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                fundsBadge: fundsBadge,
                 menuStatusSnapshot: menuStatusSnapshot
             )
             #endif

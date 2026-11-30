@@ -531,20 +531,21 @@ private struct WalletsPane: View {
             } else if !settings.walletTermsAccepted {
                 WalletTermsGateView(settings: settings, embeddedInForm: true)
             } else {
+                let unified = UnifiedBalanceBuilder.snapshot(
+                    settings: settings,
+                    wallet: wallet,
+                    veniceMode: veniceMode,
+                    arcMode: arcMode,
+                    payer: payer,
+                    nearMode: nearMode
+                )
                 Form {
                     Section {
-                        HStack(spacing: 10) {
-                            Image(systemName: "creditcard")
-                                .foregroundStyle(.tint)
-                            Text("Manage balances, top-ups, and keys from the Funds menu.")
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Button("Open Funds", action: showFunds)
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .textSelection(.disabled)
-                                .tip("Open the Funds menu")
-                        }
+                        UnifiedBalanceCard(
+                            summary: unified,
+                            primaryActionTitle: "Open Funds",
+                            primaryAction: showFunds
+                        )
                     }
 
                     Section {

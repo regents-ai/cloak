@@ -21,6 +21,7 @@ import SwiftUI
 /// to pay. The wallet is read each time this opens on a chat it pays for.
 struct WalletView: View {
     enum FundsTab: String, CaseIterable, Identifiable {
+        case overview
         case boundless
         case near
         case venice
@@ -31,6 +32,7 @@ struct WalletView: View {
 
         var title: String {
             switch self {
+            case .overview: "Overview"
             case .boundless: "Boundless"
             case .near: "NEAR AI"
             case .venice: "Venice"
@@ -43,7 +45,7 @@ struct WalletView: View {
             switch profile {
             case .localOnly: []
             case .anonCloud: [.zkapi]
-            case .privateCloud: [.boundless, .near, .venice, .zkapi, .arcBridge]
+            case .privateCloud: [.overview, .boundless, .near, .venice, .zkapi, .arcBridge]
             }
         }
 
@@ -52,7 +54,7 @@ struct WalletView: View {
             case .token: payProvider == .venice ? .venice : .boundless
             case .near: .near
             case .v: .zkapi
-            case .llama: .boundless
+            case .llama: .overview
             }
             let allowed = Self.visibleTabs(for: profile)
             self = allowed.contains(preferred) ? preferred : (allowed.first ?? .zkapi)
@@ -192,6 +194,52 @@ struct WalletView: View {
                         }
                     }
                     switch tab {
+                    case .overview:
+                        let unified = UnifiedBalanceBuilder.snapshot(
+                            settings: settings,
+                            wallet: wallet,
+                            veniceMode: veniceMode,
+                            arcMode: arcMode,
+                            payer: payer,
+                            nearMode: nearMode
+                        )
+                        Section {
+                            UnifiedBalanceCard(summary: unified)
+                        }
+                        Section {
+                            ForEach(unified.providers) { row in
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(row.isReady ? Color.green : Color.secondary.opacity(0.35))
+                                        .frame(width: 7, height: 7)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.name)
+                                            .font(.callout.weight(.medium))
+                                        Text(row.privacyTag)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(row.statusText)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(row.isReady ? .primary : .secondary)
+                                    Button("Manage") {
+                                        switch row.id {
+                                        case .boundless: tab = .boundless
+                                        case .near: tab = .near
+                                        case .venice: tab = .venice
+                                        case .zkapi: tab = .zkapi
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        } header: {
+                            Text("Private Cloud Rails")
+                        } footer: {
+                            Text("Each rail is self-custodial or brings your own key — inspect any rail directly or back up all EVM wallets with .cloakvault.")
+                        }
                     case .boundless:
                         Section {
                             TokenTorToggleRow(settings: settings)
@@ -234,6 +282,13 @@ struct WalletView: View {
             }
             .refreshable {
                 switch tab {
+                case .overview:
+                    if tokenReady {
+                        await wallet.refresh()
+                        await veniceMode.refresh()
+                    }
+                    await arcMode.refresh()
+                    if running { payer.follow() }
                 case .boundless:
                     guard tokenReady else { return }
                     await wallet.refresh()
@@ -282,6 +337,17 @@ struct WalletView: View {
                 .font(.callout)
                 // Only while there is something to read again.
                 switch tab {
+                case .overview:
+                    SymbolButton("Refresh All", symbol: "arrow.clockwise") {
+                        Task {
+                            if tokenReady {
+                                await wallet.refresh()
+                                await veniceMode.refresh()
+                            }
+                            await arcMode.refresh()
+                            if running { payer.follow() }
+                        }
+                    }
                 case .boundless where tokenReady && wallet.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await wallet.refresh() } }
                 case .venice where tokenReady:
@@ -317,6 +383,14 @@ struct WalletView: View {
         .task(id: "\(settings.walletTermsAccepted)-\(tab.rawValue)-\(running)-\(tokenReady)") {
             guard settings.walletTermsAccepted else { return }
             switch tab {
+            case .overview:
+                await wallet.ensureLoaded()
+                if tokenReady {
+                    await wallet.refresh()
+                    await veniceMode.refresh()
+                }
+                await arcMode.refresh()
+                if running { payer.follow() }
             case .boundless:
                 await wallet.ensureLoaded()
                 if tokenReady { await wallet.refresh() }
@@ -447,6 +521,8 @@ private struct WhyCryptoButton: View {
 
     var body: some View {
         let note: String = switch tab {
+        case .overview:
+            "Cloak aggregates your spendable self-custodial USD balances across Boundless, Venice, and Arc without custodial lock-in, keeping zkAPI ETH and NEAR AI API keys clearly separated on this Mac."
         case .boundless:
             "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
         case .near:
