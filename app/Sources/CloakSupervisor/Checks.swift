@@ -49,10 +49,32 @@ enum Checks {
 
     /// Each check's finding, and the failure it stands for when it failed.
     /// The model is the one that rewords.
-    static func run(_ manifest: Manifest, _ layout: Layout, hardware: Hardware) async -> [(Finding, Failure?)] {
+    /// - Parameter requiredPacks: On-demand runtime packs that MUST be present
+    ///   and verified for this check (for example `[.linuxVM]` before booting
+    ///   the guest VM, or `[]` during `cloak doctor` where uninstalled optional
+    ///   packs are reported cleanly as on-demand).
+    static func run(
+        _ manifest: Manifest,
+        _ layout: Layout,
+        hardware: Hardware,
+        requiredPacks: Set<Manifest.RuntimePackID> = [.linuxVM]
+    ) async -> [(Finding, Failure?)] {
         let model = manifest.rewordingModel
         var results = [manifest.answerCheck(model, hardware: hardware)]
         for pin in manifest.pins {
+            if let pack = manifest.pack(for: pin.part),
+               !requiredPacks.contains(pack.id),
+               !FileManager.default.isReadableFile(atPath: layout.url(pin).path) {
+                results.append((
+                    Finding(
+                        name: pin.part.rawValue,
+                        passed: true,
+                        detail: "\(pack.title): available on demand (not installed yet)"
+                    ),
+                    nil
+                ))
+                continue
+            }
             results.append(await pinCheck(pin, at: layout.url(pin)))
         }
         results.append(modelCheck(model, in: layout.model(model)))

@@ -73,6 +73,9 @@ done
 for delta in "$out"/*.delta; do
 	[ -f "$delta" ] && set -- "$@" "$delta"
 done
+for pack in "$out"/Cloak-Runtime-*.tar.gz; do
+	[ -f "$pack" ] && set -- "$@" "$pack"
+done
 
 gh release create "$tag" "$@" \
 	--repo "$repo" \

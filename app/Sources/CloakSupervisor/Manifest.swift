@@ -31,9 +31,70 @@ public struct Manifest: Codable, Sendable, Equatable {
         /// Direct (no-Tor) host helper for Token Inference, cloak-sender.
         case sender
 
-        /// Parts required in every release bundle regardless of whether the
-        /// optional vMLX worker is bundled.
+        /// Parts required in every release bundle regardless of whether
+        /// optional engines or on-demand runtime packs are bundled.
         static let core: [Part] = [.kernel, .initrd, .tor, .libevent, .worker, .near, .sender]
+
+        /// POSIX permissions applied when installing this part into Application Support.
+        public var installPermissions: Int {
+            switch self {
+            case .worker, .vmlxWorker, .nanoWorker, .nanoEngine, .tor, .near, .sender:
+                0o755
+            case .kernel, .initrd, .libevent, .vmlxMetallib, .nanoPreset:
+                0o644
+            }
+        }
+    }
+
+    /// Stable identifier for an optional SHA-256-pinned on-demand runtime pack.
+    public enum RuntimePackID: String, Codable, Sendable, CaseIterable, Identifiable {
+        /// Pure-Swift vMLX worker + compiled Metal shader bundle (`cloak-worker-vmlx` + `default.metallib`).
+        case vmlx
+        /// Sealed Linux microVM kernel + rootfs (`guest/Image` + `guest/initrd.gz`).
+        case linuxVM = "linux_vm"
+
+        public var id: String { rawValue }
+    }
+
+    /// Metadata for a SHA-256-pinned on-demand runtime archive hosted alongside a
+    /// Cloak release so the base app download stays tiny (~30–40 MB) while heavy
+    /// runtimes are verified and unpacked only when actually needed.
+    public struct RuntimePack: Codable, Sendable, Equatable, Identifiable {
+        public var id: RuntimePackID
+        public var title: String
+        public var summary: String
+        public var archiveURL: URL
+        public var archiveSize: Int
+        public var archiveSHA256: String
+        public var parts: [Part]
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case title
+            case summary
+            case archiveURL = "archiveUrl"
+            case archiveSize
+            case archiveSHA256 = "archiveSha256"
+            case parts
+        }
+
+        public init(
+            id: RuntimePackID,
+            title: String,
+            summary: String,
+            archiveURL: URL,
+            archiveSize: Int,
+            archiveSHA256: String,
+            parts: [Part]
+        ) {
+            self.id = id
+            self.title = title
+            self.summary = summary
+            self.archiveURL = archiveURL
+            self.archiveSize = archiveSize
+            self.archiveSHA256 = archiveSHA256
+            self.parts = parts
+        }
     }
 
     /// A part's path in the bundle's Resources folder, and its sha256.
@@ -157,14 +218,52 @@ public struct Manifest: Codable, Sendable, Equatable {
     /// Every model that can answer Local Llama chats, the least memory first.
     public var answerModels: [Model]
     public var pins: [Pin]
+    /// Optional SHA-256-pinned runtime packs that can be downloaded on demand
+    /// instead of shipping inside the base `.dmg`.
+    public var runtimePacks: [RuntimePack]
 
-    public init(release: String, build: String, cloakMemory: UInt64, model: String, answerModels: [Model], pins: [Pin]) {
+    public init(
+        release: String,
+        build: String,
+        cloakMemory: UInt64,
+        model: String,
+        answerModels: [Model],
+        pins: [Pin],
+        runtimePacks: [RuntimePack] = []
+    ) {
         self.release = release
         self.build = build
         self.cloakMemory = cloakMemory
         self.model = model
         self.answerModels = answerModels
         self.pins = pins
+        self.runtimePacks = runtimePacks
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        release = try container.decode(String.self, forKey: .release)
+        build = try container.decode(String.self, forKey: .build)
+        cloakMemory = try container.decode(UInt64.self, forKey: .cloakMemory)
+        model = try container.decode(String.self, forKey: .model)
+        answerModels = try container.decode([Model].self, forKey: .answerModels)
+        pins = try container.decode([Pin].self, forKey: .pins)
+        runtimePacks = try container.decodeIfPresent([RuntimePack].self, forKey: .runtimePacks) ?? []
+    }
+
+    /// Returns the pin for `part`, if present in the manifest.
+    public func pin(for part: Part) -> Pin? {
+        pins.first { $0.part == part }
+    }
+
+    /// Returns the on-demand runtime pack descriptor for `id`, if configured.
+    public func pack(_ id: RuntimePackID) -> RuntimePack? {
+        runtimePacks.first { $0.id == id }
+    }
+
+    /// Returns the on-demand runtime pack that owns `part`, if any.
+    public func pack(for part: Part) -> RuntimePack? {
+        runtimePacks.first { $0.parts.contains(part) }
     }
 
     /// The model that rewords. It answers Local Llama chats too, unless
@@ -208,9 +307,14 @@ public struct Manifest: Codable, Sendable, Equatable {
             Part.core
             + (hasVmlx ? [.vmlxWorker, .vmlxMetallib] : [])
             + (hasNano ? [.nanoWorker, .nanoEngine, .nanoPreset] : [])
+        let pinnedParts = Set(manifest.pins.map(\.part))
+        let packPartsValid = manifest.runtimePacks.allSatisfy { pack in
+            !pack.parts.isEmpty && pack.parts.allSatisfy { pinnedParts.contains($0) }
+        }
         guard manifest.pins.map(\.part).sorted(by: { $0.rawValue < $1.rawValue })
             == expectedParts.sorted(by: { $0.rawValue < $1.rawValue }),
-            manifest.answerModels.contains(where: { $0.name == manifest.model })
+            manifest.answerModels.contains(where: { $0.name == manifest.model }),
+            packPartsValid
         else {
             throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: url.path])
         }
@@ -219,7 +323,8 @@ public struct Manifest: Codable, Sendable, Equatable {
 }
 
 /// Where Cloak's files are on this Mac: the bundle's Resources folder, which
-/// holds every pinned part, and the Application Support folder.
+/// holds bundled pinned parts, and the Application Support folder, which holds
+/// models, worker copies, and verified on-demand runtime packs.
 public struct Layout: Sendable {
     public var bundle: URL
     public var support: URL
@@ -229,8 +334,34 @@ public struct Layout: Sendable {
         self.support = support
     }
 
-    func url(_ pin: Manifest.Pin) -> URL {
+    /// Folder inside Application Support where SHA-256-verified on-demand runtime
+    /// packs (such as `vmlx` and `linux_vm`) are stored.
+    public var runtimes: URL { support.appending(path: "runtimes") }
+
+    /// Path of `pin` inside the app bundle's Resources folder.
+    public func bundledURL(_ pin: Manifest.Pin) -> URL {
         bundle.appending(path: pin.path)
+    }
+
+    /// Path of `pin` inside Application Support's verified on-demand runtimes folder.
+    public func installedRuntimeURL(_ pin: Manifest.Pin) -> URL {
+        runtimes.appending(path: pin.path)
+    }
+
+    /// Whether `pin` is bundled directly inside `Contents/Resources/`.
+    public func isBundled(_ pin: Manifest.Pin) -> Bool {
+        FileManager.default.isReadableFile(atPath: bundledURL(pin).path)
+    }
+
+    /// Resolves `pin` to its bundled file when present in `Contents/Resources/`,
+    /// falling back to the verified on-demand runtime installation under
+    /// `Application Support/Regents Cloak/runtimes/`.
+    public func url(_ pin: Manifest.Pin) -> URL {
+        let bundled = bundledURL(pin)
+        if FileManager.default.isReadableFile(atPath: bundled.path) {
+            return bundled
+        }
+        return installedRuntimeURL(pin)
     }
 
     func url(_ part: Manifest.Part, in manifest: Manifest) -> URL {

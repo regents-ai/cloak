@@ -227,10 +227,15 @@ public final class ModelDownload {
 
     /// Download, or Continue: starts fetching what is not in place, unless
     /// it is certain to fail.
+    /// Optional hook invoked right as a download starts (for example, to
+    /// pre-fetch a SHA-256-pinned on-demand runtime pack needed by this model).
+    @ObservationIgnored public var onWillStart: (@MainActor () -> Void)?
+
     public func start() {
         guard case .stopped = state else { return }
         refresh()
         guard case .stopped = state, blocked == nil else { return }
+        onWillStart?()
         begin()
     }
 

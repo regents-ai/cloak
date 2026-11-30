@@ -111,6 +111,9 @@ struct DetailsView: View {
                         .controlSize(.small)
                 }
             }
+            if !supervisor.manifest.runtimePacks.isEmpty {
+                runtimePacksSection
+            }
             verificationSection
             negotiatedCryptoSection
             Section {
@@ -150,6 +153,7 @@ struct DetailsView: View {
             )
         }
         .task {
+            supervisor.runtimePacks.refreshAsync()
             verification = await ReleaseVerification.inspectCurrentBundle()
             recentCrash = await Task.detached(priority: .utility) {
                 DiagnosticReport.latestCrash()
@@ -161,6 +165,132 @@ struct DetailsView: View {
                 guard !Task.isCancelled else { break }
                 memory = sample
             } while (try? await Task.sleep(for: .seconds(3))) != nil
+        }
+    }
+
+    @ViewBuilder
+    private var runtimePacksSection: some View {
+        Section {
+            ForEach(supervisor.manifest.runtimePacks) { pack in
+                let packState = supervisor.runtimePacks.state(for: pack.id)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(pack.title)
+                                    .font(.callout.weight(.medium))
+                                runtimePackBadge(packState, archiveSize: pack.archiveSize)
+                            }
+                            Text(pack.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        runtimePackAction(pack: pack, state: packState)
+                    }
+                    if case .downloading(let done, let total) = packState, total > 0 {
+                        HStack(spacing: 8) {
+                            ProgressView(value: Double(done), total: Double(total))
+                                .controlSize(.small)
+                            Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if case .extracting = packState {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Verifying SHA-256 and unpacking…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if case .failed(let message) = packState {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("On-Demand Runtimes")
+        } footer: {
+            Text("Downloaded only when needed and verified against SHA-256 pins embedded in Cloak's Apple-notarized manifest.")
+        }
+    }
+
+    @ViewBuilder
+    private func runtimePackBadge(_ state: RuntimePackManager.PackState, archiveSize: Int) -> some View {
+        switch state {
+        case .bundled:
+            Text("Bundled")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+        case .installed(let bytes):
+            Text("Installed · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.green)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.green.opacity(0.12), in: Capsule())
+        case .notInstalled:
+            Text("\(ByteCountFormatter.string(fromByteCount: Int64(archiveSize), countStyle: .file)) download")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+        case .downloading:
+            Text("Downloading")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+        case .extracting:
+            Text("Verifying")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
+        case .failed:
+            Text("Failed")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+        }
+    }
+
+    @ViewBuilder
+    private func runtimePackAction(pack: Manifest.RuntimePack, state: RuntimePackManager.PackState) -> some View {
+        switch state {
+        case .bundled:
+            EmptyView()
+        case .installed:
+            let inUse = pack.id == .linuxVM && supervisor.phase != .paused && supervisor.phase != .ready
+            Button("Remove") {
+                supervisor.runtimePacks.remove(pack.id)
+            }
+            .controlSize(.small)
+            .disabled(inUse)
+        case .notInstalled, .failed:
+            Button("Download") {
+                supervisor.runtimePacks.startDownload(pack.id)
+            }
+            .controlSize(.small)
+        case .downloading, .extracting:
+            Button("Cancel") {
+                supervisor.runtimePacks.cancel(pack.id)
+            }
+            .controlSize(.small)
         }
     }
 

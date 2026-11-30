@@ -78,6 +78,16 @@ notarize "$work/Cloak.zip"
 xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 
+# Notarize the on-demand vMLX executable binary (when slim build produced runtime packs)
+# so Apple's notarization service registers its CDHash before users fetch it on demand.
+if [ -f "app/build/runtime-packs-staging/vmlx/worker/cloak-worker-vmlx" ]; then
+	ditto -c -k "app/build/runtime-packs-staging/vmlx/worker/cloak-worker-vmlx" "$work/cloak-worker-vmlx.zip"
+	notarize "$work/cloak-worker-vmlx.zip"
+fi
+for pack in app/build/runtime-packs/Cloak-Runtime-*.tar.gz; do
+	[ -f "$pack" ] && cp "$pack" "$out/"
+done
+
 # A writable image first, mounted where Finder does not show it: the
 # window's layout names its picture by an alias that is only right when
 # made on the volume itself. Then the compressed, read-only image from it.
@@ -189,6 +199,11 @@ for delta in "$out"/*.delta; do
 	[ -f "$delta" ] || continue
 	delta_sha256=$(shasum -a 256 "$delta" | awk '{print $1}')
 	printf '%s  %s\n' "$delta_sha256" "$(basename "$delta")" >> "$out/SHA256SUMS.txt"
+done
+for pack in "$out"/Cloak-Runtime-*.tar.gz; do
+	[ -f "$pack" ] || continue
+	pack_sha256=$(shasum -a 256 "$pack" | awk '{print $1}')
+	printf '%s  %s\n' "$pack_sha256" "$(basename "$pack")" >> "$out/SHA256SUMS.txt"
 done
 
 cat > "$out/checksums.json" <<EOF

@@ -21,6 +21,7 @@ its pin before each start of it.
     uv run app/manifest.py <Resources folder> <build>
 """
 
+import argparse
 import hashlib
 import json
 import sys
@@ -61,9 +62,42 @@ def digest(path: Path) -> str:
 
 
 def main() -> None:
-    resources, build = Path(sys.argv[1]), sys.argv[2]
+    parser = argparse.ArgumentParser(description="Write Contents/Resources/manifest.json for Cloak.")
+    parser.add_argument("resources", type=Path)
+    parser.add_argument("build", type=str)
+    parser.add_argument("--runtime-packs", type=Path, default=None, help="JSON file describing on-demand runtime packs")
+    args = parser.parse_args()
+
+    resources, build = args.resources, args.build
     release = json.loads((ROOT / "app/release.json").read_text())
     models = {m["name"]: m for m in json.loads((ROOT / "reference/models.json").read_text())["models"]}
+
+    pack_part_paths: dict[str, Path] = {}
+    runtime_packs_out: list[dict] = []
+    if args.runtime_packs and args.runtime_packs.is_file():
+        raw_packs = json.loads(args.runtime_packs.read_text())
+        for entry in raw_packs:
+            archive = Path(entry["archive_path"])
+            staging = Path(entry["staging_dir"])
+            runtime_packs_out.append({
+                "id": entry["id"],
+                "title": entry["title"],
+                "summary": entry["summary"],
+                "archive_url": entry["archive_url"],
+                "archive_size": archive.stat().st_size,
+                "archive_sha256": digest(archive),
+                "parts": entry["parts"],
+            })
+            for part_name, rel_path in entry["part_files"].items():
+                pack_part_paths[part_name] = staging / rel_path
+
+    def part_file(part_name: str, rel_path: str) -> Path:
+        bundled = resources / rel_path
+        if bundled.is_file():
+            return bundled
+        if part_name in pack_part_paths and pack_part_paths[part_name].is_file():
+            return pack_part_paths[part_name]
+        return bundled
 
     def file(model: dict, entry: dict) -> dict:
         source = models[entry.get("from", model["name"])]
@@ -90,8 +124,8 @@ def main() -> None:
             }
         return out
 
-    has_vmlx = all((resources / path).is_file() for _, path in OPTIONAL_VMLX_PARTS)
-    has_nano = all((resources / path).is_file() for _, path in OPTIONAL_NANO_PARTS)
+    has_vmlx = all(part_file(part, path).is_file() for part, path in OPTIONAL_VMLX_PARTS)
+    has_nano = all(part_file(part, path).is_file() for part, path in OPTIONAL_NANO_PARTS)
     answer_models = sorted(
         (
             answer_model(m)
@@ -115,8 +149,10 @@ def main() -> None:
         "cloak_memory": round(release["cloak_memory_gib"] * 2**30),
         "model": release["model"],
         "answer_models": answer_models,
-        "pins": [{"part": part, "path": path, "sha256": digest(resources / path)} for part, path in parts],
+        "pins": [{"part": part, "path": path, "sha256": digest(part_file(part, path))} for part, path in parts],
     }
+    if runtime_packs_out:
+        manifest["runtime_packs"] = runtime_packs_out
     (resources / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 

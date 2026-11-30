@@ -18,27 +18,40 @@
 # (decision 8a, 20 November 2026). Needs rustup, and guest/build.sh,
 # host/build.sh and llama-worker/install.sh to have run first.
 #
-#     app/build.sh                  builds Cloak.app (includes Inference Serving / Darkbloom)
+#     app/build.sh                  builds slim Cloak.app (~35 MB DMG) + SHA-256-pinned on-demand runtime packs
+#     app/build.sh full             builds self-contained full Cloak.app (bundles guest VM + vMLX)
 #     app/build.sh no-darkbloom     builds without Darkbloom's window
-#     app/build.sh dev              builds isolated Cloak Dev.app (sh.regents.cloak.dev,
-#                                   separate Application Support, Keychain, port 8743, no Sparkle)
-#     app/build.sh dev no-darkbloom builds isolated Cloak Dev.app without Darkbloom
+#     app/build.sh dev              builds isolated Cloak Dev.app (sh.regents.cloak.dev, full by default)
+#     app/build.sh dev slim         builds isolated slim Cloak Dev.app + local runtime packs
 set -eu
 cd "$(dirname "$0")/.."
 
 dev=""
+pack_mode=""
 darkbloom="-Xswiftc -DDARKBLOOM"
 for arg in "$@"; do
 	case "$arg" in
 	""|darkbloom) darkbloom="-Xswiftc -DDARKBLOOM" ;;
 	no-darkbloom) darkbloom="" ;;
 	dev) dev="1" ;;
+	slim) pack_mode="slim" ;;
+	full) pack_mode="full" ;;
 	*)
-		echo "usage: app/build.sh [dev] [no-darkbloom]" >&2
+		echo "usage: app/build.sh [dev] [slim|full] [no-darkbloom]" >&2
 		exit 2
 		;;
 	esac
 done
+
+# Production builds default to slim (on-demand SHA-256-pinned runtime packs);
+# local dev builds default to full unless `slim` is explicitly requested.
+if [ -z "$pack_mode" ]; then
+	if [ -n "$dev" ]; then
+		pack_mode="full"
+	else
+		pack_mode="slim"
+	fi
+fi
 
 identity=$(plutil -extract identity raw app/release.json)
 sign() {
@@ -85,7 +98,6 @@ if [ -n "$darkbloom" ]; then
 else
 	sed '/<command name="show darkbloom"/,/<\/command>/d' app/RegentsCloak.sdef > "$app/Contents/Resources/RegentsCloak.sdef"
 fi
-cp guest/build/Image guest/build/initrd.gz "$app/Contents/Resources/guest/"
 cp host/.build/tor/tor host/.build/tor/libevent-2.1.7.dylib "$app/Contents/Resources/tor/"
 cp guest/near/target/release/cloak-near "$app/Contents/Resources/near/"
 cp guest/sender/target/release/cloak-sender "$app/Contents/Resources/sender/"
@@ -93,17 +105,22 @@ cp guest/sender/target/release/cloak-sender "$app/Contents/Resources/sender/"
 # its Application Support folder at each Start and runs it from there: the
 # sandbox cannot start a program kept under ~/Documents or ~/Downloads.
 ditto "$worker" "$app/Contents/Resources/worker/cloak-rewriter-llama"
-if [ -f "$vmlx_worker" ] && [ -d "$vmlx_bundle" ]; then
-	ditto "$vmlx_worker" "$app/Contents/Resources/worker/cloak-worker-vmlx"
-	ditto "$vmlx_bundle" "$app/Contents/Resources/worker/mlx-swift_Cmlx.bundle"
-	sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$app/Contents/Resources/worker/cloak-worker-vmlx"
-fi
 if [ -f "$nano_worker" ] && [ -f "$nano_engine" ] && [ -f "$nano_preset" ]; then
 	ditto "$nano_worker" "$app/Contents/Resources/worker/cloak-worker-nano"
 	ditto "$nano_engine" "$app/Contents/Resources/worker/nano"
 	cp "$nano_preset" "$app/Contents/Resources/worker/inkling-safe.json"
 	sign --entitlements nano-worker/cloak-nano-engine.entitlements "$app/Contents/Resources/worker/nano"
 	sign --entitlements nano-worker/cloak-nano.entitlements "$app/Contents/Resources/worker/cloak-worker-nano"
+fi
+if [ "$pack_mode" = "full" ]; then
+	cp guest/build/Image guest/build/initrd.gz "$app/Contents/Resources/guest/"
+	if [ -f "$vmlx_worker" ] && [ -d "$vmlx_bundle" ]; then
+		ditto "$vmlx_worker" "$app/Contents/Resources/worker/cloak-worker-vmlx"
+		ditto "$vmlx_bundle" "$app/Contents/Resources/worker/mlx-swift_Cmlx.bundle"
+		sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$app/Contents/Resources/worker/cloak-worker-vmlx"
+	fi
+else
+	rmdir "$app/Contents/Resources/guest" 2>/dev/null || true
 fi
 # Signed before the manifest pins them: signing rewrites the file. The
 # worker is already signed so, into its sandbox, by llama-worker/install.sh.
@@ -191,7 +208,81 @@ if [ -x "$ai_tool" ]; then
 	rm -rf "$ai_work"
 fi
 
-PYTHONDONTWRITEBYTECODE=1 uv run app/manifest.py "$app/Contents/Resources" "$build"
+runtime_packs_manifest=""
+if [ "$pack_mode" = "slim" ]; then
+	packs_out="app/build/runtime-packs"
+	packs_stage="app/build/runtime-packs-staging"
+	rm -rf "$packs_out" "$packs_stage"
+	mkdir -p "$packs_out" "$packs_stage/linux_vm/guest"
+	tag="$release-$version"
+	downloads_base="${CLOAK_RUNTIME_BASE_URL:-https://github.com/regents-ai/cloak/releases/download/$tag}"
+
+	# Pack 1: Sealed Linux MicroVM (guest/Image + guest/initrd.gz)
+	cp guest/build/Image guest/build/initrd.gz "$packs_stage/linux_vm/guest/"
+	vm_tmp="$packs_out/linux_vm.tar.gz"
+	COPYFILE_DISABLE=1 tar -czf "$vm_tmp" -C "$packs_stage/linux_vm" guest/Image guest/initrd.gz
+	vm_sha8=$(shasum -a 256 "$vm_tmp" | awk '{print substr($1, 1, 8)}')
+	vm_archive="$packs_out/Cloak-Runtime-linux-vm-$vm_sha8.tar.gz"
+	mv "$vm_tmp" "$vm_archive"
+
+	# Pack 2: Apple Silicon MLX Engine (vMLX) — signed with Developer ID & sandbox entitlements
+	vmlx_archive=""
+	if [ -f "$vmlx_worker" ] && [ -d "$vmlx_bundle" ]; then
+		mkdir -p "$packs_stage/vmlx/worker/mlx-swift_Cmlx.bundle/Contents/Resources"
+		ditto "$vmlx_worker" "$packs_stage/vmlx/worker/cloak-worker-vmlx"
+		cp "$vmlx_bundle/Contents/Resources/default.metallib" "$packs_stage/vmlx/worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
+		sign --entitlements vmlx-worker/cloak-vmlx.entitlements "$packs_stage/vmlx/worker/cloak-worker-vmlx"
+		vmlx_tmp="$packs_out/vmlx.tar.gz"
+		COPYFILE_DISABLE=1 tar -czf "$vmlx_tmp" -C "$packs_stage/vmlx" \
+			worker/cloak-worker-vmlx \
+			worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib
+		vmlx_sha8=$(shasum -a 256 "$vmlx_tmp" | awk '{print substr($1, 1, 8)}')
+		vmlx_archive="$packs_out/Cloak-Runtime-vmlx-$vmlx_sha8.tar.gz"
+		mv "$vmlx_tmp" "$vmlx_archive"
+	fi
+
+	runtime_packs_manifest="$packs_out/packs.json"
+	python3 - "$runtime_packs_manifest" "$downloads_base" "$packs_stage" "$vmlx_archive" "$vm_archive" <<'PY'
+import json, os, sys
+out_path, base_url, stage_root, vmlx_archive, vm_archive = sys.argv[1:6]
+packs = []
+if vmlx_archive:
+    packs.append({
+        "id": "vmlx",
+        "title": "Apple Silicon MLX Engine (vMLX)",
+        "summary": "Fast local engine for Inkling 2 Mini, Qwen 3.5 4B, Qwen 3.8 27B, and Qwen 3.8 Flash Next.",
+        "archive_path": vmlx_archive,
+        "archive_url": f"{base_url}/{os.path.basename(vmlx_archive)}",
+        "staging_dir": os.path.join(stage_root, "vmlx"),
+        "parts": ["vmlx_worker", "vmlx_metallib"],
+        "part_files": {
+            "vmlx_worker": "worker/cloak-worker-vmlx",
+            "vmlx_metallib": "worker/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib",
+        },
+    })
+packs.append({
+    "id": "linux_vm",
+    "title": "Sealed Linux MicroVM",
+    "summary": "NIC-less Linux VM for Tor-routed zkAPI, Token Inference over Tor, and Sealed Agent Box.",
+    "archive_path": vm_archive,
+    "archive_url": f"{base_url}/{os.path.basename(vm_archive)}",
+    "staging_dir": os.path.join(stage_root, "linux_vm"),
+    "parts": ["kernel", "initrd"],
+    "part_files": {
+        "kernel": "guest/Image",
+        "initrd": "guest/initrd.gz",
+    },
+})
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(packs, f, indent=2)
+PY
+fi
+
+if [ -n "$runtime_packs_manifest" ]; then
+	PYTHONDONTWRITEBYTECODE=1 uv run app/manifest.py "$app/Contents/Resources" "$build" --runtime-packs "$runtime_packs_manifest"
+else
+	PYTHONDONTWRITEBYTECODE=1 uv run app/manifest.py "$app/Contents/Resources" "$build"
+fi
 
 # Inside out, as Sparkle's documentation orders it for an app signed
 # outside Xcode: its helpers, the framework, the widget extension, `cloak`, then the app.

@@ -105,6 +105,9 @@ public final class Supervisor {
     /// The worker for Local Llama chats while no run is up.
     private var localWorker = LocalWorker.none
     public let manifest: Manifest
+    /// Manages SHA-256-pinned on-demand runtime packs (`vmlx` MLX engine and
+    /// `linux_vm` sealed Linux microVM) for slim app downloads.
+    public let runtimePacks: RuntimePackManager
     /// Takes each connection the guest's agent opens to the door port, as a
     /// socket it owns: in the app, the door's. Set before the first start;
     /// with none, the guest's door port leads nowhere.
@@ -201,6 +204,7 @@ public final class Supervisor {
     ) throws {
         self.manifest = manifest
         self.layout = layout
+        self.runtimePacks = RuntimePackManager(manifest: manifest, layout: layout)
         self.hardware = hardware
         wantsCover = cover
         self.restAfter = restAfter
@@ -313,7 +317,7 @@ public final class Supervisor {
         case .status:
             return Response(refusal: nil, status: status)
         case .doctor:
-            let findings = await Checks.run(manifest, layout, hardware: hardware).map(\.0)
+            let findings = await Checks.run(manifest, layout, hardware: hardware, requiredPacks: []).map(\.0)
             return Response(refusal: nil, status: status, findings: findings)
         case .start: event = .start
         case .resume: event = .resume
@@ -465,7 +469,7 @@ public final class Supervisor {
         let (changes, change) = AsyncStream.makeStream(of: LocalChange.self)
         let rewriterRelay = manifest.canRunConcurrently(model, hardware: hardware) ? nil : stack.relay
         let start: @Sendable () async throws -> WorkerChannel = {
-            [before = localEnding, manifest, layout, hardware, logger, rewriterRelay] in
+            [before = localEnding, manifest, layout, runtimePacks, hardware, logger, rewriterRelay] in
             change.yield(.loading)
             await before?.value
             await rewriterRelay?.restNow()
@@ -492,6 +496,7 @@ public final class Supervisor {
                         arguments += ["--lora", layout.adapterFile(lora).path]
                     }
                 case .vmlx:
+                    try await runtimePacks.ensureInstalled(.vmlx)
                     try await Self.placeVmlxWorker(manifest, layout)
                     executable = layout.vmlxWorker
                 case .nano:
@@ -719,7 +724,9 @@ public final class Supervisor {
         endLocal(.interrupted)
         await localEnding?.value
         do {
-            for case (_, let failure?) in await Checks.run(manifest, layout, hardware: hardware) {
+            try await runtimePacks.ensureInstalled(.linuxVM)
+            try Task.checkCancellation()
+            for case (_, let failure?) in await Checks.run(manifest, layout, hardware: hardware, requiredPacks: [.linuxVM]) {
                 throw failure
             }
             try await Self.placeWorker(manifest, layout)

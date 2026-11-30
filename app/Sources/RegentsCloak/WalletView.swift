@@ -492,15 +492,39 @@ struct StartupProgressView: View {
                     .frame(width: 16, height: 16)
                     .accessibilityHidden(true)
 
-                    Text(step.detail(cover: cover))
-                        .font(.callout)
-                        .fontWeight(isActive ? .medium : .regular)
-                        .foregroundStyle(isActive ? .primary : (isDone ? .secondary : .tertiary))
-                        .lineLimit(2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(stepLabel(step, cover: cover))
+                            .font(.callout)
+                            .fontWeight(isActive ? .medium : .regular)
+                            .foregroundStyle(isActive ? .primary : (isDone ? .secondary : .tertiary))
+                            .lineLimit(2)
+                        if isActive && step == .checking,
+                           case .downloading(let done, let total) = supervisor.runtimePacks.state(for: .linuxVM),
+                           total > 0 {
+                            ProgressView(value: Double(done), total: Double(total))
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func stepLabel(_ step: Supervisor.StartStep, cover: Bool) -> String {
+        if step == .checking {
+            switch supervisor.runtimePacks.state(for: .linuxVM) {
+            case .downloading(let done, let total):
+                let doneText = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+                let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                return "Downloading Sealed Linux MicroVM (\(doneText) / \(totalText))…"
+            case .extracting:
+                return "Verifying Sealed Linux MicroVM SHA-256…"
+            default:
+                break
+            }
+        }
+        return step.detail(cover: cover)
     }
 }
 

@@ -79,7 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let supervisor = Launch.supervisor
     /// One for each model that answers Local Llama chats, smallest first.
-    let downloads = Launch.manifest.answerModels.map { ModelDownload(model: $0, manifest: Launch.manifest, layout: Launch.layout) }
+    let downloads: [ModelDownload] = Launch.manifest.answerModels.map { model in
+        let item = ModelDownload(model: model, manifest: Launch.manifest, layout: Launch.layout)
+        if model.engine == .vmlx {
+            item.onWillStart = {
+                Launch.supervisor.runtimePacks.startDownload(.vmlx)
+            }
+        }
+        return item
+    }
     /// Optional 44 MB uncensored LoRA adapter downloads, keyed by adapter name.
     let adapterDownloads: [String: ModelDownload] = {
         var map: [String: ModelDownload] = [:]
