@@ -1683,6 +1683,10 @@ private struct NearPane: View {
                         .foregroundStyle(.secondary)
                         .tip("More models in next update.")
                 }
+                Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
+                    Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
+                        .foregroundStyle(.secondary)
+                }
             } footer: {
                 Text("Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
             }

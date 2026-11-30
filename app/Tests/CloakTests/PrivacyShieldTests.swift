@@ -216,7 +216,7 @@ struct PrivacyShieldTests {
         let resp = try await Self.httpPost(port: door.port, path: "/v1/messages", apiKeyHeader: "x-api-key: \(pass)", body: payload)
         #expect(resp.status == 400)
         #expect(resp.body.contains("invalid_request_error"))
-        #expect(resp.body.contains("Blocked before sending"))
+        #expect(resp.body.contains("Nothing sent."))
         #expect(resp.body.contains("AWS Access Key"))
         // OpenAI endpoint also blocks and exposes the `secret_blocked` error code.
         let openAIPayload = #"{"model":"qwen/qwen3-coder","messages":[{"role":"tool","tool_call_id":"call_1","content":"AKIAIOSFODNN7EXAMPLE"}]}"#

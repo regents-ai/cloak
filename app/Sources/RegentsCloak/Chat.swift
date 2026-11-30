@@ -444,6 +444,16 @@ final class Chat {
     var cloudComposerNotice: String?
     /// Active post-send "What Cloak sent" receipt inspector sheet, if open.
     var inspectingSentReceipt: SentCloudReceipt?
+    /// Active "Try a cloud model…" continuation picker opened from a local answer.
+    struct PendingCloudContinuation: Identifiable {
+        let id = UUID()
+        let sourceConversationID: UUID
+        let sourceConversationTitle: String
+        let sourceTurn: Turn
+        let hadAttachments: Bool
+        let hadEarlierTurns: Bool
+    }
+    var pendingCloudContinuation: PendingCloudContinuation?
     /// Immutable receipts captured from the exact prepared request at dispatch time (keyed by turn ID).
     private(set) var sentCloudReceipts: [UUID: SentCloudReceipt] = [:]
     /// Number of entities masked on each cloud turn (in memory only for UI badge).
@@ -1696,7 +1706,9 @@ final class Chat {
         let destination = "\(providerName) · \(modelName)"
         let transport: String = switch mode {
         case .near:
-            settings.nearTor ? "Tor · hardware-attested NEAR enclave" : "Direct HTTPS · hardware-attested NEAR enclave"
+            settings.nearTor
+                ? "Tor · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
+                : "Direct HTTPS · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
         case .token:
             if settings.tokenTor {
                 usesVenice(for: conversation) ? "Tor · Venice AI" : "Tor · Boundless"
@@ -1737,10 +1749,17 @@ final class Chat {
             CloudSpendingSummary(method: "Free", detail: "Runs on this Mac.")
         }
 
+        let localExclusionNote: String = {
+            if let sourceTitle = conversation.continuedFromTitle, !sourceTitle.isEmpty {
+                return "Linked continuation from local chat “\(sourceTitle)”. Local files, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied."
+            }
+            return "Local files, USER.md, MEMORY.md, and approved folders are not included."
+        }()
         let includedContext = CloudIncludedContext(
             priorTurnCount: priorTurnCount,
             projectName: settings.activeProjectProfile?.name,
-            privateTermsCount: policy.privateTerms.count)
+            privateTermsCount: policy.privateTerms.count,
+            localContextExcludedNote: localExclusionNote)
 
         let prepared = PreparedCloudRequest(
             conversationID: conversation.id,
@@ -1769,6 +1788,56 @@ final class Chat {
             degradedPrivacyTurns[turn] = degradedNeuralReason
         }
         return .success((wire, workingMap, prepared))
+    }
+
+    /// Opens the explicit "Try a cloud model…" continuation sheet from a local answer.
+    /// Preserves per-thread mode locking and never silently copies local files, memory, or history.
+    func beginCloudContinuation(from conversationID: UUID, turn: Turn) {
+        guard settings.securityProfile.allowsAnyCloud,
+            let source = conversations.first(where: { $0.id == conversationID }),
+            kind(of: source) == .llama
+        else { return }
+        pendingCloudContinuation = PendingCloudContinuation(
+            sourceConversationID: source.id,
+            sourceConversationTitle: source.title,
+            sourceTurn: turn,
+            hadAttachments: !(turn.attachments ?? []).isEmpty,
+            hadEarlierTurns: source.turns.count > 1)
+    }
+
+    /// Creates a brand-new linked cloud conversation (defaulting to NEAR E2EE v3 when allowed)
+    /// containing ONLY the explicitly chosen prompt text, selects it, and immediately opens
+    /// **Review cloud request** so nothing leaves this Mac before review.
+    func confirmCloudContinuation(
+        _ pending: PendingCloudContinuation,
+        targetMode: Kind,
+        payProvider: PayProvider? = nil,
+        question: String,
+        includeLocalAnswer: Bool
+    ) {
+        pendingCloudContinuation = nil
+        guard isOpen, targetMode != .llama, isModeAllowed(targetMode),
+            let source = conversations.first(where: { $0.id == pending.sourceConversationID })
+        else { return }
+        let excerpt: String? = includeLocalAnswer ? pending.sourceTurn.answer : nil
+        let built = CloudRequestInspector.buildLinkedContinuation(
+            question: question,
+            localAnswerExcerpt: excerpt,
+            sourceConversation: source,
+            sourceTurn: pending.sourceTurn)
+        guard !Self.isBlank(built.draft) else { return }
+
+        // Never carry over local composer attachments, memory, or local history.
+        resetLocalAttachments()
+        agentOn = false
+        if targetMode == .token, let payProvider {
+            settings.payProvider = payProvider
+        }
+        kind = targetMode
+        conversations.insert(built.conversation, at: 0)
+        selection = built.conversation.id
+        draft = built.draft
+        openDraftCloudReview()
     }
 
     /// Opens **Review cloud request** for an existing unsent cloud turn.

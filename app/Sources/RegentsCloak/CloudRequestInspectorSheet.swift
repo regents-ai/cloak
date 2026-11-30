@@ -420,6 +420,226 @@ struct SentCloudReceiptSheet: View {
     }
 }
 
+/// Explicit "Try a cloud model…" continuation sheet opened from a local answer.
+/// Defaults to NEAR AI Gateway (E2EE v3) when permitted by Allowed connections,
+/// keeps the original local conversation strictly local-locked, and routes directly
+/// into **Review cloud request** so nothing leaves this Mac unreviewed.
+struct CloudContinuationSheet: View {
+    enum Destination: String, CaseIterable, Identifiable {
+        case near
+        case venice
+        case boundless
+        case zkapi
+
+        var id: Self { self }
+    }
+
+    let chat: Chat
+    let pending: Chat.PendingCloudContinuation
+    let showNearSettings: () -> Void
+    let onCancel: () -> Void
+
+    @State private var destination: Destination
+    @State private var questionText: String
+    @State private var includeLocalAnswer = false
+
+    init(
+        chat: Chat,
+        pending: Chat.PendingCloudContinuation,
+        showNearSettings: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.chat = chat
+        self.pending = pending
+        self.showNearSettings = showNearSettings
+        self.onCancel = onCancel
+        let profile = chat.settings.securityProfile
+        let initial: Destination = if profile.allowsNear {
+            .near
+        } else if profile.allowsTokenInference {
+            chat.settings.payProvider == .venice ? .venice : .boundless
+        } else {
+            .zkapi
+        }
+        _destination = State(initialValue: initial)
+        _questionText = State(initialValue: pending.sourceTurn.original)
+    }
+
+    private var allowedDestinations: [Destination] {
+        let profile = chat.settings.securityProfile
+        var list: [Destination] = []
+        if profile.allowsNear { list.append(.near) }
+        if profile.allowsTokenInference {
+            list.append(.venice)
+            list.append(.boundless)
+        }
+        if profile.allowsZkAPI { list.append(.zkapi) }
+        return list
+    }
+
+    private func label(for dest: Destination) -> (title: String, detail: String, symbol: String) {
+        switch dest {
+        case .near:
+            return (
+                "NEAR · \(Near.displayModel) (\(Near.encryptionLabel))",
+                "Hardware-attested TEE · end-to-end encrypted (v3) · NEAR API key",
+                "cpu"
+            )
+        case .venice:
+            return (
+                "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
+                "Zero-retention · \(chat.settings.venicePays == .key ? "Venice API key" : "Base USDC wallet")",
+                "bolt.shield"
+            )
+        case .boundless:
+            return (
+                "Boundless · \(Chat.shortModelName(chat.wallet.model))",
+                "Local rewrite · Tempo USDC.e wallet",
+                "arrow.triangle.branch"
+            )
+        case .zkapi:
+            return (
+                "zkAPI · \(chat.activeModelName(for: .v, conversation: nil))",
+                "Unlinkable one-time ZK proofs · Tor + local rewrite · ETH deposit",
+                "theatermasks"
+            )
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Try a cloud model")
+                        .font(.headline)
+                    Text("Opens a linked cloud chat and reviews the exact request before anything leaves this Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    InspectorSectionCard(title: "Cloud destination", symbol: "cloud") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(allowedDestinations) { dest in
+                                let info = label(for: dest)
+                                let selected = destination == dest
+                                Button {
+                                    destination = dest
+                                } label: {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                                            .padding(.top, 1)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(info.title)
+                                                .font(.callout.weight(selected ? .semibold : .medium))
+                                                .foregroundStyle(.primary)
+                                            Text(info.detail)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(8)
+                                    .background(
+                                        selected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if destination == .near && chat.nearMode.hasKey == false {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "key.fill")
+                                        .foregroundStyle(.orange)
+                                    Text("Add your NEAR API key in Settings before sending.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                    Button("Add NEAR Key…") {
+                                        onCancel()
+                                        showNearSettings()
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.top, 4)
+                            }
+                        }
+                    }
+
+                    InspectorSectionCard(title: "Text to carry into cloud chat", symbol: "text.alignleft") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextEditor(text: $questionText)
+                                .font(.callout)
+                                .frame(minHeight: 88, maxHeight: 140)
+                                .padding(6)
+                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+
+                            if let answer = pending.sourceTurn.answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Toggle("Include the local answer excerpt for comparison", isOn: $includeLocalAnswer)
+                                    .font(.caption)
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(
+                                    "Your original local chat stays strictly on this Mac.",
+                                    systemImage: "lock.laptopcomputer"
+                                )
+                                Label(
+                                    "Not copied: USER.md, MEMORY.md, approved folders\(pending.hadEarlierTurns ? ", earlier local turns" : "")\(pending.hadAttachments ? ", local attachments" : "").",
+                                    systemImage: "checkmark.shield"
+                                )
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                        }
+                    }
+                }
+                .padding(18)
+            }
+
+            Divider()
+
+            HStack {
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
+                Button("Review cloud request…") {
+                    let (mode, provider): (Chat.Kind, PayProvider?) = switch destination {
+                    case .near: (.near, nil)
+                    case .venice: (.token, .venice)
+                    case .boundless: (.token, .boundless)
+                    case .zkapi: (.v, nil)
+                    }
+                    chat.confirmCloudContinuation(
+                        pending,
+                        targetMode: mode,
+                        payProvider: provider,
+                        question: questionText,
+                        includeLocalAnswer: includeLocalAnswer)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(questionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 540, height: 520)
+    }
+}
+
 private struct InspectorSectionCard<Content: View>: View {
     let title: String
     let symbol: String

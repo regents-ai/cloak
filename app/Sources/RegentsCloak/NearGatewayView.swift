@@ -159,7 +159,7 @@ private struct NearGatewayTabItem: View {
 /// Dedicated Trace Commons workspace inside NEAR AI Gateway mode.
 /// Manages local Letta Trajectory v1 exports into Cloak's owner-only `Traces`
 /// folder (excluded from Time Machine & Spotlight) for handoff to the NEAR AI
-/// Gateway app — keeping Cloak's E2EE v2 intact and uploading nothing from Cloak.
+/// Gateway app — keeping Cloak's E2EE v3 intact and uploading nothing from Cloak.
 struct NearGatewayTracesView: View {
     @Bindable var chat: Chat
     let showNearSettings: () -> Void
@@ -418,7 +418,7 @@ struct NearGatewayTracesView: View {
                 Text("Privacy & Trace Commons (v1.0.19)")
                     .font(.subheadline.weight(.semibold))
             }
-            Text("Cloak keeps every NEAR AI Gateway chat end-to-end encrypted (E2EE v2) and never uploads traces itself. Exported files use Letta Trajectory v1 (`source: \"cloak\"`, `Qwen/Qwen3.8-27B`) with only answered turns, kept out of Time Machine and Spotlight. Local, Token Inference, zkAPI Anon Inference, and Agent chats are never exported.")
+            Text("Cloak keeps every NEAR AI Gateway chat end-to-end encrypted (E2EE v3) and never uploads traces itself. Exported files use Letta Trajectory v1 (`source: \"cloak\"`, `Qwen/Qwen3.8-27B`) with only answered turns, kept out of Time Machine and Spotlight. Local, Token Inference, zkAPI Anon Inference, and Agent chats are never exported.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

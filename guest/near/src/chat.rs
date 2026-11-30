@@ -3,12 +3,14 @@
 //! (slice 3): one checked in the same call, or one that passed for the same
 //! model no longer ago than the proof age the caller chose. Every
 //! field that holds the person's words is sealed for the model key the proof
-//! checked (NEAR's encryption, version 2, with `X-Encrypt-All-Fields`), it
+//! checked (NEAR's encryption, version 3, authenticating both the canonical
+//! reply public key and each field label via AEAD AAD), it
 //! goes on a new connection whose gateway certificate key must be the one
 //! the proof is tied to, and the reply's sealed fields are opened with a key
-//! made for this request alone. Nothing falls back to plain text: a request
-//! with a field the encryption does not cover is refused before anything is
-//! fetched, and a reply with a field that does not open is refused whole.
+//! made for this request alone. Nothing falls back to plain text or
+//! downgrades to an older protocol version: a request with a field the
+//! encryption does not cover is refused before anything is fetched, and a
+//! reply with a field that does not open is refused whole.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -443,9 +445,10 @@ pub(crate) fn send_with_policy(
     })?;
     let reply_key =
         ReplyKey::fresh().ok_or_else(|| Stop::Request("no randomness for the reply key".into()))?;
-    seal_request(&mut body, &mut |text| {
+    let reply_public = reply_key.public();
+    seal_request(&mut body, &mut |field_label, text| {
         model_key
-            .seal(text)
+            .seal_v3(text, &reply_public, field_label)
             .ok_or_else(|| "no randomness for the encryption".to_owned())
     })
     .map_err(Stop::Request)?;
@@ -467,8 +470,10 @@ pub(crate) fn send_with_policy(
         .set_read_timeout(Some(REPLY_WAIT))
         .map_err(|e| Stop::Connect(e.into()))?;
     let authorization = format!("Bearer {api_key}");
-    let client_key = hex::encode(reply_key.public());
+    let client_key = hex::encode(reply_public);
     let model_key = hex::encode(proof.intel.model_key);
+    // Protocol rule: always send E2EE v3 (`X-Encryption-Version: 3`) and never
+    // downgrade to v2/v1 on failure.
     let mut answer = request(
         &mut tls,
         "POST",
@@ -481,7 +486,7 @@ pub(crate) fn send_with_policy(
             ("X-Signing-Algo", "ed25519"),
             ("X-Client-Pub-Key", &client_key),
             ("X-Model-Pub-Key", &model_key),
-            ("X-Encryption-Version", "2"),
+            ("X-Encryption-Version", "3"),
             ("X-Encrypt-All-Fields", "true"),
             ("x-no-aliasing", "true"),
         ],
@@ -533,20 +538,25 @@ fn checked(body: &[u8], model: &str, api_key: &str) -> Result<Map<String, Value>
         Some(_) => return Err(Stop::Request("`stream` is neither true nor false".into())),
     }
     // Walked without sealing, only to refuse what could not be sealed.
-    seal_request(&mut body.clone(), &mut |text| Ok(text.to_owned())).map_err(Stop::Request)?;
+    seal_request(&mut body.clone(), &mut |_field_label, text| {
+        Ok(text.to_owned())
+    })
+    .map_err(Stop::Request)?;
     Ok(body)
 }
 
-/// Seals every field of the person's words in a request, as all-fields mode
-/// asks: each message's content (a list of parts as its JSON, as is text
-/// that reads as a JSON list, made one text part), name,
-/// reasoning, refusal and tool calls' names and arguments; each tool's
-/// name, description and parameters (as their JSON); and the name in a
-/// tool choice. Anything else must be in `PLAIN`, a role or a tool call's
-/// id; any other field is refused.
+/// Seals every field of the person's words in a request under E2EE v3, passing
+/// the exact NEAR v3 field label (with literal `[]` array segments) for each
+/// encrypted value: each message's content (a list of parts as its JSON, as is
+/// text that reads as a JSON list, made one text part), name, reasoning,
+/// refusal and tool calls' names and arguments; each tool's name, description
+/// and parameters (as their JSON); and the name in a tool choice. Anything
+/// else must be in `PLAIN`, a role or a tool call's id; any other field
+/// (including v3-forbidden `return_token_ids`, `return_prompt_text`, and
+/// `prompt_logprobs`) is refused fail-closed.
 fn seal_request(
     body: &mut Map<String, Value>,
-    seal: &mut dyn FnMut(&str) -> Result<String, String>,
+    seal: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<(), String> {
     for (name, value) in body.iter_mut() {
         match name.as_str() {
@@ -577,7 +587,11 @@ fn seal_request(
                         return Err(uncovered(key));
                     }
                 }
-                seal_texts(function, &["name"], seal)?;
+                seal_texts(
+                    function,
+                    &[("name", "tool_choice.function.name")],
+                    seal,
+                )?;
             }
             other if PLAIN.contains(&other) => {}
             other => return Err(uncovered(other)),
@@ -588,21 +602,27 @@ fn seal_request(
 
 fn seal_message(
     message: &mut Map<String, Value>,
-    seal: &mut dyn FnMut(&str) -> Result<String, String>,
+    seal: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<(), String> {
     for (name, value) in message.iter_mut() {
         match name.as_str() {
             "role" | "tool_call_id" => {}
-            "content" if value.is_array() => *value = Value::String(seal(&value.to_string())?),
+            "content" if value.is_array() => {
+                *value = Value::String(seal("messages[].content", &value.to_string())?)
+            }
             // NEAR reads opened content that parses as a JSON list as a list
             // of parts, so text that is one goes as one text part.
             "content" if value.as_str().is_some_and(is_list) => {
                 let parts = json!([{"type": "text", "text": value}]);
-                *value = Value::String(seal(&parts.to_string())?)
+                *value = Value::String(seal("messages[].content", &parts.to_string())?)
             }
-            "content" | "name" | "reasoning_content" | "reasoning" | "refusal" => {
-                seal_text(value, name, seal)?
+            "content" => seal_text(value, name, "messages[].content", seal)?,
+            "name" => seal_text(value, name, "messages[].name", seal)?,
+            "reasoning_content" => {
+                seal_text(value, name, "messages[].reasoning_content", seal)?
             }
+            "reasoning" => seal_text(value, name, "messages[].reasoning", seal)?,
+            "refusal" => seal_text(value, name, "messages[].refusal", seal)?,
             "tool_calls" if value.is_null() => {}
             "tool_calls" => {
                 for call in objects(value, "tool_calls")? {
@@ -617,7 +637,14 @@ fn seal_message(
                             return Err(uncovered(key));
                         }
                     }
-                    seal_texts(function, &["name", "arguments"], seal)?;
+                    seal_texts(
+                        function,
+                        &[
+                            ("name", "messages[].tool_calls[].function.name"),
+                            ("arguments", "messages[].tool_calls[].function.arguments"),
+                        ],
+                        seal,
+                    )?;
                 }
             }
             other => return Err(uncovered(other)),
@@ -628,7 +655,7 @@ fn seal_message(
 
 fn seal_tool(
     tool: &mut Map<String, Value>,
-    seal: &mut dyn FnMut(&str) -> Result<String, String>,
+    seal: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<(), String> {
     if tool.get("type").and_then(Value::as_str) != Some("function") {
         return Err(
@@ -646,21 +673,28 @@ fn seal_tool(
             return Err(uncovered(key));
         }
     }
-    seal_texts(function, &["name", "description"], seal)?;
+    seal_texts(
+        function,
+        &[
+            ("name", "tools[].function.name"),
+            ("description", "tools[].function.description"),
+        ],
+        seal,
+    )?;
     if let Some(parameters) = function.get_mut("parameters").filter(|p| !p.is_null()) {
-        *parameters = Value::String(seal(&parameters.to_string())?);
+        *parameters = Value::String(seal("tools[].function.parameters", &parameters.to_string())?);
     }
     Ok(())
 }
 
 fn seal_texts(
     map: &mut Map<String, Value>,
-    names: &[&str],
-    seal: &mut dyn FnMut(&str) -> Result<String, String>,
+    fields: &[(&str, &str)],
+    seal: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<(), String> {
-    for name in names {
+    for (name, field_label) in fields {
         if let Some(value) = map.get_mut(*name) {
-            seal_text(value, name, seal)?;
+            seal_text(value, name, field_label, seal)?;
         }
     }
     Ok(())
@@ -669,12 +703,13 @@ fn seal_texts(
 fn seal_text(
     value: &mut Value,
     name: &str,
-    seal: &mut dyn FnMut(&str) -> Result<String, String>,
+    field_label: &str,
+    seal: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<(), String> {
     match value {
         Value::Null => Ok(()),
         Value::String(text) => {
-            *text = seal(text)?;
+            *text = seal(field_label, text)?;
             Ok(())
         }
         _ => Err(format!("`{name}` is not text")),
@@ -935,7 +970,8 @@ mod proof_age {
     #[test]
     fn nested_tool_and_choice_extra_fields_are_refused_fail_closed() {
         use super::seal_request;
-        let mut seal = |s: &str| -> Result<String, String> { Ok(format!("sealed:{s}")) };
+        let mut seal =
+            |label: &str, s: &str| -> Result<String, String> { Ok(format!("sealed[{label}]:{s}")) };
 
         // Extra field on `tools[*].function` must never leave in plaintext.
         let mut bad_tool = json!({
@@ -978,7 +1014,18 @@ mod proof_age {
         });
         assert!(seal_request(bad_call.as_object_mut().unwrap(), &mut seal).is_err());
 
-        // Valid strict schema succeeds and encrypts every sensitive string.
+        // V3-forbidden diagnostic options (`return_token_ids`, `return_prompt_text`,
+        // `prompt_logprobs: 0`) must be refused fail-closed before any fetch/send.
+        for forbidden in [
+            json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "return_token_ids": true}),
+            json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "return_prompt_text": true}),
+            json!({"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "prompt_logprobs": 0}),
+        ] {
+            let mut req = forbidden.as_object().unwrap().clone();
+            assert!(seal_request(&mut req, &mut seal).is_err(), "must refuse {forbidden}");
+        }
+
+        // Valid strict schema succeeds and passes exact E2EE v3 field labels.
         let mut ok_req = json!({
             "model": MODEL,
             "messages": [{"role": "user", "content": "hello"}],
@@ -989,7 +1036,22 @@ mod proof_age {
             "tool_choice": {"type": "function", "function": {"name": "read"}}
         });
         seal_request(ok_req.as_object_mut().unwrap(), &mut seal).unwrap();
-        assert_eq!(ok_req["tools"][0]["function"]["name"], "sealed:read");
-        assert_eq!(ok_req["tool_choice"]["function"]["name"], "sealed:read");
+        assert_eq!(ok_req["messages"][0]["content"], "sealed[messages[].content]:hello");
+        assert_eq!(
+            ok_req["tools"][0]["function"]["name"],
+            "sealed[tools[].function.name]:read"
+        );
+        assert_eq!(
+            ok_req["tools"][0]["function"]["description"],
+            "sealed[tools[].function.description]:desc"
+        );
+        assert_eq!(
+            ok_req["tools"][0]["function"]["parameters"],
+            "sealed[tools[].function.parameters]:{\"type\":\"object\"}"
+        );
+        assert_eq!(
+            ok_req["tool_choice"]["function"]["name"],
+            "sealed[tool_choice.function.name]:read"
+        );
     }
 }

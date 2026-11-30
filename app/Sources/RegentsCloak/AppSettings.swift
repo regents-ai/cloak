@@ -1099,19 +1099,32 @@ final class AppSettings {
     }
 
     nonisolated static func doorPrivacyPolicy(in defaults: UserDefaults) -> PrivacyShieldPolicy {
+        doorPrivacyPolicy(forProjectID: nil, in: defaults).policy
+    }
+
+    nonisolated static func doorPrivacyPolicy(
+        forProjectID projectID: UUID?,
+        in defaults: UserDefaults
+    ) -> (policy: PrivacyShieldPolicy, projectName: String?) {
         let blockSecrets = doorBlockSecrets(in: defaults)
         let maskEntities = doorMaskEntities(in: defaults)
         let neuralPII = doorNeuralPII(in: defaults)
         let neuralPIIFailurePolicy = doorNeuralPIIFailurePolicy(in: defaults)
+        let selectedProject: ProjectProfile? = if let projectID {
+            projectProfiles(in: defaults).first { $0.id == projectID }
+        } else {
+            activeProjectProfile(in: defaults)
+        }
         let rawTerms = ProjectProfileResolver.mergedPrivateTermsRaw(
-            active: activeProjectProfile(in: defaults),
+            active: selectedProject,
             globalTermsRaw: defaults.string(forKey: Key.doorPrivateTerms.rawValue) ?? "")
-        return PrivacyShieldPolicy(
+        let policy = PrivacyShieldPolicy(
             blockSecrets: blockSecrets,
             maskEntities: maskEntities,
             neuralPII: neuralPII,
             neuralPIIFailurePolicy: neuralPIIFailurePolicy,
             privateTerms: PrivacyShieldPolicy.parsePrivateTerms(rawTerms))
+        return (policy, selectedProject?.name)
     }
 
     // MARK: - Local Voice (100% on-device)
@@ -1299,21 +1312,21 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .local: "Local Model (Free · $0)"
-        case .near: "NEAR AI Gateway (TEE)"
-        case .venice: "Venice AI (Base USDC / Key)"
-        case .tempo: "Boundless (Tempo USDC.e)"
-        case .zkapi: "zkAPI Anon Inference"
+        case .local: "On this Mac (Local · $0)"
+        case .near: "NEAR · Hardware TEE (E2EE v3)"
+        case .venice: "Venice · Base USDC / Key"
+        case .tempo: "Boundless · Tempo USDC.e"
+        case .zkapi: "zkAPI · Unlinkable ETH"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .local: "Local ($0)"
-        case .near: "NEAR TEE"
+        case .local: "On this Mac"
+        case .near: "NEAR (E2EE v3)"
         case .venice: "Venice · Base"
         case .tempo: "Boundless · Tempo"
-        case .zkapi: "zkAPI Anon"
+        case .zkapi: "zkAPI"
         }
     }
 

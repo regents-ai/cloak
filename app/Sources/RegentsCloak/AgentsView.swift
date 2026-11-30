@@ -4,11 +4,10 @@ import CloakDoor
 import CloakSupervisor
 import SwiftUI
 
-/// The owner's other apps that send through Cloak: the address to point
-/// them at, the door's state with the one way on from it (`DoorLine`), each
-/// app with a pass of its own, shown once when it is added, and the latest
-/// chat requests, each with its texts once reworded, as the app wrote them
-/// and as Cloak sent them. The door keeps those in memory only.
+/// Connected Apps: per-app destinations, spending limits, scoped pause, and
+/// inspectable request history (`App → Model/provider → Spending → Activity`).
+/// Endpoint URLs, headers, protocol notes, and shell snippets live inside
+/// **Connect an app…** and **Advanced & Connection Details**.
 struct AgentsView: View {
     let door: Door
     let supervisor: Supervisor
@@ -22,48 +21,46 @@ struct AgentsView: View {
     let showDoorSettings: () -> Void
     /// Opens the unified Funds sheet.
     let showFunds: () -> Void
+
     /// Nil while no app is being added.
     @State private var adding: Adding?
+    /// App currently being edited in the per-app rules sheet.
+    @State private var configuringAppID: UUID?
     @State private var removing: AgentApp?
-    /// The request whose texts are open, by its id, so the sheet shows it
-    /// as it is now.
-    @State private var opened: AgentRequest.ID?
+    /// Cloud request currently inspected in the unified "What Cloak sent" sheet.
+    @State private var inspectingReceipt: SentCloudReceipt?
+    /// Local / non-receipt request whose written/sent texts are open.
+    @State private var openedTexts: AgentRequest.ID?
     @State private var checkingConnection = false
     @State private var connectionCheck: Door.ConnectionCheck?
+    @State private var showAdvancedDetails = false
+
+    private var anyAppUsesNoVMRail: Bool {
+        let isNoVM: (Door.MacRoute) -> Bool = { route in
+            guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
+            switch route {
+            case .local: return true
+            case .near: return !settings.nearTor
+            case .venice: return !settings.tokenTor
+            case .tempo, .zkapi: return false
+            }
+        }
+        return isNoVM(settings.doorPayment.macRoute)
+            || door.apps.contains { app in
+                !app.policy.isPaused && (isNoVM(door.effectiveRoute(for: app)) || app.policy.allowedAlternatives.contains(where: isNoVM))
+            }
+    }
 
     var body: some View {
-        let rail = settings.doorPayment
-        let noVMRail = rail == .local || (rail == .near && !settings.nearTor) || (rail == .venice && !settings.tokenTor)
-        let line = DoorLine(door.state, running: supervisor.phase == .running || noVMRail)
+        let line = DoorLine(door.state, running: supervisor.phase == .running || anyAppUsesNoVMRail)
+        let dailyLimit: UInt64? = settings.spendGuardEnabled
+            ? (ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD)
+            : nil
+        let snapshot = door.spendSnapshot
+
         Form {
-            Section {
-                HStack(spacing: 10) {
-                    Image(systemName: settings.doorPaused ? "pause.circle.fill" : "checkmark.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(settings.doorPaused ? .orange : .green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(settings.doorPaused ? "Connected apps paused" : "Connected apps active")
-                            .font(.callout.weight(.semibold))
-                        Text(
-                            settings.doorPaused
-                                ? "New and queued requests through Cloak are blocked. Local chat stays ready."
-                                : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges."
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 8)
-                    Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
-                        settings.doorPaused.toggle()
-                    }
-                    .controlSize(.small)
-                }
-                .padding(.vertical, 2)
-            }
-            connectionSection(line: line)
-            privacyShieldSection
-            spendGuardrailsSection
+            statusAndPauseSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
+
             if let problem = door.problem {
                 Section {
                     HStack(spacing: 8) {
@@ -74,62 +71,57 @@ struct AgentsView: View {
                     }
                 }
             }
-            Section {
-                if door.apps.isEmpty {
-                    Text("Add an app to create a local API key for Claude Code, OpenCode, Goose, Cursor, Cline, or other compatible tools.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(door.apps) { app in
-                    AppRow(app: app) { removing = app }
-                }
-            } header: {
-                HStack {
-                    Text("Apps")
-                    Spacer()
-                    SymbolButton("Add", symbol: "plus") { adding = .naming(stop: nil) }
-                }
-            }
-            Section {
-                if door.requests.isEmpty {
-                    Text("Nothing sent yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    // Drawn again each minute, so the last 24 hours stay true.
-                    TimelineView(.everyMinute) { context in
-                        let summary = summary(at: context.date)
-                        LabeledContent("24 hours") {
-                            Text(summary.joined(separator: " · "))
-                                .accessibilityLabel(summary.joined(separator: ", "))
-                        }
-                    }
-                    ForEach(door.requests.prefix(Door.latest)) { request in
-                        RequestRow(
-                            request: request, sender: door.sender(of: request),
-                            open: request.messages.isEmpty ? nil : { opened = request.id })
-                    }
-                }
-            } header: {
-                HStack(spacing: 2) {
-                    Text("Activity")
-                    InfoButton("About Activity", note: "Kept in memory only, and gone when Cloak quits.")
-                }
-            }
+
+            // 1. App → Model/provider → Spending
+            appsSection(snapshot: snapshot, globalDailyLimit: dailyLimit)
+
+            // 2. Default for all apps
+            defaultDestinationSection
+
+            // 3. Spending limits
+            spendGuardrailsSection
+
+            // 4. Activity & "What Cloak sent" inspector
+            activitySection
+
+            // 5. Privacy Shield (4 distinct plain-English controls)
+            privacyShieldSection
+
+            // 6. Advanced & Connection Details (URLs, headers, compatibility, port, Test Connection)
+            advancedConnectionSection(line: line)
         }
         .task {
             await door.load()
             await door.refreshSpendSnapshot()
+            if case .refused = line {
+                showAdvancedDetails = true
+            }
         }
         .textSelection(.enabled)
         .sheet(item: $adding) { stage in
             AddApp(door: door, adding: stage) { adding = $0 }
         }
-        // The request as it is now in the door's list, which keeps the
-        // latest 200; it closes once the request is gone from there.
         .sheet(
             item: Binding(
-                get: { opened.flatMap { id in door.requests.first { $0.id == id } } },
-                set: { opened = $0?.id })
+                get: { configuringAppID.flatMap { id in door.apps.first { $0.id == id } } },
+                set: { configuringAppID = $0?.id })
+        ) { app in
+            AppPolicySheet(
+                app: app,
+                door: door,
+                settings: settings,
+                spendSummary: door.spendSnapshot.spendSummary(for: app.id),
+                onClose: { configuringAppID = nil })
+        }
+        .sheet(item: $inspectingReceipt) { receipt in
+            SentCloudReceiptSheet(
+                receipt: receipt,
+                onClose: { inspectingReceipt = nil })
+        }
+        .sheet(
+            item: Binding(
+                get: { openedTexts.flatMap { id in door.requests.first { $0.id == id } } },
+                set: { openedTexts = $0?.id })
         ) { request in
             RequestTexts(request: request, sender: door.sender(of: request))
         }
@@ -143,154 +135,48 @@ struct AgentsView: View {
         }
     }
 
+    // MARK: - Top Status & Global Pause
+
     @ViewBuilder
-    private func connectionSection(line: DoorLine) -> some View {
-        let claudeBullets = [
-            "Serves /v1/messages (including ?beta=true) and local /v1/messages/count_tokens on localhost only.",
-            "Translates Anthropic system, text, base64 images, tool_use, and tool_result blocks while rewriting only your prompts on-device.",
-            "Unknown Claude model aliases automatically map to your selected billing rail's default model (or the Model override below).",
-            "Run: ANTHROPIC_BASE_URL=\(door.baseURL) ANTHROPIC_API_KEY=<key> CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude",
-        ]
+    private func statusAndPauseSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
         Section {
-            LabeledContent {
-                Copyable(text: door.address)
-            } label: {
-                HStack(spacing: 2) {
-                    Text("OpenAI Base URL")
-                    InfoButton(
-                        "About OpenAI Base URL",
-                        hint: "OpenAI-compatible local endpoint. Rewrites user prompts locally and routes over Tor."
-                    ) {
-                        BulletNote(
-                            "OpenAI-Compatible Endpoint",
-                            bullets: [
-                                "Serves /v1/chat/completions and /v1/models on localhost only.",
-                                "Rewrites user messages only (system, assistant, and tool payloads pass unchanged); up to 4,096 messages / 8 MiB rewritten.",
-                                "Accepts stream: true, waits for the complete answer over Tor, and returns it as a single SSE chunk + [DONE].",
-                                "Accepts Authorization: Bearer <key> or x-api-key: <key>.",
-                            ])
-                    }
-                }
-            }
-            LabeledContent {
-                Copyable(text: door.baseURL)
-            } label: {
-                HStack(spacing: 2) {
-                    Text("Claude Code URL")
-                    InfoButton(
-                        "About Claude Code Compatibility",
-                        hint: "Anthropic Messages API endpoint for Claude Code (ANTHROPIC_BASE_URL)."
-                    ) {
-                        BulletNote("Claude Code / Anthropic Messages API", bullets: claudeBullets)
-                    }
-                }
-            }
-            LabeledContent("Billing / Rail") {
-                let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
-                Picker("Billing / Rail", selection: $settings.doorPayment) {
-                    ForEach(allowedRails) { rail in
-                        Text(rail.title).tag(rail)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 240)
-            }
-            if settings.securityProfile != .privateCloud {
-                Label(
-                    "Security Profile (\(settings.securityProfile.shortTitle)) restricts Connected Apps to \(DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }.map(\.shortTitle).joined(separator: " & ")).",
-                    systemImage: settings.securityProfile.symbol
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            let railCaption: (String, String) = switch settings.doorPayment {
-            case .local:
-                if let ext = settings.externalLocalSelection {
-                    ("laptopcomputer", "Routing to \(ext.displayName) via \(ext.serverName) on 127.0.0.1 ($0/token, no Tor/VM). Privacy Shield still scans prompts & tool outputs.")
-                } else {
-                    ("laptopcomputer", "Running 100% on this Mac via Cloak's local worker ($0/token, no Tor/VM). Privacy Shield still scans prompts & tool outputs.")
-                }
-            case .near:
-                ("cpu", "Routes through hardware-attested NEAR AI Gateway (Intel TDX + NVIDIA GPU, E2EE v2) with your NEAR API key and Privacy Shield.")
-            case .venice:
-                ("dollarsign.circle", "Routes through Venice AI (\(settings.venicePays == .key ? "API key" : "Base USDC wallet"), \(settings.tokenTor ? "Tor" : "direct HTTPS")) with Local Rewrite + Privacy Shield + Spend Guardrails.")
-            case .tempo:
-                ("dollarsign.circle", "Routes through Boundless (Tempo USDC.e over Tor) with Local Rewrite + Privacy Shield + Spend Guardrails.")
-            case .zkapi:
-                ("theatermasks", "Routes through zkAPI Anon Inference (fresh one-time ZK keys over Tor) with Local Rewrite + Privacy Shield + Spend Guardrails.")
-            }
-            Label(railCaption.1, systemImage: railCaption.0)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            LabeledContent {
-                TextField("Model override", text: $settings.doorModel, prompt: Text("Auto"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-                    .frame(maxWidth: 220)
-            } label: {
-                HStack(spacing: 2) {
-                    Text("Model override")
-                    InfoButton(
-                        "About Model Override",
-                        note: "Optional provider model ID. Leave blank for Auto — requested models pass through, and unknown Claude aliases map to your billing rail's default model."
-                    )
-                }
-            }
-            LabeledContent("Status") {
-                HStack(spacing: 10) {
-                    switch line {
-                    case .open:
-                        Label("Open", systemImage: "circle.fill")
-                            .foregroundStyle(.green)
-                        Button {
-                            checkingConnection = true
-                            connectionCheck = nil
-                            Task {
-                                let result = await door.verifyConnection()
-                                connectionCheck = result
-                                checkingConnection = false
-                            }
-                        } label: {
-                            if checkingConnection {
-                                HStack(spacing: 4) {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                    Text("Testing…")
-                                }
-                            } else {
-                                Text("Test Connection")
-                            }
-                        }
-                        .disabled(checkingConnection)
-                    case .stopped:
-                        Text("Closed")
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: settings.doorPaused ? "pause.circle.fill" : (line == .open ? "checkmark.circle.fill" : "circle.dashed"))
+                    .font(.title3)
+                    .foregroundStyle(settings.doorPaused ? .orange : (line == .open ? .green : .secondary))
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(settings.doorPaused ? "Connected apps paused" : statusTitle(for: line))
+                            .font(.callout.weight(.semibold))
+                        if snapshot.spentTodayMicroUSD > 0 || snapshot.reservedMicroUSD > 0 || settings.spendGuardEnabled {
+                            Text(
+                                SpendSnapshot.formatTodayLine(
+                                    spentMicroUSD: snapshot.spentTodayMicroUSD,
+                                    limitMicroUSD: dailyLimit,
+                                    pendingMicroUSD: snapshot.reservedMicroUSD)
+                            )
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                    case .opening:
-                        HStack(spacing: 4) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("Opening")
                         }
-                        .foregroundStyle(.secondary)
-                        .accessibilityElement(children: .combine)
-                    case .refused:
-                        Label("Can't open", systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
                     }
+                    Text(
+                        settings.doorPaused
+                            ? "New and queued requests through Cloak are blocked. Local chat stays ready."
+                            : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges. Controls requests routed through Cloak only."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            if let check = connectionCheck {
-                HStack(spacing: 6) {
-                    Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(check.ok ? .green : .orange)
-                    Text(check.summary)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
+                    settings.doorPaused.toggle()
                 }
+                .controlSize(.small)
             }
+            .padding(.vertical, 2)
+
             switch line {
             case .open, .opening:
                 EmptyView()
@@ -307,11 +193,380 @@ struct AgentsView: View {
                     Button("Try Again", action: openDoor)
                 }
             }
-            LabeledContent("Funds") {
-                Button("Manage Funds…", action: showFunds)
+        }
+    }
+
+    private func statusTitle(for line: DoorLine) -> String {
+        switch line {
+        case .open: "Connected apps ready"
+        case .opening: "Opening local gateway…"
+        case .stopped: "Tor required for current cloud routes"
+        case .refused: "Local gateway couldn't open"
+        }
+    }
+
+    // MARK: - 1. Apps (App → Model/provider → Spending)
+
+    @ViewBuilder
+    private func appsSection(snapshot: SpendSnapshot, globalDailyLimit: UInt64?) -> some View {
+        Section {
+            if door.apps.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("No apps connected yet.")
+                        .font(.callout.weight(.medium))
+                    Text("Connect Claude Code, OpenCode, Goose, Cursor, Cline, or another tool to give it a destination, spending limit, and inspectable requests.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Connect an app…") {
+                        adding = .naming(stop: nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 4)
+            } else {
+                ForEach(door.apps) { app in
+                    let effectiveRoute = door.effectiveRoute(for: app)
+                    let projectName = app.policy.projectID.flatMap { pid in
+                        settings.projectProfiles.first { $0.id == pid }?.name
+                    }
+                    AppRow(
+                        app: app,
+                        effectiveRoute: effectiveRoute,
+                        usesDefaultRoute: app.policy.route == nil,
+                        spendSummary: snapshot.spendSummary(for: app.id),
+                        effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (effectiveRoute.usesSpendLedger ? globalDailyLimit : nil),
+                        projectName: projectName,
+                        onConfigure: { configuringAppID = app.id },
+                        onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
+                        onRemove: { removing = app }
+                    )
+                }
+            }
+        } header: {
+            HStack {
+                Text("Apps")
+                Spacer()
+                Button {
+                    adding = .naming(stop: nil)
+                } label: {
+                    Label("Connect an app…", systemImage: "plus")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+            }
+        } footer: {
+            Text("Each app can use its own model or provider, spending limits, project private terms, and pause switch.")
+        }
+    }
+
+    // MARK: - 2. Default for all apps
+
+    @ViewBuilder
+    private var defaultDestinationSection: some View {
+        Section {
+            LabeledContent("Default for all apps") {
+                let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+                Picker("Default for all apps", selection: $settings.doorPayment) {
+                    ForEach(allowedRails) { rail in
+                        Text(rail.title).tag(rail)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 260)
+            }
+            if settings.securityProfile != .privateCloud {
+                Label(
+                    "Allowed connections (\(settings.securityProfile.shortTitle)) restricts Connected Apps to \(DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }.map(\.shortTitle).joined(separator: " & ")).",
+                    systemImage: settings.securityProfile.symbol
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            let railCaption: (String, String) = switch settings.doorPayment {
+            case .local:
+                if let ext = settings.externalLocalSelection {
+                    ("server.rack", "Default routes to \(ext.displayName) via \(ext.serverName) on 127.0.0.1 ($0/token, no Tor/VM). Cloak cannot verify whether an external server forwards requests off this Mac.")
+                } else {
+                    ("laptopcomputer", "Default runs 100% on this Mac via Cloak's local worker ($0/token, no Tor/VM). Privacy Shield still checks prompts & tool outputs.")
+                }
+            case .near:
+                ("cpu", "Default routes through hardware-attested NEAR AI Gateway (Intel TDX + NVIDIA GPU · \(Near.encryptionLabel)) with your NEAR API key and Privacy Shield.")
+            case .venice:
+                ("dollarsign.circle", "Default routes through Venice AI (\(settings.venicePays == .key ? "API key" : "Base USDC wallet"), \(settings.tokenTor ? "Tor" : "direct HTTPS")) with Local Rewrite, Privacy Shield, and Spending limits.")
+            case .tempo:
+                ("dollarsign.circle", "Default routes through Boundless (Tempo USDC.e over Tor) with Local Rewrite, Privacy Shield, and Spending limits.")
+            case .zkapi:
+                ("theatermasks", "Default routes through zkAPI Anon Inference (fresh one-time ZK keys over Tor) with Local Rewrite, Privacy Shield, and Spending limits.")
+            }
+            Label(railCaption.1, systemImage: railCaption.0)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            LabeledContent {
+                TextField("Default model override", text: $settings.doorModel, prompt: Text("Auto"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout.monospaced())
+                    .frame(maxWidth: 220)
+            } label: {
+                HStack(spacing: 2) {
+                    Text("Default model")
+                    InfoButton(
+                        "About Default Model",
+                        note: "Optional fallback provider model ID for apps that do not set their own model override. Leave blank for Auto."
+                    )
+                }
+            }
+        } header: {
+            Text("Default Destination")
+        } footer: {
+            Text("Applies to apps set to “Default for all apps”. Per-app rules override this default.")
+        }
+    }
+
+    // MARK: - 3. Spending limits
+
+    @ViewBuilder
+    private var spendGuardrailsSection: some View {
+        let snapshot = door.spendSnapshot
+        let dailyLimit = ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD
+        let perCallValid = ArcUSDC.parseUSD(settings.spendPerCallLimitUSD) != nil
+        let dailyValid = ArcUSDC.parseUSD(settings.spendDailyLimitUSD) != nil
+        Section {
+            if let corruption = snapshot.corruption {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Spending Ledger Quarantined")
+                                .font(.callout.weight(.semibold))
+                            Text(
+                                "Cloak could not verify your local spending history (\(corruption.reason)). "
+                                    + (corruption.quarantinedFile.map { "The unreadable file was preserved at \($0.lastPathComponent). " } ?? "")
+                                    + "Paid cloud requests under Spending limits stay blocked until you reset the ledger."
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        if let backup = corruption.quarantinedFile {
+                            Button("Reveal Backup") {
+                                NSWorkspace.shared.activateFileViewerSelecting([backup])
+                            }
+                            .controlSize(.small)
+                        }
+                        Button("Reset Ledger & Resume") {
+                            Task { await door.recoverCorruptSpendLedger() }
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(10)
+                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+            LabeledContent("Today") {
+                if snapshot.corruption != nil {
+                    Text("Blocked · ledger quarantined")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.orange)
+                } else {
+                    Text(
+                        SpendSnapshot.formatTodayLine(
+                            spentMicroUSD: snapshot.spentTodayMicroUSD,
+                            limitMicroUSD: settings.spendGuardEnabled ? dailyLimit : nil,
+                            pendingMicroUSD: snapshot.reservedMicroUSD)
+                    )
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                Toggle("Enforce spending limits", isOn: $settings.spendGuardEnabled)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            } label: {
+                HStack(spacing: 2) {
+                    Text("Enforce global limits")
+                    InfoButton(
+                        "About Spending Limits",
+                        hint: "Deterministic spending caps enforced in Swift outside the model — connected apps cannot bypass them."
+                    ) {
+                        BulletNote(
+                            "Deterministic Spending Limits",
+                            bullets: [
+                                "Checks chain ID, allowed networks, model pricing (plus zkAPI protocol request caps), prompt length, and max_tokens before sending.",
+                                "Pending reservations count against today's budget while requests are in flight, explaining why a request can be blocked before settled spend reaches the cap.",
+                                "Per-app daily and per-request caps are enforced alongside global limits.",
+                                "Post-payment parse failures or timeouts stay conservatively counted as ambiguous spend — never silently refunded.",
+                            ])
+                    }
+                }
+            }
+            if settings.spendGuardEnabled {
+                LabeledContent("Daily budget (USD)") {
+                    HStack(spacing: 6) {
+                        Text("$")
+                            .foregroundStyle(.secondary)
+                        TextField("Daily budget", text: $settings.spendDailyLimitUSD, prompt: Text("5.00"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(width: 96)
+                        if !dailyValid {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .tip("Enter a valid USD amount like 5.00")
+                        }
+                    }
+                }
+                LabeledContent("Max per request (USD)") {
+                    HStack(spacing: 6) {
+                        Text("$")
+                            .foregroundStyle(.secondary)
+                        TextField("Max per request", text: $settings.spendPerCallLimitUSD, prompt: Text("0.50"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(width: 96)
+                        if !perCallValid {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .tip("Enter a valid USD amount like 0.50")
+                        }
+                    }
+                }
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        ForEach(PaymentNetwork.all) { net in
+                            let allowed = settings.spendAllowedNetworks.contains(net.id)
+                            Button {
+                                var next = settings.spendAllowedNetworks
+                                if allowed { next.remove(net.id) } else { next.insert(net.id) }
+                                settings.spendAllowedNetworks = next
+                            } label: {
+                                Text(net.name)
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        Capsule().fill(allowed ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            allowed ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12),
+                                            lineWidth: 0.75)
+                                    )
+                                    .foregroundStyle(allowed ? Color.primary : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .tip("\(net.name) (chain \(net.chainID)\(net.circleDomain.map { ", Circle domain \($0)" } ?? "")): \(net.roleSummary)")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Allowed networks")
+                        InfoButton(
+                            "About Payment Networks",
+                            note: "Ethereum (1), Base (8453), Tempo (4217), and Arc (5042). Arc uses USDC gas with public settlement (not anonymous)."
+                        )
+                    }
+                }
+            }
+            if settings.securityProfile.allowsAnyCloud {
+                LabeledContent("Funds") {
+                    Button("Manage Funds…", action: showFunds)
+                }
+            }
+            if !snapshot.recentReceipts.isEmpty {
+                ForEach(snapshot.recentReceipts.prefix(5)) { receipt in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(receipt.service)
+                                .fontWeight(.medium)
+                            Text("\(PaymentNetwork.network(for: receipt.network).name) · \(receipt.asset) · \(receipt.leavesThisMac)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
+                            Text(ArcUSDC(microUnits: micro).formattedUSD)
+                                .font(.callout.monospacedDigit())
+                            Text(receipt.status == .reserved ? "Pending" : receipt.status.rawValue.capitalized)
+                                .font(.caption)
+                                .foregroundStyle(
+                                    receipt.status == .settled
+                                        ? Color.green
+                                        : (receipt.status == .ambiguous || receipt.status == .reserved ? Color.orange : Color.secondary))
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("Spending Limits")
+                Spacer()
+                if !snapshot.recentReceipts.isEmpty {
+                    Button("Clear Receipts") {
+                        Task { await door.clearSpendReceipts() }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
             }
         }
     }
+
+    // MARK: - 4. Activity & "What Cloak sent"
+
+    @ViewBuilder
+    private var activitySection: some View {
+        Section {
+            if door.requests.isEmpty {
+                Text("Nothing sent yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                TimelineView(.everyMinute) { context in
+                    let summary = summary(at: context.date)
+                    LabeledContent("24 hours") {
+                        Text(summary.joined(separator: " · "))
+                            .accessibilityLabel(summary.joined(separator: ", "))
+                    }
+                }
+                ForEach(door.requests.prefix(Door.latest)) { request in
+                    let openAction: (() -> Void)? = {
+                        if let receipt = request.sentReceipt {
+                            return { inspectingReceipt = receipt }
+                        }
+                        if !request.messages.isEmpty {
+                            return { openedTexts = request.id }
+                        }
+                        return nil
+                    }()
+                    RequestRow(
+                        request: request,
+                        sender: door.sender(of: request),
+                        hasCloudReceipt: request.sentReceipt != nil,
+                        open: openAction)
+                }
+            }
+        } header: {
+            HStack(spacing: 2) {
+                Text("Activity")
+                InfoButton("About Activity", note: "Kept in memory only, and gone when Cloak quits. Click any cloud request to inspect What Cloak sent.")
+            }
+        }
+    }
+
+    // MARK: - 5. Privacy Shield
 
     @ViewBuilder
     private var privacyShieldSection: some View {
@@ -390,7 +645,7 @@ struct AgentsView: View {
                 if let project = settings.activeProjectProfile, !project.parsedPrivateTerms.isEmpty {
                     let count = project.parsedPrivateTerms.count
                     Label(
-                        "Active project “\(project.name)” adds \(count) shielded \(count == 1 ? "term" : "terms") automatically.",
+                        "Active project “\(project.name)” adds \(count) shielded \(count == 1 ? "term" : "terms") automatically (unless an app chooses its own project).",
                         systemImage: "folder.badge.gearshape"
                     )
                     .font(.caption)
@@ -429,7 +684,112 @@ struct AgentsView: View {
         } header: {
             Text("Privacy Shield (Chat & Connected Apps)")
         } footer: {
-            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. On-this-Mac chats stay strictly local.")
+            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. On-this-Mac requests stay strictly local.")
+        }
+    }
+
+    // MARK: - 6. Advanced & Connection Details (URLs, headers, compatibility, port)
+
+    @ViewBuilder
+    private func advancedConnectionSection(line: DoorLine) -> some View {
+        let claudeBullets = [
+            "Serves /v1/messages (including ?beta=true) and local /v1/messages/count_tokens on localhost only.",
+            "Translates Anthropic system, text, base64 images, tool_use, and tool_result blocks while rewriting only your prompts on-device.",
+            "Unknown Claude model aliases automatically map to the app's configured destination default model (or model override).",
+            "Run: ANTHROPIC_BASE_URL=\(door.baseURL) ANTHROPIC_API_KEY=<key> CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 claude",
+        ]
+        Section {
+            DisclosureGroup("Connection URLs, compatibility & diagnostics", isExpanded: $showAdvancedDetails) {
+                LabeledContent {
+                    Copyable(text: door.address)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("OpenAI Base URL")
+                        InfoButton(
+                            "About OpenAI Base URL",
+                            hint: "OpenAI-compatible local endpoint on 127.0.0.1 only."
+                        ) {
+                            BulletNote(
+                                "OpenAI-Compatible Endpoint",
+                                bullets: [
+                                    "Serves /v1/chat/completions and /v1/models on localhost only.",
+                                    "Rewrites user messages only (system, assistant, and tool payloads pass unchanged); up to 4,096 messages / 8 MiB rewritten.",
+                                    "Accepts stream: true, waits for the complete answer, and returns it as a single SSE chunk + [DONE].",
+                                    "Accepts Authorization: Bearer <key> or x-api-key: <key>.",
+                                ])
+                        }
+                    }
+                }
+                LabeledContent {
+                    Copyable(text: door.baseURL)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Claude Code URL")
+                        InfoButton(
+                            "About Claude Code Compatibility",
+                            hint: "Anthropic Messages API endpoint for Claude Code (ANTHROPIC_BASE_URL)."
+                        ) {
+                            BulletNote("Claude Code / Anthropic Messages API", bullets: claudeBullets)
+                        }
+                    }
+                }
+                LabeledContent("Local Gateway") {
+                    HStack(spacing: 10) {
+                        switch line {
+                        case .open:
+                            Label("Open on 127.0.0.1:\(String(door.port))", systemImage: "circle.fill")
+                                .foregroundStyle(.green)
+                            Button {
+                                checkingConnection = true
+                                connectionCheck = nil
+                                Task {
+                                    let result = await door.verifyConnection()
+                                    connectionCheck = result
+                                    checkingConnection = false
+                                }
+                            } label: {
+                                if checkingConnection {
+                                    HStack(spacing: 4) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                        Text("Testing…")
+                                    }
+                                } else {
+                                    Text("Test Connection")
+                                }
+                            }
+                            .disabled(checkingConnection)
+                        case .stopped:
+                            Text("Closed")
+                                .foregroundStyle(.secondary)
+                        case .opening:
+                            HStack(spacing: 4) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("Opening")
+                            }
+                            .foregroundStyle(.secondary)
+                        case .refused:
+                            Label("Can't open", systemImage: "exclamationmark.triangle.fill")
+                                .symbolRenderingMode(.multicolor)
+                        }
+                    }
+                }
+                if let check = connectionCheck {
+                    HStack(spacing: 6) {
+                        Image(systemName: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(check.ok ? .green : .orange)
+                        Text(check.summary)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Port") {
+                    Button("Change Port in Advanced…", action: showDoorSettings)
+                }
+            }
+        } header: {
+            Text("Advanced & Connection Details")
         }
     }
 
@@ -567,196 +927,6 @@ struct AgentsView: View {
         }
     }
 
-    @ViewBuilder
-    private var spendGuardrailsSection: some View {
-        let snapshot = door.spendSnapshot
-        let dailyLimit = ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD
-        let perCallValid = ArcUSDC.parseUSD(settings.spendPerCallLimitUSD) != nil
-        let dailyValid = ArcUSDC.parseUSD(settings.spendDailyLimitUSD) != nil
-        Section {
-            if let corruption = snapshot.corruption {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Spending Ledger Quarantined")
-                                .font(.callout.weight(.semibold))
-                            Text(
-                                "Cloak could not verify your local spending history (\(corruption.reason)). "
-                                    + (corruption.quarantinedFile.map { "The unreadable file was preserved at \($0.lastPathComponent). " } ?? "")
-                                    + "Paid cloud requests under Spend Guardrails stay blocked until you reset the ledger."
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        if let backup = corruption.quarantinedFile {
-                            Button("Reveal Backup") {
-                                NSWorkspace.shared.activateFileViewerSelecting([backup])
-                            }
-                            .controlSize(.small)
-                        }
-                        Button("Reset Ledger & Resume") {
-                            Task { await door.recoverCorruptSpendLedger() }
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
-                    }
-                }
-                .padding(10)
-                .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-            }
-            LabeledContent {
-                Toggle("Enforce spending limits", isOn: $settings.spendGuardEnabled)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            } label: {
-                HStack(spacing: 2) {
-                    Text("Enforce local limits")
-                    InfoButton(
-                        "About Spend Guardrails",
-                        hint: "Deterministic spending caps enforced in Swift outside the model — agents cannot bypass them."
-                    ) {
-                        BulletNote(
-                            "Deterministic Local Spend Guardrails",
-                            bullets: [
-                                "Checks chain ID, allowed networks, model pricing (plus zkAPI protocol request caps), prompt length, and max_tokens before sending.",
-                                "When max_tokens is omitted, injects an output token cap bounded to your remaining budget; records full uncapped token usage from replies.",
-                                "Post-payment parse failures or timeouts stay conservatively counted as ambiguous spend — never silently refunded to the daily cap.",
-                                "Note: Token-bounded caps estimate provider billing locally; keep wallet balances small for hard on-chain bounds.",
-                            ])
-                    }
-                }
-            }
-            if settings.spendGuardEnabled {
-                LabeledContent("Daily budget (USD)") {
-                    HStack(spacing: 6) {
-                        Text("$")
-                            .foregroundStyle(.secondary)
-                        TextField("Daily budget", text: $settings.spendDailyLimitUSD, prompt: Text("5.00"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospaced())
-                            .frame(width: 96)
-                        if !dailyValid {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .tip("Enter a valid USD amount like 5.00")
-                        }
-                    }
-                }
-                LabeledContent("Max per call (USD)") {
-                    HStack(spacing: 6) {
-                        Text("$")
-                            .foregroundStyle(.secondary)
-                        TextField("Max per call", text: $settings.spendPerCallLimitUSD, prompt: Text("0.50"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospaced())
-                            .frame(width: 96)
-                        if !perCallValid {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .tip("Enter a valid USD amount like 0.50")
-                        }
-                    }
-                }
-                LabeledContent {
-                    HStack(spacing: 6) {
-                        ForEach(PaymentNetwork.all) { net in
-                            let allowed = settings.spendAllowedNetworks.contains(net.id)
-                            Button {
-                                var next = settings.spendAllowedNetworks
-                                if allowed { next.remove(net.id) } else { next.insert(net.id) }
-                                settings.spendAllowedNetworks = next
-                            } label: {
-                                Text(net.name)
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule().fill(allowed ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            allowed ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12),
-                                            lineWidth: 0.75)
-                                    )
-                                    .foregroundStyle(allowed ? Color.primary : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .tip("\(net.name) (chain \(net.chainID)\(net.circleDomain.map { ", Circle domain \($0)" } ?? "")): \(net.roleSummary)")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("Allowed networks")
-                        InfoButton(
-                            "About Payment Networks",
-                            note: "Ethereum (1), Base (8453), Tempo (4217), and Arc (5042). Arc uses USDC gas with public settlement (not anonymous)."
-                        )
-                    }
-                }
-                LabeledContent("Today") {
-                    if snapshot.corruption != nil {
-                        Text("Blocked · ledger quarantined")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.orange)
-                    } else {
-                        let spent = ArcUSDC(microUnits: snapshot.spentTodayMicroUSD).formattedUSD
-                        let remaining = ArcUSDC(microUnits: snapshot.remainingTodayMicroUSD(limit: dailyLimit)).formattedUSD
-                        Text("\(spent) spent · \(remaining) left")
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if !snapshot.recentReceipts.isEmpty {
-                ForEach(snapshot.recentReceipts.prefix(5)) { receipt in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(receipt.service)
-                                .fontWeight(.medium)
-                            Text("\(PaymentNetwork.network(for: receipt.network).name) · \(receipt.asset) · \(receipt.leavesThisMac)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
-                            Text(ArcUSDC(microUnits: micro).formattedUSD)
-                                .font(.callout.monospacedDigit())
-                            Text(receipt.status.rawValue.capitalized)
-                                .font(.caption)
-                                .foregroundStyle(
-                                    receipt.status == .settled
-                                        ? Color.green
-                                        : (receipt.status == .ambiguous ? Color.orange : Color.secondary))
-                        }
-                    }
-                }
-            }
-        } header: {
-            HStack {
-                Text("Spend Guardrails")
-                Spacer()
-                if !snapshot.recentReceipts.isEmpty {
-                    Button("Clear Receipts") {
-                        Task { await door.clearSpendReceipts() }
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                }
-            }
-        }
-    }
-
-    /// The requests listed in the 24 hours to `now`, and the share of those
-    /// finished that were answered, rounded down so a stop never shows as
-    /// 100%.
     private func summary(at now: Date) -> [String] {
         let recent = door.requests.filter { now.timeIntervalSince($0.started) < 24 * 60 * 60 }
         guard !recent.isEmpty else { return ["None"] }
@@ -768,18 +938,350 @@ struct AgentsView: View {
     }
 }
 
-/// The door's state as the Agents window shows it, read in one place, each
-/// with the one way on from it, by the rule the rest of the app uses for a
-/// start that stopped (`Fix`): while Cloak isn't running, the Start row,
-/// with Start or the start's own fix; for a refusal, Try Again, and, while
-/// another app holds the port, the way to the port beside it.
-private enum DoorLine {
+// MARK: - Per-App Row & Rules Sheet
+
+private struct AppRow: View {
+    let app: AgentApp
+    let effectiveRoute: Door.MacRoute
+    let usesDefaultRoute: Bool
+    let spendSummary: AppSpendSummary
+    let effectiveDailyLimit: UInt64?
+    let projectName: String?
+    let onConfigure: () -> Void
+    let onTogglePause: () -> Void
+    let onRemove: () -> Void
+
+    private var destinationLabel: String {
+        let base = effectiveRoute.shortTitle
+        let modelPart = app.policy.modelOverride.map { " · \($0.split(separator: "/").last.map(String.init) ?? $0)" } ?? ""
+        return usesDefaultRoute ? "\(base)\(modelPart) (default)" : "\(base)\(modelPart)"
+    }
+
+    private var spendLine: String {
+        if effectiveRoute == .local && app.policy.allowedAlternatives.isEmpty {
+            return "Free ($0)"
+        }
+        if effectiveRoute == .near && spendSummary.spentTodayMicroUSD == 0 && spendSummary.reservedMicroUSD == 0 {
+            return "NEAR API key · \(Near.encryptionLabel)"
+        }
+        return SpendSnapshot.formatTodayLine(
+            spentMicroUSD: spendSummary.spentTodayMicroUSD,
+            limitMicroUSD: effectiveDailyLimit,
+            pendingMicroUSD: spendSummary.reservedMicroUSD)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(app.name)
+                        .fontWeight(.semibold)
+                    if app.policy.isPaused {
+                        Text("Paused")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(.orange.opacity(0.15), in: Capsule())
+                    } else {
+                        Text(destinationLabel)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(effectiveRoute.isCloud ? Color.accentColor : Color.green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(
+                                (effectiveRoute.isCloud ? Color.accentColor : Color.green).opacity(0.12),
+                                in: Capsule()
+                            )
+                    }
+                    if let projectName {
+                        Text(projectName)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                }
+                HStack(spacing: 6) {
+                    Text(spendLine)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if !app.policy.allowedAlternatives.isEmpty {
+                        let count = app.policy.allowedAlternatives.count
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                        Text("+\(count) fallback \(count == 1 ? "route" : "routes")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                TimelineView(.everyMinute) { _ in
+                    Text(useSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause)
+                    .controlSize(.small)
+                Button("Rules…", action: onConfigure)
+                    .controlSize(.small)
+                Button(action: onRemove) {
+                    Label("Remove", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 24, height: 24)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .hover(Circle())
+                .tip("Remove")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var useSummary: String {
+        let requests = app.requests == 1 ? "1 request" : "\(app.requests.formatted()) requests"
+        let last = app.lastUsed.map { "last used \($0.formatted(.relative(presentation: .named)))" } ?? "not used yet"
+        return "\(requests) · \(last)"
+    }
+}
+
+/// Per-app policy editor: Run with, Model override, Allowed alternatives,
+/// Daily & per-request spending limits, Project private terms, and Pause.
+private struct AppPolicySheet: View {
+    let app: AgentApp
+    let door: Door
+    let settings: AppSettings
+    let spendSummary: AppSpendSummary
+    let onClose: () -> Void
+
+    @State private var selectedRoute: Door.MacRoute?
+    @State private var modelOverride: String
+    @State private var allowedAlternatives: Set<Door.MacRoute>
+    @State private var dailyLimitUSD: String
+    @State private var perRequestLimitUSD: String
+    @State private var projectID: UUID?
+    @State private var isPaused: Bool
+
+    init(
+        app: AgentApp,
+        door: Door,
+        settings: AppSettings,
+        spendSummary: AppSpendSummary,
+        onClose: @escaping () -> Void
+    ) {
+        self.app = app
+        self.door = door
+        self.settings = settings
+        self.spendSummary = spendSummary
+        self.onClose = onClose
+        _selectedRoute = State(initialValue: app.policy.route)
+        _modelOverride = State(initialValue: app.policy.modelOverride ?? "")
+        _allowedAlternatives = State(initialValue: Set(app.policy.allowedAlternatives))
+        _dailyLimitUSD = State(
+            initialValue: app.policy.dailyLimitMicroUSD.map { Self.plainUSDString($0) } ?? "")
+        _perRequestLimitUSD = State(
+            initialValue: app.policy.perRequestLimitMicroUSD.map { Self.plainUSDString($0) } ?? "")
+        _projectID = State(initialValue: app.policy.projectID)
+        _isPaused = State(initialValue: app.policy.isPaused)
+    }
+
+    private static func plainUSDString(_ microUSD: UInt64) -> String {
+        String(format: "%.2f", Double(microUSD) / 1_000_000.0)
+    }
+
+    private var allowedRoutes: [Door.MacRoute] {
+        Door.MacRoute.allCases.filter { AppSettings.doorRouteRefusal(for: $0, in: .standard) == nil }
+    }
+
+    private var effectiveRoute: Door.MacRoute {
+        selectedRoute ?? settings.doorPayment.macRoute
+    }
+
+    private var parsedDaily: UInt64? {
+        let trimmed = dailyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        return ArcUSDC.parseUSD(trimmed)?.microUnits
+    }
+
+    private var parsedPerRequest: UInt64? {
+        let trimmed = perRequestLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        return ArcUSDC.parseUSD(trimmed)?.microUnits
+    }
+
+    private var limitsValid: Bool {
+        let dailyOK = dailyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedDaily != nil
+        let perCallOK = perRequestLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedPerRequest != nil
+        return dailyOK && perCallOK
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app.name)
+                        .font(.headline)
+                    Text("Rules for requests this app sends through Cloak.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            Form {
+                Section("Destination") {
+                    Picker("Run with", selection: $selectedRoute) {
+                        Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none)
+                        Divider()
+                        ForEach(allowedRoutes) { route in
+                            Text(route.title).tag(Door.MacRoute?.some(route))
+                        }
+                    }
+
+                    LabeledContent("Model override") {
+                        TextField("Model override", text: $modelOverride, prompt: Text("Auto (app's choice or default)"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(maxWidth: 240)
+                    }
+
+                    let candidateAlts = allowedRoutes.filter { $0 != effectiveRoute }
+                    if !candidateAlts.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Allowed alternatives (optional)")
+                                .font(.callout)
+                            Text("Only used if the primary destination is unavailable before dispatch. Never overrides secret blocks or spending limits.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                ForEach(candidateAlts) { alt in
+                                    let on = allowedAlternatives.contains(alt)
+                                    Button {
+                                        if on { allowedAlternatives.remove(alt) } else { allowedAlternatives.insert(alt) }
+                                    } label: {
+                                        Text(alt.shortTitle)
+                                            .font(.caption.weight(.medium))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule().fill(on ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                            )
+                                            .overlay(
+                                                Capsule().strokeBorder(
+                                                    on ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12),
+                                                    lineWidth: 0.75)
+                                            )
+                                            .foregroundStyle(on ? Color.primary : Color.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Spending Limits") {
+                    LabeledContent("Today") {
+                        Text(
+                            SpendSnapshot.formatTodayLine(
+                                spentMicroUSD: spendSummary.spentTodayMicroUSD,
+                                limitMicroUSD: parsedDaily,
+                                pendingMicroUSD: spendSummary.reservedMicroUSD)
+                        )
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("Daily limit (USD)") {
+                        HStack(spacing: 4) {
+                            Text("$").foregroundStyle(.secondary)
+                            TextField("Daily limit", text: $dailyLimitUSD, prompt: Text("Inherit global"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 120)
+                        }
+                    }
+                    LabeledContent("Per-request limit (USD)") {
+                        HStack(spacing: 4) {
+                            Text("$").foregroundStyle(.secondary)
+                            TextField("Per-request limit", text: $perRequestLimitUSD, prompt: Text("Inherit global"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 120)
+                        }
+                    }
+                    Text("Applies deterministically to wallet-billed cloud routes (Venice Base USDC, Boundless Tempo, zkAPI). Local runs are $0; NEAR bills your NEAR API key.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Project & Pause") {
+                    Picker("Project (private terms)", selection: $projectID) {
+                        Text("Use active project (global)").tag(UUID?.none)
+                        ForEach(settings.projectProfiles) { profile in
+                            Text(profile.name).tag(UUID?.some(profile.id))
+                        }
+                    }
+                    Toggle(isOn: $isPaused) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Pause this app")
+                            Text("Blocks new requests and cancels queued requests from \(app.name) through Cloak without pausing other apps or Local Chat.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Button("Cancel", role: .cancel, action: onClose)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Save Rules") {
+                    let orderedAlts = Door.MacRoute.allCases.filter {
+                        allowedAlternatives.contains($0) && $0 != effectiveRoute
+                    }
+                    door.updateAppPolicy(app.id) { policy in
+                        policy.route = selectedRoute
+                        policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                        policy.allowedAlternatives = orderedAlts
+                        policy.dailyLimitMicroUSD = parsedDaily
+                        policy.perRequestLimitMicroUSD = parsedPerRequest
+                        policy.projectID = projectID
+                        policy.isPaused = isPaused
+                    }
+                    onClose()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!limitsValid)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 520, height: 560)
+    }
+}
+
+// MARK: - Door State & Request Rows
+
+private enum DoorLine: Equatable {
     case open
-    /// Cloak isn't running, so the door is closed.
     case stopped
-    /// Cloak is running and the door isn't open yet.
     case opening
-    /// The door couldn't open.
     case refused(Door.Refusal)
 
     init(_ state: Door.State, running: Bool) {
@@ -802,7 +1304,6 @@ private extension Door.Refusal {
 }
 
 private extension Door {
-    /// Who sent `request`, by name.
     func sender(of request: AgentRequest) -> String {
         switch request.sender {
         case .app(let id): apps.first { $0.id == id }?.name ?? "Removed app"
@@ -811,17 +1312,15 @@ private extension Door {
     }
 }
 
-/// One chat request: who sent it, its model, how many messages went
-/// reworded and how long it took, and where it is now. With its texts, the
-/// whole row is a button, with a chevron, that opens them.
+/// One chat request in Activity: App, Destination, Replacements, Charge/Status,
+/// and click-through to "What Cloak sent" (for cloud requests) or texts (local).
 private struct RequestRow: View {
     let request: AgentRequest
     let sender: String
-    /// Nil while the request has no texts to show.
+    let hasCloudReceipt: Bool
     let open: (() -> Void)?
 
     var body: some View {
-        // Drawn again each minute, so "2 minutes ago" stays true.
         TimelineView(.everyMinute) { _ in
             let when = request.started.formatted(.relative(presentation: .named))
             let words = ([stageWords] + details + [when]).joined(separator: ", ")
@@ -834,7 +1333,7 @@ private struct RequestRow: View {
                 .hover(RoundedRectangle(cornerRadius: 6), outset: 4)
                 .accessibilityLabel(sender)
                 .accessibilityValue(words)
-                .accessibilityHint("Shows what the app wrote and what Cloak sent.")
+                .accessibilityHint(hasCloudReceipt ? "Opens What Cloak sent for this request." : "Shows what the app wrote and what Cloak sent.")
             } else {
                 row(when: when)
                     .accessibilityElement(children: .ignore)
@@ -847,8 +1346,23 @@ private struct RequestRow: View {
     private func row(when: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(sender)
-                    .fontWeight(.medium)
+                HStack(spacing: 6) {
+                    Text(sender)
+                        .fontWeight(.medium)
+                    if let destination = request.destination {
+                        Text(destination)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if hasCloudReceipt {
+                        Text("What Cloak sent")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor.opacity(0.10), in: Capsule())
+                    }
+                }
                 if !details.isEmpty {
                     Text(details.joined(separator: " · "))
                         .font(.callout)
@@ -880,7 +1394,12 @@ private struct RequestRow: View {
                 Text(stageWords)
             }
         case .answered:
-            Text(stageWords)
+            if let charge = chargeLabel {
+                Text(charge)
+                    .monospacedDigit()
+            } else {
+                Text(stageWords)
+            }
         case .stopped(let words):
             Label {
                 Text("Stopped")
@@ -900,9 +1419,23 @@ private struct RequestRow: View {
         }
     }
 
+    private var chargeLabel: String? {
+        if let charged = request.chargedMicroUSD {
+            let formatted = ArcUSDC(microUnits: charged).formattedUSD
+            return request.spendStatus == .ambiguous ? "\(formatted)?" : formatted
+        }
+        if request.spendStatus == .reserved, let reserved = request.reservedMicroUSD {
+            return "\(ArcUSDC(microUnits: reserved).formattedUSD) pending"
+        }
+        if request.route == .local {
+            return "$0"
+        }
+        return nil
+    }
+
     private var stageWords: String {
         switch request.stage {
-        case .rewording: "Rewording"
+        case .rewording: "Preparing"
         case .sending: "Sending"
         case .answered: "Answered"
         case .stopped(let words): "Stopped: \(words)"
@@ -916,48 +1449,44 @@ private struct RequestRow: View {
             : "The app disconnected before this was sent. Nothing was paid."
     }
 
-    /// The model once read, the messages reworded once all are, and the time
-    /// taken once finished.
     private var details: [String] {
-        var details = [String]()
-        if let model = request.model { details.append(model) }
-        switch request.reworded {
-        case nil: break
-        case 0: details.append("nothing reworded")
-        case 1: details.append("1 message reworded")
-        case let count?: details.append("\(count.formatted()) messages reworded")
-        }
+        var items = [String]()
+        if request.destination == nil, let model = request.model { items.append(model) }
         if let shielded = request.shielded, shielded > 0 {
-            details.append("\(shielded.formatted()) shielded")
+            items.append(CloudRequestInspector.replacementSummary(count: shielded))
+        }
+        if request.restoredPlaceholderCount > 0 {
+            items.append("Names restored")
+        }
+        if let reworded = request.reworded, reworded > 0 {
+            items.append(reworded == 1 ? "1 message rewritten" : "\(reworded.formatted()) messages rewritten")
         }
         if let blocked = request.blockedSecret, !blocked.isEmpty {
-            details.append("secret blocked")
+            items.append("Secret blocked")
         }
         if let degraded = request.privacyDegraded, !degraded.isEmpty {
             if case .stopped = request.stage {
-                details.append("neural PII blocked")
+                items.append("Neural PII blocked")
             } else {
-                details.append("degraded (regex-only)")
+                items.append("Degraded (regex-only)")
             }
         }
-        if let took = request.took {
-            details.append(took.formatted(.units(allowed: [.minutes, .seconds], width: .wide, fractionalPart: .show(length: 1))))
+        if let project = request.projectName {
+            items.append(project)
         }
-        return details
+        if let took = request.took {
+            items.append(took.formatted(.units(allowed: [.minutes, .seconds], width: .wide, fractionalPart: .show(length: 1))))
+        }
+        return items
     }
 }
 
-/// One request's user messages, the newest first: each as the app wrote it
-/// and as Cloak sent it, in the boxes Chat's cards use, with the words
-/// taken out and put in marked; one sent as written is shown once.
+/// Local / non-receipt request texts viewer.
 private struct RequestTexts: View {
     let request: AgentRequest
     let sender: String
     @Environment(\.dismiss) private var dismiss
 
-    /// False for a request that stopped, or whose app left before it was
-    /// sent: it may not have left this Mac, so its texts are called
-    /// reworded, not sent.
     private var went: Bool {
         switch request.stage {
         case .stopped, .left(paid: false): false
@@ -971,7 +1500,7 @@ private struct RequestTexts: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(sender)
                     .font(.headline)
-                Text(request.model.map { "\($0) · \(when)" } ?? when)
+                Text((request.destination ?? request.model).map { "\($0) · \(when)" } ?? when)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -981,8 +1510,6 @@ private struct RequestTexts: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    // Newer requests have pushed this one's texts out since
-                    // it was opened.
                     if request.messages.isEmpty {
                         Text("Cloak keeps the texts of the latest \(Door.latest) requests only.")
                             .foregroundStyle(.secondary)
@@ -1003,20 +1530,14 @@ private struct RequestTexts: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
         }
-        // As tall as what it shows, up to the Agents window's height; past
-        // that, the messages scroll.
         .frame(width: 500)
         .frame(maxHeight: 540)
-        // Escape closes it too; Return is Done's.
         .onExitCommand { dismiss() }
     }
 }
 
-/// One user message: Written above Sent, as Chat marks them, or Written
-/// alone when it went as written.
 private struct MessageTexts: View {
     let message: AgentRequest.Message
-    /// False for a request that stopped (`RequestTexts.went`).
     let went: Bool
 
     var body: some View {
@@ -1043,59 +1564,13 @@ private struct MessageTexts: View {
     }
 }
 
-/// One app: its name, when it was added, and its use.
-private struct AppRow: View {
-    let app: AgentApp
-    let remove: () -> Void
+// MARK: - Connect an app sheet (holds endpoint URLs & shell snippets)
 
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(app.name)
-                    .fontWeight(.medium)
-                // Drawn again each minute, so "last used" stays true.
-                TimelineView(.everyMinute) { _ in
-                    Text(use)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
-            Spacer()
-            Button(action: remove) {
-                // A larger target than the icon alone.
-                Label("Remove", systemImage: "trash")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 24, height: 24)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(.borderless)
-            .hover(Circle())
-            .tip("Remove")
-        }
-    }
-
-    private var use: String {
-        let added = "Added \(app.added.formatted(date: .abbreviated, time: .omitted))"
-        let requests = app.requests == 1 ? "1 request" : "\(app.requests.formatted()) requests"
-        let last = app.lastUsed.map { "last used \($0.formatted(.relative(presentation: .named)))" } ?? "not used yet"
-        return "\(added) · \(requests) · \(last)"
-    }
-}
-
-/// Adding an app, from its name to its pass, as one value. The window
-/// keeps it, not the sheet, and nothing closes the sheet while the app is
-/// being kept, so a pass that was made is always shown, once.
 private enum Adding: Identifiable {
-    /// Asking the app's name; with the door's words when the last Add
-    /// could not keep it.
     case naming(stop: String?)
-    /// Keeping the app named.
     case keeping(name: String)
-    /// Kept: its pass, shown this once.
     case kept(name: String, pass: String)
 
-    /// Every stage is the one sheet, which stays as it was while it closes.
     var id: Int { 0 }
 }
 
@@ -1159,12 +1634,9 @@ private enum ClientPreset: String, CaseIterable, Identifiable {
     }
 }
 
-/// Asks the app's name, then shows its pass once, with the address. While
-/// the app is kept there is no Cancel: the door keeps it either way.
 private struct AddApp: View {
     let door: Door
     let adding: Adding
-    /// The next stage; nil closes the sheet.
     let move: (Adding?) -> Void
     @State private var name = ""
     @State private var preset: ClientPreset = .claudeCode
@@ -1203,7 +1675,8 @@ private struct AddApp: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("Copy the API key now: Cloak shows it only once.")
+                Text("Copy the API key now: Cloak shows it only once. After closing, click Rules… next to \(name) to customize its destination or spending limit.")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
@@ -1211,7 +1684,7 @@ private struct AddApp: View {
                         .keyboardShortcut(.defaultAction)
                 }
             case .naming(let stop):
-                Text("New App")
+                Text("Connect an App")
                     .font(.headline)
                 field
                 HStack(spacing: 6) {
@@ -1232,12 +1705,12 @@ private struct AddApp: View {
                     Spacer()
                     Button("Cancel") { move(nil) }
                         .keyboardShortcut(.cancelAction)
-                    Button("Add", action: add)
+                    Button("Create Key", action: add)
                         .keyboardShortcut(.defaultAction)
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             case .keeping:
-                Text("New App")
+                Text("Connect an App")
                     .font(.headline)
                 field
                     .disabled(true)
@@ -1251,7 +1724,6 @@ private struct AddApp: View {
         }
         .padding(20)
         .frame(width: 520)
-        // Its own height, so the pass and the words under it wrap in full.
         .fixedSize(horizontal: false, vertical: true)
         .interactiveDismissDisabled(isKeeping)
     }

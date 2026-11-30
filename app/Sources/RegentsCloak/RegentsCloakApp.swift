@@ -443,6 +443,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 spendLedger: SpendLedger(file: Launch.layout.wallet.appending(path: "spend-receipts.json")),
                 spendPolicy: { AppSettings.spendPolicy(in: .standard) },
                 privacyPolicy: { AppSettings.doorPrivacyPolicy(in: .standard) },
+                privacyPolicyForProject: { projectID in
+                    AppSettings.doorPrivacyPolicy(forProjectID: projectID, in: .standard)
+                },
+                routeTransportDescription: { route in
+                    let defaults = UserDefaults.standard
+                    let nearTor = defaults.bool(forKey: AppSettings.Key.nearTor.rawValue)
+                    let tokenTor = defaults.object(forKey: AppSettings.Key.tokenTor.rawValue) as? Bool ?? AppSettings.defaultTokenTor
+                    switch route {
+                    case .local:
+                        if let ext = AppSettings.externalLocalSelection(in: defaults) {
+                            return "Local server (127.0.0.1) · \(ext.serverName)"
+                        }
+                        return "On this Mac (local worker)"
+                    case .near:
+                        return nearTor
+                            ? "Tor · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
+                            : "Direct HTTPS · hardware-attested NEAR enclave · \(Near.encryptionLabel)"
+                    case .venice:
+                        return tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
+                    case .tempo:
+                        return tokenTor ? "Tor · Boundless (Tempo USDC.e)" : "Direct HTTPS · Boundless (Tempo USDC.e)"
+                    case .zkapi:
+                        return "Tor · fresh circuit · unlinkable zkAPI"
+                    }
+                },
                 neuralDetector: NeuralPIIManager.shared.detector),
             port: { AppSettings.standard.doorPort })
     }()
@@ -567,7 +592,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     AppSettings.standard.nearTor,
                     AppSettings.standard.tokenTor,
                     AppSettings.standard.securityProfile,
-                    AppSettings.standard.doorPort
+                    AppSettings.standard.doorPort,
+                    self.door.apps
                 )
             }) {
                 turnDoor()
@@ -873,18 +899,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showSettings(on: .connectedApps)
     }
 
-    /// Opens the door while Cloak is Running (or while a no-VM rail is active),
-    /// or moves it to a new port, and closes it otherwise.
+    /// Opens the door while Cloak is Running (or while the default rail OR any
+    /// connected app's configured route is an allowed no-VM rail), or moves it
+    /// to a new port, and closes it otherwise.
     private func turnDoor() {
         let settings = AppSettings.standard
-        let rail = settings.doorPayment
-        let noVMRailReady = rail.isAllowed(in: settings.securityProfile) && (
-            rail == .local
-                || (rail == .near && !settings.nearTor)
-                || (rail == .venice && !settings.tokenTor)
-        )
+        let profile = settings.securityProfile
+        let isNoVMRoute: (Door.MacRoute) -> Bool = { route in
+            guard AppSettings.doorRouteRefusal(for: route, in: .standard) == nil else { return false }
+            switch route {
+            case .local: return true
+            case .near: return !settings.nearTor
+            case .venice: return !settings.tokenTor
+            case .tempo, .zkapi: return false
+            }
+        }
+        let defaultNoVMReady = isNoVMRoute(settings.doorPayment.macRoute)
+        let appNoVMReady = door.apps.contains { app in
+            guard !app.policy.isPaused else { return false }
+            let primary = door.effectiveRoute(for: app)
+            return isNoVMRoute(primary) || app.policy.allowedAlternatives.contains(where: isNoVMRoute)
+        }
         let shouldOpen = supervisor.phase.state != .stopping
-            && (supervisor.phase == .running || noVMRailReady)
+            && (supervisor.phase == .running || defaultNoVMReady || appNoVMReady || !profile.allowsAnyCloud)
         doorTurn = Task { [door, last = doorTurn] in
             await last?.value
             if shouldOpen { await door.open() } else { await door.close() }

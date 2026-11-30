@@ -172,6 +172,11 @@ public enum NearKeychain {
 public actor Near {
     /// The one model, on NEAR AI Cloud.
     public static let model = "Qwen/Qwen3.8-27B"
+    /// E2EE wire protocol version enforced by `cloak-near` (`X-Encryption-Version: 3`,
+    /// authenticating canonical reply public key + field label via AEAD AAD; never downgraded).
+    public static let encryptionVersion = 3
+    /// Human-readable E2EE protocol badge.
+    public static let encryptionLabel = "E2EE v3"
 
     /// Concise display name derived from `model` (e.g. "Qwen3.8-27B").
     public static var displayModel: String {
@@ -364,7 +369,7 @@ public actor Near {
     }
 
     /// Sends a raw OpenAI `/v1/chat/completions` JSON payload through `cloak-near`
-    /// with Intel TDX + NVIDIA GPU attestation verification and E2EE v2 encryption,
+    /// with Intel TDX + NVIDIA GPU attestation verification and E2EE v3 encryption,
     /// returning the raw OpenAI completion JSON (used by `CloakDoor` Connected Apps).
     public func complete(
         route: NearRoute,

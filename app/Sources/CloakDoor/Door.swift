@@ -7,6 +7,45 @@ import Network
 import Observation
 import os
 
+/// Per-app routing, project, pause, and deterministic spending rules for one
+/// Connected App. Persisted alongside the app inside Cloak's sealed `agents` file.
+public struct AgentAppPolicy: Codable, Sendable, Equatable {
+    /// Destination override (`nil` = inherit "Default for all apps").
+    public var route: Door.MacRoute?
+    /// Optional model ID override scoped to this app (`nil` = inherit default / requested model).
+    public var modelOverride: String?
+    /// Optional explicitly configured fallback routes when the primary route is unavailable.
+    public var allowedAlternatives: [Door.MacRoute]
+    /// Optional per-app daily spending cap in micro-USD (`$1.00 = 1_000_000`).
+    public var dailyLimitMicroUSD: UInt64?
+    /// Optional per-app per-request spending cap in micro-USD.
+    public var perRequestLimitMicroUSD: UInt64?
+    /// Optional Saved Project Profile ID scoped to this app for private terms & context.
+    public var projectID: UUID?
+    /// Per-app pause state scoped to this app's requests through Cloak.
+    public var isPaused: Bool
+
+    public static let `default` = AgentAppPolicy()
+
+    public init(
+        route: Door.MacRoute? = nil,
+        modelOverride: String? = nil,
+        allowedAlternatives: [Door.MacRoute] = [],
+        dailyLimitMicroUSD: UInt64? = nil,
+        perRequestLimitMicroUSD: UInt64? = nil,
+        projectID: UUID? = nil,
+        isPaused: Bool = false
+    ) {
+        self.route = route
+        self.modelOverride = modelOverride
+        self.allowedAlternatives = allowedAlternatives
+        self.dailyLimitMicroUSD = dailyLimitMicroUSD
+        self.perRequestLimitMicroUSD = perRequestLimitMicroUSD
+        self.projectID = projectID
+        self.isPaused = isPaused
+    }
+}
+
 /// One app given a pass to the door. The pass itself is shown once, when the
 /// app is added, and never kept: only its SHA-256.
 public struct AgentApp: Codable, Sendable, Identifiable, Equatable {
@@ -16,12 +55,46 @@ public struct AgentApp: Codable, Sendable, Identifiable, Equatable {
     let fingerprint: Data
     public internal(set) var requests = 0
     public internal(set) var lastUsed: Date?
+    public internal(set) var policy = AgentAppPolicy.default
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, added, fingerprint, requests, lastUsed, policy
+    }
+
+    init(
+        id: UUID,
+        name: String,
+        added: Date,
+        fingerprint: Data,
+        requests: Int = 0,
+        lastUsed: Date? = nil,
+        policy: AgentAppPolicy = .default
+    ) {
+        self.id = id
+        self.name = name
+        self.added = added
+        self.fingerprint = fingerprint
+        self.requests = requests
+        self.lastUsed = lastUsed
+        self.policy = policy
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        added = try container.decode(Date.self, forKey: .added)
+        fingerprint = try container.decode(Data.self, forKey: .fingerprint)
+        requests = try container.decodeIfPresent(Int.self, forKey: .requests) ?? 0
+        lastUsed = try container.decodeIfPresent(Date.self, forKey: .lastUsed)
+        policy = try container.decodeIfPresent(AgentAppPolicy.self, forKey: .policy) ?? .default
+    }
 }
 
-/// One chat request at the door, for the Agents window: who sent it, the
-/// model, how many user messages went reworded, where it is now and how
-/// long it took, and, while it is among the newest `Door.latest`, each user
-/// message as the app wrote it and as Cloak sent it. In memory only.
+/// One chat request at the door, for the Connected Apps window: who sent it,
+/// its destination/model, replacements, spending/status, immutable "What Cloak sent"
+/// receipt (for cloud requests), and, while it is among the newest `Door.latest`,
+/// each user message as the app wrote it and as Cloak sent it. In memory only.
 public struct AgentRequest: Identifiable, Sendable {
     public enum Sender: Equatable, Sendable {
         /// An app on this Mac, by its id.
@@ -54,16 +127,32 @@ public struct AgentRequest: Identifiable, Sendable {
     public let sender: Sender
     public let started = Date.now
     private let clock = ContinuousClock.now
+    /// Resolved route used for this request (local vs cloud provider).
+    public internal(set) var route: Door.MacRoute?
+    /// Human-readable destination (e.g. `"NEAR · Qwen3.8-27B"` or `"On this Mac · Inkling 2 Mini"`).
+    public internal(set) var destination: String?
     /// Once the request has been read.
     public internal(set) var model: String?
     /// The user messages that went reworded, once every one has.
     public internal(set) var reworded: Int?
     /// Sensitive entities masked with reversible aliases before leaving this Mac.
     public internal(set) var shielded: Int?
+    /// Recognized placeholders restored locally in the assistant reply.
+    public internal(set) var restoredPlaceholderCount: Int = 0
     /// Detected credential kinds when the secret tripwire blocked this request before sending.
     public internal(set) var blockedSecret: String?
     /// Non-nil when Neural PII inspection was unavailable and this request either blocked or ran in explicit regex-only degraded mode.
     public internal(set) var privacyDegraded: String?
+    /// Reserved spend ceiling while in flight (micro-USD), if wallet-billed.
+    public internal(set) var reservedMicroUSD: UInt64?
+    /// Settled or conservatively committed spend (micro-USD), once finished.
+    public internal(set) var chargedMicroUSD: UInt64?
+    /// Spend ledger status for wallet-billed requests.
+    public internal(set) var spendStatus: SpendReceipt.Status?
+    /// Active project profile name applied to this request, if any.
+    public internal(set) var projectName: String?
+    /// Immutable "What Cloak sent" receipt captured at dispatch (in memory only).
+    public internal(set) var sentReceipt: SentCloudReceipt?
     public internal(set) var stage = Stage.rewording
     /// Once it is answered or stopped.
     public internal(set) var took: Duration?
@@ -148,16 +237,54 @@ public final class Door {
     }
 
     /// Where Mac apps connected through `CloakDoor` route their requests.
-    public enum MacRoute: Equatable, Sendable {
-        case zkapi
-        case tempo
-        /// 100% on-device local inference ($0/token, no Tor/VM required) via Cloak's
-        /// built-in worker or a detected loopback local server (Splash / TensorFold / LM Studio / mlx-serve / Ollama).
+    public enum MacRoute: String, Codable, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
         case local
-        /// Hardware-attested NEAR AI Gateway (Intel TDX + NVIDIA GPU E2EE v2 via `cloak-near`).
         case near
-        /// Venice AI (Base USDC x402 wallet or Venice API key, Tor or direct HTTPS).
         case venice
+        case tempo
+        case zkapi
+
+        public var id: Self { self }
+
+        public var isCloud: Bool { self != .local }
+
+        public var providerName: String {
+            switch self {
+            case .local: "On this Mac"
+            case .near: "NEAR"
+            case .venice: "Venice"
+            case .tempo: "Boundless"
+            case .zkapi: "zkAPI"
+            }
+        }
+
+        public var title: String {
+            switch self {
+            case .local: "On this Mac (Local · $0)"
+            case .near: "NEAR · Hardware TEE (E2EE v3)"
+            case .venice: "Venice · Base USDC / Key"
+            case .tempo: "Boundless · Tempo USDC.e"
+            case .zkapi: "zkAPI · Unlinkable ETH"
+            }
+        }
+
+        public var shortTitle: String {
+            switch self {
+            case .local: "On this Mac"
+            case .near: "NEAR (E2EE v3)"
+            case .venice: "Venice"
+            case .tempo: "Boundless"
+            case .zkapi: "zkAPI"
+            }
+        }
+
+        /// True for routes that bill against Cloak's local wallet & SpendLedger.
+        public var usesSpendLedger: Bool {
+            switch self {
+            case .zkapi, .tempo, .venice: true
+            case .local, .near: false
+            }
+        }
     }
 
     /// What the door works with: in the app, the supervisor's and the
@@ -204,6 +331,10 @@ public final class Door {
         let requestMaxMicroUSD: @Sendable (Payment) -> UInt64
         /// Pre-send Privacy Shield policy (secret tripwire + reversible alias masking).
         let privacyPolicy: @Sendable () -> PrivacyShieldPolicy
+        /// Optional project-scoped Privacy Shield resolver (`projectID` from `AgentAppPolicy`).
+        let privacyPolicyForProject: @Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?)
+        /// Human-readable transport summary for receipts ("What Cloak sent").
+        let routeTransportDescription: @Sendable (MacRoute) -> String
         /// Optional on-device neural PII detector (`NewmeanPII`) invoked when `privacyPolicy().neuralPII == true`.
         let neuralDetector: NeuralSpanDetector?
 
@@ -231,6 +362,8 @@ public final class Door {
             spendPolicy: @escaping @Sendable () -> SpendPolicy = { .disabled },
             requestMaxMicroUSD: @escaping @Sendable (Payment) -> UInt64 = { _ in 50_000 },
             privacyPolicy: @escaping @Sendable () -> PrivacyShieldPolicy = { .disabled },
+            privacyPolicyForProject: (@Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?))? = nil,
+            routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil,
             neuralDetector: NeuralSpanDetector? = nil
         ) {
             self.reword = reword
@@ -267,6 +400,16 @@ public final class Door {
             self.spendPolicy = spendPolicy
             self.requestMaxMicroUSD = requestMaxMicroUSD
             self.privacyPolicy = privacyPolicy
+            self.privacyPolicyForProject = privacyPolicyForProject ?? { _ in (privacyPolicy(), nil) }
+            self.routeTransportDescription = routeTransportDescription ?? { route in
+                switch route {
+                case .local: "On this Mac"
+                case .near: "Hardware-attested NEAR enclave · \(Near.encryptionLabel)"
+                case .venice: "Venice AI"
+                case .tempo: "Tor · Boundless (Tempo USDC.e)"
+                case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
+                }
+            }
             self.neuralDetector = neuralDetector
         }
     }
@@ -327,18 +470,18 @@ public final class Door {
     public private(set) var isPaused = false
 
     /// Active cancellation hooks for Mac Connected Apps requests still in `.preparing`
-    /// (queued/rewording before dispatch) so pausing cancels them immediately without charging.
-    @ObservationIgnored private var preparingCancels: [UUID: () -> Void] = [:]
+    /// (queued/rewording before dispatch) so pausing globally or per-app cancels them immediately without charging.
+    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void)] = [:]
 
-    /// Pauses or resumes Connected Apps request admission.
+    /// Pauses or resumes Connected Apps request admission globally.
     public func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }
         isPaused = paused
         if paused {
             let pending = Array(preparingCancels.values)
             preparingCancels.removeAll()
-            for cancel in pending {
-                cancel()
+            for entry in pending {
+                entry.cancel()
             }
             logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
         } else {
@@ -346,16 +489,63 @@ public final class Door {
         }
     }
 
+    /// Resolves the active primary route for `app` (its explicit per-app route or the global default).
+    public func effectiveRoute(for app: AgentApp) -> MacRoute {
+        app.policy.route ?? parts.macRoute()
+    }
+
+    /// Updates and persists `AgentAppPolicy` for one connected app. When `isPaused`
+    /// becomes `true`, immediately cancels that app's queued `.preparing` requests without charging.
+    @discardableResult
+    public func updateAppPolicy(_ id: UUID, _ mutate: (inout AgentAppPolicy) -> Void) -> Bool {
+        guard case .read(let key?) = access,
+            let index = apps.firstIndex(where: { $0.id == id })
+        else { return false }
+        var updated = apps
+        var policy = updated[index].policy
+        let wasPaused = policy.isPaused
+        mutate(&policy)
+        // Normalize blanks and strip primary route from allowedAlternatives.
+        if let model = policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            policy.modelOverride = model.isEmpty ? nil : model
+        }
+        var seen: Set<MacRoute> = []
+        policy.allowedAlternatives = policy.allowedAlternatives.filter { alt in
+            alt != policy.route && seen.insert(alt).inserted
+        }
+        updated[index].policy = policy
+        guard keep(updated, key: key) else { return false }
+        if !wasPaused && policy.isPaused {
+            let matchingKeys = preparingCancels.compactMap { $0.value.app == id ? $0.key : nil }
+            for cancelKey in matchingKeys {
+                let entry = preparingCancels.removeValue(forKey: cancelKey)
+                entry?.cancel()
+            }
+            logger.notice("paused app \(updated[index].name, privacy: .public); cancelled \(matchingKeys.count, privacy: .public) queued request(s)")
+        }
+        return true
+    }
+
+    /// Convenience helper to pause or resume one connected app without affecting other apps or Local Chat.
+    @discardableResult
+    public func setAppPaused(_ id: UUID, paused: Bool) -> Bool {
+        updateAppPolicy(id) { $0.isPaused = paused }
+    }
+
     /// Number of active Connected Apps requests currently running on the local (on-Mac) route.
     public var activeLocalRequestCount: Int {
-        guard parts.macRoute() == .local else { return 0 }
-        return requests.count { $0.stage == .rewording || $0.stage == .sending }
+        requests.count { req in
+            (req.stage == .rewording || req.stage == .sending)
+                && (req.route ?? parts.macRoute()) == .local
+        }
     }
 
     /// Number of active Connected Apps requests currently running on a cloud route.
     public var activeCloudRequestCount: Int {
-        guard parts.macRoute() != .local else { return 0 }
-        return requests.count { $0.stage == .rewording || $0.stage == .sending }
+        requests.count { req in
+            (req.stage == .rewording || req.stage == .sending)
+                && (req.route ?? parts.macRoute()) != .local
+        }
     }
 
     /// True when Connected Apps has recorded requests, completed spend, or pending reservations today.
@@ -945,12 +1135,15 @@ public final class Door {
             }
             let routeTask = Task { await self.route(request, body: body, for: app, route: route, from: side) }
             if side == .mac && app != Self.probeAppID {
-                preparingCancels[preparingID] = { [weak self] in
-                    pausedWhilePreparing = true
-                    routeTask.cancel()
-                    connection.cancel()
-                    _ = self
-                }
+                preparingCancels[preparingID] = (
+                    app: app,
+                    cancel: { [weak self] in
+                        pausedWhilePreparing = true
+                        routeTask.cancel()
+                        connection.cancel()
+                        _ = self
+                    }
+                )
             }
             group.addTask { await routeTask.value }
             var stage = Routing.preparing
@@ -976,9 +1169,15 @@ public final class Door {
                 case .stopped(let listed, let failure):
                     preparingCancels.removeValue(forKey: preparingID)
                     if pausedWhilePreparing {
-                        note(listed) { $0.end(.stopped("Connected apps paused before send.")) }
+                        let appPausedNow = apps.first(where: { $0.id == app })?.policy.isPaused == true
+                        let code = (appPausedNow && !isPaused) ? "app_paused" : "connected_apps_paused"
+                        let noteText = (appPausedNow && !isPaused) ? "App paused before send." : "Connected apps paused before send."
+                        let clientText = (appPausedNow && !isPaused)
+                            ? "This app is paused in Cloak. Resume it in Connected Apps to send new requests."
+                            : "Connected apps are paused in Cloak."
+                        note(listed) { $0.end(.stopped(noteText)) }
                         await finish(
-                            Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak.").response(anthropic: isAnthropic),
+                            Failure(503, code, clientText).response(anthropic: isAnthropic),
                             at: &stage)
                     } else {
                         note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(failure.message)) }
@@ -986,15 +1185,22 @@ public final class Door {
                     }
                 case .ready(let ready):
                     preparingCancels.removeValue(forKey: preparingID)
-                    if side == .mac && app != Self.probeAppID && (isPaused || pausedWhilePreparing) {
+                    let appPausedNow = side == .mac && app != Self.probeAppID
+                        && (apps.first(where: { $0.id == app })?.policy.isPaused == true)
+                    if side == .mac && app != Self.probeAppID && (isPaused || appPausedNow || pausedWhilePreparing) {
                         if let reservationID = ready.reservationID {
                             await parts.spendLedger.release(reservationID: reservationID, failed: false)
                             spendSnapshot = await parts.spendLedger.snapshot()
                         }
                         let pauseFailure = Failure(
-                            503, "connected_apps_paused",
-                            "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
-                        note(ready.listed) { $0.end(.stopped("Connected apps paused before send.")) }
+                            503, (appPausedNow && !isPaused) ? "app_paused" : "connected_apps_paused",
+                            (appPausedNow && !isPaused)
+                                ? "This app is paused in Cloak. Resume it in Connected Apps to send new requests."
+                                : "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
+                        note(ready.listed) { entry in
+                            entry.spendStatus = ready.reservationID != nil ? .released : entry.spendStatus
+                            entry.end(.stopped((appPausedNow && !isPaused) ? "App paused before send." : "Connected apps paused before send."))
+                        }
                         await finish(pauseFailure.response(anthropic: isAnthropic), at: &stage)
                         continue
                     }
@@ -1003,7 +1209,10 @@ public final class Door {
                             await parts.spendLedger.release(reservationID: reservationID, failed: false)
                             spendSnapshot = await parts.spendLedger.snapshot()
                         }
-                        note(ready.listed) { $0.end(.left(paid: false)) }
+                        note(ready.listed) { entry in
+                            entry.spendStatus = ready.reservationID != nil ? .released : entry.spendStatus
+                            entry.end(.left(paid: false))
+                        }
                         continue
                     }
                     stage = .sending
@@ -1027,8 +1236,8 @@ public final class Door {
     /// side's, as the daemon does (`ServeHTTP`, internal/server/server.go:70-97):
     /// from the Mac, an app's pass (`Authorization: Bearer` or `x-api-key`),
     /// and the app's request is counted; from the guest, a box pass. Returns
-    /// the app, or the agent's conversation, and how its requests are paid:
-    /// an app's as configured (`parts.macPayment`), a conversation's as its box says.
+    /// the app, or the agent's conversation, and its primary route:
+    /// an app's per-app route or global default, a conversation's as its box says.
     private func admit(_ request: HTTPRequest, from side: Side) throws(Failure) -> (UUID, MacRoute) {
         guard request.headers["origin"] == nil, request.headers["sec-fetch-site"] != "cross-site" else { throw .origin }
         let rawPass: Substring
@@ -1062,10 +1271,67 @@ public final class Door {
             found = index
         }
         guard let found, case .read(let key?) = access else { throw .pass }
+        if apps[found].policy.isPaused {
+            throw Failure(
+                503, "app_paused",
+                "Connected app ‘\(apps[found].name)’ is paused in Cloak. Resume it in Connected Apps to allow new requests.")
+        }
         apps[found].requests += 1
         apps[found].lastUsed = .now
         scheduleKeep(key: key)
-        return (apps[found].id, parts.macRoute())
+        return (apps[found].id, effectiveRoute(for: apps[found]))
+    }
+
+    /// Candidate routes for `app`: primary route followed by any explicitly configured
+    /// `allowedAlternatives` (Mac apps only; guest agent tasks keep their fixed box route).
+    private func candidateRoutes(primary: MacRoute, for app: UUID, from side: Side) -> [MacRoute] {
+        guard side == .mac, app != Self.probeAppID,
+            let record = apps.first(where: { $0.id == app })
+        else { return [primary] }
+        var seen: Set<MacRoute> = [primary]
+        var list = [primary]
+        for alt in record.policy.allowedAlternatives where seen.insert(alt).inserted {
+            list.append(alt)
+        }
+        return list
+    }
+
+    /// Picks the first permitted candidate route whose `/v1/models` list loads cleanly.
+    private func resolveRouteAndModels(
+        primary: MacRoute,
+        for app: UUID,
+        from side: Side
+    ) async throws(Failure) -> (route: MacRoute, modelList: Data, ordered: [String]) {
+        let candidates = candidateRoutes(primary: primary, for: app, from: side)
+        var firstRefusal: String?
+        var firstFailure: Failure?
+        for candidate in candidates {
+            if let refusal = parts.routeAllowed(candidate) {
+                if firstRefusal == nil { firstRefusal = refusal }
+                continue
+            }
+            do throws(Failure) {
+                let list = try await models(route: candidate)
+                guard let ordered = Self.orderedIDs(list) else { throw Self.unreadable }
+                if ordered.isEmpty, candidate != candidates.last {
+                    if firstFailure == nil {
+                        firstFailure = Failure(503, "\(candidate.rawValue)_unavailable", "\(candidate.providerName) lists no models right now.")
+                    }
+                    continue
+                }
+                return (candidate, list, ordered)
+            } catch {
+                if firstFailure == nil { firstFailure = error }
+                continue
+            }
+        }
+        if let firstFailure {
+            throw firstFailure
+        }
+        if let firstRefusal {
+            throw Failure(403, "security_profile_blocked", firstRefusal)
+        }
+        throw Failure(503, "route_unavailable", "No configured route is available for this app.")
     }
 
     /// Routes one request up to the point where sending it would pay for
@@ -1075,26 +1341,29 @@ public final class Door {
         let path = request.path
         let isAnthropic = path.hasPrefix("/v1/messages")
         do throws(Failure) {
-            if let refusal = parts.routeAllowed(route) {
+            let candidates = candidateRoutes(primary: route, for: app, from: side)
+            if candidates.allSatisfy({ parts.routeAllowed($0) != nil }) {
+                let refusal = parts.routeAllowed(route) ?? "Route is blocked by Allowed connections."
                 throw Failure(403, "security_profile_blocked", refusal)
             }
             switch (request.method, path) {
             case ("GET", "/v1/models"):
-                let list = try await models(route: route)
-                guard (try? GoJSON.read([UInt8](list)))?.members != nil else { throw Self.unreadable }
-                return .answer(HTTPResponse(status: 200, body: list))
+                let resolved = try await resolveRouteAndModels(primary: route, for: app, from: side)
+                guard (try? GoJSON.read([UInt8](resolved.modelList)))?.members != nil else { throw Self.unreadable }
+                return .answer(HTTPResponse(status: 200, body: resolved.modelList))
             case ("POST", "/v1/messages/count_tokens"):
                 try Asked.check(type: request.headers["content-type"])
                 return .answer(try Anthropic.countTokens(body))
             case ("POST", "/v1/chat/completions"), ("POST", "/v1/messages"):
-                let listed = AgentRequest(sender: side == .mac ? .app(app) : .agent)
+                var listed = AgentRequest(sender: side == .mac ? .app(app) : .agent)
+                listed.route = route
                 requests.insert(listed, at: 0)
                 if requests.count > 200 { requests.removeLast() }
                 // The one this pushed out of the newest drops its texts.
                 if requests.count > Self.latest { requests[Self.latest].messages = [] }
                 do throws(Failure) {
                     return .ready(try await prepare(
-                        request, body: body, for: app, route: route, from: side,
+                        request, body: body, for: app, primaryRoute: route, from: side,
                         anthropic: path == "/v1/messages", listed: listed.id))
                 } catch {
                     return .stopped(listed.id, error)
@@ -1163,11 +1432,12 @@ public final class Door {
         return fresh
     }
 
-    /// Checks the request, then the model against the provider's list, then
-    /// rewords each user message on this Mac (for remote rails), then checks
-    /// wallet/budget; returns the request ready to send (`send`).
+    /// Checks the request, resolves route & model (honoring per-app overrides
+    /// and allowed alternatives), applies project-scoped Privacy Shield,
+    /// rewords user messages locally when required, checks global + per-app
+    /// spending limits, and captures an immutable "What Cloak sent" receipt.
     private func prepare(
-        _ request: HTTPRequest, body: [UInt8], for app: UUID, route: MacRoute, from side: Side,
+        _ request: HTTPRequest, body: [UInt8], for app: UUID, primaryRoute: MacRoute, from side: Side,
         anthropic: Bool, listed: AgentRequest.ID
     ) async throws(Failure) -> Ready {
         try Asked.check(type: request.headers["content-type"])
@@ -1183,10 +1453,14 @@ public final class Door {
         }
         let asked = try await Asked.read(openAIBytes)
         let clientModel = anthropic ? requestedModel : asked.model
-        note(listed) { $0.model = clientModel }
+        let appRecord = side == .mac ? apps.first(where: { $0.id == app }) : nil
+        let (policy, projectName) = parts.privacyPolicyForProject(appRecord?.policy.projectID)
+        note(listed) {
+            $0.model = clientModel
+            $0.projectName = projectName
+        }
         // Enforce Privacy Shield on BOTH Mac Connected Apps AND the built-in Guest Agent Box
         // so autonomous agent tool results (e.g. reading `.env` or private keys) can never leak.
-        let policy = parts.privacyPolicy()
         if policy.blockSecrets {
             let findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
             if !findings.isEmpty {
@@ -1195,17 +1469,22 @@ public final class Door {
                 throw Failure(
                     400,
                     "secret_blocked",
-                    "Blocked before sending: detected \(summary) in outbound request. Remove the secret and retry.")
+                    CloudRequestInspector.secretBlockedMessage(kinds: findings.map(\.kind)))
             }
         }
-        let modelList = try await models(route: route)
-        guard let ordered = Self.orderedIDs(modelList) else { throw Self.unreadable }
+        let resolved = try await resolveRouteAndModels(primary: primaryRoute, for: app, from: side)
+        let route = resolved.route
+        let modelList = resolved.modelList
+        let ordered = resolved.ordered
+        note(listed) { $0.route = route }
         let ids = Set(ordered)
+        let appForced = appRecord?.policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let globalForced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let forced: String? = (appForced?.isEmpty == false ? appForced : nil) ?? (globalForced?.isEmpty == false ? globalForced : nil)
+
         let effectiveModel: String
         if route == .local {
-            if let forced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !forced.isEmpty, ids.contains(forced)
-            {
+            if let forced, ids.contains(forced) {
                 effectiveModel = forced
             } else if ids.contains(asked.model) {
                 effectiveModel = asked.model
@@ -1215,9 +1494,7 @@ public final class Door {
                 throw Failure(503, "local_unavailable", "No local model is ready on this Mac. Download one in Settings → Local Models.")
             }
         } else if route == .near {
-            if let forced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !forced.isEmpty, ids.contains(forced)
-            {
+            if let forced, ids.contains(forced) {
                 effectiveModel = forced
             } else if ids.contains(asked.model) {
                 effectiveModel = asked.model
@@ -1227,9 +1504,7 @@ public final class Door {
                 throw Failure(503, "near_unavailable", "NEAR AI Gateway lists no models right now.")
             }
         } else if route == .venice {
-            if let forced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !forced.isEmpty, ids.contains(forced)
-            {
+            if let forced, ids.contains(forced) {
                 effectiveModel = forced
             } else if ids.contains(asked.model) {
                 effectiveModel = asked.model
@@ -1240,9 +1515,7 @@ public final class Door {
             } else {
                 throw Failure(503, "venice_unavailable", "Venice lists no private models right now.")
             }
-        } else if side == .mac, let forced = parts.forcedModel()?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !forced.isEmpty, ids.contains(forced)
-        {
+        } else if side == .mac, let forced, ids.contains(forced) {
             effectiveModel = forced
         } else if ids.contains(asked.model) {
             effectiveModel = asked.model
@@ -1258,23 +1531,32 @@ public final class Door {
         } else {
             throw Failure(404, "model_not_found", "The provider has no model \(asked.model).")
         }
-        if effectiveModel != clientModel {
-            note(listed) { $0.model = "\(clientModel) → \(effectiveModel)" }
+        let shortModel = effectiveModel.split(separator: "/").last.map(String.init) ?? effectiveModel
+        let destination = "\(route.providerName) · \(shortModel)"
+        note(listed) {
+            $0.destination = destination
+            if effectiveModel != clientModel {
+                $0.model = "\(clientModel) → \(effectiveModel)"
+            }
         }
         let identity: String
         let messages: [[UInt8]]
+        let rewrittenLocally: Bool
         if route == .local || route == .near {
-            // Local stays 100% on-device; NEAR sends E2EE v2 to a verified TEE enclave.
+            // Local stays 100% on-device; NEAR sends E2EE v3 to a verified TEE enclave.
             // Both still pass through Privacy Shield below.
             identity = route == .local ? "local" : "near"
             messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }
+            rewrittenLocally = false
             note(listed) { entry in
                 entry.reworded = 0
             }
         } else {
             (identity, messages) = try await rewriteInOrder(for: app, asked: asked)
+            let count = asked.messages.count { $0.draft != nil }
+            rewrittenLocally = count > 0
             note(listed) { entry in
-                entry.reworded = asked.messages.count { $0.draft != nil }
+                entry.reworded = count
             }
         }
         let pairs = await Self.pairs(asked, sent: messages)
@@ -1314,6 +1596,8 @@ public final class Door {
             effectivePolicy.neuralPII = false
         }
         var degradedPrivacyReason: String?
+        var appliedMapSnapshot = RedactionMap()
+        var maskedCount = 0
         if effectivePolicy.isActive {
             var map = redactionMaps[app] ?? RedactionMap()
             let activeNeural: NeuralSpanDetector? = effectivePolicy.neuralPII ? parts.neuralDetector : nil
@@ -1334,6 +1618,8 @@ public final class Door {
             }
             outboundBody = protection.data
             degradedPrivacyReason = protection.degradedNeuralReason
+            maskedCount = protection.maskedCount
+            appliedMapSnapshot = map
             if let degradedPrivacyReason {
                 note(listed) { $0.privacyDegraded = degradedPrivacyReason }
             }
@@ -1359,24 +1645,43 @@ public final class Door {
         let modelPricing = Self.modelPricing(in: modelList, for: effectiveModel)
         let estimatedMax: UInt64
         var reservationID: UUID?
+        let spendMethod: String
+        let spendDetail: String
         if route == .zkapi || route == .tempo || route == .venice {
             let payment: Payment = (route == .zkapi) ? .zkapi : .tempo
             let spendPolicy = parts.spendPolicy()
+            let appDailyLimit = appRecord?.policy.dailyLimitMicroUSD
+            let appPerCallLimit = appRecord?.policy.perRequestLimitMicroUSD
             let currentSnapshot = await parts.spendLedger.snapshot()
-            let committedToday = currentSnapshot.spentTodayMicroUSD.saturatingAdd(currentSnapshot.reservedMicroUSD)
-            let remainingDaily: UInt64 = if currentSnapshot.corruption != nil {
+
+            let globalCommitted = currentSnapshot.spentTodayMicroUSD.saturatingAdd(currentSnapshot.reservedMicroUSD)
+            let globalRemainingDaily: UInt64 = if currentSnapshot.corruption != nil {
                 0
-            } else if spendPolicy.dailyLimitMicroUSD > committedToday {
-                spendPolicy.dailyLimitMicroUSD - committedToday
+            } else if spendPolicy.dailyLimitMicroUSD > globalCommitted {
+                spendPolicy.dailyLimitMicroUSD - globalCommitted
             } else {
                 0
             }
-            let effectiveCap = min(spendPolicy.perCallLimitMicroUSD, remainingDaily)
+            let appSummary = currentSnapshot.spendSummary(for: app)
+            let appRemainingDaily: UInt64? = appDailyLimit.map { limit in
+                currentSnapshot.corruption != nil ? 0 : appSummary.remainingTodayMicroUSD(limit: limit)
+            }
+
+            var caps: [UInt64] = []
+            if spendPolicy.enabled {
+                caps.append(spendPolicy.perCallLimitMicroUSD)
+                caps.append(globalRemainingDaily)
+            }
+            if let appPerCallLimit { caps.append(appPerCallLimit) }
+            if let appRemainingDaily { caps.append(appRemainingDaily) }
+            let enforceOutputCap = !caps.isEmpty
+            let effectiveCap = caps.min() ?? UInt64.max
+
             let budgetPlan = Self.planSpendAndCapOutput(
                 body: outboundBody,
                 pricing: modelPricing,
                 fallbackMinMicroUSD: parts.requestMaxMicroUSD(payment),
-                policyEnabled: spendPolicy.enabled,
+                policyEnabled: enforceOutputCap,
                 effectiveCapMicroUSD: effectiveCap
             )
             outboundBody = budgetPlan.body
@@ -1392,9 +1697,10 @@ public final class Door {
             case .venice: "venice"
             case .tempo, .local, .near: "boundless"
             }
-            let appName = apps.first(where: { $0.id == app })?.name ?? "Connected App"
+            let appName = appRecord?.name ?? "Connected App"
             let quote = SpendQuote(
                 idempotencyKey: listed.uuidString,
+                appID: side == .mac ? app : nil,
                 service: "Connected App · \(appName)",
                 provider: providerName,
                 network: networkID,
@@ -1403,11 +1709,19 @@ public final class Door {
                 maxMicroUSD: estimatedMax,
                 leavesThisMac: effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only"
             )
-            let decision = await parts.spendLedger.authorize(quote, policy: spendPolicy)
+            let decision = await parts.spendLedger.authorize(
+                quote,
+                policy: spendPolicy,
+                appDailyLimitMicroUSD: appDailyLimit,
+                appPerCallLimitMicroUSD: appPerCallLimit)
             spendSnapshot = await parts.spendLedger.snapshot()
             switch decision {
             case .approved(let id):
                 reservationID = id
+                note(listed) {
+                    $0.reservedMicroUSD = estimatedMax
+                    $0.spendStatus = .reserved
+                }
             case .idempotentReplay:
                 throw Failure(409, "duplicate_request", "This payment authorization was already settled.")
             case .rejected(let rejection):
@@ -1418,15 +1732,92 @@ public final class Door {
                     throw Failure(402, "budget_limit_exceeded", rejection.message)
                 }
             }
+            spendMethod = switch route {
+            case .zkapi: "Ethereum ETH deposit (zkAPI)"
+            case .venice: "Venice · Base USDC / API key"
+            case .tempo, .local, .near: "Tempo USDC.e wallet (Boundless)"
+            }
+            spendDetail = "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
+        } else if route == .near {
+            estimatedMax = 0
+            spendMethod = "NEAR API key"
+            spendDetail = "Billed to your configured NEAR AI account · \(Near.encryptionLabel)."
         } else {
             estimatedMax = 0
+            spendMethod = "Free"
+            spendDetail = "Runs on this Mac ($0)."
         }
+
+        // Capture immutable "What Cloak sent" receipt for cloud routes right at dispatch.
+        if route.isCloud {
+            let wireMessages = Self.extractWireMessages(from: outboundBody)
+            let outgoingText = wireMessages.last(where: { $0.role == "user" })?.content
+                ?? wireMessages.last?.content
+                ?? pairs.last?.sent
+                ?? ""
+            let replacements = CloudRequestReplacement.extract(from: appliedMapSnapshot.aliases, in: wireMessages)
+            let priorCount = max(0, wireMessages.count - 1)
+            let includedContext = CloudIncludedContext(
+                priorTurnCount: priorCount,
+                projectName: projectName,
+                privateTermsCount: effectivePolicy.privateTerms.count,
+                localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied Privacy Shield before sending.")
+            let prepared = PreparedCloudRequest(
+                conversationID: app,
+                turnID: listed,
+                providerName: route.providerName,
+                modelName: effectiveModel,
+                destination: destination,
+                transport: parts.routeTransportDescription(route),
+                outgoingText: outgoingText,
+                wireMessages: wireMessages,
+                replacements: replacements,
+                replacementCount: max(maskedCount, replacements.count),
+                includedContext: includedContext,
+                spending: CloudSpendingSummary(method: spendMethod, detail: spendDetail),
+                rewrittenLocally: rewrittenLocally,
+                restoresInReply: restoreAliases,
+                degradedNotice: degradedPrivacyReason)
+            let receipt = SentCloudReceipt(from: prepared, sentAt: .now)
+            note(listed) { $0.sentReceipt = receipt }
+        }
+
         return Ready(
             app: app, listed: listed, body: outboundBody, identity: identity,
             streaming: asked.streaming, anthropicModel: anthropic ? clientModel : nil,
             reservationID: reservationID, estimatedMaxMicroUSD: estimatedMax,
             pricing: modelPricing, restoreAliases: restoreAliases,
             degradedPrivacyReason: degradedPrivacyReason, way: way)
+    }
+
+    /// Extracts ordered text messages from the final outbound OpenAI request JSON
+    /// for Connected Apps' immutable "What Cloak sent" receipt.
+    private nonisolated static func extractWireMessages(from body: Data) -> [CloudWireMessage] {
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+            let rawMessages = root["messages"] as? [[String: Any]]
+        else { return [] }
+        var out: [CloudWireMessage] = []
+        for (idx, msg) in rawMessages.enumerated() {
+            let role = (msg["role"] as? String) ?? "user"
+            let text: String
+            if let str = msg["content"] as? String {
+                text = str
+            } else if let parts = msg["content"] as? [[String: Any]] {
+                let texts = parts.compactMap { part -> String? in
+                    if let t = part["text"] as? String { return t }
+                    if (part["type"] as? String) == "image_url" { return "[image]" }
+                    return nil
+                }
+                text = texts.joined(separator: "\n")
+            } else if let toolCalls = msg["tool_calls"] as? [[String: Any]], !toolCalls.isEmpty {
+                let names = toolCalls.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+                text = "[tool_calls: \(names.joined(separator: ", "))]"
+            } else {
+                continue
+            }
+            out.append(CloudWireMessage(index: idx, role: role, content: text))
+        }
+        return out
     }
 
     /// Sends a ready request, which pays for it: through the payer, in its
@@ -1491,9 +1882,17 @@ public final class Door {
             // response-parsing error MUST NOT release the reservation.
             providerResponded = true
             var completionData = completion
+            var restoredCount = 0
             if ready.restoreAliases, let map = redactionMaps[ready.app], !map.isEmpty {
-                let (restored, _) = PrivacyShield.restoreCompletionJSON(completionData, map: map)
+                let (restored, count) = PrivacyShield.restoreCompletionJSON(completionData, map: map)
                 completionData = restored
+                restoredCount = count
+            }
+            if restoredCount > 0 {
+                note(ready.listed) { entry in
+                    entry.restoredPlaceholderCount = restoredCount
+                    entry.sentReceipt?.restoredPlaceholderCount = restoredCount
+                }
             }
             var response: HTTPResponse
             if let anthropicModel = ready.anthropicModel {
@@ -1511,21 +1910,50 @@ public final class Door {
                     fallback: ready.estimatedMaxMicroUSD)
                 await parts.spendLedger.settle(reservationID: reservationID, actualMicroUSD: charge)
                 spendSnapshot = await parts.spendLedger.snapshot()
+                note(ready.listed) { entry in
+                    entry.chargedMicroUSD = charge
+                    entry.spendStatus = .settled
+                    if let existing = entry.sentReceipt?.spending {
+                        entry.sentReceipt?.spending = CloudSpendingSummary(
+                            method: existing.method,
+                            detail: "Settled: \(ArcUSDC(microUnits: charge).formattedUSD) (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                    }
+                }
             }
             return .sent(ready.listed, .success(response))
         } catch {
             if let reservationID = ready.reservationID {
+                let finalStatus: SpendReceipt.Status
                 if providerResponded {
                     // Payment succeeded on the provider side, but translating/parsing the
-                    // reply failed locally: settle actual usage if parseable, otherwise
-                    // mark ambiguous so the daily budget is never falsely refunded.
+                    // reply failed locally: mark ambiguous so the daily budget is never falsely refunded.
                     await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                    finalStatus = .ambiguous
                 } else if dispatchedPaidRequest, !Self.isDefinitePreChargeFailure(error) {
                     await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                    finalStatus = .ambiguous
                 } else {
                     await parts.spendLedger.release(reservationID: reservationID, failed: true)
+                    finalStatus = .failed
                 }
                 spendSnapshot = await parts.spendLedger.snapshot()
+                note(ready.listed) { entry in
+                    entry.spendStatus = finalStatus
+                    if finalStatus == .ambiguous {
+                        entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                    }
+                    if let existing = entry.sentReceipt?.spending {
+                        let summary: String = switch finalStatus {
+                        case .ambiguous:
+                            "Ambiguous charge (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD))."
+                        case .failed, .released:
+                            "No charge (reservation released after pre-charge stop)."
+                        case .settled, .reserved:
+                            existing.detail
+                        }
+                        entry.sentReceipt?.spending = CloudSpendingSummary(method: existing.method, detail: summary)
+                    }
+                }
             }
             return .sent(ready.listed, .failure(error))
         }

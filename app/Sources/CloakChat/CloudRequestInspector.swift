@@ -110,7 +110,7 @@ public struct PreparedCloudRequest: Identifiable, Sendable, Equatable {
     public let replacements: [CloudRequestReplacement]
     public let replacementCount: Int
     public let includedContext: CloudIncludedContext
-    public let spending: CloudSpendingSummary
+    public var spending: CloudSpendingSummary
     public let rewrittenLocally: Bool
     public let restoresInReply: Bool
     public let degradedNotice: String?
@@ -208,7 +208,7 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
     public let replacements: [CloudRequestReplacement]
     public let replacementCount: Int
     public let includedContext: CloudIncludedContext
-    public let spending: CloudSpendingSummary
+    public var spending: CloudSpendingSummary
     public let rewrittenLocally: Bool
     public let degradedNotice: String?
     public let sentAt: Date
@@ -260,6 +260,47 @@ public enum CloudRequestInspector {
             return "Possible \(first) detected. Nothing sent."
         }
         return "Possible \(cleaned.joined(separator: ", ")) detected. Nothing sent."
+    }
+
+    /// Builds an explicit, isolated cloud continuation draft from a local turn.
+    /// Never copies local attachments, `USER.md`, `MEMORY.md`, approved folders,
+    /// or prior local turns — only the chosen question (plus an optional
+    /// user-selected local answer excerpt).
+    public static func buildLinkedContinuation(
+        question: String,
+        localAnswerExcerpt: String? = nil,
+        sourceConversation: Conversation,
+        sourceTurn: Turn
+    ) -> (conversation: Conversation, draft: String, includedContext: CloudIncludedContext) {
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedExcerpt = localAnswerExcerpt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let draft: String
+        if trimmedExcerpt.isEmpty {
+            draft = trimmedQuestion
+        } else {
+            draft = """
+            \(trimmedQuestion)
+
+            For comparison, here is an earlier draft answer I want you to improve or check:
+            \(trimmedExcerpt)
+            """
+        }
+        let hadAttachments = !(sourceTurn.attachments ?? []).isEmpty
+        let hadPriorTurns = sourceConversation.turns.count > 1
+        var omitted: [String] = []
+        if hadAttachments { omitted.append("local attachments") }
+        if hadPriorTurns { omitted.append("earlier local turns") }
+        omitted.append("USER.md, MEMORY.md, and approved folders")
+        let note = "Continued from local chat “\(sourceConversation.title)”. Not copied: \(omitted.joined(separator: ", "))."
+        let linked = Conversation(
+            continuedFromLocalID: sourceConversation.id,
+            continuedFromTitle: sourceConversation.title)
+        let context = CloudIncludedContext(
+            priorTurnCount: 0,
+            projectName: nil,
+            privateTermsCount: 0,
+            localContextExcludedNote: note)
+        return (linked, draft, context)
     }
 
     /// Builds ordered `CloudWireMessage` items from a masked wire `Conversation` up through `targetTurn`.

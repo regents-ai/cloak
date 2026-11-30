@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 
 use crate::chat::{send, send_with_policy};
-use crate::e2ee::{ReplyKey, SealKey};
+use crate::e2ee::{request_aad_v3, ReplyKey, SealKey};
 use crate::{GpuProof, IntelProof, Proof, Proxy, Route, SocksAddr, Stop, TcbStatus};
 
 const MODEL: &str = "z-ai/glm-5.3-flash";
@@ -41,6 +41,12 @@ const API_KEY: &str = "sk-stand-in";
 
 fn hex32(text: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
+    hex::decode_to_slice(text.trim(), &mut out).unwrap();
+    out
+}
+
+fn hex24(text: &str) -> [u8; 24] {
+    let mut out = [0u8; 24];
     hex::decode_to_slice(text.trim(), &mut out).unwrap();
     out
 }
@@ -81,6 +87,95 @@ fn nears_version_2_vectors_open_and_seal() {
 }
 
 #[test]
+fn nears_version_3_vectors_match_aad_and_ciphertext_byte_for_byte() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/near-inference-sdk/e2ee-v3.json"
+    ))
+    .unwrap();
+    let vectors = fixture["vectors"].as_array().unwrap();
+    let ed25519 = vectors
+        .iter()
+        .find(|v| v["signing_algo"].as_str() == Some("ed25519"))
+        .expect("e2ee-v3.json must include an ed25519 vector");
+    let field = |name: &str| ed25519[name].as_str().unwrap();
+
+    // Ed25519 secret scalar is the first 32 bytes of SHA-512(seed).
+    let model = ReplyKey(
+        Sha512::digest(hex32(field("model_secret")))[..32]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(hex::encode(model.public()), field("model_public"));
+    let reply = ReplyKey(
+        Sha512::digest(hex32(field("reply_secret")))[..32]
+            .try_into()
+            .unwrap(),
+    );
+    let reply_public = reply.public();
+    assert_eq!(hex::encode(reply_public), field("reply_public"));
+
+    // Exact canonical v3 AAD check.
+    let aad = request_aad_v3(&reply_public, field("field"));
+    assert_eq!(hex::encode(&aad), field("aad"));
+
+    // Exact deterministic ciphertext reproduction against NEAR's published vector.
+    let for_model = SealKey::from_ed25519(&hex32(field("model_public"))).unwrap();
+    let reproduced = for_model
+        .seal_deterministic(
+            field("plaintext"),
+            hex32(field("ephemeral_secret")),
+            hex24(field("nonce")),
+            &aad,
+        )
+        .unwrap();
+    assert_eq!(reproduced, field("ciphertext"));
+
+    // Authentic vector opens with exact AAD.
+    assert_eq!(
+        model.open_with_aad(field("ciphertext"), &aad).as_deref(),
+        Some(field("plaintext"))
+    );
+
+    // Tampered ciphertext bit is rejected.
+    let mut changed = hex::decode(field("ciphertext")).unwrap();
+    *changed.last_mut().unwrap() ^= 1;
+    assert_eq!(model.open_with_aad(&hex::encode(changed), &aad), None);
+
+    // Empty (v2) AAD is rejected for v3 ciphertexts.
+    assert_eq!(model.open(field("ciphertext")), None);
+
+    // Swapped reply key AAD is rejected (reply-key swap defense).
+    let mut swapped_reply = reply_public;
+    swapped_reply[0] ^= 1;
+    let wrong_reply_aad = request_aad_v3(&swapped_reply, field("field"));
+    assert_eq!(
+        model.open_with_aad(field("ciphertext"), &wrong_reply_aad),
+        None
+    );
+
+    // Swapped field label AAD is rejected (cross-field substitution defense).
+    let wrong_field_aad = request_aad_v3(&reply_public, "messages[].name");
+    assert_eq!(
+        model.open_with_aad(field("ciphertext"), &wrong_field_aad),
+        None
+    );
+
+    // Randomized `seal_v3` round-trips cleanly under v3 AAD and rejects mismatches.
+    let words = "Cloak → NEAR E2EE v3, authenticated with reply key and field label";
+    let sealed = for_model
+        .seal_v3(words, &reply_public, "messages[].content")
+        .unwrap();
+    assert_eq!(
+        model
+            .open_with_aad(&sealed, &request_aad_v3(&reply_public, "messages[].content"))
+            .as_deref(),
+        Some(words)
+    );
+    assert_eq!(model.open_with_aad(&sealed, &wrong_field_aad), None);
+    assert_eq!(model.open_with_aad(&sealed, &wrong_reply_aad), None);
+}
+
+#[test]
 fn the_stand_in_opens_the_request_and_the_reply_comes_back_plain() {
     let (reply, seen) = run(Some(Answer::Sealed), pinned());
     assert_eq!(reply.unwrap(), plain_reply());
@@ -96,7 +191,7 @@ fn the_stand_in_opens_the_request_and_the_reply_comes_back_plain() {
         ("content-type", "application/json"),
         ("accept-encoding", "identity"),
         ("x-signing-algo", "ed25519"),
-        ("x-encryption-version", "2"),
+        ("x-encryption-version", "3"),
         ("x-encrypt-all-fields", "true"),
         ("x-no-aliasing", "true"),
         ("x-model-pub-key", &model_public),
@@ -104,25 +199,65 @@ fn the_stand_in_opens_the_request_and_the_reply_comes_back_plain() {
         assert_eq!(header(&seen.head, name), Some(value), "{name}");
     }
 
-    // Every word was sealed for the model's key: each field differs from
-    // what was asked and opens with the model's key to it. With them
-    // opened, the request is the one asked, so nothing else changed; the
-    // text that reads as a JSON list arrives as one text part, as NEAR
-    // would read it.
+    let client_public = hex32(header(&seen.head, "x-client-pub-key").unwrap());
+    let mut wrong_client_public = client_public;
+    wrong_client_public[0] ^= 0xff;
+
+    // Every word was sealed under E2EE v3 for the model's key, bound to both
+    // `x-client-pub-key` and the exact field label: each field differs from
+    // what was asked, opens with the exact v3 AAD, and fails with a mismatched
+    // field label, swapped reply key, or empty v2 AAD.
     let asked = request();
     let mut expected = asked.clone();
     expected["messages"][4]["content"] = json!([{"type": "text", "text": "[\"and pong?\"]"}]);
     let mut sent: Value = serde_json::from_slice(&seen.body).unwrap();
-    for (pointer, json) in SEALED {
+    for (pointer, field_label, json) in SEALED {
         let value = sent.pointer_mut(pointer).unwrap();
         assert_ne!(Some(&*value), asked.pointer(pointer), "{pointer}");
-        let opened = model_key().open(value.as_str().unwrap()).unwrap();
+        let ciphertext = value.as_str().unwrap();
+        let aad = request_aad_v3(&client_public, field_label);
+        let opened = model_key()
+            .open_with_aad(ciphertext, &aad)
+            .unwrap_or_else(|| panic!("field {pointer} ({field_label}) failed v3 AAD open"));
+        assert_eq!(
+            model_key().open(ciphertext),
+            None,
+            "field {pointer} must not open with empty v2 AAD"
+        );
+        assert_eq!(
+            model_key().open_with_aad(
+                ciphertext,
+                &request_aad_v3(&wrong_client_public, field_label)
+            ),
+            None,
+            "field {pointer} must reject swapped reply key"
+        );
+        let wrong_label = if field_label == "messages[].content" {
+            "messages[].name"
+        } else {
+            "messages[].content"
+        };
+        assert_eq!(
+            model_key().open_with_aad(ciphertext, &request_aad_v3(&client_public, wrong_label)),
+            None,
+            "field {pointer} must reject wrong field label"
+        );
         *value = match json {
             true => serde_json::from_str(&opened).unwrap(),
             false => Value::String(opened),
         };
     }
     assert_eq!(sent, expected);
+}
+
+#[test]
+fn v3_error_never_downgrades_to_v2() {
+    let (result, seen) = run(Some(Answer::Reject400), pinned());
+    assert!(
+        matches!(result, Err(Stop::Status { code: 400, .. })),
+        "{result:?}"
+    );
+    assert_eq!(header(&seen.head, "x-encryption-version"), Some("3"));
 }
 
 #[test]
@@ -196,21 +331,46 @@ fn strict_require_pq_refuses_classical_x25519_before_any_request_byte() {
     );
 }
 
-/// The fields of `request()` that must arrive sealed, and whether each is
-/// JSON (a list of parts, a parameters schema) rather than text.
-const SEALED: [(&str, bool); 12] = [
-    ("/messages/0/content", false),
-    ("/messages/1/content", true),
-    ("/messages/2/reasoning_content", false),
-    ("/messages/2/tool_calls/0/function/name", false),
-    ("/messages/2/tool_calls/0/function/arguments", false),
-    ("/messages/3/name", false),
-    ("/messages/3/content", false),
-    ("/messages/4/content", true),
-    ("/tools/0/function/name", false),
-    ("/tools/0/function/description", false),
-    ("/tools/0/function/parameters", true),
-    ("/tool_choice/function/name", false),
+/// The fields of `request()` that must arrive sealed, their exact E2EE v3
+/// field labels, and whether each is JSON (a list of parts, a parameters
+/// schema) rather than text.
+const SEALED: [(&str, &str, bool); 12] = [
+    ("/messages/0/content", "messages[].content", false),
+    ("/messages/1/content", "messages[].content", true),
+    (
+        "/messages/2/reasoning_content",
+        "messages[].reasoning_content",
+        false,
+    ),
+    (
+        "/messages/2/tool_calls/0/function/name",
+        "messages[].tool_calls[].function.name",
+        false,
+    ),
+    (
+        "/messages/2/tool_calls/0/function/arguments",
+        "messages[].tool_calls[].function.arguments",
+        false,
+    ),
+    ("/messages/3/name", "messages[].name", false),
+    ("/messages/3/content", "messages[].content", false),
+    ("/messages/4/content", "messages[].content", true),
+    ("/tools/0/function/name", "tools[].function.name", false),
+    (
+        "/tools/0/function/description",
+        "tools[].function.description",
+        false,
+    ),
+    (
+        "/tools/0/function/parameters",
+        "tools[].function.parameters",
+        true,
+    ),
+    (
+        "/tool_choice/function/name",
+        "tool_choice.function.name",
+        false,
+    ),
 ];
 
 /// A request with words in every place all-fields mode seals.
@@ -286,6 +446,7 @@ enum Answer {
     Sealed,
     Changed,
     Plain,
+    Reject400,
 }
 
 /// What reached the stand-in after the TLS handshake: the request's head
@@ -369,10 +530,16 @@ fn stand_in_with_config(
             };
         };
         let (head, body) = read_request(&mut tls);
-        let reply = sealed_reply(&head, answer);
+        let (status, reply) = match answer {
+            Answer::Reject400 => (
+                "400 Bad Request",
+                br#"{"error":{"message":"unsupported encryption version"}}"#.to_vec(),
+            ),
+            other => ("200 OK", sealed_reply(&head, other)),
+        };
         write!(
             tls,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             reply.len()
         )
         .unwrap();
@@ -500,6 +667,7 @@ fn sealed_reply(head: &str, answer: Answer) -> Vec<u8> {
             sealed.push(if last == '0' { '1' } else { '0' });
         }
         Answer::Plain => {}
+        Answer::Reject400 => unreachable!(),
     }
     serde_json::to_vec(&reply).unwrap()
 }

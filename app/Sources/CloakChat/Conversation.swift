@@ -31,11 +31,24 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     /// True once its first message went to the model on this Mac (Local
     /// Llama); absent otherwise. Every later message goes there too.
     public var llama: Bool?
+    /// Set when this cloud conversation was opened via explicit "Try a cloud model…"
+    /// continuation from a local answer, keeping the source local thread strictly local.
+    public var continuedFromLocalID: UUID?
+    /// Short title of the linked local conversation when `continuedFromLocalID != nil`.
+    public var continuedFromTitle: String?
 
-    public init(id: UUID = UUID(), created: Date = .now, turns: [Turn] = []) {
+    public init(
+        id: UUID = UUID(),
+        created: Date = .now,
+        turns: [Turn] = [],
+        continuedFromLocalID: UUID? = nil,
+        continuedFromTitle: String? = nil
+    ) {
         self.id = id
         self.created = created
         self.turns = turns
+        self.continuedFromLocalID = continuedFromLocalID
+        self.continuedFromTitle = continuedFromTitle
     }
 
     /// The first message's words, on one line.

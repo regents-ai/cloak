@@ -735,6 +735,13 @@ private struct Detail: View {
                     receipt: receipt,
                     onClose: { chat.inspectingSentReceipt = nil })
             }
+            .sheet(item: $chat.pendingCloudContinuation) { pending in
+                CloudContinuationSheet(
+                    chat: chat,
+                    pending: pending,
+                    showNearSettings: showNearSettings,
+                    onCancel: { chat.pendingCloudContinuation = nil })
+            }
             .task(id: chat.supervisor.phase == .running) {
                 if chat.settings.payProvider == .boundless,
                     chat.settings.securityProfile.allowsTokenInference,
@@ -924,7 +931,7 @@ private struct EmptyChatHeader: View {
             isExternalLocalServer
                 ? "\(model) · external 127.0.0.1 server (outbound behavior not verified by Cloak)"
                 : "\(model) · runs on this Mac · free"
-        case .near: "\(model) · hardware-attested TEE · NEAR API key"
+        case .near: "\(model) · hardware-attested TEE · \(Near.encryptionLabel) · NEAR API key"
         case .token: "\(model) · \(provider == "Venice" ? "zero-retention · Base USDC or key" : "local rewrite · Tempo USDC.e")"
         case .v: "\(model) · Tor + local rewrite · unlinkable ZK proofs"
         }
@@ -970,6 +977,35 @@ private struct Turns: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let sourceID = conversation.continuedFromLocalID {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Continued from local chat “\(conversation.continuedFromTitle ?? "Local chat")”")
+                                    .font(.caption.weight(.medium))
+                                Text("Local files, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if chat.conversations.contains(where: { $0.id == sourceID }) {
+                                Button("Open Local Chat") {
+                                    chat.selection = sourceID
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                        )
+                    }
                     // First-run Local onboarding card (Decision N6b) when the
                     // local model isn't installed yet; otherwise a calm, quiet empty state.
                     if conversation.turns.isEmpty, rewording == nil {
@@ -1555,7 +1591,23 @@ private struct LlamaCard: View {
                 Pane(title: "Answer", count: nil, mark: .added) {
                     AnswerText(text: answer)
                 } accessory: {
-                    VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
+                    HStack(spacing: 6) {
+                        if chat.settings.securityProfile.allowsAnyCloud {
+                            Button {
+                                chat.beginCloudContinuation(from: conversation, turn: turn)
+                            } label: {
+                                Label("Try a cloud model…", systemImage: "cloud")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .tip("Open a linked cloud chat (NEAR E2EE v3 or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
+                        }
+                        VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
+                    }
                 }
             } else if let answering {
                 if !answering.partial.isEmpty {
@@ -3387,7 +3439,7 @@ private struct TitlebarModePill: View {
                                     symbol: Chat.Kind.near.symbol,
                                     tint: .accentColor,
                                     title: "NEAR · \(Near.displayModel)",
-                                    subtitle: "Hardware-attested enclave · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
+                                    subtitle: "Hardware-attested enclave · \(Near.encryptionLabel) · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
                                     selected: kind == .near
                                 ) {
                                     chat.agentOn = false
@@ -3683,8 +3735,8 @@ private struct NearStatus: View {
         let when = minutes < 1 ? "just now" : "\(minutes) min ago"
         let gpus = proof.gpus == 1 ? "1 GPU" : "\(proof.gpus) GPUs"
         let base = proof.modelServers == 1
-            ? "NEAR attestation checked \(when): 1 server, \(gpus)"
-            : "NEAR attestation checked \(when): \(proof.modelServers) servers, \(gpus) on one"
+            ? "NEAR attestation checked \(when): 1 server, \(gpus) · \(Near.encryptionLabel)"
+            : "NEAR attestation checked \(when): \(proof.modelServers) servers, \(gpus) on one · \(Near.encryptionLabel)"
         if let tls = proof.tlsSummary {
             return "\(base) · \(tls)"
         }
