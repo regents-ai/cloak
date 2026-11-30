@@ -65,6 +65,7 @@ final class AppSettings {
         case doorModel
         case doorBlockSecrets
         case doorTripwireHUD
+        case clipboardSecretGuard
         case doorMaskEntities
         case doorNeuralPII
         case doorNeuralPIIFailurePolicy
@@ -1188,6 +1189,20 @@ final class AppSettings {
         defaults.object(forKey: Key.doorTripwireHUD.rawValue) as? Bool ?? true
     }
 
+    /// Strictly opt-in local Clipboard Secret Guard (off by default).
+    /// When enabled, detects newly copied credentials locally and offers 1-click scrub or clear.
+    var clipboardSecretGuard: Bool {
+        get {
+            access(keyPath: \.clipboardSecretGuard)
+            return defaults.bool(forKey: Key.clipboardSecretGuard.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.clipboardSecretGuard) {
+                defaults.set(newValue, forKey: Key.clipboardSecretGuard.rawValue)
+            }
+        }
+    }
+
     /// Whether `CloakDoor` masks private terms, wallets, ENS names, home paths, and
     /// emails with reversible per-app aliases before sending and restores them on replies.
     var doorMaskEntities: Bool {
@@ -1425,6 +1440,7 @@ final class AppSettings {
             case .doorModel: withMutation(keyPath: \.doorModel, remove)
             case .doorBlockSecrets: withMutation(keyPath: \.doorBlockSecrets, remove)
             case .doorTripwireHUD: withMutation(keyPath: \.doorTripwireHUD, remove)
+            case .clipboardSecretGuard: withMutation(keyPath: \.clipboardSecretGuard, remove)
             case .doorMaskEntities: withMutation(keyPath: \.doorMaskEntities, remove)
             case .doorNeuralPII: withMutation(keyPath: \.doorNeuralPII, remove)
             case .doorNeuralPIIFailurePolicy: withMutation(keyPath: \.doorNeuralPIIFailurePolicy, remove)
@@ -1618,6 +1634,9 @@ struct Shortcut: Codable, Equatable {
         [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")]
             .filter { modifiers & UInt32($0.0) != 0 }.map(\.1).joined() + key
     }
+
+    static let optionSpace = Shortcut(keyCode: UInt16(kVK_Space), flags: [.option], key: " ")!
+    static let commandShiftK = Shortcut(keyCode: UInt16(kVK_ANSI_K), flags: [.command, .shift], key: "K")!
 
     /// Keys whose character is blank or a control code.
     private static let names: [Int: String] = [

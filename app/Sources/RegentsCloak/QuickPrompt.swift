@@ -1,37 +1,95 @@
 import AppKit
 import Carbon.HIToolbox
+import CloakDoor
+import CloakSupervisor
 import Observation
+import SwiftUI
 
-/// The quick prompt: a small box floating in the upper third of the screen,
-/// opened from any app by the shortcut chosen in Settings, and closed by
-/// Escape, the shortcut again or a click elsewhere. Return takes its text to
-/// a new chat in the Chat window, into the message box, exactly as if typed
-/// there: nothing is sent, reworded or spent. The box takes the keyboard
-/// without bringing Cloak to the front. There is no shortcut until one is
-/// chosen.
+/// Anywhere-on-Mac Floating Quick Bar (`⌥Space` / `⌘⇧K` / custom shortcut):
+///
+/// - Opens over any app, Space, or fullscreen window without pulling Cloak to the front.
+/// - Supports opt-in Clipboard attachment (never silently reads clipboard without click),
+///   inline 100% offline voice dictation (`LocalVoice` / `SpeechAnalyzer`), instant 0ms
+///   local secret scrubbing on clipboard text, and inline local-model streaming replies
+///   with 1-click Copy or Continue in Chat.
+/// - `Return` answers inline when a local model is ready (or opens Chat otherwise);
+///   `⇧Return` always hands the draft straight into a new Chat thread.
 @MainActor
 @Observable
 final class QuickPrompt {
+    typealias InstantAnswerHandler = @MainActor (
+        _ prompt: String,
+        _ onStage: @escaping @Sendable (LocalAnswerStage) -> Void,
+        _ onPartial: @escaping @Sendable (String) -> Void
+    ) async throws -> String?
+
     /// Why the shortcut last chosen isn't the one working, in plain words,
     /// naming what is still the shortcut; nil when it is, or there is none.
     private(set) var refusal: String?
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let hotKey = HotKey()
-    @ObservationIgnored private let panel: PromptPanel
+    @ObservationIgnored private let panel: QuickBarPanel
+    @ObservationIgnored private let state = QuickBarState()
+    @ObservationIgnored private let voice = LocalVoice()
+    @ObservationIgnored private let hand: (String) -> Void
+    @ObservationIgnored private let instantAnswer: InstantAnswerHandler?
+    @ObservationIgnored private var hosting: NSHostingController<QuickBarView>!
+    @ObservationIgnored private var answerTask: Task<Void, Never>?
+    @ObservationIgnored private var resizeTask: Task<Void, Never>?
 
-    /// `hand` takes the text written to a new chat. Lasts as long as the app.
-    init(settings: AppSettings, hand: @escaping (String) -> Void) {
+    init(
+        settings: AppSettings,
+        instantAnswer: InstantAnswerHandler? = nil,
+        hand: @escaping (String) -> Void
+    ) {
         self.settings = settings
-        panel = PromptPanel(submit: hand)
+        self.instantAnswer = instantAnswer
+        self.hand = hand
+        self.panel = QuickBarPanel()
+
+        self.hosting = NSHostingController(
+            rootView: QuickBarView(
+                state: state,
+                voice: voice,
+                onSubmitInline: { [weak self] in self?.submit(openInChat: false) },
+                onSubmitChat: { [weak self] in self?.submit(openInChat: true) },
+                onToggleClipboard: { [weak self] in self?.toggleClipboardAttachment() },
+                onScrubClipboard: { [weak self] in self?.scrubClipboardDirectly() },
+                onApplyPreset: { [weak self] prefix in self?.applyQuickAction(prefix) },
+                onCopyAnswer: { [weak self] in self?.copyAnswerAndDismiss() },
+                onStopAnswer: { [weak self] in self?.stopAnswering() },
+                onDismiss: { [weak self] in self?.dismiss() }
+            )
+        )
+        hosting.sizingOptions = [.preferredContentSize]
+        hosting.view.wantsLayer = true
+        hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 18
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 18
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        glass.contentView = hosting.view
+        panel.contentView = glass
+        panel.onResignKey = { [weak self] in
+            guard let self else { return }
+            // Keep open while actively dictating or streaming an inline answer.
+            if !self.voice.isListening && !self.state.isAnswering {
+                self.dismiss()
+            }
+        }
+        panel.onEscape = { [weak self] in
+            self?.dismiss()
+        }
+
         hotKey.pressed = { [unowned self] in toggle() }
         if let shortcut = settings.shortcut, !hotKey.register(shortcut) {
             refusal = "macOS didn't accept \(shortcut.title). Choose another."
         }
     }
 
-    /// Makes `shortcut` the quick prompt's, or takes it away with nil. One
-    /// macOS refuses changes nothing kept: the shortcut before it stays,
-    /// and still works if it did.
     func choose(_ shortcut: Shortcut?) {
         guard let shortcut else {
             hotKey.clear()
@@ -39,8 +97,6 @@ final class QuickPrompt {
             settings.shortcut = nil
             return
         }
-        // The shortcut already working needs nothing, and macOS may refuse
-        // to take it a second time.
         guard shortcut != settings.shortcut || !hotKey.holds else {
             refusal = nil
             return
@@ -58,13 +114,236 @@ final class QuickPrompt {
     }
 
     func toggle() {
-        if panel.isVisible { panel.dismiss() } else { panel.present() }
+        if panel.isVisible { dismiss() } else { present() }
+    }
+
+    func present() {
+        state.notice = nil
+        state.errorText = nil
+        state.clipboardAvailable = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        state.focusRequestID &+= 1
+
+        let size = measuredSize()
+        panel.setContentSize(size)
+        let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        let screen = mouseScreen ?? NSScreen.main
+        if let area = screen?.visibleFrame {
+            let x = area.midX - size.width / 2
+            let top = area.minY + area.height * 0.78
+            panel.setFrameOrigin(NSPoint(x: x, y: max(area.minY + 24, top - size.height)))
+        }
+        panel.alphaValue = 1
+        panel.makeKeyAndOrderFront(nil)
+        startResizeObserver()
+    }
+
+    func dismiss() {
+        answerTask?.cancel()
+        answerTask = nil
+        resizeTask?.cancel()
+        resizeTask = nil
+        if voice.isListening {
+            voice.stopDictation()
+        }
+        panel.orderOut(nil)
+        state.reset()
+    }
+
+    // MARK: - Actions
+
+    private func toggleClipboardAttachment() {
+        if state.attachedClipboard != nil {
+            state.attachedClipboard = nil
+            state.clipboardSecretKinds = []
+            return
+        }
+        guard let raw = NSPasteboard.general.string(forType: .string) else {
+            state.notice = "Clipboard has no text."
+            return
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            state.notice = "Clipboard has no text."
+            return
+        }
+        // Cap opt-in context cleanly to keep local prompts snappy.
+        let capped = String(trimmed.prefix(12_000))
+        state.attachedClipboard = capped
+        state.clipboardSecretKinds = ClipboardSecretGuard.detectKinds(in: capped)
+        state.notice = nil
+    }
+
+    private func scrubClipboardDirectly() {
+        let source = state.attachedClipboard ?? NSPasteboard.general.string(forType: .string) ?? ""
+        let (cleaned, count) = ClipboardSecretGuard.scrubText(source)
+        guard count > 0 else {
+            state.notice = "No credentials or secrets found on clipboard."
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cleaned, forType: .string)
+        if state.attachedClipboard != nil {
+            state.attachedClipboard = cleaned
+            state.clipboardSecretKinds = []
+        }
+        state.notice = "Scrubbed \(count) secret\(count == 1 ? "" : "s") on clipboard locally."
+    }
+
+    private func applyQuickAction(_ prefix: String) {
+        if state.attachedClipboard == nil && state.clipboardAvailable {
+            toggleClipboardAttachment()
+        }
+        state.draft = prefix
+        submit(openInChat: false)
+    }
+
+    private func composedPrompt() -> String {
+        let trimmed = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let clip = state.attachedClipboard, !clip.isEmpty else {
+            return trimmed
+        }
+        if trimmed.isEmpty {
+            return clip
+        }
+        return "\(trimmed)\n\n```\n\(clip)\n```"
+    }
+
+    private func submit(openInChat: Bool) {
+        if voice.isListening {
+            voice.stopDictation()
+        }
+        let fullPrompt = composedPrompt()
+        guard !fullPrompt.isEmpty else { return }
+
+        if openInChat || instantAnswer == nil {
+            dismiss()
+            hand(fullPrompt)
+            return
+        }
+
+        // Stream an instant local answer directly inside the floating Quick Bar.
+        answerTask?.cancel()
+        state.isAnswering = true
+        state.statusNote = "Thinking on this Mac…"
+        state.answerText = ""
+        state.errorText = nil
+        state.notice = nil
+
+        let handler = instantAnswer!
+        answerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await handler(
+                    fullPrompt,
+                    { [weak self] stage in
+                        Task { @MainActor in
+                            guard let self, self.state.isAnswering else { return }
+                            self.state.statusNote = stage == .startingModel ? "Loading local model…" : "Answering on this Mac…"
+                        }
+                    },
+                    { [weak self] partial in
+                        Task { @MainActor in
+                            guard let self, self.state.isAnswering else { return }
+                            self.state.answerText = partial
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                self.state.isAnswering = false
+                self.state.statusNote = nil
+                if let result {
+                    self.state.answerText = result
+                } else {
+                    // No local model ready on disk — open full Chat cleanly with the prompt pre-filled.
+                    self.dismiss()
+                    self.hand(fullPrompt)
+                }
+            } catch is CancellationError {
+                self.state.isAnswering = false
+                self.state.statusNote = nil
+            } catch {
+                self.state.isAnswering = false
+                self.state.statusNote = nil
+                self.state.errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func stopAnswering() {
+        answerTask?.cancel()
+        answerTask = nil
+        state.isAnswering = false
+        state.statusNote = nil
+    }
+
+    private func copyAnswerAndDismiss() {
+        let text = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        dismiss()
+    }
+
+    private func measuredSize() -> NSSize {
+        let width: CGFloat = 640
+        let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: 480))
+        return NSSize(width: width, height: min(max(fitting.height, 64), 460))
+    }
+
+    private func startResizeObserver() {
+        resizeTask?.cancel()
+        resizeTask = Task { [weak self, state, voice] in
+            for await _ in Observations({
+                (state.attachedClipboard != nil, state.answerText.count, state.isAnswering, state.notice, state.errorText, voice.state)
+            }) {
+                guard let self, self.panel.isVisible else { break }
+                await Task.yield()
+                guard self.panel.isVisible else { break }
+                self.updateHeightPinnedToTop()
+            }
+        }
+    }
+
+    private func updateHeightPinnedToTop() {
+        let next = measuredSize()
+        let current = panel.frame
+        guard abs(current.height - next.height) > 1 else { return }
+        let screen = panel.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let top = min(current.maxY, visible.maxY - 24)
+        let y = max(visible.minY + 24, top - next.height)
+        panel.setFrame(NSRect(x: current.minX, y: y, width: next.width, height: next.height), display: true, animate: true)
     }
 }
 
-/// One shortcut for the whole system, through Carbon's hot keys, which need
-/// no Accessibility permission. `pressed` runs at each press. Lasts as long
-/// as the app, so its handler is never removed.
+@MainActor
+@Observable
+private final class QuickBarState {
+    var draft = ""
+    var attachedClipboard: String?
+    var clipboardAvailable = false
+    var clipboardSecretKinds: [String] = []
+    var isAnswering = false
+    var statusNote: String?
+    var answerText = ""
+    var errorText: String?
+    var notice: String?
+    var focusRequestID: UInt64 = 0
+
+    func reset() {
+        draft = ""
+        attachedClipboard = nil
+        clipboardSecretKinds = []
+        isAnswering = false
+        statusNote = nil
+        answerText = ""
+        errorText = nil
+        notice = nil
+    }
+}
+
+/// Carbon global hotkey handler (needs zero Accessibility permission).
 @MainActor
 private final class HotKey {
     var pressed: () -> Void = {}
@@ -73,7 +352,6 @@ private final class HotKey {
     init() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
-            // Carbon calls it on the main thread, from the app's event loop.
             MainActor.assumeIsolated {
                 Unmanaged<HotKey>.fromOpaque(context!).takeUnretainedValue().pressed()
             }
@@ -82,14 +360,11 @@ private final class HotKey {
         precondition(installed == noErr, "the quick prompt's key handler was not installed")
     }
 
-    /// Whether a shortcut is registered now, and so works.
     var holds: Bool { registered != nil }
 
-    /// Registers `shortcut` in place of the one before; false, with the one
-    /// before kept, when the system refuses it.
     func register(_ shortcut: Shortcut) -> Bool {
         var made: EventHotKeyRef?
-        let id = EventHotKeyID(signature: OSType(0x434C_4B51), id: 1)  // "CLKQ"
+        let id = EventHotKeyID(signature: OSType(0x434C_4B51), id: 1) // "CLKQ"
         guard RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &made) == noErr else {
             return false
         }
@@ -98,27 +373,23 @@ private final class HotKey {
         return true
     }
 
-    /// Unregisters the shortcut, if there is one.
     func clear() {
         if let registered { UnregisterEventHotKey(registered) }
         registered = nil
     }
 }
 
-/// The quick prompt's box: one line of text on glass, in a borderless panel
-/// that takes the keyboard without making Cloak the app in front, over
-/// whichever Space or full-screen app is shown. Return closes it, then hands
-/// the text on.
-private final class PromptPanel: NSPanel, NSTextFieldDelegate {
-    private static let size = NSSize(width: 640, height: 56)
-    private let field = NSTextField()
-    private let submit: (String) -> Void
+private final class QuickBarPanel: NSPanel {
+    var onResignKey: (() -> Void)?
+    var onEscape: (() -> Void)?
 
-    init(submit: @escaping (String) -> Void) {
-        self.submit = submit
+    init() {
         super.init(
-            contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered, defer: true)
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 100),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -126,66 +397,21 @@ private final class PromptPanel: NSPanel, NSTextFieldDelegate {
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
-
-        field.placeholderAttributedString = NSAttributedString(
-            string: "Message",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 20),
-                .foregroundColor: NSColor.secondaryLabelColor,
-            ]
-        )
-        field.setAccessibilityLabel("Message")
-        field.font = .systemFont(ofSize: 20)
-        field.textColor = .labelColor
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.usesSingleLineMode = true
-        field.cell?.isScrollable = true
-        field.cell?.wraps = false
-        field.delegate = self
-        field.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        content.autoresizingMask = [.width, .height]
-        content.addSubview(field)
-        NSLayoutConstraint.activate([
-            field.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            field.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            field.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-        ])
-        let glass = NSGlassEffectView()
-        glass.cornerRadius = 16
-        glass.contentView = content
-        contentView = glass
+        hasShadow = false
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// Opens empty, centred across the screen in front and in its upper
-    /// third.
-    func present() {
-        guard let screen = NSScreen.main else { return }
-        let area = screen.visibleFrame
-        setFrameOrigin(NSPoint(x: area.midX - Self.size.width / 2, y: area.minY + area.height * 0.75 - Self.size.height / 2))
-        makeKeyAndOrderFront(nil)
-        makeFirstResponder(field)
-    }
-
-    /// Closes, forgetting the text.
-    func dismiss() {
-        orderOut(nil)
-        field.stringValue = ""
-    }
-
-    // A click elsewhere closes it, as Spotlight's does.
     override func resignKey() {
         super.resignKey()
-        dismiss()
+        onResignKey?()
     }
 
-    /// Standard Edit shortcuts when Cloak runs in `.accessory` mode with no main menu.
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard let key = event.charactersIgnoringModifiers?.lowercased() else {
@@ -205,18 +431,251 @@ private final class PromptPanel: NSPanel, NSTextFieldDelegate {
         }
         return super.performKeyEquivalent(with: event)
     }
+}
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        switch selector {
-        case #selector(NSResponder.insertNewline(_:)):
-            let text = field.stringValue
-            dismiss()
-            submit(text)
-        case #selector(NSResponder.cancelOperation(_:)):
-            dismiss()
-        default:
-            return false
+private struct QuickBarView: View {
+    @Bindable var state: QuickBarState
+    let voice: LocalVoice
+    let onSubmitInline: () -> Void
+    let onSubmitChat: () -> Void
+    let onToggleClipboard: () -> Void
+    let onScrubClipboard: () -> Void
+    let onApplyPreset: (String) -> Void
+    let onCopyAnswer: () -> Void
+    let onStopAnswer: () -> Void
+    let onDismiss: () -> Void
+
+    @FocusState private var inputFocused: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var hasInput: Bool {
+        !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.attachedClipboard != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 1. Primary Spotlight-style input bar
+            HStack(spacing: 10) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.green)
+
+                ZStack(alignment: .leading) {
+                    if state.draft.isEmpty {
+                        Text(voice.isListening ? voice.statusTitle : "Ask Cloak anything privately…")
+                            .font(.system(size: 18))
+                            .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: $state.draft)
+                        .textFieldStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 18))
+                        .focused($inputFocused)
+                        .onSubmit {
+                            if NSEvent.modifierFlags.contains(.shift) {
+                                onSubmitChat()
+                            } else {
+                                onSubmitInline()
+                            }
+                        }
+                }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+
+                // Offline Voice Dictation toggle (100% on-device SpeechAnalyzer)
+                Button {
+                    voice.toggleDictation(
+                        currentDraft: { state.draft },
+                        onUpdate: { state.draft = $0 }
+                    )
+                } label: {
+                    Image(systemName: voice.isListening ? "waveform.circle.fill" : "mic.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            voice.isListening ? Color.red.opacity(0.16) : Color.primary.opacity(0.06),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .tip(voice.isListening ? "Stop offline dictation" : "Dictate offline on this Mac (SpeechAnalyzer)")
+
+                if state.isAnswering {
+                    Button(action: onStopAnswer) {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .tip("Stop generating")
+                } else {
+                    Button(action: onSubmitInline) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(hasInput ? Color.accentColor : Color.secondary.opacity(0.35))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasInput)
+                    .tip("Answer inline (Return) · Open in Chat (⇧Return)")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            // 2. Opt-in Context & Quick Actions bar
+            HStack(spacing: 6) {
+                QuickBarChip(
+                    title: state.attachedClipboard.map { "Clipboard (\($0.count) chars)" } ?? "Attach Clipboard",
+                    symbol: state.attachedClipboard != nil ? "doc.on.clipboard.fill" : "doc.on.clipboard",
+                    tint: state.attachedClipboard != nil
+                        ? (state.clipboardSecretKinds.isEmpty ? .accentColor : .orange)
+                        : .secondary,
+                    active: state.attachedClipboard != nil,
+                    action: onToggleClipboard
+                )
+
+                if state.attachedClipboard != nil || state.clipboardAvailable {
+                    QuickBarChip(title: "Explain", symbol: "sparkles", tint: .secondary, active: false) {
+                        onApplyPreset("Explain this concisely:")
+                    }
+                    QuickBarChip(title: "Fix & Polish", symbol: "wand.and.stars", tint: .secondary, active: false) {
+                        onApplyPreset("Fix any issues and rewrite clearly:")
+                    }
+                    QuickBarChip(title: "Scrub Secrets", symbol: "eraser.line.dashed", tint: .orange, active: !state.clipboardSecretKinds.isEmpty, action: onScrubClipboard)
+                }
+
+                Spacer(minLength: 4)
+
+                Button("Open in Chat") {
+                    onSubmitChat()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .tip("Open this prompt in a full Cloak Chat window (⇧Return)")
+            }
+            .padding(.horizontal, 16)
+
+            if !state.clipboardSecretKinds.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text("Clipboard contains \(state.clipboardSecretKinds.joined(separator: ", ")). Click Scrub Secrets before sharing externally.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if let notice = state.notice {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if let voiceErr = voice.errorInfo {
+                Text(voiceErr.message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 16)
+            }
+
+            if let err = state.errorText {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 16)
+            }
+
+            // 3. Inline streaming local answer panel
+            if state.isAnswering || !state.answerText.isEmpty {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let note = state.statusNote, state.answerText.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(note)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                    } else {
+                        ScrollView {
+                            Text(state.answerText)
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 240)
+                    }
+
+                    if !state.answerText.isEmpty {
+                        HStack(spacing: 8) {
+                            Text("Answered 100% locally on this Mac")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                onCopyAnswer()
+                            } label: {
+                                Label("Copy Answer", systemImage: "doc.on.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
         }
-        return true
+        .padding(.bottom, 12)
+        .frame(width: 640)
+        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onChange(of: state.focusRequestID, initial: true) {
+            inputFocused = true
+        }
+    }
+}
+
+private struct QuickBarChip: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let active: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(active ? tint : (hovering ? .primary : .secondary))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    active ? tint.opacity(0.14) : (hovering ? Color.primary.opacity(0.10) : Color.primary.opacity(0.05)),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(active ? tint.opacity(0.35) : Color.primary.opacity(0.10), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

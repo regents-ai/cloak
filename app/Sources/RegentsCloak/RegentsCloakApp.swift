@@ -62,6 +62,7 @@ struct RegentsCloakApp: App {
                     Button("Toggle Cover Traffic") { app.handleWidgetCommand(.toggleCover) }
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud || AppSettings.standard.securityProfile.enforcesTorAndCover)
                     Divider()
+                    Button("Floating Quick Bar") { app.toggleQuickBar() }
                     Button("Funds…") { app.showFunds() }
                         .disabled(!AppSettings.standard.securityProfile.allowsAnyCloud)
                     Button("Take a Tour…") { app.showTour() }
@@ -248,10 +249,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     private lazy var credits = AppWindow { CreditsView.window() }
-    private lazy var prompt = QuickPrompt(settings: .standard) { [unowned self] text in
-        conversations.compose(text)
-        showChat()
-    }
+    private lazy var prompt = QuickPrompt(
+        settings: .standard,
+        instantAnswer: { [unowned self] text, onStage, onPartial in
+            let installed = self.downloads.filter { $0.state == .installed }
+            let preferredName = AppSettings.standard.answerModel
+            let chosen = installed.first { $0.model.name == preferredName }?.model ?? installed.first?.model
+            guard let model = chosen else { return nil }
+            let answer = try await self.supervisor.answer(
+                [.user(text)],
+                with: model,
+                reasoningEffort: .fast,
+                onStage: onStage,
+                onPartial: onPartial
+            )
+            return answer.text
+        },
+        hand: { [unowned self] text in
+            conversations.compose(text)
+            showChat()
+        }
+    )
     private var menu: StatusMenu?
     /// Made at launch, with the menu.
     private lazy var updates = Updates()
@@ -658,6 +676,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 supervisor.syncCover()
             }
         }
+        // Strictly opt-in Clipboard Secret Guard follows its setting live.
+        Task {
+            for await enabled in Observations({ AppSettings.standard.clipboardSecretGuard }) {
+                ClipboardSecretGuard.shared.setEnabled(enabled)
+            }
+        }
         // Enforcing a stricter Security Profile immediately stops disallowed
         // outbound services (Tor/VM in Local Only, network serving outside Private Cloud).
         Task { [unowned self, supervisor] in
@@ -935,6 +959,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Chat, with its 3-step Welcome Tour sheet on it.
+    func toggleQuickBar() {
+        prompt.toggle()
+    }
+
     func showTour() {
         conversations.showingWallet = false
         conversations.showingTour = true

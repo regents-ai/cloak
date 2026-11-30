@@ -268,7 +268,7 @@ struct SettingsView: View {
                         Group {
                             switch selection.generalTab {
                             case .preferences:
-                                GeneralPane(settings: settings, updates: updates)
+                                GeneralPane(settings: settings, prompt: prompt, updates: updates)
                             case .status:
                                 DetailsView(supervisor: supervisor, download: download, near: near, showTour: showTour)
                             case .advanced:
@@ -754,6 +754,7 @@ private struct WalletGroupHeader: View {
 
 private struct GeneralPane: View {
     @Bindable var settings: AppSettings
+    let prompt: QuickPrompt
     let updates: Updates
     @State private var login = LoginItem.stage
 
@@ -835,6 +836,34 @@ private struct GeneralPane: View {
                     note: "Speaks new answers using macOS's offline voice synthesizer. Both dictation and read-aloud run 100% on this Mac — audio never leaves this Mac."
                 ) {
                     Switch("Read replies aloud automatically", isOn: $settings.localVoiceAutoSpeak)
+                }
+            }
+            Section("Quick Bar & Clipboard") {
+                Row(
+                    "Floating Quick Bar",
+                    note: "Summon Cloak over any app for instant offline answers, voice dictation, and opt-in clipboard actions."
+                ) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        HStack(spacing: 6) {
+                            ShortcutRecorder(shortcut: settings.shortcut, refusal: prompt.refusal, choose: prompt.choose)
+                            Button("Open") { prompt.toggle() }
+                                .controlSize(.small)
+                        }
+                        if settings.shortcut == nil {
+                            HStack(spacing: 6) {
+                                Button("Use ⌥Space") { prompt.choose(.optionSpace) }
+                                    .controlSize(.mini)
+                                Button("Use ⌘⇧K") { prompt.choose(.commandShiftK) }
+                                    .controlSize(.mini)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    "Clipboard Secret Guard",
+                    note: "Off by default. When enabled, watches for newly copied API keys or private keys locally (skipping password managers) and offers 1-click Scrub or Clear."
+                ) {
+                    Switch("Clipboard Secret Guard", isOn: $settings.clipboardSecretGuard)
                 }
             }
             UpdatesSection(updates: updates)
