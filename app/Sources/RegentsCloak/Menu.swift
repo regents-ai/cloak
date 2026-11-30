@@ -4,6 +4,7 @@ import CloakControl
 #if DARKBLOOM
 import CloakDarkbloom
 #endif
+import CloakDoor
 import CloakSupervisor
 import Observation
 
@@ -34,13 +35,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let supervisor: Supervisor
     private let download: ModelDownload
     private let settings: AppSettings
+    private let door: Door
     private let indicator: MenuBarIndicator
     private let showChat: () -> Void
+    private let showConnectedApps: () -> Void
     private let showFunds: () -> Void
     private let showTour: () -> Void
     private let showDetails: () -> Void
     private let showSettings: () -> Void
     private let checkForUpdates: () -> Void
+    private let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
     // As wide as its icon, which is wider than the bar is tall.
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
@@ -54,24 +58,31 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     init(
         supervisor: Supervisor, download: ModelDownload, settings: AppSettings,
+        door: Door,
         indicator: MenuBarIndicator,
-        showChat: @escaping () -> Void, showFunds: @escaping () -> Void,
+        showChat: @escaping () -> Void, showConnectedApps: @escaping () -> Void,
+        showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void,
         showSettings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
         submitPrompt: @escaping (String) -> Void,
+        tryCloudModel: @escaping () -> Void,
         selectMode: @escaping (Chat.Kind) -> Void,
-        activeMode: @escaping () -> Chat.Kind
+        activeMode: @escaping () -> Chat.Kind,
+        menuStatusSnapshot: @escaping () -> CloakMenuStatus.Snapshot
     ) {
         self.supervisor = supervisor
         self.download = download
         self.settings = settings
+        self.door = door
         self.indicator = indicator
         self.showChat = showChat
+        self.showConnectedApps = showConnectedApps
         self.showFunds = showFunds
         self.showTour = showTour
         self.showDetails = showDetails
         self.showSettings = showSettings
         self.checkForUpdates = checkForUpdates
+        self.menuStatusSnapshot = menuStatusSnapshot
         super.init()
         header.view = headerView
         headerView.act = { [unowned self] fix in
@@ -99,20 +110,22 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if #available(macOS 27.0, *) {
             #if DARKBLOOM
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
-                submitPrompt: submitPrompt, selectMode: selectMode, activeMode: activeMode,
+                submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                menuStatusSnapshot: menuStatusSnapshot,
                 showDarkbloom: { AppDelegate.current.showDarkbloom() }
             )
             #else
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
-                submitPrompt: submitPrompt, selectMode: selectMode, activeMode: activeMode
+                submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                menuStatusSnapshot: menuStatusSnapshot
             )
             #endif
             panelController = MenuPanelController(
-                supervisor: supervisor, download: download, settings: settings, actions: actions)
+                supervisor: supervisor, download: download, settings: settings, door: door, indicator: indicator, actions: actions)
             item.expandedInterfaceDelegate = self
             rightClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] event in
                 guard let self, let button = self.item.button, event.window === button.window else { return event }
@@ -135,6 +148,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                     phase: supervisor.phase, startStep: supervisor.startStep,
                     resting: supervisor.resting, download: download.state,
                     nearTor: settings.nearTor, securityProfile: settings.securityProfile,
+                    doorPaused: settings.doorPaused,
                     unread: indicator.hasUnreadAnswer, darkbloomServing: indicator.isDarkbloomServing)
             }) {
                 self.syncBloomAnimation(serving: watched.darkbloomServing)
@@ -202,6 +216,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         var download: ModelDownload.State
         var nearTor: Bool
         var securityProfile: SecurityProfile
+        var doorPaused: Bool
         var unread: Bool
         var darkbloomServing: Bool
     }
@@ -248,48 +263,48 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func rebuild() {
         let phase = supervisor.phase
         let shown = MenuHeader(phase: phase, startStep: supervisor.startStep, resting: supervisor.resting, download: download)
-        headerView.show(shown)
+        let status = CloakMenuStatus.resolve(menuStatusSnapshot())
+        let statusItem = NSMenuItem(title: "Cloak · \(status.title)", action: nil, keyEquivalent: "")
+        statusItem.isEnabled = false
         menu.removeAllItems()
-        menu.addItem(header)
-        // The download itself, and what is said before it starts, are in
-        // Details. A failure that the download fixes offers it in its place.
-        if download.state != .installed, !shown.offersDownload {
-            menu.addItem(
-                Action(download.isUnderWay ? "Downloading Model…" : "Download Model…", symbol: "arrow.down.circle", run: showDetails))
+        menu.addItem(statusItem)
+        if phase.state == .needsAttention {
+            headerView.show(shown)
+            menu.addItem(header)
         }
         menu.addItem(.separator())
-        switch phase {
-        case .preparing, .running:
-            menu.addItem(Action("Pause", symbol: "pause.fill", key: "p") { [supervisor] in supervisor.send(.pause) })
-        case .stopping:
-            let start = Action("Start", symbol: "play.fill") {}
-            start.isEnabled = false
-            menu.addItem(start)
-        case .paused, .ready, .needsAttention:
-            let start = Action(
-                settings.securityProfile.allowsAnyCloud ? "Start" : "Start (Blocked in Local Only)",
-                symbol: "play.fill",
-                key: settings.securityProfile.allowsAnyCloud ? "s" : ""
-            ) { [supervisor, showChat] in
-                supervisor.send(.start)
-                showChat()
-            }
-            // The header above says why.
-            if !settings.securityProfile.allowsAnyCloud {
-                start.isEnabled = false
-            } else if case .needsAttention(let reason) = phase {
-                start.isEnabled = !Fix.startStops(for: reason, download: download)
-            }
-            menu.addItem(start)
-        }
-        menu.addItem(Action("Chat", symbol: "bubble.left", run: showChat))
-        if settings.securityProfile.allowsAnyCloud {
+        menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
+        menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
+        let pauseTitle = settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps"
+        menu.addItem(Action(pauseTitle, symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in
+            settings.doorPaused.toggle()
+        })
+        if settings.securityProfile.allowsAnyCloud, (door.hasSpendOrActivityToday || phase == .running) {
             menu.addItem(Action("Funds", symbol: "creditcard", run: showFunds))
         }
         #if DARKBLOOM
-        menu.addItem(Action("Inference Serving", symbol: "server.rack") { AppDelegate.current.showDarkbloom() })
+        if indicator.isDarkbloomServing {
+            menu.addItem(Action("Serving while idle…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() })
+        }
         #endif
-        menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
+        menu.addItem(Action("Models & Settings…", symbol: "gearshape", key: ",", run: showSettings))
+        if settings.securityProfile.allowsAnyCloud {
+            menu.addItem(.separator())
+            switch phase {
+            case .preparing, .running:
+                menu.addItem(Action("Stop Tor", symbol: "stop.circle") { [supervisor] in supervisor.send(.pause) })
+            case .stopping:
+                let item = Action("Stopping Tor…", symbol: "hourglass") {}
+                item.isEnabled = false
+                menu.addItem(item)
+            case .paused, .ready, .needsAttention:
+                let startTor = Action("Start Tor", symbol: torSymbol) { [supervisor] in supervisor.send(.start) }
+                if case .needsAttention(let reason) = phase {
+                    startTor.isEnabled = !Fix.startStops(for: reason, download: download)
+                }
+                menu.addItem(startTor)
+            }
+        }
         menu.addItem(.separator())
         menu.addItem(Action("Take a Tour…", symbol: "sparkles", run: showTour))
         menu.addItem(Action("Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))

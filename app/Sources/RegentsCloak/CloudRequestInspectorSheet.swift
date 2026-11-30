@@ -1,0 +1,459 @@
+import CloakChat
+import SwiftUI
+
+/// Pre-send cloud request review sheet ("Review cloud request").
+/// Displays the exact prepared outbound request that will be dispatched if approved.
+/// If the message, model, route, or included context changes while reviewing, `isStale`
+/// triggers a fresh re-preparation before sending.
+struct CloudRequestReviewSheet: View {
+    let prepared: PreparedCloudRequest
+    let staleNotice: String?
+    let onRefresh: () -> Void
+    let onSend: () -> Void
+    let onCancel: () -> Void
+
+    @State private var showAliasMap = false
+    @State private var showIncludedMessages = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(CloudRequestInspector.explanation)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let staleNotice {
+                        banner(
+                            symbol: "arrow.triangle.2.circlepath",
+                            tint: .orange,
+                            title: "Request updated",
+                            detail: staleNotice)
+                    }
+
+                    if let degraded = prepared.degradedNotice {
+                        banner(
+                            symbol: "exclamationmark.shield.fill",
+                            tint: .orange,
+                            title: "Degraded (regex-only) protection",
+                            detail: degraded)
+                    }
+
+                    destinationCard
+                    outgoingTextCard
+                    replacementsCard
+                    includedContextCard
+                    spendingCard
+                }
+                .padding(18)
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 560, height: 580)
+        .textSelection(.enabled)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "eye.circle.fill")
+                .font(.title2)
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Review cloud request")
+                    .font(.headline)
+                Text("Exact request Cloak will send to \(prepared.destination)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+
+    private var destinationCard: some View {
+        InspectorSectionCard(title: "Destination", symbol: "network") {
+            VStack(alignment: .leading, spacing: 6) {
+                InspectorKVRow(label: "Route", value: prepared.destination)
+                InspectorKVRow(label: "Transport", value: prepared.transport)
+                InspectorKVRow(
+                    label: "Rewriting",
+                    value: prepared.rewrittenLocally ? "Rewritten locally before send" : "Original wording")
+                InspectorKVRow(
+                    label: "Reply handling",
+                    value: prepared.restoresInReply
+                        ? "Recognized placeholders restored on this Mac"
+                        : "No placeholder restoration active")
+            }
+        }
+    }
+
+    private var outgoingTextCard: some View {
+        InspectorSectionCard(title: "Outgoing message", symbol: "arrow.up.doc") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(prepared.outgoingText)
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
+                Text("This is the exact message text Cloak prepares for \(prepared.providerName).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var replacementsCard: some View {
+        InspectorSectionCard(title: "Replacements", symbol: "shield.lefthalf.filled") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: prepared.replacementCount > 0 ? "checkmark.shield.fill" : "shield")
+                        .foregroundStyle(prepared.replacementCount > 0 ? .green : .secondary)
+                    Text(CloudRequestInspector.replacementSummary(count: prepared.replacementCount))
+                        .font(.callout.weight(.medium))
+                }
+                Text("A completed scan reports what Cloak replaced. It is not proof that every identifying detail was removed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !prepared.replacements.isEmpty {
+                    DisclosureGroup("Local alias map (\(prepared.replacements.count))", isExpanded: $showAliasMap) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(prepared.replacements) { item in
+                                HStack(spacing: 8) {
+                                    Text(item.alias)
+                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                    Text("→")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(item.original)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            Text("Kept strictly in memory on this Mac — never sent to \(prepared.providerName).")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 2)
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.caption.weight(.medium))
+                }
+            }
+        }
+    }
+
+    private var includedContextCard: some View {
+        InspectorSectionCard(title: "Included context", symbol: "text.alignleft") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(prepared.includedContext.summary)
+                    .font(.callout)
+                if let project = prepared.includedContext.projectName {
+                    InspectorKVRow(label: "Project", value: project)
+                }
+                if prepared.includedContext.privateTermsCount > 0 {
+                    let c = prepared.includedContext.privateTermsCount
+                    InspectorKVRow(label: "Private terms", value: "\(c) active \(c == 1 ? "term" : "terms")")
+                }
+                Label(prepared.includedContext.localContextExcludedNote, systemImage: "lock.laptopcomputer")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+
+                let priorMessages = Array(prepared.wireMessages.dropLast())
+                if !priorMessages.isEmpty {
+                    DisclosureGroup("Inspect included earlier messages (\(priorMessages.count))", isExpanded: $showIncludedMessages) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(priorMessages) { msg in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(msg.role == "user" ? "Earlier message" : "Earlier reply")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Text(msg.content)
+                                        .font(.caption)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(8)
+                                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.caption.weight(.medium))
+                }
+            }
+        }
+    }
+
+    private var spendingCard: some View {
+        InspectorSectionCard(title: "Spending", symbol: "creditcard") {
+            VStack(alignment: .leading, spacing: 6) {
+                InspectorKVRow(label: "Payment", value: prepared.spending.method)
+                InspectorKVRow(label: "Details", value: prepared.spending.detail)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button("Cancel", role: .cancel, action: onCancel)
+                .keyboardShortcut(.cancelAction)
+            Button("Refresh", action: onRefresh)
+                .controlSize(.regular)
+            Spacer(minLength: 0)
+            Button("Send to \(prepared.providerName)", action: onSend)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private func banner(symbol: String, tint: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint.opacity(0.35), lineWidth: 1))
+    }
+}
+
+/// Post-send immutable receipt inspector ("What Cloak sent").
+/// Always renders the recorded receipt from actual dispatch rather than reconstructing from current chat state.
+struct SentCloudReceiptSheet: View {
+    let receipt: SentCloudReceipt
+    let onClose: () -> Void
+
+    @State private var showAliasMap = false
+    @State private var showIncludedMessages = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(CloudRequestInspector.explanation)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let degraded = receipt.degradedNotice {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.shield.fill")
+                                .foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sent in degraded (regex-only) mode")
+                                    .font(.callout.weight(.semibold))
+                                Text(degraded)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    InspectorSectionCard(title: "Destination", symbol: "network") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            InspectorKVRow(label: "Route", value: receipt.destination)
+                            InspectorKVRow(label: "Transport", value: receipt.transport)
+                            InspectorKVRow(
+                                label: "Sent",
+                                value: receipt.sentAt.formatted(date: .abbreviated, time: .shortened))
+                            InspectorKVRow(
+                                label: "Rewriting",
+                                value: receipt.rewrittenLocally ? "Rewritten locally before send" : "Original wording")
+                            if receipt.restoredPlaceholderCount > 0 {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                        .font(.caption)
+                                    Text("Names restored on this Mac (\(receipt.restoredPlaceholderCount) \(receipt.restoredPlaceholderCount == 1 ? "placeholder" : "placeholders"))")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.green)
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+                    }
+
+                    InspectorSectionCard(title: "Outgoing message", symbol: "arrow.up.doc") {
+                        Text(receipt.outgoingText)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
+                    }
+
+                    InspectorSectionCard(title: "Replacements", symbol: "shield.lefthalf.filled") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: receipt.replacementCount > 0 ? "checkmark.shield.fill" : "shield")
+                                    .foregroundStyle(receipt.replacementCount > 0 ? .green : .secondary)
+                                Text(CloudRequestInspector.replacementSummary(count: receipt.replacementCount))
+                                    .font(.callout.weight(.medium))
+                            }
+                            if !receipt.replacements.isEmpty {
+                                DisclosureGroup("Local alias map (\(receipt.replacements.count))", isExpanded: $showAliasMap) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ForEach(receipt.replacements) { item in
+                                            HStack(spacing: 8) {
+                                                Text(item.alias)
+                                                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                                Text("→")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                Text(item.original)
+                                                    .font(.caption)
+                                                Spacer(minLength: 0)
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 6)
+                                }
+                                .font(.caption.weight(.medium))
+                            }
+                        }
+                    }
+
+                    InspectorSectionCard(title: "Included context", symbol: "text.alignleft") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(receipt.includedContext.summary)
+                                .font(.callout)
+                            if let project = receipt.includedContext.projectName {
+                                InspectorKVRow(label: "Project", value: project)
+                            }
+                            Label(receipt.includedContext.localContextExcludedNote, systemImage: "lock.laptopcomputer")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            let priorMessages = Array(receipt.wireMessages.dropLast())
+                            if !priorMessages.isEmpty {
+                                DisclosureGroup("Included earlier messages (\(priorMessages.count))", isExpanded: $showIncludedMessages) {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(priorMessages) { msg in
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(msg.role == "user" ? "Earlier message" : "Earlier reply")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.secondary)
+                                                Text(msg.content)
+                                                    .font(.caption)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .padding(8)
+                                                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 6)
+                                }
+                                .font(.caption.weight(.medium))
+                            }
+                        }
+                    }
+
+                    InspectorSectionCard(title: "Spending", symbol: "creditcard") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            InspectorKVRow(label: "Payment", value: receipt.spending.method)
+                            InspectorKVRow(label: "Details", value: receipt.spending.detail)
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            Divider()
+            HStack {
+                Spacer(minLength: 0)
+                Button("Done", action: onClose)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 560, height: 560)
+        .textSelection(.enabled)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.title2)
+                .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("What Cloak sent")
+                    .font(.headline)
+                Text("Recorded outgoing request to \(receipt.destination)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+    }
+}
+
+private struct InspectorSectionCard<Content: View>: View {
+    let title: String
+    let symbol: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+    }
+}
+
+private struct InspectorKVRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 86, alignment: .leading)
+            Text(value)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}

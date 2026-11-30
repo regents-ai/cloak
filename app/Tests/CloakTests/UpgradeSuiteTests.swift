@@ -83,7 +83,7 @@ struct UpgradeSuiteTests {
         let unfundedFast = SmartPrivateRouter.resolve(preset: .fast, availability: noneReady)
         #expect(unfundedFast.ready == false)
         #expect(unfundedFast.rail == .venice)
-        #expect(unfundedFast.summary.contains("Stripe Link"))
+        #expect(unfundedFast.summary.contains("Add funds"))
     }
 
     // MARK: - ServingQoS & Earn-to-Spend & Network Registry
@@ -303,9 +303,9 @@ struct UpgradeSuiteTests {
         #expect(!SecurityProfile.localOnly.allowsNetworkServing)
         #expect(!SecurityProfile.localOnly.allowsCloudIntegrations)
         #expect(!SecurityProfile.localOnly.enforcesTorAndCover)
-        #expect(SecurityProfile.localOnly.refusalMessage(for: "zkAPI Anon Inference").contains("Local Only"))
+        #expect(SecurityProfile.localOnly.refusalMessage(for: "zkAPI Anon Inference").contains("On this Mac only"))
 
-        // Anon Private Cloud (Tor + Cover + Prompt Rewriting locked ON, zkAPI only)
+        // zkAPI only (Tor + Cover + Prompt Rewriting locked ON, zkAPI only)
         #expect(SecurityProfile.anonCloud.allowsAnyCloud)
         #expect(SecurityProfile.anonCloud.allowsZkAPI)
         #expect(!SecurityProfile.anonCloud.allowsNear)
@@ -314,7 +314,7 @@ struct UpgradeSuiteTests {
         #expect(!SecurityProfile.anonCloud.allowsCloudIntegrations)
         #expect(SecurityProfile.anonCloud.enforcesTorAndCover)
         #expect(SecurityProfile.anonCloud.enforcesPromptRewriting)
-        #expect(SecurityProfile.anonCloud.refusalMessage(for: "NEAR AI Gateway").contains("Anon Cloud"))
+        #expect(SecurityProfile.anonCloud.refusalMessage(for: "NEAR AI Gateway").contains("zkAPI only"))
 
         // Private Cloud AI (full feature set)
         #expect(SecurityProfile.privateCloud.allowsAnyCloud)
@@ -386,7 +386,7 @@ struct UpgradeSuiteTests {
 
         #expect(resp.status == 403)
         #expect(resp.body.contains("security_profile_blocked"))
-        #expect(resp.body.contains("Local Only"))
+        #expect(resp.body.contains("On this Mac only"))
         #expect(recorder.rewordCalls == 0)
         #expect(recorder.nearCalls == 0)
         #expect(recorder.veniceCalls == 0)

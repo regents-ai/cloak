@@ -321,6 +321,48 @@ public final class Door {
         }
     }
 
+    /// Persistent Connected Apps pause state at the common request-admission gate.
+    /// Stops new Connected Apps requests through Cloak and cancels queued/preparing requests
+    /// independently of whether Tor is running; requests already sent may still complete.
+    public private(set) var isPaused = false
+
+    /// Active cancellation hooks for Mac Connected Apps requests still in `.preparing`
+    /// (queued/rewording before dispatch) so pausing cancels them immediately without charging.
+    @ObservationIgnored private var preparingCancels: [UUID: () -> Void] = [:]
+
+    /// Pauses or resumes Connected Apps request admission.
+    public func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        if paused {
+            let pending = Array(preparingCancels.values)
+            preparingCancels.removeAll()
+            for cancel in pending {
+                cancel()
+            }
+            logger.notice("connected apps paused; cancelled \(pending.count, privacy: .public) queued request(s)")
+        } else {
+            logger.notice("connected apps resumed")
+        }
+    }
+
+    /// Number of active Connected Apps requests currently running on the local (on-Mac) route.
+    public var activeLocalRequestCount: Int {
+        guard parts.macRoute() == .local else { return 0 }
+        return requests.count { $0.stage == .rewording || $0.stage == .sending }
+    }
+
+    /// Number of active Connected Apps requests currently running on a cloud route.
+    public var activeCloudRequestCount: Int {
+        guard parts.macRoute() != .local else { return 0 }
+        return requests.count { $0.stage == .rewording || $0.stage == .sending }
+    }
+
+    /// True when Connected Apps has recorded requests, completed spend, or pending reservations today.
+    public var hasSpendOrActivityToday: Bool {
+        !requests.isEmpty || spendSnapshot.spentTodayMicroUSD > 0 || spendSnapshot.reservedMicroUSD > 0
+    }
+
     private var serving: [UUID: Task<Void, Never>] = [:]
     /// By app, and by the agent's conversation.
     @ObservationIgnored private var memories: [UUID: Memory] = [:]
@@ -892,19 +934,34 @@ public final class Door {
             stage = .answered
         }
 
+        let preparingID = UUID()
+        var pausedWhilePreparing = false
+        defer { preparingCancels.removeValue(forKey: preparingID) }
+
         await withTaskGroup(of: Routed.self) { group in
             group.addTask {
                 await connection.ended()
                 return .ended
             }
-            group.addTask { await self.route(request, body: body, for: app, route: route, from: side) }
+            let routeTask = Task { await self.route(request, body: body, for: app, route: route, from: side) }
+            if side == .mac && app != Self.probeAppID {
+                preparingCancels[preparingID] = { [weak self] in
+                    pausedWhilePreparing = true
+                    routeTask.cancel()
+                    connection.cancel()
+                    _ = self
+                }
+            }
+            group.addTask { await routeTask.value }
             var stage = Routing.preparing
             while let routed = await group.next() {
                 switch routed {
                 case .ended:
+                    preparingCancels.removeValue(forKey: preparingID)
                     switch stage {
                     case .preparing:
                         stage = .dropped
+                        routeTask.cancel()
                         group.cancelAll()
                     case .sending:
                         stage = .unread
@@ -914,11 +971,33 @@ public final class Door {
                     connection.cancel()
                     logger.info("door request's app left after \(started.duration(to: .now), privacy: .public)")
                 case .answer(let response):
+                    preparingCancels.removeValue(forKey: preparingID)
                     await finish(response, at: &stage)
                 case .stopped(let listed, let failure):
-                    note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(failure.message)) }
-                    await finish(failure.response(anthropic: isAnthropic), at: &stage)
+                    preparingCancels.removeValue(forKey: preparingID)
+                    if pausedWhilePreparing {
+                        note(listed) { $0.end(.stopped("Connected apps paused before send.")) }
+                        await finish(
+                            Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak.").response(anthropic: isAnthropic),
+                            at: &stage)
+                    } else {
+                        note(listed) { $0.end(stage == .dropped ? .left(paid: false) : .stopped(failure.message)) }
+                        await finish(failure.response(anthropic: isAnthropic), at: &stage)
+                    }
                 case .ready(let ready):
+                    preparingCancels.removeValue(forKey: preparingID)
+                    if side == .mac && app != Self.probeAppID && (isPaused || pausedWhilePreparing) {
+                        if let reservationID = ready.reservationID {
+                            await parts.spendLedger.release(reservationID: reservationID, failed: false)
+                            spendSnapshot = await parts.spendLedger.snapshot()
+                        }
+                        let pauseFailure = Failure(
+                            503, "connected_apps_paused",
+                            "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
+                        note(ready.listed) { $0.end(.stopped("Connected apps paused before send.")) }
+                        await finish(pauseFailure.response(anthropic: isAnthropic), at: &stage)
+                        continue
+                    }
                     guard stage == .preparing else {
                         if let reservationID = ready.reservationID {
                             await parts.spendLedger.release(reservationID: reservationID, failed: false)
@@ -972,6 +1051,11 @@ public final class Door {
         if let probe = probeFingerprint, Pass.same(probe, presented) {
             guard request.method == "GET", request.path == "/v1/models" else { throw .pass }
             return (Self.probeAppID, parts.macRoute())
+        }
+        if isPaused {
+            throw Failure(
+                503, "connected_apps_paused",
+                "Connected apps are paused in Cloak. Resume connected apps to allow new requests.")
         }
         var found: Int?
         for (index, app) in apps.enumerated() where Pass.same(app.fingerprint, presented) {

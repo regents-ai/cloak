@@ -83,6 +83,7 @@ final class AppSettings {
         case projectProfiles
         case activeProjectProfileID
         case securityProfile
+        case doorPaused
     }
 
     /// Current version of the Beta Wallet Terms of Service & Privacy Policy.
@@ -206,6 +207,24 @@ final class AppSettings {
 
     nonisolated static func securityProfile(in defaults: UserDefaults) -> SecurityProfile {
         defaults.string(forKey: Key.securityProfile.rawValue).flatMap(SecurityProfile.init(rawValue:)) ?? .privateCloud
+    }
+
+    /// Persistent Connected Apps pause switch. Stops new requests through Cloak and
+    /// cancels queued ones independently of whether Tor is running.
+    var doorPaused: Bool {
+        get {
+            access(keyPath: \.doorPaused)
+            return Self.doorPaused(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.doorPaused) {
+                defaults.set(newValue, forKey: Key.doorPaused.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func doorPaused(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.doorPaused.rawValue)
     }
 
     nonisolated static func doorRouteRefusal(for route: Door.MacRoute, in defaults: UserDefaults) -> String? {
@@ -1243,6 +1262,7 @@ final class AppSettings {
             case .servingQuietEndHour: withMutation(keyPath: \.servingQuietEndHour, remove)
             case .activeProjectProfileID: withMutation(keyPath: \.activeProjectProfileID, remove)
             case .securityProfile: withMutation(keyPath: \.securityProfile, remove)
+            case .doorPaused: withMutation(keyPath: \.doorPaused, remove)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
                 .walletTermsVersion, .walletTermsAcceptedAt: break
             }

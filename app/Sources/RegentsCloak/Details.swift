@@ -21,16 +21,16 @@ struct DetailsView: View {
         let status = supervisor.status
         Form {
             Section {
-                LabeledContent("Status") {
+                LabeledContent("Tor & isolated VM") {
                     HStack(spacing: 10) {
-                        Label(supervisor.phase.title, systemImage: supervisor.phase.symbol)
+                        Label(supervisor.phase == .paused ? "Stopped" : supervisor.phase.title, systemImage: supervisor.phase.symbol)
                             .foregroundStyle(status.state == .needsAttention ? Color.orange : Color.primary)
                         switch supervisor.phase {
                         case .running, .preparing:
-                            Button("Pause") { supervisor.send(.pause) }
+                            Button("Stop Tor") { supervisor.send(.pause) }
                                 .controlSize(.small)
                         case .paused, .ready:
-                            Button("Start") { supervisor.send(.start) }
+                            Button("Start Tor") { supervisor.send(.start) }
                                 .controlSize(.small)
                         case .stopping, .needsAttention:
                             EmptyView()

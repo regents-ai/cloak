@@ -118,9 +118,9 @@ struct WalletView: View {
                                     .font(.title2)
                                     .foregroundStyle(.orange)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("Wallets disabled in \(settings.securityProfile.title)")
+                                    Text("Wallets disabled (\(settings.securityProfile.title))")
                                         .font(.headline)
-                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active in Local Only profile. Switch to Anon Private Cloud or Private Cloud AI in Settings → General to unlock wallets.")
+                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active while Allowed connections is set to On this Mac only. Change Allowed connections to zkAPI only or Cloud allowed in Settings → General to unlock wallets.")
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)

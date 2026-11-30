@@ -78,7 +78,7 @@ public enum LocalAnswerStage: Sendable, Equatable {
     case answering
 }
 
-/// User-selectable thinking effort for reasoning-capable local models (e.g. Inkling 2 Mini).
+/// User-selectable response effort for reasoning-capable local models (e.g. Inkling 2 Mini).
 public enum LocalReasoningEffort: String, CaseIterable, Identifiable, Codable, Sendable {
     case fast = "low"
     case balanced = "medium"
@@ -88,17 +88,17 @@ public enum LocalReasoningEffort: String, CaseIterable, Identifiable, Codable, S
 
     public var title: String {
         switch self {
-        case .fast: "Fast"
-        case .balanced: "Balanced"
-        case .deep: "Deep"
+        case .fast: "Quick"
+        case .balanced: "Standard"
+        case .deep: "Thorough"
         }
     }
 
     public var detail: String {
         switch self {
-        case .fast: "Brief thinking (~7× faster replies on Inkling 2 Mini)"
-        case .balanced: "Moderate thinking for everyday coding & writing"
-        case .deep: "Maximum thinking depth for hard math & architecture"
+        case .fast: "Brief reasoning for quick everyday replies"
+        case .balanced: "Standard reasoning for everyday coding and writing"
+        case .deep: "Thorough reasoning for hard math, debugging, and architecture"
         }
     }
 }

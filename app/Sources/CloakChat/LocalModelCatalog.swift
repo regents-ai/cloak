@@ -546,7 +546,7 @@ public enum LocalModelCatalog {
         let isM5Plus = (chipGeneration ?? 0) >= 5
         switch memoryGiB {
         case ..<12:
-            return "8 GB tier: use built-in Qwen 3.5 4B (Fast + Vision) for chat & Photos Q&A plus 0 MB native transcription & PDF reading; use Private Cloud for heavy coding."
+            return "8 GB tier: use built-in Qwen 3.5 4B (Fast + Vision) for chat & Photos Q&A plus Apple's on-device speech recognition and PDF reading; use Cloud when you need larger coding models."
         case 12..<20:
             let chipNote = isM1M2 ? " (pure Swift vmlx-swift / llama.cpp on M1/M2)" : ""
             return "16 GB tier: Inkling 2 Mini (Fast) for Everyday and Qwen 3.5 4B for quick Photos Q&A\(chipNote); Bonsai 2.5 is the top memory challenger."

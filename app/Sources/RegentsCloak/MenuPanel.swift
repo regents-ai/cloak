@@ -1,6 +1,7 @@
 import AppKit
 import CloakChat
 import CloakControl
+import CloakDoor
 import CloakSupervisor
 import Observation
 import SwiftUI
@@ -8,21 +9,25 @@ import SwiftUI
 /// Native macOS 27 menu bar panel anchored below Cloak's `NSStatusItem` via
 /// `NSStatusItemExpandedInterfaceDelegate` + `NSStatusItemExpandedInterfaceSession`.
 ///
-/// Unifies status, live 5-step startup progress, inline Quick Prompt, Cover
-/// Traffic toggle, mode switcher, and key actions inside a single Liquid Glass
-/// surface that works from the keyboard and closes when focus moves away.
+/// Compact everyday menu answering three quick questions:
+/// 1. What can I do now? (Ask Cloak, Open Chat, Connected Apps, Models & Settings)
+/// 2. Is anything working or spending? (Accurate activity status, conditional downloads/spend/serving)
+/// 3. How do I stop connected apps? (Precise Pause/Resume Connected Apps control)
 @MainActor
 final class MenuPanelController: NSObject {
     struct Actions {
         let showChat: () -> Void
+        let showConnectedApps: () -> Void
         let showFunds: () -> Void
         let showTour: () -> Void
         let showDetails: () -> Void
         let showSettings: () -> Void
         let checkForUpdates: () -> Void
         let submitPrompt: (String) -> Void
+        let tryCloudModel: () -> Void
         let selectMode: (Chat.Kind) -> Void
         let activeMode: () -> Chat.Kind
+        let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
         #if DARKBLOOM
         let showDarkbloom: () -> Void
         #endif
@@ -37,6 +42,8 @@ final class MenuPanelController: NSObject {
     private let supervisor: Supervisor
     private let download: ModelDownload
     private let settings: AppSettings
+    private let door: Door
+    private let indicator: MenuBarIndicator
     private let actions: Actions
     private let state = PanelState()
     private let panel: MenuBarPanel
@@ -54,11 +61,15 @@ final class MenuPanelController: NSObject {
         supervisor: Supervisor,
         download: ModelDownload,
         settings: AppSettings,
+        door: Door,
+        indicator: MenuBarIndicator,
         actions: Actions
     ) {
         self.supervisor = supervisor
         self.download = download
         self.settings = settings
+        self.door = door
+        self.indicator = indicator
         self.actions = actions
         self.panel = MenuBarPanel()
         self.hosting = NSHostingController(
@@ -66,6 +77,8 @@ final class MenuPanelController: NSObject {
                 supervisor: supervisor,
                 download: download,
                 settings: settings,
+                door: door,
+                indicator: indicator,
                 state: state,
                 actions: actions,
                 dismiss: {}
@@ -77,6 +90,8 @@ final class MenuPanelController: NSObject {
             supervisor: supervisor,
             download: download,
             settings: settings,
+            door: door,
+            indicator: indicator,
             state: state,
             actions: actions,
             dismiss: { [weak self] in self?.requestDismiss() }
@@ -166,15 +181,17 @@ final class MenuPanelController: NSObject {
     private func measuredSize() -> NSSize {
         let width: CGFloat = 336
         let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: 640))
-        return NSSize(width: width, height: min(max(fitting.height, 260), 620))
+        return NSSize(width: width, height: min(max(fitting.height, 200), 620))
     }
 
     /// Keeps the panel's top edge pinned under the menu bar when startup steps
-    /// or failure banners expand/collapse while the panel is already open.
+    /// or conditional status banners expand/collapse while the panel is already open.
     private func startResizeObserver() {
         resizeTask?.cancel()
-        resizeTask = Task { [weak self, supervisor, download] in
-            for await _ in Observations({ (supervisor.phase, supervisor.startStep, download.state) }) {
+        resizeTask = Task { [weak self, supervisor, download, door, indicator] in
+            for await _ in Observations({
+                (supervisor.phase, supervisor.startStep, download.state, door.isPaused, door.apps.count, indicator.isDarkbloomServing)
+            }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
                 guard self.isShowing else { break }
@@ -340,6 +357,8 @@ private struct MenuPanelView: View {
     let supervisor: Supervisor
     let download: ModelDownload
     @Bindable var settings: AppSettings
+    let door: Door
+    let indicator: MenuBarIndicator
     let state: MenuPanelController.PanelState
     let actions: MenuPanelController.Actions
     let dismiss: () -> Void
@@ -360,30 +379,53 @@ private struct MenuPanelView: View {
         ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true)
     }
 
+    private var statusPresentation: CloakMenuStatus.Presentation {
+        CloakMenuStatus.resolve(actions.menuStatusSnapshot())
+    }
+
     private var statusColor: Color {
-        switch supervisor.phase {
-        case .running: .green
-        case .paused, .ready: .yellow
-        case .needsAttention: .red
-        case .preparing, .stopping: .secondary
+        switch statusPresentation.tone {
+        case .ready: .green
+        case .active: .accentColor
+        case .warning: .orange
+        case .error: .red
         }
     }
 
-    private var statusSubtitle: String {
-        if !settings.securityProfile.allowsAnyCloud {
-            return "\(settings.securityProfile.shortTitle) · offline"
+    private var showConnectedAppsBar: Bool {
+        !door.apps.isEmpty || door.hasSpendOrActivityToday || settings.doorPaused
+    }
+
+    private var showFundsShortcut: Bool {
+        settings.securityProfile.allowsAnyCloud && (state.selectedMode != .llama || door.hasSpendOrActivityToday)
+    }
+
+    private var connectedAppsSpendLine: String? {
+        let snap = door.spendSnapshot
+        let spent = snap.spentTodayMicroUSD
+        let pending = snap.reservedMicroUSD
+        let policy = AppSettings.spendPolicy(in: .standard)
+        guard spent > 0 || pending > 0 else { return nil }
+        let spentText = Self.formatMicroUSD(spent)
+        if policy.enabled, policy.dailyLimitMicroUSD > 0 {
+            let limitText = Self.formatMicroUSD(policy.dailyLimitMicroUSD)
+            if pending > 0 {
+                return "Today: \(spentText) of \(limitText) · \(Self.formatMicroUSD(pending)) pending"
+            }
+            return "Today: \(spentText) of \(limitText)"
         }
-        if supervisor.phase.state == .preparing {
-            return supervisor.startStep?.menuTitle ?? supervisor.phase.title
+        if pending > 0 {
+            return "Today: \(spentText) · \(Self.formatMicroUSD(pending)) pending"
         }
-        if supervisor.phase == .running, supervisor.resting {
-            return "Running · rewriter resting"
-        }
-        return "\(supervisor.phase.title) · \(settings.securityProfile.shortTitle)"
+        return "Today: \(spentText)"
+    }
+
+    private static func formatMicroUSD(_ microUSD: UInt64) -> String {
+        String(format: "$%.2f", Double(microUSD) / 1_000_000.0)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             headerSection
 
             if supervisor.phase.state == .preparing {
@@ -397,7 +439,7 @@ private struct MenuPanelView: View {
                 attentionBanner(reason: reason)
             }
 
-            if download.state != .installed {
+            if download.state != .installed && (download.isUnderWay || settings.securityProfile.allowsAnyCloud) {
                 Button {
                     dismiss()
                     actions.showDetails()
@@ -405,7 +447,7 @@ private struct MenuPanelView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundStyle(Color.accentColor)
-                        Text(download.isUnderWay ? "Downloading local rewriter…" : "Download local rewriter model…")
+                        Text(download.isUnderWay ? "Downloading model…" : "Model download available…")
                             .font(.callout.weight(.medium))
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
@@ -423,11 +465,43 @@ private struct MenuPanelView: View {
             }
 
             quickPromptField
-            if state.selectedMode != .llama {
-                privacyToggleStrip
+            primaryActionsSection
+
+            if showConnectedAppsBar {
+                connectedAppsStatusRow
             }
-            controlsSection
-            actionsGrid
+
+            #if DARKBLOOM
+            if indicator.isDarkbloomServing {
+                Button {
+                    dismiss()
+                    actions.showDarkbloom()
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                        Text("Serving while idle")
+                            .font(.caption.weight(.medium))
+                        Spacer(minLength: 0)
+                        Text("Active")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .hover(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            #endif
+
             Divider().opacity(0.5)
             footerRow
         }
@@ -448,43 +522,31 @@ private struct MenuPanelView: View {
                         .fill(statusColor)
                         .frame(width: 7, height: 7)
                 }
-                Text(statusSubtitle)
+                Text(statusPresentation.title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            switch supervisor.phase {
-            case .preparing, .running:
+            if settings.doorPaused {
                 Button {
-                    supervisor.send(.pause)
+                    settings.doorPaused = false
                 } label: {
-                    Label("Pause", systemImage: "pause.fill")
-                        .font(.callout.weight(.medium))
-                }
-                .buttonStyle(.glass)
-                .controlSize(.small)
-            case .stopping:
-                ProgressView()
-                    .controlSize(.small)
-            case .paused, .ready, .needsAttention:
-                let disabled: Bool = {
-                    if !settings.securityProfile.allowsAnyCloud { return true }
-                    if download.state != .installed { return true }
-                    if case .needsAttention(let reason) = supervisor.phase {
-                        return Fix.startStops(for: reason, download: download)
-                    }
-                    return false
-                }()
-                Button {
-                    supervisor.send(.start)
-                } label: {
-                    Label("Start", systemImage: "play.fill")
-                        .font(.callout.weight(.medium))
+                    Label("Resume apps", systemImage: "play.fill")
+                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.small)
-                .disabled(disabled)
-                .tip(settings.securityProfile.allowsAnyCloud ? "" : "Cloud VM and Tor are blocked in Local Only + Downloads profile.")
+                .tip("Resume Connected Apps requests through Cloak.")
+            } else if showConnectedAppsBar {
+                Button {
+                    settings.doorPaused = true
+                } label: {
+                    Label("Pause apps", systemImage: "pause.fill")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .tip("Stops new Connected Apps requests through Cloak and cancels queued requests. Requests already sent may still incur charges.")
             }
         }
     }
@@ -551,166 +613,113 @@ private struct MenuPanelView: View {
         actions.submitPrompt(trimmed)
     }
 
-    /// Compact icon toggle strip directly below the draft input — only shows
-    /// switches that are genuinely toggleable for the active mode:
-    /// - NEAR & Token Inference: Tor (Direct vs. Tor), plus Cover Traffic when Tor is on.
-    /// - Anon V: Cover Traffic only (Tor is always required).
-    /// - Local: hidden (100% offline).
-    private var privacyToggleStrip: some View {
-        let tokenTorActive = state.selectedMode == .token && settings.tokenTor
-        let nearTorActive = state.selectedMode == .near && settings.nearTor
-        return HStack(spacing: 6) {
-            if state.selectedMode == .near {
-                CompactPrivacyToggleButton(
-                    symbol: torSymbol,
-                    label: "Tor",
-                    isOn: settings.nearTor,
-                    isActive: settings.nearTor && supervisor.phase == .running,
-                    isBusy: settings.nearTor && supervisor.phase.state == .preparing,
-                    tip: settings.nearTor
-                        ? (supervisor.phase == .running
-                            ? "Tor is ON for NEAR — click to switch NEAR to direct (faster, exposes your IP)."
-                            : "Tor is enabled for NEAR (starting Cloak…) — click to switch NEAR to direct.")
-                        : "Tor is OFF for NEAR (direct connection) — click to route NEAR through Tor."
+    private var primaryActionsSection: some View {
+        VStack(spacing: 6) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                PanelTileButton(title: "Open Chat", symbol: "bubble.left", fill: surfaceFill, stroke: surfaceStroke) {
+                    dismiss()
+                    actions.showChat()
+                }
+                PanelTileButton(
+                    title: "Connected Apps",
+                    symbol: "cable.connector",
+                    badge: settings.doorPaused ? "Paused" : (door.apps.isEmpty ? nil : "\(door.apps.count)"),
+                    badgeTint: settings.doorPaused ? .orange : .secondary,
+                    fill: surfaceFill,
+                    stroke: surfaceStroke
                 ) {
-                    let next = !settings.nearTor
-                    settings.nearTor = next
-                    if next, supervisor.phase != .running, supervisor.phase.state != .preparing, download.state == .installed {
-                        supervisor.send(.start)
+                    dismiss()
+                    actions.showConnectedApps()
+                }
+            }
+            HStack(spacing: 6) {
+                PanelTileButton(title: "Models & Settings", symbol: "gearshape", fill: surfaceFill, stroke: surfaceStroke) {
+                    dismiss()
+                    actions.showSettings()
+                }
+                if showFundsShortcut {
+                    PanelTileButton(title: "Funds", symbol: "creditcard", fill: surfaceFill, stroke: surfaceStroke) {
+                        dismiss()
+                        actions.showFunds()
                     }
+                    .frame(width: 108)
                 }
-            } else if state.selectedMode == .token {
-                CompactPrivacyToggleButton(
-                    symbol: torSymbol,
-                    label: "Tor",
-                    isOn: settings.tokenTor,
-                    isActive: settings.tokenTor && supervisor.phase == .running,
-                    isBusy: settings.tokenTor && supervisor.phase.state == .preparing,
-                    tip: settings.tokenTor
-                        ? (supervisor.phase == .running
-                            ? "Tor is ON for Token Inference — hides your IP (slower). Click to switch to direct (faster)."
-                            : "Tor is ON for Token Inference (requires Cloak running) — click to switch to direct (faster).")
-                        : "Tor is OFF for Token Inference (direct HTTPS, faster) — click to route through Tor."
-                ) {
-                    let next = !settings.tokenTor
-                    settings.tokenTor = next
-                    if next, supervisor.phase != .running, supervisor.phase.state != .preparing, download.state == .installed {
-                        supervisor.send(.start)
+            }
+            if settings.securityProfile.allowsAnyCloud && state.selectedMode == .llama {
+                Button {
+                    dismiss()
+                    actions.tryCloudModel()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "cloud")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Try a cloud model…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .hover(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            if state.selectedMode == .v || tokenTorActive || nearTorActive {
-                let lockedCover = settings.securityProfile.enforcesTorAndCover
-                CompactPrivacyToggleButton(
-                    symbol: "waveform.path",
-                    label: "Cover Traffic",
-                    isOn: settings.cover,
-                    isActive: settings.cover && supervisor.phase == .running,
-                    isBusy: false,
-                    tip: lockedCover
-                        ? "Cover Traffic is locked ON by your Anon Private Cloud security profile."
-                        : (settings.cover
-                            ? "Cover Traffic is ON (\(coverStatusText)) — click to turn off."
-                            : "Cover Traffic is OFF — click to send random public Tor fetches (~3/min) to blur prompt timing.")
-                ) {
-                    guard !lockedCover else { return }
-                    settings.cover.toggle()
+        }
+    }
+
+    private var connectedAppsStatusRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: settings.doorPaused ? "pause.circle.fill" : "cable.connector")
+                    .font(.caption)
+                    .foregroundStyle(settings.doorPaused ? .orange : .secondary)
+                Text(settings.doorPaused ? "Connected apps paused" : "Connected apps")
+                    .font(.caption.weight(.medium))
+                Spacer(minLength: 0)
+                Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
+                    settings.doorPaused.toggle()
                 }
+                .buttonStyle(.link)
+                .font(.caption)
+                .tip(
+                    settings.doorPaused
+                        ? "Allow Connected Apps to send requests through Cloak again."
+                        : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges."
+                )
             }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func isModeAllowed(_ kind: Chat.Kind) -> Bool {
-        let profile = settings.securityProfile
-        return switch kind {
-        case .llama: true
-        case .near: profile.allowsNear
-        case .token: profile.allowsTokenInference
-        case .v: profile.allowsZkAPI
-        }
-    }
-
-    private var controlsSection: some View {
-        HStack(spacing: 3) {
-            ForEach([Chat.Kind.llama, .near, .token, .v], id: \.self) { kind in
-                let allowed = isModeAllowed(kind)
-                ModePillButton(
-                    title: shortModeName(kind),
-                    symbol: kind.symbol,
-                    active: state.selectedMode == kind,
-                    disabled: !allowed
-                ) {
-                    guard allowed else { return }
-                    state.selectedMode = kind
-                    actions.selectMode(kind)
-                }
-                .tip(allowed ? "" : settings.securityProfile.refusalMessage(for: kind.name))
+            if let spendLine = connectedAppsSpendLine {
+                Text(spendLine)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else if settings.doorPaused {
+                Text("New and queued requests through Cloak are blocked. Local chat stays ready.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(3)
-        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
-    }
-
-    private var coverStatusText: String {
-        guard settings.cover else { return "Off" }
-        guard supervisor.phase == .running else { return "Enabled · starts when Cloak runs" }
-        let recent = supervisor.coverLog.countInLastHour()
-        if recent > 0 {
-            return "Active · \(recent) Tor \(recent == 1 ? "fetch" : "fetches") in last hr"
-        }
-        return "Active · ~3 public Tor fetches/min"
-    }
-
-    private func shortModeName(_ kind: Chat.Kind) -> String {
-        switch kind {
-        case .llama: "Local"
-        case .near: "NEAR"
-        case .token: "Token"
-        case .v: "zkAPI"
-        }
-    }
-
-    private var actionsGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-            PanelTileButton(title: "Chat", symbol: "bubble.left", fill: surfaceFill, stroke: surfaceStroke) {
-                dismiss()
-                actions.showChat()
-            }
-            PanelTileButton(title: "Funds", symbol: "creditcard", fill: surfaceFill, stroke: surfaceStroke) {
-                dismiss()
-                actions.showFunds()
-            }
-            .disabled(!settings.securityProfile.allowsAnyCloud)
-            .opacity(settings.securityProfile.allowsAnyCloud ? 1 : 0.45)
-            .tip(settings.securityProfile.allowsAnyCloud ? "" : "Cloud wallets are disabled in Local Only + Downloads profile.")
-            PanelTileButton(title: "Settings", symbol: "gearshape", fill: surfaceFill, stroke: surfaceStroke) {
-                dismiss()
-                actions.showSettings()
-            }
-            #if DARKBLOOM
-            PanelTileButton(title: "Serving", symbol: "server.rack", fill: surfaceFill, stroke: surfaceStroke) {
-                dismiss()
-                actions.showDarkbloom()
-            }
-            #else
-            PanelTileButton(title: "Tour", symbol: "sparkles", fill: surfaceFill, stroke: surfaceStroke) {
-                dismiss()
-                actions.showTour()
-            }
-            #endif
-        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            settings.doorPaused ? Color.orange.opacity(reduceTransparency ? 0.16 : 0.10) : surfaceFill,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(settings.doorPaused ? Color.orange.opacity(0.30) : surfaceStroke, lineWidth: 1)
+        )
     }
 
     private var footerRow: some View {
         HStack(spacing: 10) {
-            #if DARKBLOOM
             FooterLinkButton(title: "Tour") {
                 dismiss()
                 actions.showTour()
             }
-            #endif
             FooterLinkButton(title: "Updates") {
                 dismiss()
                 actions.checkForUpdates()
@@ -748,7 +757,7 @@ private struct QuickDraftField: View {
 
             ZStack(alignment: .leading) {
                 if draft.isEmpty {
-                    Text("New private draft…")
+                    Text("Ask Cloak…")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
@@ -786,49 +795,11 @@ private struct QuickDraftField: View {
     }
 }
 
-private struct ModePillButton: View {
-    let title: String
-    let symbol: String
-    let active: Bool
-    var disabled = false
-    let action: () -> Void
-    @State private var hovering = false
-
-    private let pillShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.caption2)
-                Text(title)
-                    .font(.caption.weight(active ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 26)
-            .padding(.horizontal, 6)
-            .background(
-                active
-                    ? Color.accentColor
-                    : (hovering && !disabled ? Color.primary.opacity(0.08) : Color.clear),
-                in: pillShape
-            )
-            .foregroundStyle(
-                disabled
-                    ? Color.secondary.opacity(0.45)
-                    : (active ? Color.white : (hovering ? Color.primary : Color.secondary))
-            )
-            .contentShape(pillShape)
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .onHover { hovering = $0 }
-    }
-}
-
 private struct PanelTileButton: View {
     let title: String
     let symbol: String
+    var badge: String? = nil
+    var badgeTint: Color = .secondary
     let fill: Color
     let stroke: Color
     let action: () -> Void
@@ -843,7 +814,16 @@ private struct PanelTileButton: View {
                     .frame(width: 16)
                 Text(title)
                     .font(.callout.weight(.medium))
+                    .lineLimit(1)
                 Spacer(minLength: 0)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(badgeTint.opacity(0.14), in: Capsule())
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

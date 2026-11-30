@@ -119,7 +119,7 @@ struct SettingsView: View {
             case .near: "NEAR AI Gateway"
             case .connectedApps: "Connected Apps"
             #if DARKBLOOM
-            case .serving: "Inference Serving"
+            case .serving: "Serve while idle"
             #endif
             case .offlineData: "Offline Data"
             case .status: "Status"
@@ -257,13 +257,13 @@ private struct WalletsPane: View {
                                 .font(.title2)
                                 .foregroundStyle(.orange)
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Wallets disabled in \(settings.securityProfile.title)")
+                                Text("Wallets disabled (\(settings.securityProfile.title))")
                                     .font(.headline)
-                                Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active in this Security Profile. Switch to Anon Private Cloud (for zkAPI) or Private Cloud AI in General to unlock wallets.")
+                                Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active while Allowed connections is set to On this Mac only. Change Allowed connections to zkAPI only or Cloud allowed in General to unlock wallets.")
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Button("Open Security Profile…", action: showGeneral)
+                                Button("Open Allowed Connections…", action: showGeneral)
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
                             }
@@ -393,11 +393,11 @@ private struct WalletsPane: View {
                         HStack(spacing: 8) {
                             Image(systemName: "theatermasks")
                                 .foregroundStyle(.secondary)
-                            Text("Token Inference (Venice / Boundless) and NEAR AI Gateway are hidden in Anon Private Cloud profile.")
+                            Text("NEAR, Venice, and Boundless are hidden while Allowed connections is set to zkAPI only.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button("Change Profile…", action: showGeneral)
+                            Button("Change…", action: showGeneral)
                                 .controlSize(.small)
                         }
                     }
@@ -506,7 +506,7 @@ private struct GeneralPane: View {
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    Picker("Security Profile", selection: $settings.securityProfile) {
+                    Picker("Allowed connections", selection: $settings.securityProfile) {
                         ForEach(SecurityProfile.allCases) { option in
                             Text(option.shortTitle).tag(option)
                         }
@@ -535,11 +535,11 @@ private struct GeneralPane: View {
                 }
                 .padding(.vertical, 2)
             } header: {
-                Text("Security Profile")
+                Text("Allowed connections")
             }
 
             Section {
-                Row("Launch at login", note: "Opens Cloak paused in the menu bar — nothing runs until you start.") {
+                Row("Launch at login", note: "Opens Cloak ready in the menu bar — local models load on demand, and Tor starts only when you pick a Tor route.") {
                     VStack(alignment: .trailing, spacing: 4) {
                         Switch("Launch at login", isOn: Binding(get: { login.isOn }, set: { login = LoginItem.set($0) }))
                         if let words = login.words {
@@ -556,10 +556,10 @@ private struct GeneralPane: View {
             }
             Section {
                 Row(
-                    "Prompt rewriting",
+                    "Rewrite wording",
                     note: profile.enforcesPromptRewriting
-                        ? "Locked ON by Anon Private Cloud profile. Rewrites prompts locally to remove writing style and personal details."
-                        : "Rewrites prompts locally to remove writing style and personal details. Always on for Connected Apps and Agent tasks."
+                        ? "Locked ON when Allowed connections is set to zkAPI only. Rephrases the request locally while preserving its meaning."
+                        : "Rephrases the request locally while preserving its meaning. Always on for Connected Apps and Agent tasks."
                 ) {
                     Picker("Prompt rewriting", selection: $settings.promptRewriting) {
                         ForEach(PromptRewriting.allCases.filter { !profile.enforcesPromptRewriting || $0 != .off }) {
@@ -2807,11 +2807,11 @@ private struct AdvancedPane: View {
                         .disabled(!settings.securityProfile.allowsAnyCloud || settings.securityProfile.enforcesTorAndCover)
                 }
                 if settings.securityProfile.enforcesTorAndCover {
-                    Label("Locked ON by Anon Private Cloud security profile.", systemImage: "lock.fill")
+                    Label("Locked ON when Allowed connections is set to zkAPI only.", systemImage: "lock.fill")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else if !settings.securityProfile.allowsAnyCloud {
-                    Label("Disabled in Local Only + Downloads security profile.", systemImage: "laptopcomputer")
+                    Label("Disabled when Allowed connections is set to On this Mac only.", systemImage: "laptopcomputer")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

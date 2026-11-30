@@ -331,6 +331,50 @@ public struct RedactionMap: Sendable {
         return output
     }
 
+    /// Restores known aliases in `text` and reports how many placeholder occurrences were restored.
+    public func restoreCounting(_ text: String) -> (text: String, restoredCount: Int) {
+        guard !reverse.isEmpty, !text.isEmpty else { return (text, 0) }
+        var output = ""
+        var copiedUpTo = text.startIndex
+        var restoredCount = 0
+        let utf8 = text.utf8
+        var cursor = utf8.startIndex
+        while cursor < utf8.endIndex {
+            guard let open = utf8[cursor...].firstIndex(of: 0x5B) else { break }
+            let afterOpen = utf8.index(after: open)
+            var scan = afterOpen
+            var steps = 0
+            var closeIdx: String.UTF8View.Index?
+            while scan < utf8.endIndex && steps < 28 {
+                let b = utf8[scan]
+                if b == 0x5D {
+                    if steps >= 3 { closeIdx = scan }
+                    break
+                }
+                if !((b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b == 0x5F) { break }
+                scan = utf8.index(after: scan)
+                steps += 1
+            }
+            if let close = closeIdx {
+                let afterClose = utf8.index(after: close)
+                let candidate = String(text[open..<afterClose])
+                if let original = reverse[candidate] {
+                    if restoredCount == 0 { output.reserveCapacity(text.count + 64) }
+                    if open > copiedUpTo { output += text[copiedUpTo..<open] }
+                    output += original
+                    copiedUpTo = afterClose
+                    cursor = afterClose
+                    restoredCount += 1
+                    continue
+                }
+            }
+            cursor = afterOpen
+        }
+        guard restoredCount > 0 else { return (text, 0) }
+        if copiedUpTo < text.endIndex { output += text[copiedUpTo..<text.endIndex] }
+        return (output, restoredCount)
+    }
+
     /// Returns true if `candidate` is a strict prefix of any alias stored in this map.
     func isAliasPrefix(_ candidate: String) -> Bool {
         guard candidate.hasPrefix("["), !reverse.isEmpty, candidate.count <= 28 else { return false }

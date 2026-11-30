@@ -382,7 +382,7 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
     }
 
     /// Full async local attachment loader supporting:
-    /// - Offline audio & video audio-track transcription (`SpeechAnalyzer`, 0 MB extra model bloat)
+    /// - Offline audio & video audio-track transcription (`SpeechAnalyzer` — uses Apple's on-device speech recognition; a language download may be needed before first use)
     /// - Structured PDF & scan extraction with Markdown tables & page references (`RecognizeDocumentsRequest`)
     /// - Photos with both structured OCR/tables and bounded visual bytes for local VLM inference
     /// - Rich documents (`RTF`/`DOCX`/`ODT`) and plain text / source code files.

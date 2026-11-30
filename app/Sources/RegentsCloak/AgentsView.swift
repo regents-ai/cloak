@@ -36,6 +36,31 @@ struct AgentsView: View {
         let noVMRail = rail == .local || (rail == .near && !settings.nearTor) || (rail == .venice && !settings.tokenTor)
         let line = DoorLine(door.state, running: supervisor.phase == .running || noVMRail)
         Form {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: settings.doorPaused ? "pause.circle.fill" : "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(settings.doorPaused ? .orange : .green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(settings.doorPaused ? "Connected apps paused" : "Connected apps active")
+                            .font(.callout.weight(.semibold))
+                        Text(
+                            settings.doorPaused
+                                ? "New and queued requests through Cloak are blocked. Local chat stays ready."
+                                : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
+                        settings.doorPaused.toggle()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 2)
+            }
             connectionSection(line: line)
             privacyShieldSection
             spendGuardrailsSection
@@ -292,45 +317,55 @@ struct AgentsView: View {
     private var privacyShieldSection: some View {
         Section {
             LabeledContent {
-                Toggle("Block secrets before sending", isOn: $settings.doorBlockSecrets)
+                Toggle("Block secrets", isOn: $settings.doorBlockSecrets)
                     .toggleStyle(.switch)
                     .labelsHidden()
             } label: {
-                HStack(spacing: 2) {
-                    Text("Block secrets before sending")
-                    InfoButton(
-                        "About Secret Tripwire",
-                        hint: "Scans prompts and tool outputs locally before any bytes leave your Mac."
-                    ) {
-                        BulletNote(
-                            "Pre-Send Secret Tripwire",
-                            bullets: [
-                                "Checks messages, system prompts, tool definitions, and tool results in under 1 ms before sending or paying.",
-                                "Blocks PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets with HTTP 400.",
-                                "Secrets are never logged, persisted, or rehydrated.",
-                            ])
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 2) {
+                        Text("Block secrets")
+                        InfoButton(
+                            "About Block secrets",
+                            hint: "Stops a request when Cloak detects a credential or recovery phrase."
+                        ) {
+                            BulletNote(
+                                "Block secrets",
+                                bullets: [
+                                    "Checks messages, system prompts, tool definitions, and tool results locally before sending or paying.",
+                                    "Blocks PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",
+                                    "Secrets are never logged, persisted, or restored in replies.",
+                                ])
+                        }
                     }
+                    Text("Stops a request when Cloak detects a credential or recovery phrase.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             LabeledContent {
-                Toggle("Mask & restore private entities", isOn: $settings.doorMaskEntities)
+                Toggle("Replace personal details", isOn: $settings.doorMaskEntities)
                     .toggleStyle(.switch)
                     .labelsHidden()
             } label: {
-                HStack(spacing: 2) {
-                    Text("Mask & restore private entities")
-                    InfoButton(
-                        "About Reversible Alias Shield",
-                        hint: "Replaces sensitive entities with local aliases before sending and restores them in assistant prose."
-                    ) {
-                        BulletNote(
-                            "Reversible Alias Shield",
-                            bullets: [
-                                "Masks Ethereum addresses, ENS names, /Users/... paths, emails, non-loopback IPs, and your Private Terms into stable in-memory aliases ([ETH_1], [PATH_1], [ENTITY_1]).",
-                                "Restores aliases in human-facing assistant replies while intentionally keeping model-generated tool_calls un-rehydrated.",
-                                "Alias maps stay strictly in memory and are wiped when an app is removed or Cloak stops.",
-                            ])
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 2) {
+                        Text("Replace personal details")
+                        InfoButton(
+                            "About Replace personal details",
+                            hint: "Replaces detected details and the terms you selected with placeholders."
+                        ) {
+                            BulletNote(
+                                "Replace personal details",
+                                bullets: [
+                                    "Replaces emails, Ethereum addresses, ENS names, /Users/... paths, non-loopback IPs, optional neural PII detections, and your Private Terms with placeholders ([PERSON_1], [ORG_1], [PATH_1]).",
+                                    "Alias maps stay strictly in memory and are wiped when a conversation ends or Cloak stops.",
+                                    "A completed scan reports what was replaced; it is not proof that every identifying detail was removed.",
+                                ])
+                        }
                     }
+                    Text("Replaces detected details and the terms you selected with placeholders.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             if settings.doorMaskEntities {
@@ -348,7 +383,7 @@ struct AgentsView: View {
                         Text("Private terms")
                         InfoButton(
                             "About Private Terms",
-                            note: "Comma-separated names, companies, or private repo slugs to replace with stable local aliases before sending."
+                            note: "Comma-separated names, companies, or private repo slugs to replace with placeholders before sending."
                         )
                     }
                 }
@@ -363,10 +398,38 @@ struct AgentsView: View {
                 }
                 neuralPIIRow
             }
+            LabeledContent {
+                Picker("Rewrite wording", selection: $settings.promptRewriting) {
+                    ForEach(PromptRewriting.allCases.filter { !settings.securityProfile.enforcesPromptRewriting || $0 != .off }) {
+                        Text($0.title).tag($0)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Rewrite wording")
+                    Text("Rephrases the request locally while preserving its meaning.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                Text(settings.doorMaskEntities ? "Active for displayed replies" : "Off")
+                    .font(.callout)
+                    .foregroundStyle(settings.doorMaskEntities ? .green : .secondary)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Restore names in replies")
+                    Text("Restores recognized placeholders in the displayed reply. Secret values and tool-call arguments are never auto-restored.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         } header: {
             Text("Privacy Shield (Chat & Connected Apps)")
         } footer: {
-            Text("Applies automatically before any cloud request leaves this Mac — across both Cloak Chat (Venice, Boundless, NEAR, zkAPI) and Connected Apps. Local Mode stays 100% on-device.")
+            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. On-this-Mac chats stay strictly local.")
         }
     }
 

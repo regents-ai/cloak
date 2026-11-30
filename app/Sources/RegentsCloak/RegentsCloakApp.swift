@@ -468,14 +468,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppSettings.standard.doorNeuralPII {
             NeuralPIIManager.shared.refreshInstallState(loadIfPresent: true)
         }
+        door.setPaused(AppSettings.standard.doorPaused)
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard,
+            door: door,
             indicator: menuBarIndicator,
-            showChat: showChat, showFunds: showFunds, showTour: showTour,
+            showChat: showChat, showConnectedApps: showAgents, showFunds: showFunds, showTour: showTour,
             showDetails: showDetails, showSettings: showSettings, checkForUpdates: updates.check,
             submitPrompt: { [unowned self] text in
                 conversations.compose(text)
                 showChat()
+            },
+            tryCloudModel: { [unowned self] in
+                guard AppSettings.standard.securityProfile.allowsAnyCloud else {
+                    showSettings(on: .general)
+                    return
+                }
+                let target: Chat.Kind = AppSettings.standard.securityProfile == .anonCloud ? .v : .near
+                if conversations.isOpen {
+                    conversations.selectMode(target)
+                } else {
+                    conversations.kind = target
+                }
+                showChat()
+                publishWidgetSnapshot()
             },
             selectMode: { [unowned self] mode in
                 if conversations.isOpen {
@@ -487,7 +503,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             activeMode: { [unowned self] in
                 madeChat?.kind ?? .llama
+            },
+            menuStatusSnapshot: { [unowned self] in
+                let chatLocal = madeChat?.activeLocalRequestCount ?? 0
+                let chatCloud = madeChat?.activeCloudRequestCount ?? 0
+                let doorLocal = door.activeLocalRequestCount
+                let doorCloud = door.activeCloudRequestCount
+                let transcribing = madeChat?.isTranscribingLocally ?? false
+                let activeLocalMissing: Bool = {
+                    if AppSettings.standard.externalLocalSelection != nil { return false }
+                    if let chat = madeChat {
+                        return chat.llamaBlock != nil
+                    }
+                    return download.state != .installed
+                }()
+                let downloadingAny = download.isUnderWay
+                    || (madeChat?.downloads.contains(where: \.isUnderWay) ?? false)
+                return CloakMenuStatus.Snapshot(
+                    localRequests: chatLocal + doorLocal,
+                    cloudRequests: chatCloud + doorCloud,
+                    transcribingLocally: transcribing,
+                    torStarting: supervisor.phase.state == .preparing,
+                    torStartingStep: supervisor.startStep?.menuTitle,
+                    torNeedsAttention: supervisor.phase.state == .needsAttention,
+                    connectedAppsPaused: door.isPaused,
+                    localModelMissing: activeLocalMissing,
+                    modelDownloading: downloadingAny,
+                    servingActive: menuBarIndicator.isDarkbloomServing)
             })
+        Task { [door] in
+            for await paused in Observations({ AppSettings.standard.doorPaused }) {
+                door.setPaused(paused)
+            }
+        }
         if !Places.isDev {
             startWidgetSync()
             registerWidgetCommandObserver()

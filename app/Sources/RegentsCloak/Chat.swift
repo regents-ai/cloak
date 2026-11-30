@@ -297,6 +297,56 @@ final class Chat {
     var localModelSupportsImages: Bool {
         localModelCapabilities.images
     }
+
+    /// True when the local composer holds a photo/image that cannot be viewed by the active
+    /// text-only local model AND has no extracted OCR text (so sending would silently omit it).
+    var hasUnsupportedImageAttachment: Bool {
+        !localModelSupportsImages
+            && localAttachments.contains(where: { $0.hasImagePayload && !$0.hasExtractedText })
+    }
+
+    /// True when an image has OCR text extracted locally, while the active model is text-only
+    /// (distinguishing reading text in an image from understanding the image visually).
+    var hasOCROnlyImageAttachment: Bool {
+        !localModelSupportsImages
+            && localAttachments.contains(where: { $0.hasImagePayload && $0.hasExtractedText })
+    }
+
+    /// Best built-in vision-capable local model download that fits this Mac (prefers already installed).
+    var recommendedVisionDownload: ModelDownload? {
+        let visionDownloads = downloads.filter { dl in
+            dl.fits && (LocalModelCatalog.builtInRecord(for: dl.model.name)?.capabilities.images == true)
+        }
+        if let installed = visionDownloads.first(where: { $0.state == .installed }) {
+            return installed
+        }
+        return visionDownloads.first
+    }
+
+    /// Switches Local Mode directly to a vision-capable built-in model (or kicks off its download).
+    func switchToRecommendedVisionModel() {
+        guard let target = recommendedVisionDownload else { return }
+        settings.selectExternalLocal(nil)
+        settings.answerModel = target.model.name
+        if target.state != .installed && !target.isUnderWay {
+            target.start()
+        }
+    }
+
+    /// Count of active local-only chat requests currently running.
+    var activeLocalRequestCount: Int {
+        answering.count
+    }
+
+    /// Count of active cloud chat requests (sends + agent runs) currently running.
+    var activeCloudRequestCount: Int {
+        sending.count + agent.runs.count
+    }
+
+    /// Whether a local audio/video file is currently being transcribed on this Mac.
+    var isTranscribingLocally: Bool {
+        attachingLocalFiles && attachingMediaFiles
+    }
     /// The details of the message being written, from the model on this Mac
     /// (decision 13), and what is picked for them. Cleared when the draft is
     /// emptied or another conversation is shown; given back with the draft
@@ -373,6 +423,29 @@ final class Chat {
     /// (Secret Tripwire + structured entities + Private Terms + optional NewmeanPII).
     /// Strictly in memory only — wiped on conversation delete or app quit.
     @ObservationIgnored private var privacyMaps: [UUID: RedactionMap] = [:]
+    /// Active pre-send cloud request review session backed by the exact prepared wire payload.
+    struct CloudReviewSession: Identifiable {
+        var id: UUID { prepared.id }
+        let prepared: PreparedCloudRequest
+        let wire: Conversation
+        let map: RedactionMap
+        /// True when opened directly from the composer before creating a Turn.
+        let fromComposerDraft: Bool
+        let draftSnapshot: String?
+        let picksSnapshot: DetailPicks?
+        let allowDegradedNeural: Bool
+    }
+
+    /// Active pre-send cloud request review sheet, if open.
+    var reviewingCloudRequest: CloudReviewSession?
+    /// Shown inside the review sheet when edits/route changes invalidated the prior preview.
+    var cloudReviewStaleNotice: String?
+    /// Inline notice above a cloud composer (e.g. secret detected during pre-send review or unsupported file drop).
+    var cloudComposerNotice: String?
+    /// Active post-send "What Cloak sent" receipt inspector sheet, if open.
+    var inspectingSentReceipt: SentCloudReceipt?
+    /// Immutable receipts captured from the exact prepared request at dispatch time (keyed by turn ID).
+    private(set) var sentCloudReceipts: [UUID: SentCloudReceipt] = [:]
     /// Number of entities masked on each cloud turn (in memory only for UI badge).
     private(set) var shieldedCounts: [UUID: Int] = [:]
     /// Reason a cloud turn ran in explicit regex-only degraded mode after Neural PII inspection failed (in memory only).
@@ -539,7 +612,7 @@ final class Chat {
         guard isModeAllowed(mode) else { return false }
         if mode == .llama {
             let hasContent = !Self.isBlank(draft) || !localAttachments.isEmpty
-            return hasContent && !attachingLocalFiles && isOpen && llamaBlock == nil && answering[selected.id] == nil
+            return hasContent && !attachingLocalFiles && !hasUnsupportedImageAttachment && isOpen && llamaBlock == nil && answering[selected.id] == nil
         }
         guard !Self.isBlank(draft) else { return false }
         if isAgent(selected) { return isOpen && runBlock(in: mode) == nil && agent.runs[selected.id] == nil }
@@ -1214,6 +1287,9 @@ final class Chat {
             turnLocalAttachments[turn.id] = nil
             shieldedCounts[turn.id] = nil
             degradedPrivacyTurns[turn.id] = nil
+            sentCloudReceipts[turn.id] = nil
+            if inspectingSentReceipt?.turnID == turn.id { inspectingSentReceipt = nil }
+            if reviewingCloudRequest?.prepared.turnID == turn.id { reviewingCloudRequest = nil }
         }
         unsaved.remove(id)
         problem = nil
@@ -1565,54 +1641,342 @@ final class Chat {
     /// conversation's turn goes to NEAR only; a V conversation's through the
     /// payer only, in the owner's turn; a Token Inference conversation's to
     /// the Tempo wallet's provider only.
-    /// Applies `PrivacyShield` (Secret Tripwire + Reversible Alias Map + optional
-    /// on-device `NewmeanPII`) to a cloud-bound `Conversation` snapshot strictly in memory.
-    /// Returns `nil` and records a `.secretBlocked` or `.neuralPIIBlocked` stop if
-    /// credentials/keys were detected or Neural PII inspection failed under fail-closed policy.
-    private func protectCloudSend(
+    /// Builds the exact outbound cloud request payload + `PreparedCloudRequest` metadata.
+    /// Used by BOTH **Review cloud request** and actual **Send** dispatch so the user always
+    /// reviews and approves the exact request that leaves this Mac.
+    private func prepareCloudSend(
         _ turn: UUID,
         in conversation: Conversation,
-        allowDegradedNeural: Bool = false
-    ) -> (wire: Conversation, map: RedactionMap)? {
+        allowDegradedNeural: Bool = false,
+        commitMap: Bool
+    ) -> Result<(wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest), SendStop.Reason> {
+        let mode = kind(of: conversation)
         var policy = settings.doorPrivacyPolicy
         if allowDegradedNeural {
             policy.neuralPIIFailurePolicy = .allowDegradedRegexOnly
         }
-        guard policy.isActive else {
-            degradedPrivacyTurns[turn] = nil
-            return (conversation, RedactionMap())
-        }
-        var map = privacyMaps[conversation.id] ?? RedactionMap()
-        let activeNeural: NeuralSpanDetector? = policy.neuralPII ? NeuralPIIManager.shared.detector : nil
-        switch ChatPrivacyProtector.prepareOutbound(
-            conversation,
-            targetTurn: turn,
-            map: &map,
-            policy: policy,
-            neuralDetector: activeNeural
-        ) {
-        case .blockedSecrets(let kinds):
-            let summary = kinds.joined(separator: ", ")
-            sendStops[turn] = SendStop(
-                reason: .secretBlocked(
-                    "Blocked before sending: detected \(summary). Remove the secret and try again — nothing left your Mac."))
-            return nil
-        case .blockedNeuralPII(let detail):
-            sendStops[turn] = SendStop(reason: .neuralPIIBlocked(detail))
-            return nil
-        case .ready(let wire, let maskedCount, let degradedNeuralReason):
-            if !map.isEmpty {
-                privacyMaps[conversation.id] = map
+
+        var workingMap = privacyMaps[conversation.id] ?? RedactionMap()
+        let wire: Conversation
+        let maskedCount: Int
+        let degradedNeuralReason: String?
+
+        if policy.isActive {
+            let activeNeural: NeuralSpanDetector? = policy.neuralPII ? NeuralPIIManager.shared.detector : nil
+            switch ChatPrivacyProtector.prepareOutbound(
+                conversation,
+                targetTurn: turn,
+                map: &workingMap,
+                policy: policy,
+                neuralDetector: activeNeural
+            ) {
+            case .blockedSecrets(let kinds):
+                return .failure(.secretBlocked(CloudRequestInspector.secretBlockedMessage(kinds: kinds)))
+            case .blockedNeuralPII(let detail):
+                return .failure(.neuralPIIBlocked(detail))
+            case .ready(let preparedWire, let count, let degraded):
+                wire = preparedWire
+                maskedCount = count
+                degradedNeuralReason = degraded
             }
-            if maskedCount > 0 {
-                shieldedCounts[turn] = maskedCount
+        } else {
+            wire = conversation
+            maskedCount = 0
+            degradedNeuralReason = nil
+        }
+
+        let targetTurn = conversation.turns.first { $0.id == turn }
+        let wireMessages = CloudRequestInspector.wireMessages(from: wire, targetTurn: turn)
+        let outgoingText = wireMessages.last?.content ?? targetTurn?.sent ?? ""
+        let replacements = CloudRequestReplacement.extract(from: workingMap.aliases, in: wireMessages)
+        let priorTurnCount = max(0, (wireMessages.count - 1) / 2)
+
+        let providerName = activeProviderName(for: mode, conversation: conversation) ?? mode.shortTitle
+        let modelName = activeModelName(for: mode, conversation: conversation)
+        let destination = "\(providerName) · \(modelName)"
+        let transport: String = switch mode {
+        case .near:
+            settings.nearTor ? "Tor · hardware-attested NEAR enclave" : "Direct HTTPS · hardware-attested NEAR enclave"
+        case .token:
+            if settings.tokenTor {
+                usesVenice(for: conversation) ? "Tor · Venice AI" : "Tor · Boundless"
+            } else {
+                usesVenice(for: conversation) ? "Direct HTTPS · Venice AI" : "Direct HTTPS · Boundless"
+            }
+        case .v:
+            "Tor · fresh circuit · unlinkable zkAPI"
+        case .llama:
+            "On this Mac"
+        }
+
+        let spending: CloudSpendingSummary = switch mode {
+        case .near:
+            CloudSpendingSummary(
+                method: "NEAR API key",
+                detail: "Billed to your configured NEAR AI account.")
+        case .token:
+            if usesVenice(for: conversation) {
+                switch settings.venicePays {
+                case .key:
+                    CloudSpendingSummary(method: "Venice API key", detail: "Billed to your configured Venice key.")
+                case .wallet:
+                    CloudSpendingSummary(
+                        method: "Base USDC wallet (Venice)",
+                        detail: "Paid per request from your local Base USDC balance.")
+                }
+            } else {
+                CloudSpendingSummary(
+                    method: "Tempo USDC.e wallet (Boundless)",
+                    detail: "Paid per request from your local Tempo deposit.")
+            }
+        case .v:
+            CloudSpendingSummary(
+                method: "Ethereum ETH deposit (zkAPI)",
+                detail: "Fresh one-time ZK ticket per turn from your zkAPI deposit.")
+        case .llama:
+            CloudSpendingSummary(method: "Free", detail: "Runs on this Mac.")
+        }
+
+        let includedContext = CloudIncludedContext(
+            priorTurnCount: priorTurnCount,
+            projectName: settings.activeProjectProfile?.name,
+            privateTermsCount: policy.privateTerms.count)
+
+        let prepared = PreparedCloudRequest(
+            conversationID: conversation.id,
+            turnID: turn,
+            providerName: providerName,
+            modelName: modelName,
+            destination: destination,
+            transport: transport,
+            outgoingText: outgoingText,
+            wireMessages: wireMessages,
+            replacements: replacements,
+            replacementCount: max(maskedCount, replacements.count),
+            includedContext: includedContext,
+            spending: spending,
+            rewrittenLocally: targetTurn?.reworded != nil,
+            restoresInReply: policy.maskEntities && !workingMap.isEmpty,
+            degradedNotice: degradedNeuralReason)
+
+        if commitMap {
+            if !workingMap.isEmpty {
+                privacyMaps[conversation.id] = workingMap
+            }
+            if prepared.replacementCount > 0 {
+                shieldedCounts[turn] = prepared.replacementCount
             }
             degradedPrivacyTurns[turn] = degradedNeuralReason
-            return (wire, map)
+        }
+        return .success((wire, workingMap, prepared))
+    }
+
+    /// Opens **Review cloud request** for an existing unsent cloud turn.
+    func openCloudReview(for turn: UUID, in id: UUID, allowDegradedNeural: Bool = false) {
+        guard let conversation = conversations.first(where: { $0.id == id }),
+            conversation.turns.contains(where: { $0.id == turn }),
+            kind(of: conversation) != .llama
+        else { return }
+        cloudReviewStaleNotice = nil
+        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, commitMap: false) {
+        case .success(let prepared):
+            sendStops[turn] = nil
+            reviewingCloudRequest = CloudReviewSession(
+                prepared: prepared.prepared,
+                wire: prepared.wire,
+                map: prepared.map,
+                fromComposerDraft: false,
+                draftSnapshot: nil,
+                picksSnapshot: nil,
+                allowDegradedNeural: allowDegradedNeural)
+        case .failure(let reason):
+            sendStops[turn] = SendStop(reason: reason)
         }
     }
 
-    func send(_ turn: UUID, in id: UUID, approvedProvider: PayProvider? = nil, allowDegradedNeural: Bool = false) {
+    /// Opens **Review cloud request** directly from the cloud composer before creating a turn.
+    func openDraftCloudReview(allowDegradedNeural: Bool = false) {
+        guard let selected, kind(of: selected) != .llama, !isAgent(selected) else { return }
+        let written = draft
+        let trimmed = written.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let picked = picks
+        let original = picked.message(trimmed)
+        let previewTurn = Turn(original: original, reworded: nil)
+        var previewConversation = selected
+        mark(&previewConversation, as: kind(of: selected))
+        previewConversation.turns.append(previewTurn)
+        cloudReviewStaleNotice = nil
+        cloudComposerNotice = nil
+        switch prepareCloudSend(previewTurn.id, in: previewConversation, allowDegradedNeural: allowDegradedNeural, commitMap: false) {
+        case .success(let prepared):
+            reviewingCloudRequest = CloudReviewSession(
+                prepared: prepared.prepared,
+                wire: prepared.wire,
+                map: prepared.map,
+                fromComposerDraft: true,
+                draftSnapshot: written,
+                picksSnapshot: picked,
+                allowDegradedNeural: allowDegradedNeural)
+        case .failure(let reason):
+            cloudComposerNotice = reason.detail
+        }
+    }
+
+    /// Re-prepares the currently open **Review cloud request** sheet against latest text/model/context.
+    func refreshCloudReview() {
+        guard let current = reviewingCloudRequest else { return }
+        if current.fromComposerDraft {
+            openDraftCloudReview(allowDegradedNeural: current.allowDegradedNeural)
+        } else {
+            openCloudReview(
+                for: current.prepared.turnID,
+                in: current.prepared.conversationID,
+                allowDegradedNeural: current.allowDegradedNeural)
+        }
+    }
+
+    /// Dispatches the reviewed cloud request ONLY if its fingerprint still matches current
+    /// message text, destination/model, transport, and included context; otherwise refreshes
+    /// the review sheet so the user never sends an outdated request unknowingly.
+    func sendReviewedCloudRequest() {
+        guard let session = reviewingCloudRequest else { return }
+        if session.fromComposerDraft {
+            guard var conversation = conversations.first(where: { $0.id == session.prepared.conversationID }),
+                selection == conversation.id
+            else {
+                reviewingCloudRequest = nil
+                return
+            }
+            let currentDraft = draft
+            let currentPicks = picks
+            let trimmed = currentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                reviewingCloudRequest = nil
+                return
+            }
+            let original = currentPicks.message(trimmed)
+            let checkTurn = Turn(id: session.prepared.turnID, original: original, reworded: nil)
+            var checkConversation = conversation
+            mark(&checkConversation, as: kind(of: conversation))
+            checkConversation.turns.append(checkTurn)
+            switch prepareCloudSend(checkTurn.id, in: checkConversation, allowDegradedNeural: session.allowDegradedNeural, commitMap: false) {
+            case .failure(let reason):
+                reviewingCloudRequest = nil
+                cloudComposerNotice = reason.detail
+                return
+            case .success(let fresh):
+                if fresh.prepared.fingerprint != session.prepared.fingerprint {
+                    reviewingCloudRequest = CloudReviewSession(
+                        prepared: fresh.prepared,
+                        wire: fresh.wire,
+                        map: fresh.map,
+                        fromComposerDraft: true,
+                        draftSnapshot: currentDraft,
+                        picksSnapshot: currentPicks,
+                        allowDegradedNeural: session.allowDegradedNeural)
+                    cloudReviewStaleNotice = "The text, route, or context changed after preview. Review the updated request before sending."
+                    return
+                }
+            }
+            // Fingerprint matches: create the turn and dispatch the exact reviewed payload.
+            reviewingCloudRequest = nil
+            cloudReviewStaleNotice = nil
+            cloudComposerNotice = nil
+            draft = ""
+            picks = DetailPicks()
+            let mode = kind(of: conversation)
+            mark(&conversation, as: mode)
+            conversation.turns.append(checkTurn)
+            opened = checkTurn.id
+            update(conversation)
+            send(
+                checkTurn.id,
+                in: conversation.id,
+                allowDegradedNeural: session.allowDegradedNeural,
+                precomputed: (session.wire, session.map, session.prepared))
+            return
+        }
+
+        // Existing unsent turn review: verify fingerprint before dispatch.
+        guard let conversation = conversations.first(where: { $0.id == session.prepared.conversationID }),
+            conversation.turns.contains(where: { $0.id == session.prepared.turnID })
+        else {
+            reviewingCloudRequest = nil
+            return
+        }
+        switch prepareCloudSend(session.prepared.turnID, in: conversation, allowDegradedNeural: session.allowDegradedNeural, commitMap: false) {
+        case .failure(let reason):
+            reviewingCloudRequest = nil
+            sendStops[session.prepared.turnID] = SendStop(reason: reason)
+            return
+        case .success(let fresh):
+            if fresh.prepared.fingerprint != session.prepared.fingerprint {
+                reviewingCloudRequest = CloudReviewSession(
+                    prepared: fresh.prepared,
+                    wire: fresh.wire,
+                    map: fresh.map,
+                    fromComposerDraft: false,
+                    draftSnapshot: nil,
+                    picksSnapshot: nil,
+                    allowDegradedNeural: session.allowDegradedNeural)
+                cloudReviewStaleNotice = "The text, route, or context changed after preview. Review the updated request before sending."
+                return
+            }
+        }
+        reviewingCloudRequest = nil
+        cloudReviewStaleNotice = nil
+        send(
+            session.prepared.turnID,
+            in: session.prepared.conversationID,
+            allowDegradedNeural: session.allowDegradedNeural,
+            precomputed: (session.wire, session.map, session.prepared))
+    }
+
+    private func protectCloudSend(
+        _ turn: UUID,
+        in conversation: Conversation,
+        allowDegradedNeural: Bool = false,
+        precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? = nil
+    ) -> (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? {
+        if let precomputed {
+            if !precomputed.map.isEmpty {
+                privacyMaps[conversation.id] = precomputed.map
+            }
+            if precomputed.prepared.replacementCount > 0 {
+                shieldedCounts[turn] = precomputed.prepared.replacementCount
+            }
+            degradedPrivacyTurns[turn] = precomputed.prepared.degradedNotice
+            return precomputed
+        }
+        switch prepareCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, commitMap: true) {
+        case .success(let result):
+            return result
+        case .failure(let reason):
+            sendStops[turn] = SendStop(reason: reason)
+            return nil
+        }
+    }
+
+    private func recordSentReceipt(for turn: UUID, prepared: PreparedCloudRequest) {
+        sentCloudReceipts[turn] = SentCloudReceipt(from: prepared, sentAt: .now)
+    }
+
+    private func restoreAnswer(_ raw: String, turn: UUID, using map: RedactionMap) -> String {
+        let (restored, count) = map.restoreCounting(raw)
+        if count > 0 {
+            sentCloudReceipts[turn]?.restoredPlaceholderCount = count
+        }
+        return restored
+    }
+
+    func send(
+        _ turn: UUID,
+        in id: UUID,
+        approvedProvider: PayProvider? = nil,
+        allowDegradedNeural: Bool = false,
+        precomputed: (wire: Conversation, map: RedactionMap, prepared: PreparedCloudRequest)? = nil
+    ) {
         guard sending[turn] == nil, var conversation = conversations.first(where: { $0.id == id }),
             let index = conversation.turns.firstIndex(where: { $0.id == turn })
         else { return }
@@ -1624,17 +1988,19 @@ final class Chat {
             }
             guard nearMode.sendBlock == nil, let route = nearMode.route else { return }
             press(turn, at: index, in: &conversation)
-            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
                 sending[turn] = nil
                 return
             }
+            recordSentReceipt(for: turn, prepared: shielded.prepared)
             let wireConversation = shielded.wire
             let restoreMap = shielded.map
             sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 do throws(NearStop) {
                     let answer = try await nearMode.send(turn, in: wireConversation, route: route)
-                    finish(turn, in: id, .success(restoreMap.restore(answer.text)), tokens: answer.tokens)
+                    let restored = restoreAnswer(answer.text, turn: turn, using: restoreMap)
+                    finish(turn, in: id, .success(restored), tokens: answer.tokens)
                 } catch {
                     finish(turn, in: id, .failure(.near(error)))
                 }
@@ -1679,7 +2045,7 @@ final class Chat {
                         // surface through `sendStops[turn]`.
                         guard sendTasks[turn] == nil else { return }
                         press(turn, at: index, in: &conversation)
-                        guard protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) != nil else {
+                        guard protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) != nil else {
                             sending[turn] = nil
                             return
                         }
@@ -1713,8 +2079,8 @@ final class Chat {
                                 self.sending[turn] = nil
                                 return
                             }
-                            let restoreMap = shielded.map
-                            self.dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: restoreMap)
+                            self.recordSentReceipt(for: turn, prepared: shielded.prepared)
+                            self.dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
                         }
                         return
                     }
@@ -1726,10 +2092,11 @@ final class Chat {
                 conversation.tokenProvider = PayProvider.venice.rawValue
                 update(conversation)
                 press(turn, at: index, in: &conversation)
-                guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+                guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
                     sending[turn] = nil
                     return
                 }
+                recordSentReceipt(for: turn, prepared: shielded.prepared)
                 dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
                 return
             }
@@ -1740,10 +2107,11 @@ final class Chat {
             conversation.tokenProvider = PayProvider.boundless.rawValue
             update(conversation)
             press(turn, at: index, in: &conversation)
-            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+            guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
                 sending[turn] = nil
                 return
             }
+            recordSentReceipt(for: turn, prepared: shielded.prepared)
             let wireConversation = shielded.wire
             let restoreMap = shielded.map
             let identity = identity(of: id)
@@ -1755,7 +2123,7 @@ final class Chat {
                     let raw = try await Remote.send(
                         turn, in: wireConversation, model: model, identity: identity,
                         key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange)
-                    result = .success(restoreMap.restore(raw))
+                    result = .success(restoreAnswer(raw, turn: turn, using: restoreMap))
                 } catch {
                     result = .failure(.tempo(error))
                 }
@@ -1765,10 +2133,11 @@ final class Chat {
             return
         }
         press(turn, at: index, in: &conversation)
-        guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural) else {
+        guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
             sending[turn] = nil
             return
         }
+        recordSentReceipt(for: turn, prepared: shielded.prepared)
         let wireConversation = shielded.wire
         let restoreMap = shielded.map
         let identity = identity(of: id)
@@ -1777,7 +2146,7 @@ final class Chat {
             let result: Result<String, SendStop.Reason>
             do throws(PayStop) {
                 let raw = try await payer.send(turn, in: wireConversation, identity: identity)
-                result = .success(restoreMap.restore(raw))
+                result = .success(restoreAnswer(raw, turn: turn, using: restoreMap))
             } catch {
                 result = .failure(.zkapi(error))
             }
@@ -1802,7 +2171,8 @@ final class Chat {
                     if let i = answer.promptTokens, let o = answer.answerTokens {
                         Tokens(input: i, output: o)
                     } else { nil }
-                self.finish(turn, in: id, .success(restoreMap.restore(answer.text)), tokens: tokens)
+                let restored = self.restoreAnswer(answer.text, turn: turn, using: restoreMap)
+                self.finish(turn, in: id, .success(restored), tokens: tokens)
             case .failure(let stop):
                 self.finish(turn, in: id, .failure(.venice(stop)))
             }

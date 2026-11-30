@@ -12,15 +12,15 @@ public enum SmartPrivatePreset: String, CaseIterable, Identifiable, Codable, Sen
 
     public var title: String {
         switch self {
-        case .fast: "Fast Private"
-        case .coding: "Coding Private"
-        case .reasoning: "Reasoning Private"
+        case .fast: "Suggested for quick replies"
+        case .coding: "Suggested for coding"
+        case .reasoning: "Suggested for reasoning"
         }
     }
 
     public var shortTitle: String {
         switch self {
-        case .fast: "Fast"
+        case .fast: "Quick"
         case .coding: "Coding"
         case .reasoning: "Reasoning"
         }
@@ -28,9 +28,9 @@ public enum SmartPrivatePreset: String, CaseIterable, Identifiable, Codable, Sen
 
     public var summary: String {
         switch self {
-        case .fast: "Lowest-latency private cloud route for quick everyday answers."
-        case .coding: "Best code-capable private model across your funded rails."
-        case .reasoning: "Deepest multi-step reasoning model across your funded rails."
+        case .fast: "Suggested low-latency cloud provider among your configured routes."
+        case .coding: "Suggested for coding among your configured cloud providers."
+        case .reasoning: "Suggested for multi-step reasoning among your configured cloud providers."
         }
     }
 }
@@ -120,7 +120,7 @@ public enum SmartPrivateRouter {
                 preset: preset,
                 rail: rail,
                 ready: true,
-                summary: "\(preset.title) → \(rail.title) (\(rail.privacyBadge))")
+                summary: "\(preset.title): \(rail.title) (\(rail.privacyBadge))")
         }
 
         // Nothing funded/configured yet — recommend the lowest-friction onramp rail explicitly.
@@ -129,7 +129,7 @@ public enum SmartPrivateRouter {
             preset: preset,
             rail: suggested,
             ready: false,
-            summary: "Add funds with Stripe Link / Apple Pay or add a NEAR key to activate \(preset.title).")
+            summary: "Add funds or a NEAR API key to use \(preset.shortTitle.lowercased()) cloud routing.")
     }
 
     private static func isReady(_ rail: PrivateCloudRail, in availability: PrivateCloudAvailability) -> Bool {

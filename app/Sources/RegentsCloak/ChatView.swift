@@ -719,6 +719,22 @@ private struct Detail: View {
                     showAdvancedSettings: showAdvancedSettings, showConnectedApps: showAgents,
                     showServingSettings: showServingSettings)
             }
+            .sheet(item: $chat.reviewingCloudRequest) { session in
+                CloudRequestReviewSheet(
+                    prepared: session.prepared,
+                    staleNotice: chat.cloudReviewStaleNotice,
+                    onRefresh: { chat.refreshCloudReview() },
+                    onSend: { chat.sendReviewedCloudRequest() },
+                    onCancel: {
+                        chat.reviewingCloudRequest = nil
+                        chat.cloudReviewStaleNotice = nil
+                    })
+            }
+            .sheet(item: $chat.inspectingSentReceipt) { receipt in
+                SentCloudReceiptSheet(
+                    receipt: receipt,
+                    onClose: { chat.inspectingSentReceipt = nil })
+            }
             .task(id: chat.supervisor.phase == .running) {
                 if chat.settings.payProvider == .boundless,
                     chat.settings.securityProfile.allowsTokenInference,
@@ -886,17 +902,31 @@ private struct EmptyChatHeader: View {
     let agent: Bool
     let provider: String?
     let model: String
+    let isExternalLocalServer: Bool
+
+    private var heading: String {
+        if agent { return "Agent task" }
+        switch mode {
+        case .llama: return isExternalLocalServer ? "Local server (127.0.0.1)" : "On this Mac"
+        case .near: return "NEAR"
+        case .token: return provider ?? "Cloud"
+        case .v: return "zkAPI"
+        }
+    }
 
     private var tagline: String {
         if agent {
             let target = provider.map { "\($0) · \(model)" } ?? model
-            return "\(target) · sealed Linux VM over Tor"
+            return "\(target) · isolated Linux VM over Tor"
         }
         return switch mode {
-        case .llama: "\(model) · offline on this Mac · free"
-        case .near: "NEAR · \(model) · hardware-verified enclave"
-        case .token: "\(provider ?? "Token Inference") · \(model) · Tor + local rewrite"
-        case .v: "\(model) · Tor + local rewrite · unlinkable zkAPI"
+        case .llama:
+            isExternalLocalServer
+                ? "\(model) · external 127.0.0.1 server (outbound behavior not verified by Cloak)"
+                : "\(model) · runs on this Mac · free"
+        case .near: "\(model) · hardware-attested TEE · NEAR API key"
+        case .token: "\(model) · \(provider == "Venice" ? "zero-retention · Base USDC or key" : "local rewrite · Tempo USDC.e")"
+        case .v: "\(model) · Tor + local rewrite · unlinkable ZK proofs"
         }
     }
 
@@ -906,7 +936,7 @@ private struct EmptyChatHeader: View {
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(agent ? "Local Agent Box" : mode.name)
+            Text(heading)
                 .font(.title3.weight(.semibold))
             Text(tagline)
                 .font(.callout)
@@ -949,10 +979,8 @@ private struct Turns: View {
                             EmptyChatHeader(
                                 mode: mode, agent: agent,
                                 provider: chat.activeProviderName(for: mode, conversation: conversation),
-                                model: chat.activeModelName(for: mode, conversation: conversation))
-                            if mode != .llama, !agent, chat.settings.securityProfile == .privateCloud {
-                                SmartPrivateBar(chat: chat, mode: mode)
-                            }
+                                model: chat.activeModelName(for: mode, conversation: conversation),
+                                isExternalLocalServer: mode == .llama && chat.settings.externalLocalSelection != nil)
                             if let requirement = ModeSetupRequirement.evaluate(
                                 chat: chat, mode: mode, agent: agent, conversation: conversation)
                             {
@@ -1080,14 +1108,51 @@ private struct TurnCard: View {
                     AnswerText(text: answer)
                 } accessory: {
                     HStack(spacing: 6) {
-                        if let masked = chat.shieldedCounts[turn.id], masked > 0 {
-                            Label("Shielded · \(masked)", systemImage: "checkmark.shield")
+                        if let receipt = chat.sentCloudReceipts[turn.id] {
+                            if receipt.replacementCount > 0 {
+                                Button {
+                                    chat.inspectingSentReceipt = receipt
+                                } label: {
+                                    Label(
+                                        CloudRequestInspector.replacementPillLabel(count: receipt.replacementCount),
+                                        systemImage: "checkmark.shield"
+                                    )
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(.green.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .tip("Inspect what Cloak sent to \(receipt.destination), included context, and local alias map.")
+                            } else {
+                                Button {
+                                    chat.inspectingSentReceipt = receipt
+                                } label: {
+                                    Label("What Cloak sent", systemImage: "doc.text.magnifyingglass")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .tip("Inspect destination, outgoing text, included context, and spending for this request.")
+                            }
+                            if receipt.restoredPlaceholderCount > 0 {
+                                Label("Names restored on this Mac", systemImage: "arrow.uturn.backward.circle")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .tip("Cloak restored \(receipt.restoredPlaceholderCount) recognized \(receipt.restoredPlaceholderCount == 1 ? "placeholder" : "placeholders") locally in this reply.")
+                            }
+                        } else if let masked = chat.shieldedCounts[turn.id], masked > 0 {
+                            Label(CloudRequestInspector.replacementSummary(count: masked), systemImage: "checkmark.shield")
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.green)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(.green.opacity(0.12), in: Capsule())
-                                .tip("Privacy Shield masked \(masked) sensitive \(masked == 1 ? "item" : "items") before sending and restored them locally.")
+                                .tip("Cloak replaced \(masked) \(masked == 1 ? "detail" : "details") before sending and restored recognized placeholders on this Mac.")
                         }
                         if let degraded = chat.degradedPrivacyTurns[turn.id] {
                             Label("Degraded · regex-only", systemImage: "exclamationmark.shield")
@@ -1183,6 +1248,11 @@ private struct TurnCard: View {
                         SymbolButton("Rewrite", symbol: "pencil.line") { chat.reword(turn, in: conversation) }
                             .disabled(!chat.canReword || sending != nil)
                     }
+                    SymbolButton("Review cloud request", symbol: "eye") {
+                        chat.openCloudReview(for: turn.id, in: conversation)
+                    }
+                    .disabled(sending != nil)
+                    .tip("Inspect destination, outgoing text, replacements, included context, and spending before sending.")
                     if let sending {
                         Busy(title: "Sending", started: sending.started)
                         if chat.veniceMode.partial[turn.id] != nil {
@@ -2123,16 +2193,48 @@ private struct Compose: View {
                                 }
                             }
                         }
-                        if !chat.localModelSupportsImages,
-                            chat.localAttachments.contains(where: { $0.hasImagePayload && !$0.hasExtractedText })
-                        {
-                            HStack(spacing: 6) {
-                                Image(systemName: "eye.slash")
+                        if chat.hasUnsupportedImageAttachment {
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "eye.slash.fill")
                                     .foregroundStyle(.orange)
-                                Text("No text detected in photo. Active local model is text-only — switch to a Photos-capable model in Settings → Local Models for visual Q&A.")
-                                    .foregroundStyle(.secondary)
+                                Text("Active model (\(chat.activeModelName(for: .llama))) can't view images — only text. Switch to a vision model before sending.")
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                if let vision = chat.recommendedVisionDownload {
+                                    Button(vision.state == .installed ? "Switch to \(vision.model.label)" : "Download \(vision.model.label)") {
+                                        chat.switchToRecommendedVisionModel()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.mini)
+                                }
+                                Button("Models…", action: showLlamaSettings)
+                                    .controlSize(.mini)
                             }
                             .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.30), lineWidth: 1))
+                        } else if chat.hasOCROnlyImageAttachment {
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "doc.text.viewfinder")
+                                    .foregroundStyle(.secondary)
+                                Text("Reading extracted text only (OCR) — \(chat.activeModelName(for: .llama)) can't inspect image layout or charts visually.")
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 4)
+                                if let vision = chat.recommendedVisionDownload {
+                                    Button(vision.state == .installed ? "Use \(vision.model.label)" : "Get \(vision.model.label)") {
+                                        chat.switchToRecommendedVisionModel()
+                                    }
+                                    .controlSize(.mini)
+                                }
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                     if let error = chat.localAttachmentError {
@@ -2191,13 +2293,40 @@ private struct Compose: View {
                 }
                 .font(.caption)
             }
-            // Clean prompt input bubble with integrated Local Voice + Send/Stop button.
+            if !llama, let cloudNotice = chat.cloudComposerNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .foregroundStyle(.orange)
+                    Text(cloudNotice)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        chat.cloudComposerNotice = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+            // Clean prompt input bubble with integrated Local Voice + Review + Send/Stop button.
             HStack(alignment: .bottom, spacing: 8) {
                 TextBox(
                     text: $chat.draft, label: label, maxHeight: 160, autofocus: true,
                     focusTrigger: FocusKey(selection: chat.selection, tick: focusTick),
                     submit: chat.submit,
-                    onDropFiles: llama ? { chat.attachLocalFiles($0) } : nil)
+                    onDropFiles: { urls in
+                        if llama {
+                            chat.attachLocalFiles(urls)
+                        } else {
+                            chat.cloudComposerNotice = "Attachments stay on this Mac. Drop files in an “On this Mac” chat to inspect locally, or paste a reviewed text excerpt here."
+                        }
+                    })
                     .overlay(alignment: .topLeading) {
                         if chat.draft.isEmpty {
                             Text(label)
@@ -2214,6 +2343,22 @@ private struct Compose: View {
                     }
                 }
                 .padding(.bottom, 2)
+                if !llama && !agent && !Chat.isBlank(chat.draft) {
+                    Button {
+                        chat.openDraftCloudReview()
+                    } label: {
+                        Image(systemName: "eye")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hover(Circle())
+                    .tip("Review cloud request — inspect destination, outgoing text, replacements, included context, and spending before sending.")
+                    .accessibilityLabel("Review cloud request")
+                    .padding(.bottom, 2)
+                }
                 if running || answering, let conversation {
                     Button("Stop", systemImage: "stop.fill") {
                         if llama { chat.stopAnswer(in: conversation.id) } else { chat.agent.stop(conversation.id) }
@@ -2255,50 +2400,47 @@ private struct Compose: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
             .onTapGesture { focusTick += 1 }
             .onDrop(of: [.fileURL], isTargeted: $isDroppingLocalFiles) { providers in
-                guard llama else { return false }
-                return handleLocalFileDrop(providers)
+                if llama {
+                    return handleLocalFileDrop(providers)
+                }
+                chat.cloudComposerNotice = "Attachments stay on this Mac. Drop files in an “On this Mac” chat to inspect locally, or paste a reviewed text excerpt here."
+                return false
             }
 
-            // Mode selector & controls cleanly below the prompt input bubble.
+            // Clean contextual controls below the prompt input bubble.
+            // Route / model selection lives in the single titlebar "Run on" selector.
             let showModeControls = conversation.map {
                 $0.turns.isEmpty && chat.rewording?.conversation != $0.id && chat.autoStarting?.conversation != $0.id
             } ?? false
-            let showTokenProvider = mode == .token && !agent
+            let showTokenTor = mode == .token && !agent
             let showCoverToggle = mode == .v || (mode == .token && (agent || chat.settings.tokenTor))
             let setupRequirement = ModeSetupRequirement.evaluate(
                 chat: chat, mode: mode, agent: agent, conversation: conversation)
-            let showBottomRow = showModeControls || showTokenProvider || showCoverToggle || setupRequirement != nil || llama || near || neverReword
+            let showBottomRow = (showModeControls && chat.kind.hasAgent) || showTokenTor || showCoverToggle || setupRequirement != nil || llama || near || neverReword
                 || (agent && chat.supervisor.phase == .running && (conversation.map(chat.startsFresh) == true || chat.runBlock(in: mode) != nil))
             if showBottomRow {
                 HStack(spacing: 8) {
-                    if showModeControls {
-                        ModeSwitch(kind: $chat.kind, profile: chat.settings.securityProfile)
-                            .fixedSize()
-                        if chat.kind.hasAgent {
-                            AgentPill(
-                                isOn: Binding(
-                                    get: { chat.agentOn },
-                                    set: { newValue in
-                                        chat.agentOn = newValue
-                                        showAgentToast(enabled: newValue)
-                                    }),
-                                showTour: { chat.openTour(step: 1) })
-                        }
+                    if showModeControls && chat.kind.hasAgent {
+                        AgentPill(
+                            isOn: Binding(
+                                get: { chat.agentOn },
+                                set: { newValue in
+                                    chat.agentOn = newValue
+                                    showAgentToast(enabled: newValue)
+                                }),
+                            showTour: { chat.openTour(step: 1) })
                     }
                     if llama {
                         LocalComposeControls(
                             activeCount: chat.settings.activeLocalContextSummary.count,
+                            supportsReasoningEffort: chat.localModelCapabilities.reasoningEffort,
                             effort: Binding(
                                 get: { chat.settings.localReasoningEffort },
                                 set: { chat.settings.localReasoningEffort = $0 }),
                             onAttachFiles: pickLocalFiles,
                             onOpenLocalAccess: showLocalAccessSettings)
                     }
-                    if showTokenProvider {
-                        TokenProviderToggle(
-                            provider: Binding(
-                                get: { chat.settings.payProvider },
-                                set: { chat.selectPayProvider($0) }))
+                    if showTokenTor {
                         CompactPrivacyToggleButton(
                             symbol: torSymbol,
                             label: "Tor",
@@ -2307,9 +2449,9 @@ private struct Compose: View {
                             isBusy: chat.settings.tokenTor && chat.supervisor.phase.state == .preparing,
                             tip: chat.settings.tokenTor
                                 ? (chat.supervisor.phase == .running
-                                    ? "Tor is ON for Token Inference — hides your IP from Boundless/Venice (slower). Click to switch to direct (faster)."
-                                    : "Tor is ON for Token Inference (starts Cloak on Send). Click to switch to direct HTTPS (faster, no VM/Tor).")
-                                : "Tor is OFF for Token Inference — faster direct HTTPS (provider sees your IP). Click to route through Tor."
+                                    ? "Tor is ON — hides your IP from \(chat.usesVenice(for: conversation) ? "Venice" : "Boundless") (slower). Click to switch to direct HTTPS."
+                                    : "Tor is ON (connects through Tor on Send). Click to switch to direct HTTPS.")
+                                : "Tor is OFF — faster direct HTTPS (provider sees your IP). Click to route through Tor."
                         ) {
                             let next = !chat.settings.tokenTor
                             chat.settings.tokenTor = next
@@ -2379,7 +2521,7 @@ private struct Compose: View {
     private func pickLocalFiles() {
         let panel = NSOpenPanel()
         panel.title = "Attach Local Files"
-        panel.message = "PDFs & scans (tables/pages), photos, audio/video recordings (audio-track transcription via Apple SpeechAnalyzer), Markdown, text, or code stay strictly on this Mac in Local Mode."
+        panel.message = "PDFs & scans (tables/pages), photos, audio/video recordings (uses Apple's on-device speech recognition; a language download may be needed before first use), Markdown, text, or code stay strictly on this Mac."
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
@@ -2485,6 +2627,7 @@ private struct DraftAttachmentChip: View {
 /// choose thinking depth, or configure Local Access.
 private struct LocalComposeControls: View {
     let activeCount: Int
+    let supportsReasoningEffort: Bool
     @Binding var effort: LocalReasoningEffort
     let onAttachFiles: () -> Void
     let onOpenLocalAccess: () -> Void
@@ -2499,37 +2642,41 @@ private struct LocalComposeControls: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Menu {
-                ForEach(LocalReasoningEffort.allCases) { option in
-                    Button {
-                        effort = option
-                    } label: {
-                        HStack {
-                            Text(option.title)
-                            if option == effort {
-                                Image(systemName: "checkmark")
+            if supportsReasoningEffort {
+                Menu {
+                    Section("Response effort") {
+                        ForEach(LocalReasoningEffort.allCases) { option in
+                            Button {
+                                effort = option
+                            } label: {
+                                HStack {
+                                    Text(option.title)
+                                    if option == effort {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: effortSymbol)
+                            .font(.caption.weight(.medium))
+                        Text(effort.title)
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 26)
+                    .contentShape(.capsule)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: effortSymbol)
-                        .font(.caption.weight(.medium))
-                    Text(effort.title)
-                        .font(.caption.weight(.medium))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 9)
-                .frame(minHeight: 26)
-                .contentShape(.capsule)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .hover(Capsule())
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .tip("Response effort: \(effort.detail)")
             }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .hover(Capsule())
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .tip("Thinking effort: \(effort.detail)")
 
             Button(action: onAttachFiles) {
                 HStack(spacing: 4) {
@@ -3076,152 +3223,332 @@ private struct AgentPill: View {
 /// Tor's symbol, shared by the toolbar Tor button, NEAR's Tor switch, Menu bar, and the Routed light.
 let torSymbol = "point.3.connected.trianglepath.dotted"
 
-/// Compact clickable Mode + Model capsule in Chat's native titlebar.
-/// Clicking opens a concise bulleted explanation popover + quick Settings/Tour links.
+/// Compact per-conversation "Run on" route & model selector in Chat's native titlebar.
+/// Shows the actual selection (`On this Mac · Inkling 2 Mini`, `Local server · ...`, `NEAR · ...`,
+/// `Venice · ...`, `Boundless · ...`, `zkAPI · ...`) and groups This Mac, Cloud providers, and
+/// optional task suggestions cleanly inside one popover.
 private struct TitlebarModePill: View {
     let chat: Chat
     let kind: Chat.Kind
     let showLlamaSettings: () -> Void
     let showNearSettings: () -> Void
-    @State private var showingInfo = false
+    @State private var showingPicker = false
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private var subtitle: String {
-        let model = chat.activeModelName(for: kind, conversation: chat.selected)
-        if let provider = chat.activeProviderName(for: kind, conversation: chat.selected),
-            !kind.name.localizedCaseInsensitiveContains(provider)
-        {
-            return "\(provider) · \(model)"
+    private var isExternalLocalServer: Bool {
+        kind == .llama && chat.settings.externalLocalSelection != nil
+    }
+
+    private var primaryPlaceLabel: String {
+        switch kind {
+        case .llama:
+            isExternalLocalServer ? "Local server" : "On this Mac"
+        case .near:
+            "NEAR"
+        case .token:
+            chat.usesVenice(for: chat.selected) ? "Venice" : "Boundless"
+        case .v:
+            "zkAPI"
         }
-        return model
+    }
+
+    private var modelLabel: String {
+        if let ext = chat.settings.externalLocalSelection, kind == .llama {
+            return ext.displayName
+        }
+        return chat.activeModelName(for: kind, conversation: chat.selected)
     }
 
     private var tint: Color {
         switch kind {
-        case .llama: .green
+        case .llama: isExternalLocalServer ? .blue : .green
         case .near: .accentColor
         case .token: .orange
         case .v: .purple
         }
     }
 
+    private var hasTurnsLocked: Bool {
+        chat.selected?.turns.isEmpty == false
+    }
+
     var body: some View {
         Button {
-            showingInfo.toggle()
+            showingPicker.toggle()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: kind.symbol)
                     .imageScale(.small)
                     .foregroundStyle(tint)
-                Text(kind.shortTitle)
+                Text(primaryPlaceLabel)
                     .fontWeight(.medium)
                 Text("·")
                     .foregroundStyle(.tertiary)
-                Text(subtitle)
+                Text(modelLabel)
                     .foregroundStyle(contrast == .increased ? Color.primary : Color.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 4)
         }
-        .popover(isPresented: $showingInfo, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 0) {
-                BulletNote(popoverTitle, bullets: popoverBullets)
-                if let credit = popoverCredit {
-                    Text(credit)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
-                }
-                Divider()
-                HStack(spacing: 12) {
-                    if kind == .llama {
+        .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if hasTurnsLocked {
+                        Text("Switching between local and cloud opens a new chat so history stays isolated.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    // Group 1: This Mac (built-in verified offline models + external local server clearly distinguished)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("This Mac")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+
+                        ForEach(chat.downloads.filter(\.fits), id: \.model.name) { dl in
+                            let selected = kind == .llama && chat.settings.externalLocalSelection == nil
+                                && chat.answerDownload?.model.name == dl.model.name
+                            let caps = LocalModelCatalog.builtInRecord(for: dl.model.name)?.capabilities
+                            let capsNote: String = {
+                                var tags: [String] = []
+                                if dl.state == .installed {
+                                    tags.append("Ready")
+                                } else if dl.isUnderWay {
+                                    tags.append("Downloading…")
+                                } else {
+                                    tags.append("Download needed")
+                                }
+                                if caps?.images == true { tags.append("Vision") }
+                                if caps?.tools == true { tags.append("Tools") }
+                                return tags.joined(separator: " · ")
+                            }()
+                            RoutePickerRow(
+                                symbol: "laptopcomputer",
+                                tint: .green,
+                                title: dl.model.label,
+                                subtitle: capsNote,
+                                selected: selected
+                            ) {
+                                chat.settings.selectExternalLocal(nil)
+                                chat.settings.answerModel = dl.model.name
+                                if kind != .llama {
+                                    chat.selectMode(.llama)
+                                }
+                                showingPicker = false
+                                if dl.state != .installed {
+                                    showLlamaSettings()
+                                }
+                            }
+                        }
+
+                        if let ext = chat.settings.externalLocalSelection {
+                            RoutePickerRow(
+                                symbol: "server.rack",
+                                tint: .blue,
+                                title: "Local server (127.0.0.1) · \(ext.displayName)",
+                                subtitle: "\(ext.serverName) — Cloak cannot verify whether an external 127.0.0.1 server forwards requests off this Mac.",
+                                selected: kind == .llama
+                            ) {
+                                if kind != .llama { chat.selectMode(.llama) }
+                                showingPicker = false
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    // Group 2: Cloud providers (names & distinct protections retained)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cloud")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+
+                        let profile = chat.settings.securityProfile
+                        if !profile.allowsAnyCloud {
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.laptopcomputer")
+                                    .foregroundStyle(.secondary)
+                                Text("Cloud routes are blocked (Allowed connections: On this Mac only).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                        } else {
+                            if profile.allowsNear {
+                                RoutePickerRow(
+                                    symbol: Chat.Kind.near.symbol,
+                                    tint: .accentColor,
+                                    title: "NEAR · \(Near.displayModel)",
+                                    subtitle: "Hardware-attested enclave · NEAR API key\(chat.settings.nearTor ? " · Tor" : " · Direct HTTPS")",
+                                    selected: kind == .near
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.near)
+                                    showingPicker = false
+                                }
+                            }
+                            if profile.allowsTokenInference {
+                                RoutePickerRow(
+                                    symbol: "bolt.shield",
+                                    tint: .orange,
+                                    title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
+                                    subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice API key" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
+                                    selected: kind == .token && chat.usesVenice(for: chat.selected)
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.token)
+                                    chat.selectPayProvider(.venice)
+                                    showingPicker = false
+                                }
+                                RoutePickerRow(
+                                    symbol: "arrow.triangle.branch",
+                                    tint: .orange,
+                                    title: "Boundless · \(Chat.shortModelName(chat.wallet.model))",
+                                    subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
+                                    selected: kind == .token && !chat.usesVenice(for: chat.selected)
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.token)
+                                    chat.selectPayProvider(.boundless)
+                                    showingPicker = false
+                                }
+                            }
+                            if profile.allowsZkAPI {
+                                RoutePickerRow(
+                                    symbol: Chat.Kind.v.symbol,
+                                    tint: .purple,
+                                    title: "zkAPI · \(chat.activeModelName(for: .v, conversation: chat.selected))",
+                                    subtitle: "Unlinkable ZK proofs · Tor + local rewrite · ETH deposit",
+                                    selected: kind == .v
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.v)
+                                    showingPicker = false
+                                }
+                            }
+                        }
+                    }
+
+                    // Group 3: Optional task suggestions inside model selection (replaces permanent SmartPrivateBar)
+                    if chat.settings.securityProfile == .privateCloud {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Suggestions")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                            ForEach([SmartPrivatePreset.coding, .reasoning, .fast]) { preset in
+                                let decision = chat.smartPrivateDecision(for: preset)
+                                RoutePickerRow(
+                                    symbol: preset == .coding ? "chevron.left.forwardslash.chevron.right" : (preset == .reasoning ? "brain.head.profile" : "bolt"),
+                                    tint: .secondary,
+                                    title: preset.title,
+                                    subtitle: decision.ready ? "\(decision.rail.title) · \(decision.rail.privacyBadge)" : decision.summary,
+                                    selected: false
+                                ) {
+                                    chat.applySmartPrivate(preset)
+                                    showingPicker = false
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+                    HStack(spacing: 12) {
                         Button("Local Models…") {
-                            showingInfo = false
+                            showingPicker = false
                             showLlamaSettings()
                         }
                         .buttonStyle(.link)
-                    } else if kind == .near {
-                        Button("NEAR AI Gateway Settings…") {
-                            showingInfo = false
-                            showNearSettings()
+                        if chat.settings.securityProfile.allowsAnyCloud {
+                            if kind == .near {
+                                Button("NEAR Settings…") {
+                                    showingPicker = false
+                                    showNearSettings()
+                                }
+                                .buttonStyle(.link)
+                            } else if kind != .llama {
+                                Button("Funds…") {
+                                    showingPicker = false
+                                    chat.showingWallet = true
+                                }
+                                .buttonStyle(.link)
+                            }
                         }
-                        .buttonStyle(.link)
-                    } else {
-                        Button("Manage Funds…") {
-                            showingInfo = false
-                            chat.showingWallet = true
+                        Spacer()
+                        Button("Tour") {
+                            showingPicker = false
+                            chat.showingTour = true
                         }
                         .buttonStyle(.link)
                     }
-                    Spacer()
-                    Button("Tour (⌘/)") {
-                        showingInfo = false
-                        chat.showingTour = true
-                    }
-                    .buttonStyle(.link)
+                    .font(.caption)
+                    .padding(.horizontal, 4)
                 }
-                .font(.callout)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(12)
             }
-            .frame(width: 310)
+            .frame(width: 340)
+            .frame(maxHeight: 500)
         }
-        .tip(
-            kind == .near
-                ? "About \(kind.name) · Model: \(chat.activeModelFullName(for: kind, conversation: chat.selected)) · More models in next update (⌘1–⌘4 to switch modes)"
-                : "About \(kind.name) · Model: \(chat.activeModelFullName(for: kind, conversation: chat.selected)) (⌘1–⌘4 to switch modes)"
-        )
+        .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: chat.selected)). Click to choose where this chat runs.")
     }
+}
 
-    private var popoverTitle: String {
-        "\(kind.shortTitle) · \(subtitle)"
-    }
+private struct RoutePickerRow: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let subtitle: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
 
-    private var popoverCredit: LocalizedStringKey? {
-        if kind == .token, chat.usesVenice(for: chat.selected) {
-            return "Powered by [Venice AI](https://venice.ai) ([Docs](https://docs.venice.ai) · [GitHub](https://github.com/veniceai))."
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.caption)
+                    .foregroundStyle(tint)
+                    .frame(width: 16, height: 16)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.callout.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                selected
+                    ? Color.accentColor.opacity(0.10)
+                    : (hovering ? Color.primary.opacity(0.06) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        return kind.credit
-    }
-
-    private var popoverBullets: [String] {
-        let modelLine = "Model: \(chat.activeModelFullName(for: kind, conversation: chat.selected))"
-        return switch kind {
-        case .llama:
-            [
-                modelLine,
-                "100% offline on this Mac — free, no account, no crypto.",
-                "Model weights are SHA-256 verified before loading.",
-                "Switch MLX/GGUF tiers or toggle Unfiltered LoRA in Settings.",
-            ]
-        case .near:
-            [
-                "\(modelLine) (More models in next update.)",
-                "Hardware-verified Intel TDX + NVIDIA enclaves using a NEAR API key.",
-                chat.settings.nearTor ? "Routing through Tor (hides your IP; slower)." : "Tor is off — toggle Tor below to hide your IP.",
-                "Attestation verifies enclave hardware; your key ties chats to one NEAR account.",
-            ]
-        case .token:
-            [
-                modelLine,
-                "Pays per prompt with a local USDC wallet — no account or card.",
-                chat.usesVenice(for: chat.selected)
-                    ? "Venice (Base USDC): Private & TEE models via dedicated Keychain wallet."
-                    : "Boundless (Tempo USDC.e): per-request payment channel.",
-                chat.settings.tokenTor
-                    ? "Routing through Tor (hides your IP; slower). Toggle Tor off below for speed."
-                    : "Direct HTTPS (faster, no Tor/VM). Toggle Tor on below to hide your IP.",
-            ]
-        case .v:
-            [
-                modelLine,
-                "Zero-knowledge proofs (zkAPI) pay every prompt with a fresh one-time key.",
-                "Unlinkable even to your own earlier prompts.",
-                "Prompts are rewritten locally and routed through Tor.",
-            ]
-        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
 
@@ -3278,7 +3605,7 @@ private struct CoverTrafficToggleButton: View {
             isActive: settings.cover && supervisor.phase == .running,
             isBusy: false,
             tip: locked
-                ? "Cover Traffic is locked ON by your Anon Private Cloud security profile."
+                ? "Cover Traffic is locked ON when Allowed connections is set to zkAPI only."
                 : (settings.cover
                     ? (supervisor.phase == .running
                         ? "Cover Traffic is ON — sending random public Tor fetches (~3/min) to blur prompt timing. Click to turn off."
@@ -3332,9 +3659,9 @@ private struct NearStatus: View {
                 let words = Self.checked(proof, age: age) + (everyMessage ? ". Next message checks again." : (fresh ? "." : ". Next message checks again."))
                 Label {
                     if everyMessage {
-                        Text(fresh ? "Verified · re-checks next send" : "\(Self.age(age)) · re-checks next send")
+                        Text(fresh ? "NEAR attestation checked · re-checks next send" : "NEAR attestation checked · \(Self.age(age))")
                     } else {
-                        Text(fresh ? "Verified · \(Self.age(age))" : Self.age(age))
+                        Text("NEAR attestation checked · \(Self.age(age))")
                     }
                 } icon: {
                     Image(systemName: "checkmark.shield")
@@ -3356,18 +3683,18 @@ private struct NearStatus: View {
         let when = minutes < 1 ? "just now" : "\(minutes) min ago"
         let gpus = proof.gpus == 1 ? "1 GPU" : "\(proof.gpus) GPUs"
         let base = proof.modelServers == 1
-            ? "Checked \(when): 1 server, \(gpus)"
-            : "Checked \(when): \(proof.modelServers) servers, \(gpus) on one"
+            ? "NEAR attestation checked \(when): 1 server, \(gpus)"
+            : "NEAR attestation checked \(when): \(proof.modelServers) servers, \(gpus) on one"
         if let tls = proof.tlsSummary {
             return "\(base) · \(tls)"
         }
         return base
     }
 
-    /// "now", or "9 min".
+    /// "just now", or "9 min ago".
     private static func age(_ age: TimeInterval) -> String {
         let minutes = Int(age / 60)
-        return minutes < 1 ? "now" : "\(minutes) min"
+        return minutes < 1 ? "just now" : "\(minutes) min ago"
     }
 }
 
