@@ -33,9 +33,15 @@ typedef enum {
 /// null-terminated) as tokens stream during `cloak_engine_answer`.
 typedef void (*cloak_partial_callback)(const char * text, size_t length, void * user_data);
 
+/// One encoded image buffer (JPEG, PNG, etc.) passed into `cloak_engine_answer`.
+typedef struct {
+    const uint8_t * data;
+    size_t          length;
+} cloak_image_buffer;
+
 typedef struct {
     cloak_finish finish;
-    const char * failed_step;    ///< "template", "context", "grammar", "sampler", "prompt", "generation", "parse" or "answer"; NULL unless failed
+    const char * failed_step;    ///< "template", "vision", "vision_tokenize", "context", "grammar", "sampler", "prompt", "generation", "parse" or "answer"; NULL unless failed
     int32_t      failed_code;    ///< llama_process's return code for "prompt" and "generation"; for "grammar", 0 when it does not parse, 1 when it allows no token
     char *       text;           ///< a rewrite's generated text, or an answer's text alone (UTF-8, not terminated); free with cloak_result_free
     size_t       text_length;
@@ -51,13 +57,18 @@ typedef struct {
 
 /// Loads the GGUF model at `model_path` with `chat_template` (the template's
 /// source) in place of the one the model file carries, an optional GGUF LoRA
-/// adapter at `lora_path` (NULL for none), and the template settings
+/// adapter at `lora_path` (NULL for none), an optional GGUF vision projector
+/// at `mmproj_path` (NULL for none), and the template settings
 /// `setting_names[i] = setting_values[i]`, each value JSON text (a boolean, a
 /// number or a string); `enable_thinking`, when set, is true or false. Returns
 /// NULL on failure, with the reason in `error`.
 cloak_engine * cloak_engine_load(const char * model_path, const char * chat_template, const char * lora_path,
+                                 const char * mmproj_path,
                                  const char * const * setting_names, const char * const * setting_values,
                                  size_t setting_count, char * error, size_t error_size);
+
+/// Whether this loaded engine has an active vision projector (`mmproj`).
+bool cloak_engine_has_vision(const cloak_engine * engine);
 
 /// Frees the model and its Metal buffers. ggml's Metal device checks at
 /// process exit that every buffer is gone, so a loaded engine is freed
@@ -84,13 +95,18 @@ cloak_result cloak_engine_rewrite(cloak_engine * engine, const char * system, co
 /// the model's chat template; then llama.cpp's own sampling with its default
 /// parameters until the model ends its turn, `max_answer_tokens` visible answer
 /// tokens are out, or `max_thinking_tokens` thinking tokens are spent without
-/// starting an answer. When `on_partial` is non-NULL, it receives throttled
-/// snapshots of the visible answer text as it streams (thinking is never sent).
-/// Returns CLOAK_FINISH_TOO_LONG when prompt + max_answer_tokens exceeds
-/// max_context, and CLOAK_FINISH_THINKING_EXHAUSTED when thinking consumes its
-/// budget without producing an answer.
+/// starting an answer. Optional `image_counts[i]` specifies how many entries
+/// from `images` (flattened in message order, length `total_images`) belong to
+/// message `i` (requires a loaded `mmproj`). Optional `reasoning_effort` sets
+/// the template's `reasoning_effort` hint when non-NULL. When `on_partial` is
+/// non-NULL, it receives throttled snapshots of the visible answer text as it
+/// streams (thinking is never sent). Returns CLOAK_FINISH_TOO_LONG when prompt
+/// + max_answer_tokens exceeds max_context, and CLOAK_FINISH_THINKING_EXHAUSTED
+/// when thinking consumes its budget without producing an answer.
 cloak_result cloak_engine_answer(cloak_engine * engine, const char * const * roles, const char * const * contents,
-                                 const char * const * reasonings, size_t count, int32_t max_answer_tokens,
+                                 const char * const * reasonings, const size_t * image_counts,
+                                 const cloak_image_buffer * images, size_t total_images, size_t count,
+                                 const char * reasoning_effort, int32_t max_answer_tokens,
                                  int32_t max_thinking_tokens, uint32_t max_context,
                                  cloak_partial_callback on_partial, void * user_data);
 

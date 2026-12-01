@@ -132,8 +132,34 @@ final class Worker: Sendable {
             log.info("rejected a conversation that is not a Local Llama chat, or went to a model that does not answer them")
             return (400, Reply.error("invalid request"))
         }
+        var decodedImages: [[Data]] = []
+        decodedImages.reserveCapacity(conversation.messages.count)
+        var totalImages = 0
+        for message in conversation.messages {
+            guard let encodedList = message.images, !encodedList.isEmpty else {
+                decodedImages.append([])
+                continue
+            }
+            guard engine.supportsVision else {
+                log.info("rejected image input for model without a vision projector")
+                return (400, Reply.error("model does not support image input"))
+            }
+            var messageData: [Data] = []
+            messageData.reserveCapacity(encodedList.count)
+            for encoded in encodedList {
+                guard let raw = Data(base64Encoded: encoded), !raw.isEmpty else {
+                    log.info("rejected invalid base64 image payload")
+                    return (400, Reply.error("invalid image payload"))
+                }
+                messageData.append(raw)
+            }
+            totalImages += messageData.count
+            decodedImages.append(messageData)
+        }
         let answer = await engine.answer(
-            conversation, maxAnswerTokens: Self.answerTokens, maxThinkingTokens: Self.thinkingTokens,
+            conversation,
+            decodedImages: totalImages > 0 ? decodedImages : nil,
+            maxAnswerTokens: Self.answerTokens, maxThinkingTokens: Self.thinkingTokens,
             maxContext: answers.contextTokens
         ) { [engine] partial in
             if !Frames.partial(Data(partial.utf8)) {

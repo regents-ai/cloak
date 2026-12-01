@@ -113,8 +113,8 @@ Every conversation thread in Cloak is **strictly self-contained** across both mo
 - **Model catalog & RAM tiering:**
   - `app/manifest.py` & `app/Sources/CloakSupervisor/Manifest.swift`: defines `answerModels` with exact SHA-256 hashes, memory thresholds, and `engine` (`.vmlx` vs `.llama`):
     - `inkling-mini-jangh2` (`Inkling 2 Mini (Fast)`, `vmlx`, 10.21 GB, fits 16 GB+ Macs; measured ~56–64 tok/s on M4 Max 48 GB) — **default recommended on 16 GB+ Macs**.
-    - `inkling-mini-ora-2.6bpw` (`Inkling 2 Mini (Compact · Ora 2.6bpw)`, `llama`, 8.45 GB, 97.9% accuracy retention, fits 16 GB+ Macs, supports 44 MB `inkling-mini-uncensored-lora`).
-    - `inkling-mini-ora-2.4bpw` (`Inkling 2 Mini (Ultra-Compact · Ora 2.4bpw)`, `llama`, 7.76 GB, 96.3% accuracy retention, fits 16 GB+ Macs, supports 44 MB `inkling-mini-uncensored-lora`).
+    - `inkling-mini-ora-2.6bpw` (`Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)`, `llama` + `libmtmd`, 9.09 GB incl. 642 MB `mmproj`, 97.9% accuracy retention, fits 16 GB+ Macs, native Photos Q&A + 44 MB `inkling-mini-uncensored-lora`).
+    - `inkling-mini-ora-2.4bpw` (`Inkling 2 Mini (Ultra-Compact + Vision · Ora 2.4bpw)`, `llama` + `libmtmd`, 8.41 GB incl. 642 MB `mmproj`, 96.3% accuracy retention, fits 16 GB+ Macs, native Photos Q&A + 44 MB `inkling-mini-uncensored-lora`).
     - `inkling-mini-ud-q3-gguf` (`Inkling 2 Mini (24 GB GGUF)`, `llama`, 13.63 GB, supports 44 MB `inkling-mini-uncensored-lora`).
     - `inkling-mini-nvfp4-gguf` (`Inkling 2 Mini (Full Quality)`, `llama`, 17.63 GB, supports 44 MB `inkling-mini-uncensored-lora`).
   - `app/Sources/CloakSupervisor/ModelDownload.swift`: resumable HTTPS downloader with `.part` files, free-disk checks, and strict SHA-256 verification before activating.
@@ -127,7 +127,7 @@ Every conversation thread in Cloak is **strictly self-contained** across both mo
 - **Dual Sandboxed Local Workers (shared wire protocol in `rewriter-kit/`):**
   - `rewriter-kit/Sources/RewriterKit/`: `Frames.swift` (`L` load, `Q` query, `P` streaming partial answer, `A` final answer, `C` cancel), `Conversation.swift` (accepts assistant `reasoning_content`, rejects user `reasoning_content` with HTTP 400), `Reply.swift` (splits `<think>…</think>`, returns `reasoning_content` in final JSON, never streams thinking to `P` frames).
   - `vmlx-worker/Sources/cloak-worker-vmlx/VmlxWorker.swift`: pure-Swift MLX/JANGH2/DSpark runtime (`osaurus-ai/vmlx-swift`), injects `reasoning_content` into `Chat.Message` dictionary for `chat_template.jinja`, strips reasoning before `P` streaming, enforces 8,192-token thinking budget (`422` if exhausted).
-  - `llama-worker/Sources/CLlama/cloak_llama.cpp` + `llama-worker/Sources/CloakRewriterLlama/{Engine,Worker}.swift`: Metal `llama.cpp b12858` (native Metal NVFP4 + Q2_0 + `inkling2_loop` + PR `#32704`), supports `--lora` 44 MB uncensored LoRA, parses `reasoning_content` into `common_chat_msg.reasoning_content` with `enable_thinking = true`, `abort_callback` mid-chunk cancellation, 8,192-token thinking budget.
+  - `llama-worker/Sources/CLlama/cloak_llama.cpp` + `llama-worker/Sources/LlamaEngine/Engine.swift` + `llama-worker/Sources/cloak-rewriter-llama/Worker.swift`: Metal `llama.cpp b12858` + `libmtmd` (native Metal NVFP4 + Q2_0 + `inkling2_loop` + `inkling2v` vision projector with video/ffmpeg disabled, per-engine random media marker), supports `--lora` 44 MB uncensored LoRA, `reasoning_effort`, parses `reasoning_content` into `common_chat_msg.reasoning_content` with `enable_thinking = true`, `abort_callback` mid-chunk cancellation, 8,192-token thinking budget.
 - **Tests:**
   - `app/Tests/CloakTests/StateMachineTests.swift` (`localModelTiersSelectByMacMemoryAndDecodeAdapter`, `localLlamaPreservesThinkingAcrossTurns`).
 

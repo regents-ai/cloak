@@ -23,7 +23,7 @@ let package = Package(
             cxxSettings: [
                 .unsafeFlags([
                     "-I", "\(llama)/include", "-I", "\(llama)/ggml/include", "-I", "\(llama)/common",
-                    "-I", "\(llama)/vendor",
+                    "-I", "\(llama)/tools/mtmd", "-I", "\(llama)/vendor",
                 ])
             ],
             linkerSettings: [

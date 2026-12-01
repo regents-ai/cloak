@@ -276,6 +276,18 @@ struct LocalCapabilitiesPhase1Tests {
         #expect(inklingNano.minMacRAMGiB == 32)
         #expect(inklingNano.status == .verifiedAlternative)
 
+        let inklingOra26 = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-ora-2.6bpw"))
+        #expect(inklingOra26.capabilities.images)
+        #expect(!inklingOra26.capabilities.tools)
+        #expect(inklingOra26.capabilities.badges.contains("Photos"))
+        #expect(inklingOra26.minMacRAMGiB == 16)
+
+        let inklingOra24 = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-ora-2.4bpw"))
+        #expect(inklingOra24.capabilities.images)
+        #expect(!inklingOra24.capabilities.tools)
+        #expect(inklingOra24.capabilities.badges.contains("Photos"))
+        #expect(inklingOra24.minMacRAMGiB == 16)
+
         let qwen27b = try #require(LocalModelCatalog.builtInRecord(for: "qwen38-27b-vmlx"))
         #expect(qwen27b.capabilities.images && qwen27b.capabilities.tools)
         #expect(qwen27b.minMacRAMGiB == 36)

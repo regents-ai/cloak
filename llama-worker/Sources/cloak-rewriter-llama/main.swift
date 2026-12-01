@@ -59,7 +59,7 @@ do {
     stop("cannot load \(name): \(error)")
 }
 log.info(
-    "loaded \(name, privacy: .public); weights \(worker.engine.weightsBytes) bytes, Metal allocated \(Engine.metalAllocatedBytes) bytes"
+    "loaded \(name, privacy: .public); weights \(worker.engine.weightsBytes) bytes, vision \(worker.engine.supportsVision), Metal allocated \(Engine.metalAllocatedBytes) bytes"
 )
 guard Frames.ready() else {
     worker.engine.close()

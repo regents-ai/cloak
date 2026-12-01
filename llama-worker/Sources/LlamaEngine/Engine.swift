@@ -46,10 +46,25 @@ public final class Engine: @unchecked Sendable {
     /// it computes.
     private let queue = DispatchQueue(label: "sh.regents.cloak.rewriter-llama")
 
-    /// Loads the pin's one GGUF file with the pin's chat template file,
-    /// `chat_template.jinja`, optional verified LoRA adapter, and its frozen
-    /// template settings. A pinned grammar must be the one built into this
-    /// worker, byte for byte.
+    /// Splits a model pin's GGUF files into its primary weights file and
+    /// optional multimodal vision projector (`mmproj*.gguf`).
+    public static func ggufFiles(in pin: ModelPin) throws -> (weights: String, mmproj: String?) {
+        let ggufs = pin.files.map(\.path).filter { $0.hasSuffix(".gguf") }.sorted()
+        let mmprojs = ggufs.filter {
+            URL(filePath: $0).lastPathComponent.lowercased().hasPrefix("mmproj")
+        }
+        let weights = ggufs.filter {
+            !URL(filePath: $0).lastPathComponent.lowercased().hasPrefix("mmproj")
+        }
+        guard !weights.isEmpty else { throw WorkerError("\(pin.name) pins no GGUF files") }
+        guard mmprojs.count <= 1 else { throw WorkerError("\(pin.name) pins multiple mmproj files") }
+        return (weights[0], mmprojs.first)
+    }
+
+    /// Loads the pin's primary GGUF file with the pin's chat template file,
+    /// `chat_template.jinja`, optional verified LoRA adapter, optional pinned
+    /// `mmproj*.gguf` vision projector, and its frozen template settings. A
+    /// pinned grammar must be the one built into this worker, byte for byte.
     public init(pin: ModelPin, directory: URL, lora: URL? = nil) throws {
         if let pinned = pin.grammar {
             let built = Data(PackageResources.rewrite_reply_gbnf)
@@ -61,8 +76,8 @@ public final class Engine: @unchecked Sendable {
         } else {
             grammar = nil
         }
-        let weights = pin.files.map(\.path).filter { $0.hasSuffix(".gguf") }.sorted()
-        guard !weights.isEmpty else { throw WorkerError("\(pin.name) pins no GGUF files") }
+        let files = try Self.ggufFiles(in: pin)
+        let mmprojPath = files.mmproj.map { directory.appending(path: $0).path }
         let template = try String(contentsOf: directory.appending(path: "chat_template.jinja"), encoding: .utf8)
         let settings = pin.chatTemplateContext.sorted { $0.key < $1.key }
         let names = settings.map { strdup($0.key) }
@@ -70,8 +85,8 @@ public final class Engine: @unchecked Sendable {
         defer { (names + values).forEach { free($0) } }
         var error = [CChar](repeating: 0, count: 1024)
         guard let loaded = cloak_engine_load(
-            directory.appending(path: weights[0]).path, template, lora?.path, names.map { UnsafePointer($0) },
-            values.map { UnsafePointer($0) }, settings.count, &error, error.count)
+            directory.appending(path: files.weights).path, template, lora?.path, mmprojPath,
+            names.map { UnsafePointer($0) }, values.map { UnsafePointer($0) }, settings.count, &error, error.count)
         else {
             throw WorkerError(String(decoding: error.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
         }
@@ -84,6 +99,9 @@ public final class Engine: @unchecked Sendable {
     public func close() { cloak_engine_free(engine) }
 
     public var weightsBytes: UInt64 { cloak_engine_weights_bytes(engine) }
+
+    /// Whether this loaded model has an active `mmproj` vision projector.
+    public var supportsVision: Bool { cloak_engine_has_vision(engine) }
 
     public static var metalAllocatedBytes: UInt64 { cloak_metal_allocated_bytes() }
 
@@ -126,19 +144,52 @@ public final class Engine: @unchecked Sendable {
 
     /// A Local Llama answer to `conversation`: up to `maxAnswerTokens` visible
     /// answer tokens plus a separate `maxThinkingTokens` budget for reasoning
-    /// models (Decision R7), bounded by `maxContext`. When `onPartial` is given,
-    /// streams visible answer snapshots as they generate.
+    /// models (Decision R7), bounded by `maxContext`. Optional `decodedImages`
+    /// carries per-message raw image bytes (same length as `conversation.messages`)
+    /// for vision-capable models. When `onPartial` is given, streams visible
+    /// answer snapshots as they generate.
     public func answer(
-        _ conversation: Conversation, maxAnswerTokens: Int32, maxThinkingTokens: Int32, maxContext: UInt32,
+        _ conversation: Conversation, decodedImages: [[Data]]? = nil,
+        maxAnswerTokens: Int32, maxThinkingTokens: Int32, maxContext: UInt32,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async -> Rewrite {
         await run {
             let roles = conversation.messages.map { strdup($0.role) }
             let contents = conversation.messages.map { strdup($0.content) }
             let reasonings: [UnsafeMutablePointer<CChar>?] = conversation.messages.map { $0.reasoningContent.flatMap { strdup($0) } }
+            let effort = conversation.reasoningEffort.flatMap { strdup($0) }
             defer {
                 (roles + contents + reasonings).forEach { free($0) }
+                free(effort)
             }
+
+            let perMessageImages: [[Data]] = decodedImages ?? Array(repeating: [], count: conversation.messages.count)
+            let imageCounts: [Int] = perMessageImages.map(\.count)
+            let totalImages = imageCounts.reduce(0, +)
+            let totalImageBytes = perMessageImages.reduce(0) { sum, list in
+                sum + list.reduce(0) { $0 + $1.count }
+            }
+
+            let flatImageBytes: UnsafeMutablePointer<UInt8>? = totalImageBytes > 0
+                ? UnsafeMutablePointer<UInt8>.allocate(capacity: totalImageBytes)
+                : nil
+            defer { flatImageBytes?.deallocate() }
+
+            var imageBuffers: [cloak_image_buffer] = []
+            imageBuffers.reserveCapacity(totalImages)
+            var offset = 0
+            if let flatImageBytes {
+                for list in perMessageImages {
+                    for data in list {
+                        data.copyBytes(to: flatImageBytes.advanced(by: offset), count: data.count)
+                        imageBuffers.append(
+                            cloak_image_buffer(data: UnsafePointer(flatImageBytes.advanced(by: offset)), length: data.count)
+                        )
+                        offset += data.count
+                    }
+                }
+            }
+
             let box = onPartial.map(PartialBox.init)
             let userData = box.map { Unmanaged.passUnretained($0).toOpaque() }
             let callback: cloak_partial_callback? = box == nil ? nil : { text, length, context in
@@ -148,10 +199,16 @@ public final class Engine: @unchecked Sendable {
                 box.handler(string)
             }
             return withExtendedLifetime(box) {
-                cloak_engine_answer(
-                    self.engine, roles.map { UnsafePointer($0) }, contents.map { UnsafePointer($0) },
-                    reasonings.map { ptr in ptr.map { UnsafePointer<CChar>($0) } }, roles.count,
-                    maxAnswerTokens, maxThinkingTokens, maxContext, callback, userData)
+                imageCounts.withUnsafeBufferPointer { countsPtr in
+                    imageBuffers.withUnsafeBufferPointer { imagesPtr in
+                        cloak_engine_answer(
+                            self.engine, roles.map { UnsafePointer($0) }, contents.map { UnsafePointer($0) },
+                            reasonings.map { ptr in ptr.map { UnsafePointer<CChar>($0) } },
+                            countsPtr.baseAddress, imagesPtr.baseAddress, totalImages, roles.count,
+                            effort.map { UnsafePointer($0) },
+                            maxAnswerTokens, maxThinkingTokens, maxContext, callback, userData)
+                    }
+                }
             }
         }
     }

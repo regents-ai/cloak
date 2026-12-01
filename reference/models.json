@@ -1403,11 +1403,12 @@
     },
     {
       "name": "inkling-mini-ora-2.6bpw",
-      "role": "Compact Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.6 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini (8.45 GB, 97.9% benchmark accuracy retention, +5.8 pp BFCL multi-turn tool calling vs Unsloth UD-IQ2_XXS), verified on llama.cpp b12858 with optional Unfiltered LoRA support.",
+      "role": "Compact multimodal Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.6 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini + BF16 mmproj vision projector (9.09 GB total, 97.9% benchmark accuracy retention, +5.8 pp BFCL multi-turn tool calling vs Unsloth UD-IQ2_XXS), verified on llama.cpp b12858 with libmtmd Photos Q&A and optional Unfiltered LoRA support.",
       "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
       "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
       "only": [
-        "Inkling-2-Mini-Ora-2.6bpw.gguf"
+        "Inkling-2-Mini-Ora-2.6bpw.gguf",
+        "mmproj-Inkling-2-Mini-BF16.gguf"
       ],
       "vendor_files": {
         "from": "inkling-mini-base",
@@ -1418,8 +1419,8 @@
       "chat_template_context": {},
       "unfiltered_lora": "inkling-mini-uncensored-lora",
       "answers": {
-        "label": "Inkling 2 Mini (Compact · Ora 2.6bpw)",
-        "memory_gib": 9.0,
+        "label": "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)",
+        "memory_gib": 9.5,
         "context_tokens": 19456
       },
       "last_modified": "2026-12-01T08:54:43.000Z",
@@ -1432,12 +1433,17 @@
       "library": null,
       "architectures": null,
       "quantization": "Ora-2.6bpw",
-      "total_bytes": 8449066644,
+      "total_bytes": 9090872500,
       "files": [
         {
           "path": "Inkling-2-Mini-Ora-2.6bpw.gguf",
           "size": 8449059776,
           "sha256": "c301933ae1023faae1831c0fac38b0605a442d23cf98435de5505ab1b1e8bd3b"
+        },
+        {
+          "path": "mmproj-Inkling-2-Mini-BF16.gguf",
+          "size": 641805856,
+          "sha256": "e86937671dcf6bd6bb512ed6c1cc0586fad5cdc0672786e2dd8b7dba619b06da"
         },
         {
           "path": "chat_template.jinja",
@@ -1449,11 +1455,12 @@
     },
     {
       "name": "inkling-mini-ora-2.4bpw",
-      "role": "Ultra-compact Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.4 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini (7.76 GB, 96.3% benchmark accuracy retention vs 93.2% for Unsloth UD-IQ1_S), verified on llama.cpp b12858 with optional Unfiltered LoRA support.",
+      "role": "Ultra-compact multimodal Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.4 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini + BF16 mmproj vision projector (8.41 GB total, 96.3% benchmark accuracy retention vs 93.2% for Unsloth UD-IQ1_S), verified on llama.cpp b12858 with libmtmd Photos Q&A and optional Unfiltered LoRA support.",
       "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
       "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
       "only": [
-        "Inkling-2-Mini-Ora-2.4bpw.gguf"
+        "Inkling-2-Mini-Ora-2.4bpw.gguf",
+        "mmproj-Inkling-2-Mini-BF16.gguf"
       ],
       "vendor_files": {
         "from": "inkling-mini-base",
@@ -1464,8 +1471,8 @@
       "chat_template_context": {},
       "unfiltered_lora": "inkling-mini-uncensored-lora",
       "answers": {
-        "label": "Inkling 2 Mini (Ultra-Compact · Ora 2.4bpw)",
-        "memory_gib": 8.3,
+        "label": "Inkling 2 Mini (Ultra-Compact + Vision · Ora 2.4bpw)",
+        "memory_gib": 8.9,
         "context_tokens": 19456
       },
       "last_modified": "2026-12-01T08:54:43.000Z",
@@ -1478,12 +1485,17 @@
       "library": null,
       "architectures": null,
       "quantization": "Ora-2.4bpw",
-      "total_bytes": 7764277556,
+      "total_bytes": 8406083412,
       "files": [
         {
           "path": "Inkling-2-Mini-Ora-2.4bpw.gguf",
           "size": 7764270688,
           "sha256": "f81ccaa973398ca861ddbd84b7cfe951730454f3dcdd7febd15b854f7cd35a51"
+        },
+        {
+          "path": "mmproj-Inkling-2-Mini-BF16.gguf",
+          "size": 641805856,
+          "sha256": "e86937671dcf6bd6bb512ed6c1cc0586fad5cdc0672786e2dd8b7dba619b06da"
         },
         {
           "path": "chat_template.jinja",

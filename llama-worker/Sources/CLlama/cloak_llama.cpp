@@ -11,6 +11,8 @@
 #include "ggml-backend.h"
 #include "llama-cpp.h"
 #include "log.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,13 +23,31 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 extern char ** environ;
 
+struct mtmd_context_deleter {
+    void operator()(mtmd_context * p) const { mtmd_free(p); }
+};
+using mtmd_context_ptr = std::unique_ptr<mtmd_context, mtmd_context_deleter>;
+
+struct mtmd_bitmap_deleter {
+    void operator()(mtmd_bitmap * p) const { mtmd_bitmap_free(p); }
+};
+using mtmd_bitmap_ptr = std::unique_ptr<mtmd_bitmap, mtmd_bitmap_deleter>;
+
+struct mtmd_input_chunks_deleter {
+    void operator()(mtmd_input_chunks * p) const { mtmd_input_chunks_free(p); }
+};
+using mtmd_input_chunks_ptr = std::unique_ptr<mtmd_input_chunks, mtmd_input_chunks_deleter>;
+
 struct cloak_engine {
     llama_model_ptr           model;
+    mtmd_context_ptr          mtmd; // destroyed before model so Metal buffers release cleanly
+    std::string               media_marker;
     llama_adapter_lora *      lora  = nullptr;
     const llama_vocab *       vocab = nullptr;
     common_chat_templates_ptr templates;
@@ -42,6 +62,7 @@ struct cloak_engine {
     std::vector<uint8_t>      cached_prefix_state;
 
     ~cloak_engine() {
+        mtmd.reset();
         if (lora) {
             llama_adapter_lora_free(lora);
             lora = nullptr;
@@ -112,11 +133,11 @@ bool abort_requested(void * data) {
     return static_cast<const std::atomic<bool> *>(data)->load(std::memory_order_relaxed);
 }
 
-llama_context_params context_params(uint32_t n_ctx, cloak_engine * engine) {
+llama_context_params context_params(uint32_t n_ctx, cloak_engine * engine, uint32_t batch_size = prompt_chunk) {
     llama_context_params params = llama_context_default_params();
     params.n_ctx                 = n_ctx;
-    params.n_batch               = prompt_chunk;
-    params.n_ubatch              = prompt_chunk;
+    params.n_batch               = batch_size;
+    params.n_ubatch              = batch_size;
     params.n_seq_max             = 1;
     params.n_rs_seq              = 0;                          // no recurrent-state snapshots
     params.n_outputs_max         = 1;                          // logits only for the last token of each step
@@ -150,6 +171,33 @@ llama_context_params context_params(uint32_t n_ctx, cloak_engine * engine) {
     return params;
 }
 
+// Per-engine random marker matching llama-server's `<__media_<32hex>__>` format
+// (also recognized by common/parsers/inkling.cpp's inkling_split_media) so
+// literal user prompt text can never collide with or spoof media slots.
+std::string make_media_marker() {
+    uint8_t bytes[16];
+    arc4random_buf(bytes, sizeof(bytes));
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string out = "<__media_";
+    out.reserve(out.size() + 32 + 3);
+    for (uint8_t b : bytes) {
+        out.push_back(hex[b >> 4]);
+        out.push_back(hex[b & 0x0f]);
+    }
+    out += "__>";
+    return out;
+}
+
+bool is_valid_reasoning_effort(const char * effort) {
+    if (!effort || effort[0] == '\0') {
+        return false;
+    }
+    return std::strcmp(effort, "none") == 0 || std::strcmp(effort, "minimal") == 0
+        || std::strcmp(effort, "low") == 0 || std::strcmp(effort, "medium") == 0
+        || std::strcmp(effort, "high") == 0 || std::strcmp(effort, "xhigh") == 0
+        || std::strcmp(effort, "max") == 0;
+}
+
 common_chat_msg message(const char * role, const char * content) {
     common_chat_msg msg;
     msg.role    = role;
@@ -161,13 +209,17 @@ common_chat_msg message(const char * role, const char * content) {
 // model to answer, the pinned settings, and how a reply's thinking is told
 // apart from its answer when it is parsed.
 common_chat_templates_inputs template_inputs(const cloak_engine & engine, std::vector<common_chat_msg> messages,
-                                             common_reasoning_format reasoning) {
+                                             common_reasoning_format reasoning,
+                                             const char * reasoning_effort = nullptr) {
     common_chat_templates_inputs inputs;
     inputs.messages              = std::move(messages);
     inputs.use_jinja             = true;
     inputs.add_generation_prompt = true;
     inputs.reasoning_format      = reasoning;
     inputs.chat_template_kwargs  = engine.template_settings;
+    if (is_valid_reasoning_effort(reasoning_effort)) {
+        inputs.chat_template_kwargs["reasoning_effort"] = std::string("\"") + reasoning_effort + "\"";
+    }
     inputs.enable_thinking       = engine.enable_thinking;
     return inputs;
 }
@@ -314,12 +366,14 @@ void copy_error(char * error, size_t size, const std::string & text) {
 } // namespace
 
 extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char * chat_template, const char * lora_path,
+                                            const char * mmproj_path,
                                             const char * const * setting_names, const char * const * setting_values,
                                             size_t setting_count, char * error, size_t error_size) {
     clear_environment_settings();
     // common/'s logger is never used; pausing it drops whatever is sent to it.
     common_log_pause(common_log_main());
     llama_log_set(on_log, nullptr);
+    mtmd_helper_log_set(on_log, nullptr);
     llama_backend_init();
     loading = true;
 
@@ -341,6 +395,29 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
         if (!engine->lora) {
             loading = false;
             copy_error(error, error_size, "llama.cpp could not load the LoRA adapter");
+            return nullptr;
+        }
+    }
+    if (mmproj_path && mmproj_path[0] != '\0') {
+        engine->media_marker        = make_media_marker();
+        mtmd_context_params mparams = mtmd_context_params_default();
+        mparams.use_gpu             = true;
+        mparams.device              = devices[0]; // Metal, and nothing else
+        mparams.print_timings       = false;
+        mparams.n_threads           = 4;
+        mparams.image_marker        = nullptr;
+        mparams.media_marker        = engine->media_marker.c_str();
+        mparams.flash_attn_type     = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        mparams.warmup              = false;
+        engine->mtmd.reset(mtmd_init_from_file(mmproj_path, engine->model.get(), mparams));
+        if (!engine->mtmd) {
+            loading = false;
+            copy_error(error, error_size, "llama.cpp could not load the vision projector (mmproj)");
+            return nullptr;
+        }
+        if (!mtmd_support_vision(engine->mtmd.get())) {
+            loading = false;
+            copy_error(error, error_size, "the vision projector (mmproj) does not support vision input");
             return nullptr;
         }
     }
@@ -371,6 +448,10 @@ extern "C" cloak_engine * cloak_engine_load(const char * model_path, const char 
     }
     loading = false;
     return engine.release();
+}
+
+extern "C" bool cloak_engine_has_vision(const cloak_engine * engine) {
+    return engine && engine->mtmd && mtmd_support_vision(engine->mtmd.get());
 }
 
 extern "C" void cloak_engine_free(cloak_engine * engine) {
@@ -515,32 +596,143 @@ extern "C" cloak_result cloak_engine_rewrite(cloak_engine * engine, const char *
 }
 
 extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * const * roles, const char * const * contents,
-                                            const char * const * reasonings, size_t count, int32_t max_answer_tokens,
+                                            const char * const * reasonings, const size_t * image_counts,
+                                            const cloak_image_buffer * images, size_t total_images, size_t count,
+                                            const char * reasoning_effort, int32_t max_answer_tokens,
                                             int32_t max_thinking_tokens, uint32_t max_context,
                                             cloak_partial_callback on_partial, void * user_data) {
     cloak_result result = {};
 
+    size_t declared_images = 0;
+    if (image_counts) {
+        for (size_t i = 0; i < count; ++i) {
+            declared_images += image_counts[i];
+        }
+    }
+    if (declared_images != total_images) {
+        return failed(result, "vision", 1);
+    }
+    if (total_images > 0 && (!engine->mtmd || !mtmd_support_vision(engine->mtmd.get()))) {
+        return failed(result, "vision", 2);
+    }
+
+    std::vector<mtmd_bitmap_ptr> bitmaps;
+    if (total_images > 0) {
+        if (!images) {
+            return failed(result, "vision", 3);
+        }
+        const mtmd_helper_init_opt init_opt = mtmd_helper_init_opt_default();
+        bitmaps.reserve(total_images);
+        for (size_t i = 0; i < total_images; ++i) {
+            if (!images[i].data || images[i].length == 0) {
+                return failed(result, "vision", 3);
+            }
+            auto wrapped = mtmd_helper_bitmap_init_from_buf(
+                engine->mtmd.get(), images[i].data, images[i].length, /* placeholder */ false, init_opt);
+            if (wrapped.video_ctx) {
+                mtmd_helper_video_free(wrapped.video_ctx);
+            }
+            if (!wrapped.bitmap || mtmd_bitmap_is_audio(wrapped.bitmap) || mtmd_bitmap_is_voice(wrapped.bitmap)) {
+                if (wrapped.bitmap) {
+                    mtmd_bitmap_free(wrapped.bitmap);
+                }
+                return failed(result, "vision", 4);
+            }
+            bitmaps.emplace_back(wrapped.bitmap);
+        }
+    }
+
     std::vector<common_chat_msg> messages;
+    messages.reserve(count);
     for (size_t i = 0; i < count; ++i) {
-        common_chat_msg msg = message(roles[i], contents[i]);
+        const size_t n_img = image_counts ? image_counts[i] : 0;
+        common_chat_msg msg;
+        if (n_img > 0) {
+            msg.role = roles[i];
+            for (size_t j = 0; j < n_img; ++j) {
+                common_chat_msg_content_part img_part;
+                img_part.type = "media_marker";
+                img_part.text = engine->media_marker;
+                msg.content_parts.push_back(std::move(img_part));
+            }
+            if (contents[i] && contents[i][0] != '\0') {
+                common_chat_msg_content_part text_part;
+                text_part.type = "text";
+                text_part.text = contents[i];
+                msg.content_parts.push_back(std::move(text_part));
+            }
+        } else {
+            msg = message(roles[i], contents[i]);
+        }
         if (reasonings && reasonings[i] && reasonings[i][0] != '\0') {
             msg.reasoning_content = reasonings[i];
         }
         messages.push_back(std::move(msg));
     }
+
     common_chat_session      chat;
     std::vector<llama_token> prompt;
+    mtmd_input_chunks_ptr    chunks;
+    size_t                   prompt_n_tokens = 0;
+    size_t                   prompt_slots    = 0;
+    uint32_t                 eval_batch      = prompt_chunk;
+
     try {
-        chat   = common_chat_session(engine->templates.get(), engine->vocab,
-                                     template_inputs(*engine, std::move(messages), COMMON_REASONING_FORMAT_DEEPSEEK));
-        prompt = tokenize(*engine, chat.prompt().str());
+        chat = common_chat_session(
+            engine->templates.get(), engine->vocab,
+            template_inputs(*engine, std::move(messages), COMMON_REASONING_FORMAT_DEEPSEEK, reasoning_effort));
+        if (total_images == 0) {
+            prompt          = tokenize(*engine, chat.prompt().str());
+            prompt_n_tokens = prompt.size();
+            prompt_slots    = prompt.size();
+        }
     } catch (const std::exception &) {
         return failed(result, "template", 0);
     }
-    result.prompt_tokens = static_cast<int32_t>(prompt.size());
+
+    if (total_images > 0) {
+        const std::string prompt_str = chat.prompt().str();
+        std::vector<const mtmd_bitmap *> bitmap_ptrs;
+        bitmap_ptrs.reserve(bitmaps.size());
+        for (const auto & b : bitmaps) {
+            bitmap_ptrs.push_back(b.get());
+        }
+        chunks.reset(mtmd_input_chunks_init());
+        mtmd_input_text inp_txt = {
+            prompt_str.data(),
+            prompt_str.size(),
+            /* add_special */ true,
+            /* parse_special */ true,
+        };
+        const int32_t tok_rc = mtmd_tokenize(
+            engine->mtmd.get(), chunks.get(), &inp_txt, bitmap_ptrs.data(), bitmap_ptrs.size());
+        if (tok_rc != 0) {
+            return failed(result, "vision_tokenize", tok_rc);
+        }
+        const size_t n_chunks = mtmd_input_chunks_size(chunks.get());
+        if (n_chunks == 0
+            || mtmd_input_chunk_get_type(mtmd_input_chunks_get(chunks.get(), n_chunks - 1)) != MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            return failed(result, "vision_tokenize", -1);
+        }
+        prompt_n_tokens = mtmd_helper_get_n_tokens(chunks.get());
+        const size_t prompt_n_pos = static_cast<size_t>(std::max<llama_pos>(0, mtmd_helper_get_n_pos(chunks.get())));
+        prompt_slots = std::max(prompt_n_tokens, prompt_n_pos);
+        for (size_t i = 0; i < n_chunks; ++i) {
+            const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.get(), i);
+            if (mtmd_input_chunk_get_type(chunk) != MTMD_INPUT_CHUNK_TYPE_TEXT
+                && mtmd_decode_use_non_causal(engine->mtmd.get(), chunk)) {
+                const uint32_t needed = static_cast<uint32_t>(mtmd_input_chunk_get_n_tokens(chunk));
+                if (needed > eval_batch) {
+                    eval_batch = needed;
+                }
+            }
+        }
+    }
+
+    result.prompt_tokens = static_cast<int32_t>(prompt_n_tokens);
     // The conversation is never trimmed: one that leaves no room for a whole
     // answer inside the cap is not started.
-    if (prompt.size() + static_cast<size_t>(max_answer_tokens) > max_context) {
+    if (prompt_slots + static_cast<size_t>(max_answer_tokens) > max_context) {
         result.finish = CLOAK_FINISH_TOO_LONG;
         return result;
     }
@@ -548,7 +740,7 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
     // Reserve room for both thinking and answer budgets up to `max_context`
     // (Decision R7) so thinking models like Inkling 2 Mini don't run out of
     // room before writing their visible answer.
-    const size_t available_gen = max_context - prompt.size();
+    const size_t available_gen = max_context - prompt_slots;
     const size_t desired_gen   = static_cast<size_t>(max_answer_tokens) + static_cast<size_t>(std::max<int32_t>(0, max_thinking_tokens));
     const uint32_t total_gen_budget = static_cast<uint32_t>(std::min(available_gen, desired_gen));
     const int32_t effective_thinking_cap = static_cast<int32_t>(std::min<size_t>(
@@ -556,7 +748,7 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
         available_gen > static_cast<size_t>(max_answer_tokens) ? available_gen - static_cast<size_t>(max_answer_tokens) : 0));
 
     llama_context_ptr context(llama_init_from_model(
-        engine->model.get(), context_params(static_cast<uint32_t>(prompt.size()) + total_gen_budget, engine)));
+        engine->model.get(), context_params(static_cast<uint32_t>(prompt_slots) + total_gen_budget, engine, eval_batch)));
     if (!context) {
         return failed(result, "context", 0);
     }
@@ -576,12 +768,40 @@ extern "C" cloak_result cloak_engine_answer(cloak_engine * engine, const char * 
         return failed(result, "sampler", 0);
     }
 
-    reader model(context.get());
-    auto   started = std::chrono::steady_clock::now();
-    if (!read_prompt(*engine, model, prompt, result)) {
-        return result;
+    auto started = std::chrono::steady_clock::now();
+    llama_pos start_gen_pos = 0;
+    if (total_images > 0) {
+        const size_t n_chunks = mtmd_input_chunks_size(chunks.get());
+        for (size_t i = 0; i < n_chunks; ++i) {
+            if (engine->cancelled) {
+                result.finish = CLOAK_FINISH_CANCELLED;
+                return result;
+            }
+            const bool logits_last         = (i + 1 == n_chunks);
+            const mtmd_input_chunk * chunk = mtmd_input_chunks_get(chunks.get(), i);
+            const int32_t eval_rc = mtmd_helper_eval_chunk_single(
+                engine->mtmd.get(), context.get(), chunk, start_gen_pos, /* seq_id */ 0,
+                static_cast<int32_t>(eval_batch), logits_last, &start_gen_pos);
+            if (eval_rc != 0) {
+                if (engine->cancelled) {
+                    result.finish = CLOAK_FINISH_CANCELLED;
+                    return result;
+                }
+                return failed(result, "prompt", eval_rc);
+            }
+        }
+        chunks.reset();
+        bitmaps.clear();
+    } else {
+        reader prefill(context.get());
+        if (!read_prompt(*engine, prefill, prompt, result)) {
+            return result;
+        }
+        start_gen_pos = static_cast<llama_pos>(prompt.size());
     }
     result.prompt_seconds = seconds_since(started);
+
+    reader model(context.get(), start_gen_pos);
 
     started = std::chrono::steady_clock::now();
     auto last_emit = started;
