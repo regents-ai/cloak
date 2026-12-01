@@ -1,11 +1,13 @@
-Cloak v0.5.4 (Beta) polishes Security Profile wording and Darkbloom Earn gating across Settings and the Welcome tour.
+Cloak v0.5.5 (Beta) cuts the base macOS download by ~84% (~30 MB DMG) with SHA-256-pinned on-demand runtime packs, adds "Little Snitch for AI" live traffic & tripwire controls, upgrades the Anywhere Floating Quick Bar, introduces RAM & disk hygiene, unifies Private Cloud balances, simplifies Settings and onboarding, and fixes Darkbloom's live serving status.
 
-What's new in v0.5.4:
-- Renamed "On this Mac only" → "Local Mac only": Clearer label for the local-only security profile across Settings, Welcome to Cloak, Chat, Wallets, Private Cloud, and Connected Apps.
-- Clearer Disabled-Profile Notices: Updated blocked-feature messages to read "disabled with the 'Local Mac only' security profile."
-- Darkbloom Earn Gating: Renamed the Welcome card to **Darkbloom Earn** and grayed it out unless **Cloud allowed** is selected, clarifying that offline local models remain available directly under **Local**.
-
-Includes everything from v0.5.3 (built-in Qwen 3.8 Flash Next best local coding model for 64 GB+/128 GB+ Macs, sandboxed `nanoattention v0.3.4` engine for Inkling 2 Mini, Darkbloom Earn in-use vs. idle compute/RAM limits, equal Private Cloud tabs for Boundless / NEAR AI / Venice / zkAPI, and bundled Everystate 0.4.4 in the Pi microVM).
+What's new in v0.5.5:
+- Tiny Base Download (~30 MB) & On-Demand Runtime Packs: Heavy optional runtimes — the Apple Silicon MLX engine (`vmlx`, ~22 MB) and Sealed Linux MicroVM (`linux_vm`, ~134 MB) — now download on demand only when needed, verified against exact SHA-256 pins embedded in Cloak's Apple-notarized manifest and manageable under Settings → General → Status.
+- First-60-Seconds Onboarding & 5-Tab Settings: Rebuilt Welcome to Cloak with hardware detection, automatic detection of installed coding agents and localhost model servers, and two direct starting paths. Collapsed Settings from 12 sidebar items into 5 clean tabs (General, Local Models, Private Cloud, Connected Apps, Darkbloom Earn).
+- "Little Snitch for AI" for Connected Apps: Safe, reversible 1-click wiring for Claude Code, OpenCode, Goose, Codex, Grok Build, and Cursor with scoped Cloak API keys and automatic backups; live AI traffic, redaction, and spend feed in the menu-bar popover; and an interactive floating Privacy Tripwire HUD (Block, Scrub & Send, or Reroute Local — failing closed on timeout).
+- Anywhere Floating Quick Bar & Opt-In Clipboard Secret Guard: Rebuilt Quick Prompt into a Spotlight-style Liquid Glass bar with opt-in clipboard attachment, inline offline SpeechAnalyzer voice dictation, instant 0ms local secret scrubbing, and streaming local replies — plus an opt-in (off by default) Clipboard Secret Guard.
+- RAM & Disk Hygiene: Live loaded-model RAM readout with 1-click Unload in the menu bar, automatic local-model unload under macOS kernel memory pressure, and SHA-256-verified zero-copy APFS weight reuse across HuggingFace, LM Studio, and Ollama caches.
+- Unified Private Balance Overview: Combined spendable USD overview across Boundless, Venice, and Arc in Funds and Settings → Private Cloud → Wallets, keeping zkAPI ETH and NEAR AI API keys distinctly labeled alongside equal alphabetical per-provider rails and `.cloakvault` encrypted backups.
+- Darkbloom Serving Status Fix: Fixed Status staying stuck on "Loading" for Darkbloom v0.10.19 on-demand routable models while actively serving requests.
 
 Beta & Wallet Security Notice: Cloak v0.5 is beta software and has not yet been independently audited. Keep wallet balances small, back up keys with `.cloakvault` or withdraw funds before wiping or switching Macs (keys never sync to iCloud), and note the 30-day protocol limit on untouched zkAPI deposits. Read the full Wallet Security & Recovery guide at regents.sh/docs/cloak/wallets.
 
