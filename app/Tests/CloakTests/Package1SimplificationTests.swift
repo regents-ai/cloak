@@ -230,6 +230,14 @@ struct Package1SimplificationTests {
         let legacyDetected = LocalToolDetector.detectInstalled(searchDirectories: [legacyDir], checkAppBundles: false)
         #expect(legacyDetected.map(\.id) == ["grok-build"])
         #expect(legacyDetected.map(\.name) == ["Grok Build"])
+
+        // Prime Agent binary is discovered cleanly.
+        let primeBin = legacyDir.appending(path: "prime-agent")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: primeBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: primeBin.path)
+        let withPrime = LocalToolDetector.detectInstalled(searchDirectories: [legacyDir], checkAppBundles: false)
+        #expect(withPrime.map(\.id) == ["grok-build", "prime-agent"])
+        #expect(withPrime.map(\.name) == ["Grok Build", "Prime Agent"])
     }
 }
 

@@ -62,16 +62,25 @@ struct LittleSnitchAITests {
         #expect(restoredEnv?["ANTHROPIC_API_KEY"] == nil)
     }
 
-    @Test("AgentAutoWirer safely wires and unwires OpenCode, Goose, Codex, and Grok Build")
+    @Test("AgentAutoWirer safely wires and unwires OpenCode, Goose, Codex, Grok Build, and Prime Agent")
     func multiAgentWireAndRestore() throws {
         let home = try Self.makeTempHome()
         defer { try? FileManager.default.removeItem(at: home) }
+
+        // Pre-seed an existing Prime Agent provider to verify Cloak merges cleanly and preserves it on unwire.
+        let primeDir = home.appending(path: ".prime/agent")
+        try FileManager.default.createDirectory(at: primeDir, withIntermediateDirectories: true)
+        let existingPrime = """
+        {"providers":{"existing":{"baseUrl":"https://api.example.com/v1","api":"openai-completions","apiKey":"keep-me","models":[{"id":"m1"}]}}}
+        """
+        try Data(existingPrime.utf8).write(to: primeDir.appending(path: "models.json"))
 
         let tools = [
             DetectedCodingTool(id: "opencode", name: "OpenCode", path: "/opt/homebrew/bin/opencode"),
             DetectedCodingTool(id: "goose", name: "Goose", path: "/opt/homebrew/bin/goose"),
             DetectedCodingTool(id: "codex", name: "Codex", path: "/opt/homebrew/bin/codex"),
             DetectedCodingTool(id: "grok-build", name: "Grok Build", path: "/opt/homebrew/bin/grok"),
+            DetectedCodingTool(id: "prime-agent", name: "Prime Agent", path: "/Users/test/.local/bin/prime-agent"),
         ]
         for tool in tools {
             _ = try AgentAutoWirer.wire(
@@ -87,6 +96,13 @@ struct LittleSnitchAITests {
             #expect(!AgentAutoWirer.isWired(toolID: tool.id, baseURL: "http://127.0.0.1:8742", openAIBaseURL: "http://127.0.0.1:8742/v1", home: home))
             #expect(AgentAutoWirer.wiredAPIKey(toolID: tool.id, home: home) == nil)
         }
+
+        // Verify pre-existing Prime Agent provider survived wire + unwire untouched.
+        let restoredPrimeData = try Data(contentsOf: primeDir.appending(path: "models.json"))
+        let restoredPrime = try JSONSerialization.jsonObject(with: restoredPrimeData) as? [String: Any]
+        let providers = restoredPrime?["providers"] as? [String: Any]
+        #expect(providers?["existing"] != nil)
+        #expect(providers?["cloak"] == nil)
     }
 
     @Test("PrivacyShield.scrubSecretsInRequestJSON scrubs secrets and verifies zero remain")

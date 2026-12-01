@@ -1,7 +1,7 @@
 import Foundation
 
 /// Safe, reversible 1-click config wirer for local coding agents detected on
-/// this Mac (`Claude Code`, `Codex`, `Grok Build`, `OpenCode`, `Goose`).
+/// this Mac (`Claude Code`, `Codex`, `Grok Build`, `OpenCode`, `Goose`, `Prime Agent`).
 ///
 /// Safety invariants:
 /// - Always saves a timestamped/original backup under `backupDir` before modifying
@@ -90,6 +90,15 @@ public enum AgentAutoWirer {
             let path = home.appending(path: ".codex/config.toml")
             guard let text = try? String(contentsOf: path, encoding: .utf8) else { return false }
             return text.contains(managedStart) && text.contains(openAIBaseURL)
+        case "prime-agent":
+            let path = home.appending(path: ".prime/agent/models.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = root["providers"] as? [String: Any],
+                  let cloak = providers["cloak"] as? [String: Any],
+                  let configured = cloak["baseUrl"] as? String
+            else { return false }
+            return configured == openAIBaseURL
         default:
             let envPath = home.appending(path: ".cloak/agents/\(toolID).env").path
             guard fm.fileExists(atPath: envPath),
@@ -140,6 +149,16 @@ public enum AgentAutoWirer {
                 }
             }
             return nil
+        case "prime-agent":
+            let path = home.appending(path: ".prime/agent/models.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = root["providers"] as? [String: Any],
+                  let cloak = providers["cloak"] as? [String: Any],
+                  let key = cloak["apiKey"] as? String,
+                  !key.isEmpty
+            else { return nil }
+            return key
         default:
             let path = home.appending(path: ".cloak/agents/\(toolID).env")
             guard let text = try? String(contentsOf: path, encoding: .utf8) else { return nil }
@@ -245,6 +264,18 @@ public enum AgentAutoWirer {
                 launchHint: "Run `source ~/.cloak/agents/codex.env && codex -c model_provider=cloak`."
             )
 
+        case "prime-agent":
+            let target = home.appending(path: ".prime/agent/models.json")
+            try mergePrimeAgentModels(at: target, openAIBaseURL: openAIBaseURL, apiKey: apiKey, backupFile: backups.appending(path: "prime-agent.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Added the `cloak` provider to ~/.prime/agent/models.json (0600).",
+                launchHint: "Run `prime-agent --provider cloak --model cloak` — requests now route through Cloak."
+            )
+
         case "grok-build":
             let envFile = try writeEnvProfile(
                 toolID: tool.id,
@@ -320,6 +351,9 @@ public enum AgentAutoWirer {
                 try? fm.removeItem(at: envFile)
                 changed = true
             }
+        case "prime-agent":
+            let target = home.appending(path: ".prime/agent/models.json")
+            changed = try restorePrimeAgentModels(at: target, backupFile: backups.appending(path: "prime-agent.json"))
         default:
             let envFile = home.appending(path: ".cloak/agents/\(toolID).env")
             if fm.fileExists(atPath: envFile.path) {
@@ -448,6 +482,64 @@ public enum AgentAutoWirer {
             root.removeValue(forKey: "provider")
         } else {
             root["provider"] = providers
+        }
+        if root.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func mergePrimeAgentModels(at target: URL, openAIBaseURL: String, apiKey: String, backupFile: URL) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        var root: [String: Any] = [:]
+        if existed, let data = try? Data(contentsOf: target),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = parsed
+        }
+        if !fm.fileExists(atPath: backupFile.path) {
+            let prevContent = existed ? (try? String(contentsOf: target, encoding: .utf8)) : nil
+            let backup = TextBackup(existed: existed, previousContent: prevContent)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        var providers = (root["providers"] as? [String: Any]) ?? [:]
+        providers["cloak"] = [
+            "name": "Regents Cloak",
+            "baseUrl": openAIBaseURL,
+            "api": "openai-completions",
+            "apiKey": apiKey,
+            "models": [
+                [
+                    "id": "cloak",
+                    "name": "Cloak (Active Rail)",
+                ]
+            ],
+        ]
+        root["providers"] = providers
+
+        let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+    }
+
+    private static func restorePrimeAgentModels(at target: URL, backupFile: URL) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path),
+              let data = try? Data(contentsOf: target),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var providers = root["providers"] as? [String: Any]
+        else { return false }
+
+        let backup: TextBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(TextBackup.self, from: $0) }
+        providers.removeValue(forKey: "cloak")
+        if providers.isEmpty {
+            root.removeValue(forKey: "providers")
+        } else {
+            root["providers"] = providers
         }
         if root.isEmpty && backup?.existed == false {
             try? fm.removeItem(at: target)

@@ -41,6 +41,7 @@ public enum LocalToolDetector {
             appBundles: ["/Applications/Grok Build.app", "/Applications/Cursor.app"]
         ),
         Spec(id: "codex", name: "Codex", binaries: ["codex"]),
+        Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
     ]
 
     /// Standard macOS CLI binary directories plus the current process PATH.
