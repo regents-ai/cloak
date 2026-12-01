@@ -253,6 +253,42 @@ public enum LocalModelCatalog {
             evidence: "Verified on M4 Max 48 GB with Cloak safe preset (batch=256, d2_gate=false): 127.6 tok/s coding (2.44x DFlash 2, 512/512 greedy parity), 151.2 tok/s JSON, 105.1 tok/s native Metal Photos Q&A (0.34 s TTFT), 125 ms Turn-2 KV-cached TTFT at 8K context, 166-184 tok/s multi-turn tool calling, 4.05 GB peak private footprint (+18 GiB clean mmap cache)."
         ),
         TestedModelRecord(
+            id: "inkling-mini-ora-2.6bpw",
+            builtInModelName: "inkling-mini-ora-2.6bpw",
+            name: "Inkling 2 Mini (Compact · Ora 2.6bpw)",
+            role: .everyday,
+            usedFor: "High-accuracy 8.4 GB GGUF on ≥16 GB Macs with bundled llama.cpp (no MLX pack needed) and optional Unfiltered LoRA",
+            repo: "oracomputing/Inkling-2-Mini-Ora-GGUF",
+            revision: "bb3f8842fbaa865e000796de404d737b604b2728",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12858)",
+            status: .verifiedAlternative,
+            downloadGB: 8.45,
+            workingMemoryGB: 9.7,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Ora Computing mixed-sensitivity 2.6bpw GGUF (8.45 GB, 97.9% benchmark accuracy retention vs 95.2% Unsloth UD-IQ2_XXS; +5.8 pp BFCL multi-turn). Runs on Cloak's bundled sandboxed llama.cpp b12858 worker (native Metal NVFP4 + Q2_0) with optional 44 MB Unfiltered LoRA. Ora also publishes mmproj-Inkling-2-Mini-BF16.gguf for external llama-server vision."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-ora-2.4bpw",
+            builtInModelName: "inkling-mini-ora-2.4bpw",
+            name: "Inkling 2 Mini (Ultra-Compact · Ora 2.4bpw)",
+            role: .everyday,
+            usedFor: "Smallest 7.8 GB Inkling 2 Mini GGUF for tight 16 GB Macs keeping maximum RAM headroom",
+            repo: "oracomputing/Inkling-2-Mini-Ora-GGUF",
+            revision: "bb3f8842fbaa865e000796de404d737b604b2728",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12858)",
+            status: .verifiedAlternative,
+            downloadGB: 7.76,
+            workingMemoryGB: 8.9,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 16,
+            capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Ora Computing 2.4bpw GGUF (7.76 GB, 96.3% benchmark accuracy retention vs 93.2% Unsloth UD-IQ1_S). Runs on Cloak's bundled sandboxed llama.cpp b12858 worker with optional 44 MB Unfiltered LoRA."
+        ),
+        TestedModelRecord(
             id: "inkling-mini-ud-q3-gguf",
             builtInModelName: "inkling-mini-ud-q3-gguf",
             name: "Inkling 2 Mini (24 GB · GGUF)",
@@ -261,7 +297,7 @@ public enum LocalModelCatalog {
             repo: "unsloth/Inkling-2-Mini-GGUF",
             revision: "45fd08764f2b0bf16b03a5483a80e5c7aaec8772",
             license: "Apache-2.0",
-            engine: "llama.cpp (b12633)",
+            engine: "llama.cpp (b12858)",
             status: .verifiedAlternative,
             downloadGB: 13.6,
             workingMemoryGB: 15.2,
@@ -342,7 +378,7 @@ public enum LocalModelCatalog {
             testedContextTokens: 32_768,
             minMacRAMGiB: 8,
             capabilities: LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: false),
-            evidence: "2.29B MIT-licensed text model with 32K context. Requires upstream `aion` / `aion_instruct` architecture support (not yet in llama.cpp b12633 or vmlx-swift 52fdb628)."
+            evidence: "2.29B MIT-licensed text model with 32K context. Requires upstream `aion` / `aion_instruct` architecture support (not yet in llama.cpp b12858 or vmlx-swift 52fdb628)."
         ),
 
         // MARK: Coding & tools
@@ -414,7 +450,7 @@ public enum LocalModelCatalog {
             repo: "Xylolabs/Inkling-2-Mini-GGUF",
             revision: "5535fb27f7d218d871095d344f144671ef9aa7db",
             license: "Apache-2.0",
-            engine: "llama.cpp (b12633)",
+            engine: "llama.cpp (b12858)",
             status: .verifiedAlternative,
             downloadGB: 17.6,
             workingMemoryGB: 19.4,

@@ -75,10 +75,10 @@
       "name": "llama.cpp",
       "kind": "git",
       "url": "https://github.com/ggml-org/llama.cpp.git",
-      "ref": "b12633",
-      "commit": "9c10c94e16ebc4f3ed7c06264a93bf7e019c3f26",
+      "ref": "b12858",
+      "commit": "bf062c60187c94a50aa292ed79fda3e1f0e03ab1",
       "full_history": false,
-      "role": "The rewriter engine (decision 8) and Local Llama's answers, built from this source by llama-worker/build-llama.sh with Metal for macOS arm64. Official numbered release b12633 (22 Nov 2026), which includes the merged PR #32694 (`inkling2_loop` architecture) and PR #32704 (per-expert NVFP4 loop-pass scale fix required by Xylolabs NVFP4 and Unsloth Mainline_Support GGUFs, b12611+)."
+      "role": "The rewriter engine (decision 8) and Local Llama's answers, built from this source by llama-worker/build-llama.sh with Metal for macOS arm64. Official numbered release b12858, adding native Metal NVFP4 kernels (#32825), Inkling 2 ignore_merges vocab support (#32799), improved Inkling parser/grammar (#32833), and Inkling 2 Metal graph optimizations, verified with Ora Computing's 2.6bpw/2.4bpw GGUFs alongside Xylolabs NVFP4 and Unsloth GGUFs."
     },
     {
       "name": "mpp",

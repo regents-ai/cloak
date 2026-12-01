@@ -1157,9 +1157,9 @@
     },
     {
       "name": "inkling-mini-base",
-      "role": "The vendor checkpoint ggml-org's Inkling 2 Mini GGUF names as its source. Recorded for provenance; only its chat_template.jinja is downloaded, as part of inkling-mini-gguf, and never its weights.",
+      "role": "The vendor checkpoint Inkling 2 Mini GGUFs name as their source. Recorded for provenance; only its chat_template.jinja is downloaded alongside GGUF models, and never its weights.",
       "repo": "thinkingmachines/Inkling-2-Mini",
-      "revision": "6e7c8248f75265bdd4fbab5273304243b5d8c2cb",
+      "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
       "last_modified": "2026-11-20T20:10:25.000Z",
       "gated": false,
       "license": "apache-2.0",
@@ -1392,6 +1392,98 @@
           "path": "Inkling-2-Mini-NVFP4-Q8_0.gguf",
           "size": 17627963488,
           "sha256": "d4fcaf47c7f3efbbe057bcf2e516076b7a517017308284b2032c92851edfbd37"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
+      "name": "inkling-mini-ora-2.6bpw",
+      "role": "Compact Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.6 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini (8.45 GB, 97.9% benchmark accuracy retention, +5.8 pp BFCL multi-turn tool calling vs Unsloth UD-IQ2_XXS), verified on llama.cpp b12858 with optional Unfiltered LoRA support.",
+      "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
+      "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
+      "only": [
+        "Inkling-2-Mini-Ora-2.6bpw.gguf"
+      ],
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "unfiltered_lora": "inkling-mini-uncensored-lora",
+      "answers": {
+        "label": "Inkling 2 Mini (Compact · Ora 2.6bpw)",
+        "memory_gib": 9.0,
+        "context_tokens": 19456
+      },
+      "last_modified": "2026-12-01T08:54:43.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Mini"
+      ],
+      "library": null,
+      "architectures": null,
+      "quantization": "Ora-2.6bpw",
+      "total_bytes": 8449066644,
+      "files": [
+        {
+          "path": "Inkling-2-Mini-Ora-2.6bpw.gguf",
+          "size": 8449059776,
+          "sha256": "c301933ae1023faae1831c0fac38b0605a442d23cf98435de5505ab1b1e8bd3b"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
+      "name": "inkling-mini-ora-2.4bpw",
+      "role": "Ultra-compact Local Llama answer model for 16 GB+ Apple silicon Macs: Ora Computing's 2.4 bpw mixed-sensitivity GGUF of thinkingmachines/Inkling-2-Mini (7.76 GB, 96.3% benchmark accuracy retention vs 93.2% for Unsloth UD-IQ1_S), verified on llama.cpp b12858 with optional Unfiltered LoRA support.",
+      "repo": "oracomputing/Inkling-2-Mini-Ora-GGUF",
+      "revision": "bb3f8842fbaa865e000796de404d737b604b2728",
+      "only": [
+        "Inkling-2-Mini-Ora-2.4bpw.gguf"
+      ],
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "unfiltered_lora": "inkling-mini-uncensored-lora",
+      "answers": {
+        "label": "Inkling 2 Mini (Ultra-Compact · Ora 2.4bpw)",
+        "memory_gib": 8.3,
+        "context_tokens": 19456
+      },
+      "last_modified": "2026-12-01T08:54:43.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Mini"
+      ],
+      "library": null,
+      "architectures": null,
+      "quantization": "Ora-2.4bpw",
+      "total_bytes": 7764277556,
+      "files": [
+        {
+          "path": "Inkling-2-Mini-Ora-2.4bpw.gguf",
+          "size": 7764270688,
+          "sha256": "f81ccaa973398ca861ddbd84b7cfe951730454f3dcdd7febd15b854f7cd35a51"
         },
         {
           "path": "chat_template.jinja",

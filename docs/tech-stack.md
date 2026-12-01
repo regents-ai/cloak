@@ -47,7 +47,7 @@ Complete code-level map of every **mode** and **integration** in Regents Cloak (
 | Binary / Artifact | Built From | Pinned Upstream | Role |
 | :--- | :--- | :--- | :--- |
 | `worker/cloak-worker-vmlx` + `mlx-swift_Cmlx.bundle` | `vmlx-worker/` | `osaurus-ai/vmlx-swift` (`52fdb628`) | Sandboxed pure-Swift MLX + JANGH2 + DSpark local chat worker |
-| `worker/cloak-rewriter-llama` | `llama-worker/` | `ggml-org/llama.cpp` `b12633` (`9c10c94e`) | Sandboxed zero-HTTP Metal GGUF worker (prompt rewriter + GGUF chat + LoRA) |
+| `worker/cloak-rewriter-llama` | `llama-worker/` | `ggml-org/llama.cpp` `b12858` (`bf062c60`) | Sandboxed zero-HTTP Metal GGUF worker (prompt rewriter + GGUF chat + LoRA) |
 | `near/cloak-near` | `guest/near/` | `dcap-qvl =0.7.1`, `rustls 0.23`, `chacha20poly1305 0.11` | Native arm64 Rust TEE verifier + E2EE v2 NEAR AI Cloud client |
 | `tor/tor` + `tor/libevent-2.1.7.dylib` | `host/build.sh` | Tor Browser `16.0.1` (`tor 0.4.9.16`) | Host-managed Tor client on owner-only Unix SOCKS socket |
 | `guest/Image` + `guest/initrd.gz` | `guest/build.sh` | Linux arm64 kernel + initramfs containing `cloak-sender`, `cloak-pay`, `zkapi-walletd`, `zkapi-clientd` (cover/check), `Node.js 24.22.2`, `Pi 1.3.0` | Ephemeral NIC-less Linux microVM (`2 vCPU`, `1 GiB RAM`, `vsock`-only) |
@@ -106,13 +106,15 @@ Every conversation thread in Cloak is **strictly self-contained** across both mo
   - `app/Sources/RegentsCloak/MenuPanel.swift`: `Local` mode pill.
   - `app/Sources/RegentsCloak/RegentsCloakApp.swift`: `⌘1` (`Local Mode`), `cloak://action/newLocalChat`, `WidgetSnapshot.localReady`.
 - **Credits, Notices, & Pins:**
-  - `app/Sources/RegentsCloak/CreditsView.swift`: `vmlx-swift & Apple MLX`, `llama.cpp`, `Inkling 2 Mini` (JANGH2, GGUF, Unfiltered LoRA).
-  - `app/Credits.html`, `THIRD_PARTY_NOTICES.md`, `app/release-notes.md`, `reference/sources.json` (`vmlx-swift` `52fdb628`, `llama.cpp` `b12633` `9c10c94e`).
+  - `app/Sources/RegentsCloak/CreditsView.swift`: `vmlx-swift & Apple MLX`, `llama.cpp`, `Inkling 2 Mini` (JANGH2, Ora Computing 2.6/2.4bpw, Unsloth & Xylolabs GGUF, Unfiltered LoRA).
+  - `app/Credits.html`, `THIRD_PARTY_NOTICES.md`, `app/release-notes.md`, `reference/sources.json` (`vmlx-swift` `52fdb628`, `llama.cpp` `b12858` `bf062c60`).
 
 ### 1.2 Places that *use* Local Mode at runtime
 - **Model catalog & RAM tiering:**
   - `app/manifest.py` & `app/Sources/CloakSupervisor/Manifest.swift`: defines `answerModels` with exact SHA-256 hashes, memory thresholds, and `engine` (`.vmlx` vs `.llama`):
     - `inkling-mini-jangh2` (`Inkling 2 Mini (Fast)`, `vmlx`, 10.21 GB, fits 16 GB+ Macs; measured ~56–64 tok/s on M4 Max 48 GB) — **default recommended on 16 GB+ Macs**.
+    - `inkling-mini-ora-2.6bpw` (`Inkling 2 Mini (Compact · Ora 2.6bpw)`, `llama`, 8.45 GB, 97.9% accuracy retention, fits 16 GB+ Macs, supports 44 MB `inkling-mini-uncensored-lora`).
+    - `inkling-mini-ora-2.4bpw` (`Inkling 2 Mini (Ultra-Compact · Ora 2.4bpw)`, `llama`, 7.76 GB, 96.3% accuracy retention, fits 16 GB+ Macs, supports 44 MB `inkling-mini-uncensored-lora`).
     - `inkling-mini-ud-q3-gguf` (`Inkling 2 Mini (24 GB GGUF)`, `llama`, 13.63 GB, supports 44 MB `inkling-mini-uncensored-lora`).
     - `inkling-mini-nvfp4-gguf` (`Inkling 2 Mini (Full Quality)`, `llama`, 17.63 GB, supports 44 MB `inkling-mini-uncensored-lora`).
   - `app/Sources/CloakSupervisor/ModelDownload.swift`: resumable HTTPS downloader with `.part` files, free-disk checks, and strict SHA-256 verification before activating.
@@ -125,7 +127,7 @@ Every conversation thread in Cloak is **strictly self-contained** across both mo
 - **Dual Sandboxed Local Workers (shared wire protocol in `rewriter-kit/`):**
   - `rewriter-kit/Sources/RewriterKit/`: `Frames.swift` (`L` load, `Q` query, `P` streaming partial answer, `A` final answer, `C` cancel), `Conversation.swift` (accepts assistant `reasoning_content`, rejects user `reasoning_content` with HTTP 400), `Reply.swift` (splits `<think>…</think>`, returns `reasoning_content` in final JSON, never streams thinking to `P` frames).
   - `vmlx-worker/Sources/cloak-worker-vmlx/VmlxWorker.swift`: pure-Swift MLX/JANGH2/DSpark runtime (`osaurus-ai/vmlx-swift`), injects `reasoning_content` into `Chat.Message` dictionary for `chat_template.jinja`, strips reasoning before `P` streaming, enforces 8,192-token thinking budget (`422` if exhausted).
-  - `llama-worker/Sources/CLlama/cloak_llama.cpp` + `llama-worker/Sources/CloakRewriterLlama/{Engine,Worker}.swift`: Metal `llama.cpp b12633` (`inkling2_loop` + PR `#32704` NVFP4 fix), supports `--lora` 44 MB uncensored LoRA, parses `reasoning_content` into `common_chat_msg.reasoning_content` with `enable_thinking = true`, `abort_callback` mid-chunk cancellation, 8,192-token thinking budget.
+  - `llama-worker/Sources/CLlama/cloak_llama.cpp` + `llama-worker/Sources/CloakRewriterLlama/{Engine,Worker}.swift`: Metal `llama.cpp b12858` (native Metal NVFP4 + Q2_0 + `inkling2_loop` + PR `#32704`), supports `--lora` 44 MB uncensored LoRA, parses `reasoning_content` into `common_chat_msg.reasoning_content` with `enable_thinking = true`, `abort_callback` mid-chunk cancellation, 8,192-token thinking budget.
 - **Tests:**
   - `app/Tests/CloakTests/StateMachineTests.swift` (`localModelTiersSelectByMacMemoryAndDecodeAdapter`, `localLlamaPreservesThinkingAcrossTurns`).
 
@@ -275,7 +277,7 @@ Every conversation thread in Cloak is **strictly self-contained** across both mo
 - `app/Sources/CloakSupervisor/Details.swift` & `DetailPicks.swift`: debounced speculative detail extraction (`Details.run`), preempted immediately by any real rewrite or chat request.
 - `app/Sources/CloakSupervisor/Supervisor.swift`: `rewrite(_:)`, `details(for:)`, `Relay.Resting` (unloads rewriter after `AppSettings.freeMemory` idle timeout, default 15 min, wakes seamlessly on next request).
 - `app/Sources/CloakDoor/Door.swift`: `rewriteInOrder(for:asked:)` — serializes per-app/per-agent conversation rewrite memory so multi-turn transcripts stay consistent and never skip rewriting.
-- `llama-worker/`: zero-HTTP Metal `llama.cpp b12633` helper running pinned `unsloth/Qwen3.5-9B-GGUF` (`Qwen3.5-9B-Q4_K_M.gguf`, 5.69 GB, SHA-256 verified) with GBNF grammar constraints & static system-prompt KV prefix reuse.
+- `llama-worker/`: zero-HTTP Metal `llama.cpp b12858` helper running pinned `unsloth/Qwen3.5-9B-GGUF` (`Qwen3.5-9B-Q4_K_M.gguf`, 5.69 GB, SHA-256 verified) with GBNF grammar constraints & static system-prompt KV prefix reuse.
 
 ---
 

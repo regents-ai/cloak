@@ -129,12 +129,13 @@ struct CreditsView: View {
     private static let models: [Entry] = [
         Entry(
             name: "Inkling 2 Mini",
-            summary: "Local chat weights (native NVFP4 + incoai DFlash 2, OsaurusAI JANGH2, Unsloth & Xylolabs GGUFs, optional AtomicChat LoRA).",
+            summary: "Local chat weights (native NVFP4 + incoai DFlash 2, OsaurusAI JANGH2, Ora Computing 2.6/2.4bpw, Unsloth & Xylolabs GGUFs, optional AtomicChat LoRA).",
             license: "Apache-2.0",
             links: [
                 .init("Base", "https://huggingface.co/thinkingmachines/Inkling-2-Mini"),
-                .init("DFlash 2", "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2"),
+                .init("Ora GGUF", "https://huggingface.co/oracomputing/Inkling-2-Mini-Ora-GGUF"),
                 .init("JANGH2", "https://huggingface.co/OsaurusAI/Inkling-2-Mini-JANGH2"),
+                .init("DFlash 2", "https://huggingface.co/incoai/Inkling-2-Mini-DFlash2"),
                 .init("LoRA", "https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF"),
             ]
         ),

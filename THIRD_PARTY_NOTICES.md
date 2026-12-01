@@ -20,7 +20,7 @@ Regents Cloak integrates with and bundles the following upstream projects, open-
 
 ## Bundled Open-Source Software & Licenses
 
-### 1. llama.cpp (`b12633`)
+### 1. llama.cpp (`b12858`)
 - **Source:** https://github.com/ggml-org/llama.cpp
 - **License:** MIT License
 - **Notice:**
@@ -260,6 +260,7 @@ Local model weights are downloaded directly from HuggingFace on user request and
 | **Inkling 2 Mini (Base & Native NVFP4)** | Thinking Machines | https://huggingface.co/thinkingmachines/Inkling-2-Mini | Apache-2.0 |
 | **Inkling 2 Mini DFlash 2 Draft** | incoai | https://huggingface.co/incoai/Inkling-2-Mini-DFlash2 | Apache-2.0 |
 | **Inkling 2 Mini (Fast / JANGH2)** | OsaurusAI | https://huggingface.co/OsaurusAI/Inkling-2-Mini-JANGH2 | Apache-2.0 |
+| **Inkling 2 Mini (Compact Ora 2.6bpw & 2.4bpw GGUF)** | Ora Computing | https://huggingface.co/oracomputing/Inkling-2-Mini-Ora-GGUF | Apache-2.0 |
 | **Inkling 2 Mini (GGUF tiers)** | Unsloth · Xylolabs · ggml-org | https://huggingface.co/unsloth/Inkling-2-Mini-GGUF · https://huggingface.co/Xylolabs/Inkling-2-Mini-GGUF | Apache-2.0 |
 | **Inkling 2 Mini Uncensored LoRA** | AtomicChat | https://huggingface.co/AtomicChat/Inkling-2-Mini-Uncensored-GGUF | Apache-2.0 |
 | **Qwen 3.8 Flash Next (64 GB+ JANG_2L & 128 GB+ JANG_4M)** | Qwen · OsaurusAI · JANGQ-AI | https://huggingface.co/Qwen/Qwen3.8-Flash-Next · https://huggingface.co/OsaurusAI/Qwen3.8-Flash-Next-JANG_2L · https://huggingface.co/JANGQ-AI/Qwen3.8-Flash-Next-JANG_4M | `qwen-community-1.0` |

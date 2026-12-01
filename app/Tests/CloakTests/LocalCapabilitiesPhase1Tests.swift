@@ -234,6 +234,8 @@ struct LocalCapabilitiesPhase1Tests {
             "qwen35-4b-vmlx",
             "inkling-mini-jangh2",
             "inkling-mini-nano",
+            "inkling-mini-ora-2.6bpw",
+            "inkling-mini-ora-2.4bpw",
             "inkling-mini-ud-q3-gguf",
             "inkling-mini-nvfp4-gguf",
             "qwen38-27b-vmlx",
