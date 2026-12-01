@@ -2,6 +2,14 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.5.6 (Beta) — 2026-11-30
+
+### Tiny-Download & UX Polish
+- **Live inline runtime-pack download progress & cancel**: Added real-time MB progress bars, SHA-256 verification labels, and 1-click Cancel for on-demand `vmlx` and `linux_vm` downloads across `MenuPanel`, `StartupProgressView`, and `ChatView` (`LocalBusy`), and wired `Supervisor.shutDown()` to cancel active `linux_vm` downloads immediately.
+- **Floating Quick Bar local-model fallback & Private Cloud toggle**: Added an inline 1-click **Download Inkling 2 Mini** card when no local model is installed yet, plus a Security-Profile-gated **Local / Private Cloud** toggle (always running 0ms local secret scrubbing before cloud dispatch).
+- **Connected Apps 1-click Test & Live AI Traffic deep-link**: Added a 1-click **Test** button next to **Disconnect** on wired coding tools verifying real localhost auth, latency, and Privacy Shield status (`200 OK · XXms · N models · Redaction ON`) at zero cloud cost, and wired clicking any Live AI Traffic row in the menu bar to open that exact request in the inspector.
+- **Copy & docs sync**: Standardized the last `"On-this-Mac"` string in Connected Apps to `"Local Mac only"` and synced `README.md` and `CHANGELOG.md`.
+
 ## v0.5.5 (Beta) — 2026-11-30
 
 ### Tiny Base Download & On-Demand Runtime Packs
