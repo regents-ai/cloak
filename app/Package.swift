@@ -37,7 +37,11 @@ let package = Package(
             dependencies: ["CloakControl"]),
         .executableTarget(
             name: "cloak",
-            dependencies: ["CloakControl", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
+            dependencies: [
+                "CloakControl",
+                "CloakDoor",
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+            ]),
         .testTarget(
             name: "CloakTests",
             dependencies: [

@@ -11,7 +11,19 @@ struct Cloak: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "cloak",
         abstract: "Control Cloak.",
-        subcommands: [StatusCommand.self, Start.self, Pause.self, Resume.self, Stop.self, Verify.self, Doctor.self, VerifyRelease.self, CryptoStatus.self])
+        subcommands: [
+            StatusCommand.self,
+            Start.self,
+            Pause.self,
+            Resume.self,
+            Stop.self,
+            Verify.self,
+            Doctor.self,
+            VerifyRelease.self,
+            CryptoStatus.self,
+            ScrubCommand.self,
+            MCPProxyCommand.self,
+        ])
 }
 
 struct Output: ParsableArguments {

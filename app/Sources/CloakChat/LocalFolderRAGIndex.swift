@@ -1,8 +1,173 @@
 import CloakControl
+import CoreServices
 import Foundation
 import NaturalLanguage
 import PDFKit
 import SQLite3
+import Synchronization
+
+/// Extracted Obsidian / Markdown PKM metadata (YAML frontmatter `title`, `tags`, `aliases`,
+/// inline `#tags`, and `[[wikilink]]` note targets) used to enrich Local Mode RAG search.
+public struct MarkdownNoteMetadata: Equatable, Sendable {
+    public let title: String?
+    public let tags: [String]
+    public let aliases: [String]
+    public let wikilinks: [String]
+
+    public init(title: String? = nil, tags: [String] = [], aliases: [String] = [], wikilinks: [String] = []) {
+        self.title = title
+        self.tags = tags
+        self.aliases = aliases
+        self.wikilinks = wikilinks
+    }
+
+    /// Parses YAML frontmatter (`title`, `tags`, `aliases`), inline `#tags`, and
+    /// `[[Target#Heading|Display]]` wikilinks from a Markdown document.
+    public static func parse(from markdown: String) -> MarkdownNoteMetadata {
+        let lines = markdown.components(separatedBy: .newlines)
+        var title: String?
+        var tags: [String] = []
+        var aliases: [String] = []
+        var bodyStartLine = 0
+
+        // 1. Optional YAML frontmatter fenced by `---` on line 0.
+        if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
+            var closingIdx: Int?
+            for i in 1..<min(lines.count, 120) {
+                let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+                if trimmed == "---" || trimmed == "..." {
+                    closingIdx = i
+                    break
+                }
+            }
+            if let endIdx = closingIdx {
+                bodyStartLine = endIdx + 1
+                var activeListKey: String?
+                for i in 1..<endIdx {
+                    let line = lines[i]
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+
+                    if trimmed.hasPrefix("- "), let key = activeListKey {
+                        let item = cleanYAMLValue(String(trimmed.dropFirst(2)))
+                        if !item.isEmpty {
+                            if key == "tags" || key == "tag" { tags.append(item.trimmingCharacters(in: CharacterSet(charactersIn: "#"))) }
+                            if key == "aliases" || key == "alias" { aliases.append(item) }
+                        }
+                        continue
+                    }
+
+                    activeListKey = nil
+                    guard let colon = trimmed.firstIndex(of: ":") else { continue }
+                    let key = trimmed[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                    let rawVal = trimmed[trimmed.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    switch key {
+                    case "title":
+                        let val = cleanYAMLValue(rawVal)
+                        if !val.isEmpty { title = val }
+                    case "tags", "tag":
+                        if rawVal.isEmpty {
+                            activeListKey = "tags"
+                        } else {
+                            for item in parseYAMLInlineList(rawVal) {
+                                let clean = item.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                                if !clean.isEmpty { tags.append(clean) }
+                            }
+                        }
+                    case "aliases", "alias":
+                        if rawVal.isEmpty {
+                            activeListKey = "aliases"
+                        } else {
+                            aliases.append(contentsOf: parseYAMLInlineList(rawVal).filter { !$0.isEmpty })
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. Scan body for `[[wikilinks]]` and inline `#tags` (skipping fenced code blocks).
+        var wikilinks: [String] = []
+        var seenLinks: Set<String> = []
+        var seenTags: Set<String> = Set(tags.map { $0.lowercased() })
+        var inCodeFence = false
+
+        for i in bodyStartLine..<lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                inCodeFence.toggle()
+                continue
+            }
+            if inCodeFence { continue }
+
+            // Extract `[[target#heading|alias]]`
+            var searchStart = line.startIndex
+            while let open = line.range(of: "[[", range: searchStart..<line.endIndex),
+                  let close = line.range(of: "]]", range: open.upperBound..<line.endIndex)
+            {
+                let inner = String(line[open.upperBound..<close.lowerBound])
+                let beforePipe = inner.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? inner
+                let beforeHash = beforePipe.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? beforePipe
+                let target = beforeHash.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !target.isEmpty {
+                    let key = target.lowercased()
+                    if seenLinks.insert(key).inserted {
+                        wikilinks.append(target)
+                    }
+                }
+                searchStart = close.upperBound
+            }
+
+            // Extract inline `#tag` tokens preceded by start-of-line or whitespace.
+            let scalars = Array(line)
+            var idx = 0
+            while idx < scalars.count {
+                if scalars[idx] == "#" {
+                    let precededByBoundary = (idx == 0) || scalars[idx - 1].isWhitespace || scalars[idx - 1] == "(" || scalars[idx - 1] == "["
+                    if precededByBoundary, idx + 1 < scalars.count, scalars[idx + 1].isLetter {
+                        var end = idx + 1
+                        while end < scalars.count {
+                            let c = scalars[end]
+                            if c.isLetter || c.isNumber || c == "_" || c == "-" || c == "/" {
+                                end += 1
+                            } else {
+                                break
+                            }
+                        }
+                        let tag = String(scalars[(idx + 1)..<end])
+                        if tag.count >= 2, seenTags.insert(tag.lowercased()).inserted {
+                            tags.append(tag)
+                        }
+                        idx = end
+                        continue
+                    }
+                }
+                idx += 1
+            }
+        }
+
+        return MarkdownNoteMetadata(title: title, tags: tags, aliases: aliases, wikilinks: wikilinks)
+    }
+
+    private static func cleanYAMLValue(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseYAMLInlineList(_ raw: String) -> [String] {
+        var stripped = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stripped.hasPrefix("[") && stripped.hasSuffix("]") {
+            stripped = String(stripped.dropFirst().dropLast())
+        }
+        return stripped
+            .split(separator: ",")
+            .map { cleanYAMLValue(String($0)) }
+            .filter { !$0.isEmpty }
+    }
+}
 
 /// A single line-cited or page-cited match returned by `LocalFolderRAGIndex`.
 public struct LocalFolderRAGHit: Equatable, Sendable, Identifiable {
@@ -63,7 +228,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
     }
 
     private static let excludedDirectories: Set<String> = [
-        ".git", ".hg", ".svn", "node_modules", ".build", "build", "DerivedData",
+        ".git", ".hg", ".svn", ".obsidian", ".trash", "node_modules", ".build", "build", "DerivedData",
         "target", "_build", "deps", ".venv", "venv", "__pycache__", ".next",
         ".nuxt", "dist", "Pods", ".swiftpm", ".cache", ".gradle", "vendor",
     ]
@@ -208,14 +373,16 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         }
     }
 
-    /// Searches indexed approved folders using SQLite FTS5 BM25 plus optional
-    /// Apple `NaturalLanguage` sentence-embedding semantic reranking.
+    /// Searches indexed approved folders using SQLite FTS5 BM25, Apple `NaturalLanguage`
+    /// semantic reranking, Markdown frontmatter/alias boosts, and optional 1-hop Obsidian
+    /// `[[wikilink]]` neighbor expansion.
     public func search(
         query: String,
         folders: [String],
         limit: Int = 6,
         maxTotalCharacters: Int = 6_000,
-        refreshIndex: Bool = true
+        refreshIndex: Bool = true,
+        includeWikilinkNeighbors: Bool = true
     ) -> [LocalFolderRAGHit] {
         let normalizedRoots = Self.normalizeFolders(folders)
         guard !normalizedRoots.isEmpty else { return [] }
@@ -236,7 +403,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         let embedding = NLEmbedding.sentenceEmbedding(for: .english)
         let queryText = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let scored: [LocalFolderRAGHit] = candidates.map { item in
+        let scored: [(hit: LocalFolderRAGHit, rawContent: String)] = candidates.map { item in
             // SQLite bm25() returns negative values where more negative == better match.
             let lexicalScore = max(0.05, -item.bm25)
             var semanticBoost = 0.0
@@ -253,26 +420,86 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
             for term in terms where lowerPath.contains(term) {
                 pathBoost += 0.9
             }
+            // Frontmatter title / alias / tag boost for Obsidian & Markdown notes.
+            var metadataBoost = 0.0
+            if lowerPath.hasSuffix(".md") || lowerPath.hasSuffix(".markdown") {
+                let meta = MarkdownNoteMetadata.parse(from: item.content)
+                let metaTokens = ([meta.title].compactMap { $0 } + meta.aliases + meta.tags)
+                    .map { $0.lowercased() }
+                for term in terms {
+                    if metaTokens.contains(where: { $0.contains(term) }) {
+                        metadataBoost += 0.75
+                    }
+                }
+            }
             let snippet = Self.makeFocusedSnippet(from: item.content, terms: terms, maxLength: 950)
-            return LocalFolderRAGHit(
+            let hit = LocalFolderRAGHit(
                 relativePath: item.relativePath,
                 citation: item.citation,
                 snippet: snippet,
-                score: lexicalScore + semanticBoost + pathBoost
+                score: lexicalScore + semanticBoost + pathBoost + metadataBoost
             )
+            return (hit, item.content)
         }.sorted { lhs, rhs in
-            if abs(lhs.score - rhs.score) > 0.0001 { return lhs.score > rhs.score }
-            return lhs.relativePath < rhs.relativePath
+            if abs(lhs.hit.score - rhs.hit.score) > 0.0001 { return lhs.hit.score > rhs.hit.score }
+            return lhs.hit.relativePath < rhs.hit.relativePath
         }
 
         var selected: [LocalFolderRAGHit] = []
+        var seenFiles: Set<String> = []
+        var wikilinkTargets: [String] = []
+        var seenTargets: Set<String> = []
         var usedChars = 0
-        for hit in scored.prefix(limit) {
+
+        for entry in scored.prefix(limit) {
+            let hit = entry.hit
             let cost = hit.formattedHeader.count + hit.snippet.count + 24
             if usedChars + cost > maxTotalCharacters, !selected.isEmpty { break }
             selected.append(hit)
+            seenFiles.insert(hit.relativePath.lowercased())
             usedChars += cost
+
+            if includeWikilinkNeighbors,
+               (hit.relativePath.lowercased().hasSuffix(".md") || hit.relativePath.lowercased().hasSuffix(".markdown"))
+            {
+                let meta = MarkdownNoteMetadata.parse(from: entry.rawContent)
+                for link in meta.wikilinks where seenTargets.insert(link.lowercased()).inserted {
+                    wikilinkTargets.append(link)
+                }
+            }
         }
+
+        // Optional 1-hop `[[wikilink]]` neighbor expansion for Obsidian / Markdown vaults.
+        if includeWikilinkNeighbors, !wikilinkTargets.isEmpty, selected.count < limit {
+            let baseNeighborScore = max(0.05, (selected.last?.score ?? 0.5) * 0.65)
+            let neighbors: [(relativePath: String, citation: String, content: String)] = lock.withLock {
+                guard ensureOpenLocked() else { return [] }
+                var found: [(String, String, String)] = []
+                for target in wikilinkTargets.prefix(4) {
+                    if let note = queryLinkedMarkdownNoteLocked(targetName: target, roots: normalizedRoots) {
+                        found.append(note)
+                    }
+                }
+                return found
+            }
+            for neighbor in neighbors {
+                guard selected.count < limit else { break }
+                guard !seenFiles.contains(neighbor.relativePath.lowercased()) else { continue }
+                let snippet = Self.makeFocusedSnippet(from: neighbor.content, terms: terms, maxLength: 750)
+                let hit = LocalFolderRAGHit(
+                    relativePath: neighbor.relativePath,
+                    citation: neighbor.citation,
+                    snippet: snippet,
+                    score: baseNeighborScore
+                )
+                let cost = hit.formattedHeader.count + hit.snippet.count + 24
+                if usedChars + cost > maxTotalCharacters { break }
+                selected.append(hit)
+                seenFiles.insert(neighbor.relativePath.lowercased())
+                usedChars += cost
+            }
+        }
+
         return selected
     }
 
@@ -590,6 +817,53 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         return out
     }
 
+    /// Resolves an Obsidian `[[targetName]]` wikilink to the opening chunk of a matching
+    /// Markdown note inside `roots` (matching either `<targetName>.md`, `/<targetName>.md`,
+    /// or `<targetName>.markdown` case-insensitively).
+    private func queryLinkedMarkdownNoteLocked(
+        targetName: String,
+        roots: [String]
+    ) -> (relativePath: String, citation: String, content: String)? {
+        guard let db, !roots.isEmpty else { return nil }
+        let cleaned = targetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let stem = cleaned.lowercased().hasSuffix(".md") ? String(cleaned.dropLast(3)) : cleaned
+        let placeholders = Array(repeating: "?", count: roots.count).joined(separator: ", ")
+        let sql = """
+        SELECT relative_path, citation, content
+        FROM chunks
+        WHERE root_path IN (\(placeholders))
+          AND (
+            lower(relative_path) LIKE ? ESCAPE '\\'
+            OR lower(relative_path) = ?
+            OR lower(relative_path) LIKE ? ESCAPE '\\'
+          )
+        ORDER BY id ASC
+        LIMIT 1
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        let escapedStem = stem.lowercased()
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
+        for (i, root) in roots.enumerated() {
+            bindText(stmt, index: Int32(1 + i), value: root)
+        }
+        let base = Int32(1 + roots.count)
+        bindText(stmt, index: base, value: "%/\(escapedStem).md")
+        bindText(stmt, index: base + 1, value: "\(stem.lowercased()).md")
+        bindText(stmt, index: base + 2, value: "%/\(escapedStem).markdown")
+
+        guard sqlite3_step(stmt) == SQLITE_ROW,
+              let relC = sqlite3_column_text(stmt, 0),
+              let citC = sqlite3_column_text(stmt, 1),
+              let contentC = sqlite3_column_text(stmt, 2)
+        else { return nil }
+        return (String(cString: relC), String(cString: citC), String(cString: contentC))
+    }
+
     private func setMetaLocked(key: String, value: String) {
         guard let db else { return }
         var stmt: OpaquePointer?
@@ -701,5 +975,121 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         let prefix = startOffset > 0 ? "…" : ""
         let suffix = endIdx < trimmed.endIndex ? "…" : ""
         return prefix + String(trimmed[startIdx..<endIdx]).trimmingCharacters(in: .whitespacesAndNewlines) + suffix
+    }
+}
+
+/// Event-driven, zero-polling macOS `FSEvents` directory watcher that incrementally updates
+/// `LocalFolderRAGIndex` whenever approved Obsidian vaults, notes, or code folders change.
+public final class LocalFolderRAGWatcher: @unchecked Sendable {
+    private let index: LocalFolderRAGIndex
+    private let debounceSeconds: Double
+    private let queue = DispatchQueue(label: "sh.regents.cloak.rag-watcher", qos: .utility)
+    private let lock = NSLock()
+    private var stream: FSEventStreamRef?
+    private var watchedFolders: [String] = []
+    private var pendingWorkItem: DispatchWorkItem?
+    private var onReindexed: (@Sendable (LocalFolderRAGStats) -> Void)?
+
+    public init(
+        index: LocalFolderRAGIndex = .shared,
+        debounceSeconds: Double = 0.6
+    ) {
+        self.index = index
+        self.debounceSeconds = max(0.05, debounceSeconds)
+    }
+
+    deinit {
+        stop()
+    }
+
+    /// Starts (or updates) event-driven `FSEvents` watching on `folders`.
+    /// Passing an empty list stops the watcher cleanly with zero background resources.
+    public func watch(
+        folders: [String],
+        onReindexed: (@Sendable (LocalFolderRAGStats) -> Void)? = nil
+    ) {
+        let normalized = Array(Set(
+            folders
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .map { URL(filePath: $0).standardizedFileURL.path }
+        )).sorted()
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        self.onReindexed = onReindexed
+        if normalized == watchedFolders && (stream != nil || normalized.isEmpty) {
+            return
+        }
+        stopLocked()
+        watchedFolders = normalized
+        guard !normalized.isEmpty else { return }
+
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(self).toOpaque(),
+            retain: nil,
+            release: nil,
+            copyDescription: nil
+        )
+        let paths = normalized as CFArray
+        let flags = FSEventStreamCreateFlags(
+            kFSEventStreamCreateFlagUseCFTypes
+                | kFSEventStreamCreateFlagFileEvents
+                | kFSEventStreamCreateFlagNoDefer
+        )
+        guard let created = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            { _, info, _, _, _, _ in
+                guard let info else { return }
+                let watcher = Unmanaged<LocalFolderRAGWatcher>.fromOpaque(info).takeUnretainedValue()
+                watcher.scheduleIncrementalReindex()
+            },
+            &context,
+            paths,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+            0.25,
+            flags
+        ) else { return }
+
+        FSEventStreamSetDispatchQueue(created, queue)
+        FSEventStreamStart(created)
+        stream = created
+    }
+
+    /// Stops watching immediately and cancels any pending debounced reindex.
+    public func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        stopLocked()
+        watchedFolders = []
+        onReindexed = nil
+    }
+
+    private func stopLocked() {
+        pendingWorkItem?.cancel()
+        pendingWorkItem = nil
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            self.stream = nil
+        }
+    }
+
+    private func scheduleIncrementalReindex() {
+        lock.lock()
+        pendingWorkItem?.cancel()
+        let folders = watchedFolders
+        let callback = onReindexed
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !folders.isEmpty else { return }
+            let stats = self.index.index(folders: folders)
+            callback?(stats)
+        }
+        pendingWorkItem = item
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + debounceSeconds, execute: item)
     }
 }

@@ -1096,6 +1096,45 @@ struct AgentsView: View {
                 LabeledContent("Port") {
                     Button("Change Port in Advanced…", action: showDoorSettings)
                 }
+                LabeledContent {
+                    Copyable(text: "cloak mcp-proxy --read-only -- <mcp-server-command>")
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("MCP Privacy Firewall")
+                        InfoButton(
+                            "About MCP Privacy Firewall",
+                            hint: "Wrap any stdio MCP server behind Cloak's local secret tripwire and read-only tool policy."
+                        ) {
+                            BulletNote(
+                                "Local Stdio MCP Firewall (cloak mcp-proxy)",
+                                bullets: [
+                                    "Sits between Claude Code, Codex, Grok Build, Prime Agent, Goose, or Zed and any local stdio MCP server.",
+                                    "Hard-blocks secrets/keys in outbound tools/call arguments (-32001) and scrubs secrets out of untrusted tool responses.",
+                                    "Supports --read-only, --allow-tools, --deny-tools, --mask-entities, and owner-only redacted audit logs (mcp-audit.jsonl).",
+                                    "Run `cloak mcp-proxy --print-config --read-only -- npx -y <server>` for a drop-in JSON snippet.",
+                                ])
+                        }
+                    }
+                }
+                LabeledContent {
+                    Copyable(text: "cloak scrub --install-hook")
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Git Pre-Commit Check")
+                        InfoButton(
+                            "About cloak scrub",
+                            hint: "Use Cloak's Privacy Shield directly on the terminal or as a Git pre-commit hook."
+                        ) {
+                            BulletNote(
+                                "Terminal Secret Scanner (cloak scrub)",
+                                bullets: [
+                                    "Run `cloak scrub --install-hook` inside any Git repo to block accidental secret commits before they leave your Mac.",
+                                    "Run `cloak scrub --check <files...>` or `cloak scrub --staged` (exits 2 on secret hit without echoing raw secrets).",
+                                    "Pipe text through `cloak scrub --mask-entities` to scrub secrets and private terms offline.",
+                                ])
+                        }
+                    }
+                }
             }
         } header: {
             Text("Advanced & Connection Details")

@@ -42,6 +42,12 @@ public enum LocalToolDetector {
         ),
         Spec(id: "codex", name: "Codex", binaries: ["codex"]),
         Spec(id: "prime-agent", name: "Prime Agent", binaries: ["prime-agent"]),
+        Spec(id: "fx", name: "fx (Vercel Labs)", binaries: ["fx"]),
+        Spec(id: "hermes", name: "Hermes", binaries: ["hermes"]),
+        Spec(id: "aider", name: "Aider", binaries: ["aider"]),
+        Spec(id: "cline", name: "Cline", binaries: ["cline"]),
+        Spec(id: "continue", name: "Continue", binaries: ["cn", "continue"]),
+        Spec(id: "zed", name: "Zed", binaries: ["zed"], appBundles: ["/Applications/Zed.app"]),
     ]
 
     /// Standard macOS CLI binary directories plus the current process PATH.

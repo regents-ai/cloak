@@ -169,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return window
     }()
+    private let folderRAGWatcher = LocalFolderRAGWatcher()
     #if DARKBLOOM
     /// Made at its window's first show (or at launch when Darkbloom is installed);
     /// UI SSE follows Darkbloom only while Inference Serving Settings is open, while
@@ -968,6 +969,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             for await enabled in Observations({ AppSettings.standard.clipboardSecretGuard }) {
                 ClipboardSecretGuard.shared.setEnabled(enabled)
+            }
+        }
+        // Event-driven FSEvents live RAG watcher for approved Local Access & Project Profile folders.
+        Task { [folderRAGWatcher] in
+            for await folders in Observations({
+                ProjectProfileResolver.effectiveApprovedFolders(
+                    active: AppSettings.standard.activeProjectProfile,
+                    globalFolders: AppSettings.standard.localApprovedFolders
+                )
+            }) {
+                folderRAGWatcher.watch(folders: folders)
             }
         }
         #if DARKBLOOM

@@ -1,7 +1,8 @@
 import Foundation
 
 /// Safe, reversible 1-click config wirer for local coding agents detected on
-/// this Mac (`Claude Code`, `Codex`, `Grok Build`, `OpenCode`, `Goose`, `Prime Agent`).
+/// this Mac (`Claude Code`, `Codex`, `Grok Build`, `OpenCode`, `Goose`, `Prime Agent`,
+/// `fx`, `Hermes`, `Aider`, `Cline`, `Continue`, `Zed`).
 ///
 /// Safety invariants:
 /// - Always saves a timestamped/original backup under `backupDir` before modifying
@@ -99,6 +100,15 @@ public enum AgentAutoWirer {
                   let configured = cloak["baseUrl"] as? String
             else { return false }
             return configured == openAIBaseURL
+        case "fx":
+            let path = home.appending(path: ".fx/settings.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = root["providers"] as? [String: Any],
+                  let cloak = providers["cloak"] as? [String: Any],
+                  let configured = cloak["base_url"] as? String
+            else { return false }
+            return configured == openAIBaseURL
         default:
             let envPath = home.appending(path: ".cloak/agents/\(toolID).env").path
             guard fm.fileExists(atPath: envPath),
@@ -162,7 +172,7 @@ public enum AgentAutoWirer {
         default:
             let path = home.appending(path: ".cloak/agents/\(toolID).env")
             guard let text = try? String(contentsOf: path, encoding: .utf8) else { return nil }
-            for prefix in ["export CLOAK_CODEX_API_KEY=", "export OPENAI_API_KEY="] {
+            for prefix in ["export CLOAK_CODEX_API_KEY=", "export CLOAK_FX_API_KEY=", "export OPENAI_API_KEY="] {
                 for line in text.split(separator: "\n") {
                     let trimmed = line.trimmingCharacters(in: .whitespaces)
                     if trimmed.hasPrefix(prefix) {
@@ -276,6 +286,122 @@ public enum AgentAutoWirer {
                 launchHint: "Run `prime-agent --provider cloak --model cloak` — requests now route through Cloak."
             )
 
+        case "fx":
+            let target = home.appending(path: ".fx/settings.json")
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export CLOAK_FX_API_KEY=\"\(apiKey)\"",
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            try mergeFxSettings(at: target, openAIBaseURL: openAIBaseURL, backupFile: backups.appending(path: "fx.json"))
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .nativeConfig,
+                configPath: target.path,
+                summary: "Added the `cloak` provider to ~/.fx/settings.json and saved scoped key to \(envFile.path) (0600).",
+                launchHint: "source ~/.cloak/agents/fx.env && fx --provider cloak"
+            )
+
+        case "hermes":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/hermes.env (0600).",
+                launchHint: "source ~/.cloak/agents/hermes.env && hermes"
+            )
+
+        case "aider":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_API_BASE=\"\(openAIBaseURL)\"",
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/aider.env (0600).",
+                launchHint: "source ~/.cloak/agents/aider.env && aider --model openai/cloak"
+            )
+
+        case "cline":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                    "export ANTHROPIC_BASE_URL=\"\(baseURL)\"",
+                    "export ANTHROPIC_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/cline.env (0600).",
+                launchHint: "source ~/.cloak/agents/cline.env && cline (or set OpenAI-Compatible Base URL to \(openAIBaseURL))"
+            )
+
+        case "continue":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/continue.env (0600).",
+                launchHint: "source ~/.cloak/agents/continue.env && cn (or set apiBase: \(openAIBaseURL) in ~/.continue/config.yaml)"
+            )
+
+        case "zed":
+            let envFile = try writeEnvProfile(
+                toolID: tool.id,
+                lines: [
+                    "export OPENAI_BASE_URL=\"\(openAIBaseURL)\"",
+                    "export OPENAI_API_KEY=\"\(apiKey)\"",
+                    "export ANTHROPIC_BASE_URL=\"\(baseURL)\"",
+                    "export ANTHROPIC_API_KEY=\"\(apiKey)\"",
+                ],
+                home: home
+            )
+            return WireOutcome(
+                toolID: tool.id,
+                toolName: tool.name,
+                mode: .envProfile,
+                configPath: envFile.path,
+                summary: "Saved owner-only Cloak profile to ~/.cloak/agents/zed.env (0600).",
+                launchHint: "In Zed Settings → Agent Panel → OpenAI Compatible, set api_url to \(openAIBaseURL) (or `source ~/.cloak/agents/zed.env`)."
+            )
+
         case "grok-build":
             let envFile = try writeEnvProfile(
                 toolID: tool.id,
@@ -354,6 +480,14 @@ public enum AgentAutoWirer {
         case "prime-agent":
             let target = home.appending(path: ".prime/agent/models.json")
             changed = try restorePrimeAgentModels(at: target, backupFile: backups.appending(path: "prime-agent.json"))
+        case "fx":
+            let target = home.appending(path: ".fx/settings.json")
+            changed = try restoreFxSettings(at: target, backupFile: backups.appending(path: "fx.json"))
+            let envFile = home.appending(path: ".cloak/agents/fx.env")
+            if fm.fileExists(atPath: envFile.path) {
+                try? fm.removeItem(at: envFile)
+                changed = true
+            }
         default:
             let envFile = home.appending(path: ".cloak/agents/\(toolID).env")
             if fm.fileExists(atPath: envFile.path) {
@@ -527,6 +661,66 @@ public enum AgentAutoWirer {
     }
 
     private static func restorePrimeAgentModels(at target: URL, backupFile: URL) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path),
+              let data = try? Data(contentsOf: target),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var providers = root["providers"] as? [String: Any]
+        else { return false }
+
+        let backup: TextBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(TextBackup.self, from: $0) }
+        providers.removeValue(forKey: "cloak")
+        if providers.isEmpty {
+            root.removeValue(forKey: "providers")
+        } else {
+            root["providers"] = providers
+        }
+        if root.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func mergeFxSettings(at target: URL, openAIBaseURL: String, backupFile: URL) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        var root: [String: Any] = [:]
+        if existed, let data = try? Data(contentsOf: target),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = parsed
+        }
+        if !fm.fileExists(atPath: backupFile.path) {
+            let prevContent = existed ? (try? String(contentsOf: target, encoding: .utf8)) : nil
+            let backup = TextBackup(existed: existed, previousContent: prevContent)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        var providers = (root["providers"] as? [String: Any]) ?? [:]
+        providers["cloak"] = [
+            "protocol": "openai-chat-completions",
+            "base_url": openAIBaseURL,
+            "auth": [
+                "type": "bearer",
+                "env": "CLOAK_FX_API_KEY",
+            ],
+            "fetch_models": false,
+            "model_defaults": [
+                "context_window": 128_000,
+                "max_output_tokens": 8_192,
+                "supports_tool_use": true,
+            ],
+        ]
+        root["providers"] = providers
+
+        let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+    }
+
+    private static func restoreFxSettings(at target: URL, backupFile: URL) throws -> Bool {
         let fm = FileManager.default
         guard fm.fileExists(atPath: target.path),
               let data = try? Data(contentsOf: target),
