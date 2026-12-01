@@ -452,7 +452,7 @@ struct AgentsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("No apps connected yet.")
                         .font(.callout.weight(.medium))
-                    Text("Connect Claude Code, OpenCode, Goose, Cursor, Cline, or another tool to give it a destination, spending limit, and inspectable requests.")
+                    Text("Connect Claude Code, Codex, Grok Build, OpenCode, Goose, or any OpenAI/Anthropic tool to give it a destination, spending limit, and inspectable requests.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1968,7 +1968,7 @@ private enum ClientPreset: String, CaseIterable, Identifiable {
             return (
                 "OpenAI-Compatible Environment",
                 "OPENAI_BASE_URL=\(door.address) OPENAI_API_KEY=\(pass)",
-                "Works with Cursor, Cline, Continue, Aider, Zed ACP agents, and OpenAI SDKs."
+                "Works with Grok Build, Codex, Hermes, Cline, Continue, Aider, Zed ACP agents, and OpenAI SDKs."
             )
         }
     }
@@ -1981,7 +1981,7 @@ private struct AddApp: View {
     @State private var name = ""
     @State private var preset: ClientPreset = .claudeCode
 
-    private static let quickNames = ["Claude Code", "OpenCode", "Goose", "Cursor", "Cline"]
+    private static let quickNames = ["Claude Code", "Codex", "Grok Build", "OpenCode", "Goose"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

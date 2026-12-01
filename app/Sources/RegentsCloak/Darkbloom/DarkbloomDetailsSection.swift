@@ -9,7 +9,7 @@ struct DarkbloomLocalAPISection: View {
 
     private static let localAPIBullets = [
         "OpenAI-compatible API served locally on this Mac by Darkbloom.",
-        "Use this address and key in external apps or coding agents (OpenCode, Hermes, Cursor, custom scripts).",
+        "Use this address and key in external apps or coding agents (OpenCode, Hermes, Grok Build, custom scripts).",
         "Cloak's own Local Mode uses its built-in engine directly and does not need these credentials.",
     ]
 
@@ -44,7 +44,7 @@ struct DarkbloomLocalAPISection: View {
                 }
             }
         } footer: {
-            Text("Point local apps, scripts, or coding agents (OpenCode, Hermes, Cursor) to this address and key to query the MLX model running on this Mac.")
+            Text("Point local apps, scripts, or coding agents (OpenCode, Hermes, Grok Build) to this address and key to query the MLX model running on this Mac.")
                 .foregroundStyle(.secondary)
         }
     }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Safe, reversible 1-click config wirer for local coding agents detected on
-/// this Mac (`Claude Code`, `OpenCode`, `Goose`, `Codex`, `Grok Build`, `Cursor`).
+/// this Mac (`Claude Code`, `Codex`, `Grok Build`, `OpenCode`, `Goose`).
 ///
 /// Safety invariants:
 /// - Always saves a timestamped/original backup under `backupDir` before modifying
@@ -13,7 +13,7 @@ public enum AgentAutoWirer {
     public enum WiringMode: String, Sendable, Equatable {
         /// Modifies the tool's native config file directly with reversible backup.
         case nativeConfig
-        /// Writes a scoped `0600` env file + ready-to-paste command (e.g., Cursor GUI or Grok Build CLI).
+        /// Writes a scoped `0600` env file + ready-to-paste command (e.g., Grok Build CLI or GUI).
         case envProfile
     }
 
@@ -256,13 +256,17 @@ public enum AgentAutoWirer {
                 ],
                 home: home
             )
+            let isAppBundle = tool.path.hasSuffix(".app")
+            let hint = isAppBundle
+                ? "In Grok Build Settings → Models → Override OpenAI Base URL, paste \(openAIBaseURL) and your Cloak API key (or run `source ~/.cloak/agents/grok-build.env`)."
+                : "source ~/.cloak/agents/grok-build.env && grok"
             return WireOutcome(
                 toolID: tool.id,
                 toolName: tool.name,
                 mode: .envProfile,
                 configPath: envFile.path,
                 summary: "Saved owner-only Cloak credentials to ~/.cloak/agents/grok-build.env (0600).",
-                launchHint: "source ~/.cloak/agents/grok-build.env && grok"
+                launchHint: hint
             )
 
         default:
@@ -274,16 +278,13 @@ public enum AgentAutoWirer {
                 ],
                 home: home
             )
-            let hint = tool.id == "cursor"
-                ? "In Cursor Settings → Models → Override OpenAI Base URL, paste \(openAIBaseURL) and your Cloak API key."
-                : "source ~/.cloak/agents/\(tool.id).env"
             return WireOutcome(
                 toolID: tool.id,
                 toolName: tool.name,
                 mode: .envProfile,
                 configPath: envFile.path,
                 summary: "Saved owner-only Cloak profile to ~/.cloak/agents/\(tool.id).env (0600).",
-                launchHint: hint
+                launchHint: "source ~/.cloak/agents/\(tool.id).env"
             )
         }
     }

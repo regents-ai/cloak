@@ -219,6 +219,17 @@ struct Package1SimplificationTests {
         let detected = LocalToolDetector.detectInstalled(searchDirectories: [dir], checkAppBundles: false)
         #expect(detected.map(\.id) == ["claude-code", "goose", "grok-build"])
         #expect(detected.map(\.name) == ["Claude Code", "Goose", "Grok Build"])
+
+        // Legacy `cursor` binary maps directly to Grok Build.
+        let legacyDir = FileManager.default.temporaryDirectory.appending(path: "cloak-legacy-grok-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        let cursorBin = legacyDir.appending(path: "cursor")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: cursorBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cursorBin.path)
+        let legacyDetected = LocalToolDetector.detectInstalled(searchDirectories: [legacyDir], checkAppBundles: false)
+        #expect(legacyDetected.map(\.id) == ["grok-build"])
+        #expect(legacyDetected.map(\.name) == ["Grok Build"])
     }
 }
 

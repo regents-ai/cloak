@@ -7,7 +7,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/regents-ai/cloak?label=release)](https://github.com/regents-ai/cloak/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Regents Cloak** is a free, open-source (MIT) macOS menu bar app for private AI — run models offline on Apple Silicon (`vmlx-swift` MLX, `nanoattention`, and Metal `llama.cpp` + `libmtmd` vision), route Claude Code and Cursor through a localhost secret-redaction gateway (`CloakDoor`, `127.0.0.1:8742`), or step up to hardware-attested TEE, Tor, and zkAPI cloud rails behind an enforceable 3-tier **Security Profile**.
+**Regents Cloak** is a free, open-source (MIT) macOS menu bar app for private AI — run models offline on Apple Silicon (`vmlx-swift` MLX, `nanoattention`, and Metal `llama.cpp` + `libmtmd` vision), route Claude Code, Codex, Grok Build, OpenCode, Goose, and any OpenAI/Anthropic coding agent through a localhost secret-redaction gateway (`CloakDoor`, `127.0.0.1:8742`), or step up to hardware-attested TEE, Tor, and zkAPI cloud rails behind an enforceable 3-tier **Security Profile**.
 
 [Website](https://regents.sh/cloak) · [Pricing](https://regents.sh/pricing) · [Claude Code Quickstart](https://regents.sh/docs/cloak/claude-code) · [Reference Docs](https://regents.sh/docs/cloak/reference) · [Releases](https://github.com/regents-ai/cloak/releases) · [Changelog](CHANGELOG.md)
 
@@ -114,7 +114,7 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
 claude
 ```
 
-**OpenAI-compatible clients (`OpenCode`, `Goose`, `Cursor`, `Cline`, `Aider`, SDKs):**
+**OpenAI-compatible clients (`Codex`, `Grok Build`, `OpenCode`, `Goose`, `Hermes`, `Cline`, `Aider`, SDKs):**
 
 ```sh
 curl http://127.0.0.1:8742/v1/chat/completions \

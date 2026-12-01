@@ -678,7 +678,7 @@ public actor Near {
     /// E2EE-covered schema accepted by `cloak-near` (`guest/near/src/chat.rs`), stripping
     /// uncovered client extensions (e.g. `top_k`, `stream_options`, `metadata`, `user`,
     /// `reasoning_effort`, non-function tools, or `cache_control`) so Connected Apps
-    /// (Claude Code, OpenCode, Goose, Cursor) never fail strict E2EE sealing.
+    /// (Claude Code, Codex, Grok Build, OpenCode, Goose) never fail strict E2EE sealing.
     ///
     /// Preserves the requested `model` when it is in `allowedModels` (a verified NEAR
     /// Confidential TEE model); maps unknown/foreign client model names (e.g.

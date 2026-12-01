@@ -34,9 +34,13 @@ public enum LocalToolDetector {
         Spec(id: "claude-code", name: "Claude Code", binaries: ["claude"]),
         Spec(id: "opencode", name: "OpenCode", binaries: ["opencode"]),
         Spec(id: "goose", name: "Goose", binaries: ["goose"]),
-        Spec(id: "grok-build", name: "Grok Build", binaries: ["grok", "grok-build"]),
+        Spec(
+            id: "grok-build",
+            name: "Grok Build",
+            binaries: ["grok", "grok-build", "cursor"],
+            appBundles: ["/Applications/Grok Build.app", "/Applications/Cursor.app"]
+        ),
         Spec(id: "codex", name: "Codex", binaries: ["codex"]),
-        Spec(id: "cursor", name: "Cursor", binaries: ["cursor"], appBundles: ["/Applications/Cursor.app"]),
     ]
 
     /// Standard macOS CLI binary directories plus the current process PATH.

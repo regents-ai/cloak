@@ -1536,7 +1536,7 @@ final class AppSettings {
     }
 }
 
-/// Payment / inference rail for Connected Apps (Claude Code, OpenCode, Goose, Cursor, Cline, Aider, etc.).
+/// Payment / inference rail for Connected Apps (Claude Code, Codex, Grok Build, OpenCode, Goose, Hermes, Cline, Aider, etc.).
 enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     case local
     case near
