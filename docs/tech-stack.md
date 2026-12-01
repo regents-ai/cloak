@@ -1,6 +1,6 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
-> **Release scope:** `v0.6.2` Beta (`0.6.2-351`) + `main` (`regents-ai/cloak`, MIT license).  
+> **Release scope:** `v0.6.3` Beta (`regents-ai/cloak`, MIT license).  
 > **Last verified against source:** `2026-12-01`.  
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/` Everystate TLA+ and OpenShell Z3 SMT proofs), but its full implementation has not yet undergone an independent third-party security audit.
 

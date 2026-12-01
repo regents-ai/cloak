@@ -2,6 +2,15 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.6.3 (Beta) — 2026-12-01
+
+### Simplified Cloak Firewall, Stdio MCP Privacy Firewall, `cloak scrub`, 12 Agent Wirers & Obsidian Live RAG
+- **Simplified Cloak Firewall & 3-Card Connected Apps UI (`FirewallLevel.swift`, `AppSettings.swift`, `SettingsView.swift`, `AgentsView.swift`)**: Collapsed ~22 scattered privacy, transport, and spend switches into 3 plain-English controls — **Where AI can run** (`Local Mac only` / `zkAPI only` / `Cloud allowed`), **Cloak Firewall** (`Standard` / `Strict` / `Paranoid` / `Custom`), and one **Daily spend cap** (`More limits & receipts…` expandable). Removed duplicate `Rewrite wording` and standalone Clipboard Guard switches from General, tucked per-provider Tor/signature controls behind each Private Cloud tab's `Advanced` disclosure, and reorganized Connected Apps into 3 cards (**Apps on this Mac**, **Cloak Firewall**, **Recent Activity**) while keeping every individual toggle under `Customize firewall rules` (never silently widening `SecurityProfile` or silently downloading Neural PII weights).
+- **Local Stdio MCP Privacy Firewall (`MCPPrivacyProxy.swift`, `cloak mcp-proxy`)**: Transparent JSON-RPC 2.0 stdio firewall wrapping any local MCP server — hard-blocks secrets in outbound `tools/call` arguments (`-32001`), scrubs secrets from untrusted MCP tool responses (`-32003` fail-closed fallback), enforces `--read-only` / `--allow-tools` / `--deny-tools` (`-32002`), writes owner-only (`0600`) redacted JSONL audit records (`mcp-audit.jsonl`), and prints drop-in JSON snippets (`--print-config`).
+- **Terminal Secret Scanner & Git Pre-Commit Hook (`ScrubEngine.swift`, `cloak scrub`)**: Exposes `PrivacyShield` directly on the terminal (`cloak scrub --check`, `cloak scrub --staged`, `cloak scrub --install-hook`, `--mask-entities`, `--json`) without ever echoing raw secret values.
+- **12 Coding Agents with 1-Click Reversible Wiring (`LocalToolDetector.swift`, `AgentAutoWirer.swift`, `NeuralPIIDetector.swift`)**: Renamed Cursor → **Grok Build** (preserving legacy binary/app detection) and added detection and reversible wiring for **Prime Agent**, **`fx` (Vercel Labs)**, **Hermes**, **Aider**, **Cline**, **Continue**, and **Zed**.
+- **Obsidian PKM & Event-Driven `FSEvents` Local Folder RAG (`LocalFolderRAGIndex.swift`, `RegentsCloakApp.swift`)**: Added YAML frontmatter (`title`/`tags`/`aliases`), 1-hop `[[wikilink]]` neighbor expansion, `.obsidian`/`.trash` exclusion, and zero-polling `FSEvents` live reindexing for approved folders and Project Profiles.
+
 ## v0.6.2 (Beta) — 2026-12-01
 
 ### Ora Inkling 2 Mini GGUFs with `libmtmd` Vision & Event-Driven Darkbloom QoS
