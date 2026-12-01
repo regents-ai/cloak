@@ -18,6 +18,8 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
     public var allowedAlternatives: [Door.MacRoute]
     /// Optional per-app daily spending cap in micro-USD (`$1.00 = 1_000_000`).
     public var dailyLimitMicroUSD: UInt64?
+    /// Optional per-app calendar-month spending cap in micro-USD (`$1.00 = 1_000_000`).
+    public var monthlyLimitMicroUSD: UInt64?
     /// Optional per-app per-request spending cap in micro-USD.
     public var perRequestLimitMicroUSD: UInt64?
     /// Optional Saved Project Profile ID scoped to this app for private terms & context.
@@ -32,6 +34,7 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
         modelOverride: String? = nil,
         allowedAlternatives: [Door.MacRoute] = [],
         dailyLimitMicroUSD: UInt64? = nil,
+        monthlyLimitMicroUSD: UInt64? = nil,
         perRequestLimitMicroUSD: UInt64? = nil,
         projectID: UUID? = nil,
         isPaused: Bool = false
@@ -40,6 +43,7 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
         self.modelOverride = modelOverride
         self.allowedAlternatives = allowedAlternatives
         self.dailyLimitMicroUSD = dailyLimitMicroUSD
+        self.monthlyLimitMicroUSD = monthlyLimitMicroUSD
         self.perRequestLimitMicroUSD = perRequestLimitMicroUSD
         self.projectID = projectID
         self.isPaused = isPaused
@@ -377,6 +381,10 @@ public final class Door {
         let boundlessAttribution: @Sendable () -> Bool
         /// Optional on-device neural PII detector (`NewmeanPII`) invoked when `privacyPolicy().neuralPII == true`.
         let neuralDetector: NeuralSpanDetector?
+        /// Optional opt-in Smart Private Router auto-failover rails ordered by preset & runtime health.
+        let autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
+        /// Optional callback recording live rail success/failure for `SmartRouterHealthTracker`.
+        let onRailOutcome: @Sendable (MacRoute, Bool, String?) -> Void
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -405,7 +413,9 @@ public final class Door {
             privacyPolicyForProject: (@Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?))? = nil,
             routeTransportDescription: (@Sendable (MacRoute) -> String)? = nil,
             boundlessAttribution: @escaping @Sendable () -> Bool = { false },
-            neuralDetector: NeuralSpanDetector? = nil
+            neuralDetector: NeuralSpanDetector? = nil,
+            autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
+            onRailOutcome: @escaping @Sendable (MacRoute, Bool, String?) -> Void = { _, _, _ in }
         ) {
             self.reword = reword
             self.queue = queue
@@ -453,6 +463,8 @@ public final class Door {
             }
             self.boundlessAttribution = boundlessAttribution
             self.neuralDetector = neuralDetector
+            self.autoFailoverRoutes = autoFailoverRoutes
+            self.onRailOutcome = onRailOutcome
         }
     }
 
@@ -1342,7 +1354,8 @@ public final class Door {
     }
 
     /// Candidate routes for `app`: primary route followed by any explicitly configured
-    /// `allowedAlternatives` (Mac apps only; guest agent tasks keep their fixed box route).
+    /// `allowedAlternatives` and optional opt-in Smart Private Router auto-failover rails
+    /// (Mac apps only; guest agent tasks keep their fixed box route).
     private func candidateRoutes(primary: MacRoute, for app: UUID, from side: Side) -> [MacRoute] {
         guard side == .mac, app != Self.probeAppID,
             let record = apps.first(where: { $0.id == app })
@@ -1351,6 +1364,11 @@ public final class Door {
         var list = [primary]
         for alt in record.policy.allowedAlternatives where seen.insert(alt).inserted {
             list.append(alt)
+        }
+        if primary.isCloud {
+            for autoAlt in parts.autoFailoverRoutes(primary) where autoAlt.isCloud && seen.insert(autoAlt).inserted {
+                list.append(autoAlt)
+            }
         }
         return list
     }
@@ -1758,6 +1776,7 @@ public final class Door {
             let payment: Payment = (route == .zkapi) ? .zkapi : .tempo
             let spendPolicy = parts.spendPolicy()
             let appDailyLimit = appRecord?.policy.dailyLimitMicroUSD
+            let appMonthlyLimit = appRecord?.policy.monthlyLimitMicroUSD
             let appPerCallLimit = appRecord?.policy.perRequestLimitMicroUSD
             let currentSnapshot = await parts.spendLedger.snapshot()
 
@@ -1769,18 +1788,26 @@ public final class Door {
             } else {
                 0
             }
+            let globalRemainingMonthly: UInt64? = spendPolicy.monthlyLimitMicroUSD.map { limit in
+                currentSnapshot.remainingThisMonthMicroUSD(limit: limit)
+            }
             let appSummary = currentSnapshot.spendSummary(for: app)
             let appRemainingDaily: UInt64? = appDailyLimit.map { limit in
                 currentSnapshot.corruption != nil ? 0 : appSummary.remainingTodayMicroUSD(limit: limit)
+            }
+            let appRemainingMonthly: UInt64? = appMonthlyLimit.map { limit in
+                currentSnapshot.corruption != nil ? 0 : appSummary.remainingThisMonthMicroUSD(limit: limit)
             }
 
             var caps: [UInt64] = []
             if spendPolicy.enabled {
                 caps.append(spendPolicy.perCallLimitMicroUSD)
                 caps.append(globalRemainingDaily)
+                if let globalRemainingMonthly { caps.append(globalRemainingMonthly) }
             }
             if let appPerCallLimit { caps.append(appPerCallLimit) }
             if let appRemainingDaily { caps.append(appRemainingDaily) }
+            if let appRemainingMonthly { caps.append(appRemainingMonthly) }
             let enforceOutputCap = !caps.isEmpty
             let effectiveCap = caps.min() ?? UInt64.max
 
@@ -1820,6 +1847,7 @@ public final class Door {
                 quote,
                 policy: spendPolicy,
                 appDailyLimitMicroUSD: appDailyLimit,
+                appMonthlyLimitMicroUSD: appMonthlyLimit,
                 appPerCallLimitMicroUSD: appPerCallLimit)
             spendSnapshot = await parts.spendLedger.snapshot()
             switch decision {
@@ -2028,8 +2056,24 @@ public final class Door {
                     }
                 }
             }
+            let settledRoute: MacRoute = switch ready.way {
+            case .local: .local
+            case .near: .near
+            case .venice: .venice
+            case .wallet: .tempo
+            case .payer: .zkapi
+            }
+            parts.onRailOutcome(settledRoute, true, nil)
             return .sent(ready.listed, .success(response))
         } catch {
+            let failedRoute: MacRoute = switch ready.way {
+            case .local: .local
+            case .near: .near
+            case .venice: .venice
+            case .wallet: .tempo
+            case .payer: .zkapi
+            }
+            parts.onRailOutcome(failedRoute, false, error.code)
             if let reservationID = ready.reservationID {
                 let finalStatus: SpendReceipt.Status
                 if providerResponded {

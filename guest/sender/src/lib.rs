@@ -62,6 +62,7 @@ use tempo_alloy::rpc::TempoTransactionRequest;
 use tempo_alloy::TempoNetwork;
 
 pub mod arc;
+pub mod relay;
 
 /// The guest's vsock port the host connects to.
 pub const PORT: u32 = 8020;
@@ -400,6 +401,49 @@ pub enum Request {
         #[serde(rename = "transferId")]
         transfer_id: String,
     },
+    /// Quotes a live Relay.link cross-rail transfer across Arc, Base, Tempo, and Ethereum.
+    RelayQuote {
+        #[serde(rename = "originChainId")]
+        origin_chain_id: u64,
+        #[serde(rename = "destinationChainId")]
+        destination_chain_id: u64,
+        user: Address,
+        recipient: Address,
+        #[serde(rename = "amountAtomic")]
+        amount_atomic: String,
+    },
+    /// Polls live Relay.link intent settlement status (`GET /intents/status/v3`).
+    RelayStatus {
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
+    /// Sends a plain native Arc USDC deposit to a reviewed Relay deposit address (`chainID 5042`).
+    RelayArcDeposit {
+        key: B256,
+        to: Address,
+        amount: Amount,
+    },
+    /// Sends a locally-encoded Tempo `USDC.e` transfer to a reviewed Relay deposit address (`chainID 4217`).
+    RelayTempoDeposit {
+        key: B256,
+        to: Address,
+        amount: Amount,
+    },
+    /// Signs and submits a gasless EIP-3009 Base USDC `ReceiveWithAuthorization` permit to Relay.
+    RelayBasePermit {
+        key: B256,
+        #[serde(rename = "requestId")]
+        request_id: String,
+        #[serde(rename = "permitApi")]
+        permit_api: String,
+        to: Address,
+        amount: Amount,
+        #[serde(rename = "validAfter")]
+        valid_after: u64,
+        #[serde(rename = "validBefore")]
+        valid_before: u64,
+        nonce: B256,
+    },
 }
 
 impl Request {
@@ -424,6 +468,11 @@ impl Request {
             Self::CircleGatewayTransfer { .. } => "circle_gateway_transfer",
             Self::CircleGatewayEstimate { .. } => "circle_gateway_estimate",
             Self::CircleGatewayStatus { .. } => "circle_gateway_status",
+            Self::RelayQuote { .. } => "relay_quote",
+            Self::RelayStatus { .. } => "relay_status",
+            Self::RelayArcDeposit { .. } => "relay_arc_deposit",
+            Self::RelayTempoDeposit { .. } => "relay_tempo_deposit",
+            Self::RelayBasePermit { .. } => "relay_base_permit",
         }
     }
 }
@@ -951,6 +1000,53 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         }
         Request::CircleGatewayStatus { transfer_id } => {
             arc::circle_gateway_status(network, &transfer_id).await
+        }
+        Request::RelayQuote {
+            origin_chain_id,
+            destination_chain_id,
+            user,
+            recipient,
+            amount_atomic,
+        } => {
+            relay::relay_quote(
+                network,
+                origin_chain_id,
+                destination_chain_id,
+                user,
+                recipient,
+                &amount_atomic,
+            )
+            .await
+        }
+        Request::RelayStatus { request_id } => relay::relay_status(network, &request_id).await,
+        Request::RelayArcDeposit { key, to, amount } => {
+            relay::relay_arc_deposit(network, key, to, amount).await
+        }
+        Request::RelayTempoDeposit { key, to, amount } => {
+            relay::relay_tempo_deposit(network, key, to, amount).await
+        }
+        Request::RelayBasePermit {
+            key,
+            request_id,
+            permit_api,
+            to,
+            amount,
+            valid_after,
+            valid_before,
+            nonce,
+        } => {
+            relay::relay_base_permit(
+                network,
+                key,
+                &request_id,
+                &permit_api,
+                to,
+                amount,
+                valid_after,
+                valid_before,
+                nonce,
+            )
+            .await
         }
     }
 }

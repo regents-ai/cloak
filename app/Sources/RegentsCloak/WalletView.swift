@@ -80,6 +80,7 @@ struct WalletView: View {
     @State private var tab: FundsTab
     @State private var showingTerms = false
     @State private var showingRecovery = false
+    @State private var showingCrossRailBridge = false
 
     init(
         wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
@@ -204,7 +205,13 @@ struct WalletView: View {
                             nearMode: nearMode
                         )
                         Section {
-                            UnifiedBalanceCard(summary: unified)
+                            UnifiedBalanceCard(
+                                summary: unified,
+                                primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge Across Rails…" : nil,
+                                primaryAction: settings.securityProfile == .privateCloud
+                                    ? { showingCrossRailBridge = true }
+                                    : nil
+                            )
                         }
                         Section {
                             ForEach(unified.providers) { row in
@@ -405,6 +412,21 @@ struct WalletView: View {
             }
         }
             }
+        }
+        .sheet(isPresented: $showingCrossRailBridge) {
+            CrossRailBridgeSheet(
+                supervisor: wallet.supervisor,
+                settings: settings,
+                wallet: wallet,
+                veniceMode: veniceMode,
+                arcMode: arcMode,
+                payer: payer,
+                openZkAPITab: {
+                    showingCrossRailBridge = false
+                    tab = .zkapi
+                },
+                onClose: { showingCrossRailBridge = false }
+            )
         }
         .sheet(isPresented: $showingTerms) {
             WalletTermsGateView(settings: settings, readOnly: true) {

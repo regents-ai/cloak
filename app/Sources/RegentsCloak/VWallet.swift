@@ -388,6 +388,7 @@ private struct Moving: View {
 private struct Held: View {
     let payer: Payer
     @Bindable var settings: AppSettings
+    @State private var notifPermission: ExpiryNotificationPermission = .notDetermined
 
     var body: some View {
         let queue = payer.queue
@@ -418,7 +419,33 @@ private struct Held: View {
                 } label: {
                     HStack(spacing: 2) {
                         Text("Expires")
-                        InfoButton("About Expiry", note: "After this date the service's operator can claim the deposit, spent or not. Cloak notifies you at days 20, 25, and 28 — withdraw before then.")
+                        InfoButton("About Expiry", note: "After this date the service's operator can claim the deposit, spent or not. Cloak notifies you at 10 days, 5 days, 2 days, and 24 hours before expiry — withdraw before then.")
+                    }
+                }
+                LabeledContent("Expiry Alerts") {
+                    HStack(spacing: 8) {
+                        Label(
+                            notifPermission.label,
+                            systemImage: notifPermission == .authorized ? "bell.badge.fill" : "bell.slash"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(notifPermission == .authorized ? Color.green : Color.orange)
+                        switch notifPermission {
+                        case .notDetermined:
+                            Button("Enable Alerts") {
+                                Task {
+                                    notifPermission = await ExpiryNotificationPermission.requestAndSchedule(for: expiry)
+                                }
+                            }
+                            .controlSize(.small)
+                        case .denied:
+                            Button("System Settings…") {
+                                ExpiryNotificationPermission.openSystemNotificationSettings()
+                            }
+                            .controlSize(.small)
+                        case .authorized, .unavailable:
+                            EmptyView()
+                        }
                     }
                 }
                 Toggle("Auto-withdraw 3 days before expiry", isOn: $settings.autoWithdrawBeforeExpiry)
@@ -439,6 +466,9 @@ private struct Held: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             WithdrawRow(payer: payer, prominent: band == .near || band == .due, confirmBeforeQuote: true)
+        }
+        .task {
+            notifPermission = await ExpiryNotificationPermission.check()
         }
     }
 }

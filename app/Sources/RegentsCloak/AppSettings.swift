@@ -73,6 +73,7 @@ final class AppSettings {
         case localVoiceAutoSpeak
         case spendGuardEnabled
         case spendDailyLimitUSD
+        case spendMonthlyLimitUSD
         case spendPerCallLimitUSD
         case spendAllowedNetworks
         case localReasoningEffort
@@ -80,6 +81,7 @@ final class AppSettings {
         case externalLocalModelID
         case externalLocalServerName
         case smartPrivatePreset
+        case smartAutoFailover
         case servingPauseOnBattery
         case servingPauseOnHighThermal
         case servingQuietHoursEnabled
@@ -1366,6 +1368,38 @@ final class AppSettings {
         }
     }
 
+    var spendMonthlyLimitUSD: String {
+        get {
+            access(keyPath: \.spendMonthlyLimitUSD)
+            return defaults.string(forKey: Key.spendMonthlyLimitUSD.rawValue) ?? "50.00"
+        }
+        set {
+            withMutation(keyPath: \.spendMonthlyLimitUSD) {
+                defaults.set(newValue, forKey: Key.spendMonthlyLimitUSD.rawValue)
+            }
+        }
+    }
+
+    /// Opt-in automatic failover across healthy Private Cloud rails when a primary
+    /// cloud provider is rate-limited, unreachable, or depleted before dispatch.
+    /// Strictly bounded by `securityProfile` (never leaves Local Mac only or zkAPI only).
+    var smartAutoFailover: Bool {
+        get {
+            access(keyPath: \.smartAutoFailover)
+            return Self.smartAutoFailover(in: defaults)
+        }
+        set {
+            withMutation(keyPath: \.smartAutoFailover) {
+                defaults.set(newValue, forKey: Key.smartAutoFailover.rawValue)
+            }
+        }
+    }
+
+    nonisolated static func smartAutoFailover(in defaults: UserDefaults) -> Bool {
+        guard securityProfile(in: defaults) == .privateCloud else { return false }
+        return defaults.bool(forKey: Key.smartAutoFailover.rawValue)
+    }
+
     var spendPerCallLimitUSD: String {
         get {
             access(keyPath: \.spendPerCallLimitUSD)
@@ -1405,6 +1439,14 @@ final class AppSettings {
             } else {
                 SpendPolicy.defaultDailyLimitMicroUSD
             }
+        let monthly: UInt64? =
+            if let raw = defaults.string(forKey: Key.spendMonthlyLimitUSD.rawValue) {
+                raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? nil
+                    : (ArcUSDC.parseUSD(raw)?.microUnits ?? 0)
+            } else {
+                SpendPolicy.defaultMonthlyLimitMicroUSD
+            }
         let perCall: UInt64 =
             if let raw = defaults.string(forKey: Key.spendPerCallLimitUSD.rawValue) {
                 ArcUSDC.parseUSD(raw)?.microUnits ?? 0
@@ -1414,6 +1456,7 @@ final class AppSettings {
         return SpendPolicy(
             enabled: enabled,
             dailyLimitMicroUSD: daily,
+            monthlyLimitMicroUSD: monthly,
             perCallLimitMicroUSD: perCall,
             allowedNetworks: spendAllowedNetworks(in: defaults)
         )
@@ -1464,12 +1507,14 @@ final class AppSettings {
             case .localVoiceAutoSpeak: withMutation(keyPath: \.localVoiceAutoSpeak, remove)
             case .spendGuardEnabled: withMutation(keyPath: \.spendGuardEnabled, remove)
             case .spendDailyLimitUSD: withMutation(keyPath: \.spendDailyLimitUSD, remove)
+            case .spendMonthlyLimitUSD: withMutation(keyPath: \.spendMonthlyLimitUSD, remove)
             case .spendPerCallLimitUSD: withMutation(keyPath: \.spendPerCallLimitUSD, remove)
             case .spendAllowedNetworks: withMutation(keyPath: \.spendAllowedNetworks, remove)
             case .localReasoningEffort: withMutation(keyPath: \.localReasoningEffort, remove)
             case .externalLocalServerURL, .externalLocalModelID, .externalLocalServerName:
                 withMutation(keyPath: \.externalLocalSelection, remove)
             case .smartPrivatePreset: withMutation(keyPath: \.smartPrivatePreset, remove)
+            case .smartAutoFailover: withMutation(keyPath: \.smartAutoFailover, remove)
             case .servingPauseOnBattery: withMutation(keyPath: \.servingPauseOnBattery, remove)
             case .servingPauseOnHighThermal: withMutation(keyPath: \.servingPauseOnHighThermal, remove)
             case .servingQuietHoursEnabled: withMutation(keyPath: \.servingQuietHoursEnabled, remove)

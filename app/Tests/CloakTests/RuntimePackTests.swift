@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 import Testing
 
-@Suite("On-Demand Runtime Packs (#1)")
+@Suite("On-Demand Runtime Packs (#1)", .serialized)
 struct RuntimePackTests {
     private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?

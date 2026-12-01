@@ -7,6 +7,8 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
     public var enabled: Bool
     /// Maximum cumulative spend per rolling UTC/local calendar day in micro-USD (`$1.00 = 1_000_000`).
     public var dailyLimitMicroUSD: UInt64
+    /// Optional maximum cumulative spend per local calendar month (`yyyy-MM`) in micro-USD.
+    public var monthlyLimitMicroUSD: UInt64?
     /// Maximum authorized spend for any single call or purchase in micro-USD.
     public var perCallLimitMicroUSD: UInt64
     /// Permitted payment networks. Empty rejects all when `enabled == true`.
@@ -18,12 +20,14 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
     /// Empty permits any recipient verified by the adapter.
     public var allowedRecipients: Set<String>
 
-    public static let defaultDailyLimitMicroUSD: UInt64 = 5_000_000     // $5.00 / day
-    public static let defaultPerCallLimitMicroUSD: UInt64 = 500_000     // $0.50 / call
+    public static let defaultDailyLimitMicroUSD: UInt64 = 5_000_000       // $5.00 / day
+    public static let defaultMonthlyLimitMicroUSD: UInt64 = 50_000_000    // $50.00 / month
+    public static let defaultPerCallLimitMicroUSD: UInt64 = 500_000       // $0.50 / call
 
     public static let disabled = SpendPolicy(
         enabled: false,
         dailyLimitMicroUSD: defaultDailyLimitMicroUSD,
+        monthlyLimitMicroUSD: nil,
         perCallLimitMicroUSD: defaultPerCallLimitMicroUSD,
         allowedNetworks: Set(PaymentNetwork.ID.allCases),
         allowedProviders: [],
@@ -33,6 +37,7 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
     public init(
         enabled: Bool,
         dailyLimitMicroUSD: UInt64 = defaultDailyLimitMicroUSD,
+        monthlyLimitMicroUSD: UInt64? = nil,
         perCallLimitMicroUSD: UInt64 = defaultPerCallLimitMicroUSD,
         allowedNetworks: Set<PaymentNetwork.ID> = Set(PaymentNetwork.ID.allCases),
         allowedProviders: Set<String> = [],
@@ -40,6 +45,7 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
     ) {
         self.enabled = enabled
         self.dailyLimitMicroUSD = dailyLimitMicroUSD
+        self.monthlyLimitMicroUSD = monthlyLimitMicroUSD
         self.perCallLimitMicroUSD = perCallLimitMicroUSD
         self.allowedNetworks = allowedNetworks
         self.allowedProviders = Set(allowedProviders.map { $0.lowercased() })
@@ -112,6 +118,7 @@ public enum SpendRejection: Error, Equatable, Sendable {
     case recipientNotAllowed(String)
     case exceedsPerCallLimit(requested: UInt64, limit: UInt64)
     case exceedsDailyLimit(requested: UInt64, remaining: UInt64, limit: UInt64)
+    case exceedsMonthlyLimit(requested: UInt64, remaining: UInt64, limit: UInt64)
     case duplicateInFlight(idempotencyKey: String)
     case ledgerCorrupted(quarantinedPath: String?, reason: String)
 
@@ -131,6 +138,8 @@ public enum SpendRejection: Error, Equatable, Sendable {
             return "Blocked by Cloak Spend Guardrails: max cost \(ArcUSDC(microUnits: requested).formattedUSD) exceeds your per-call cap of \(ArcUSDC(microUnits: limit).formattedUSD)."
         case .exceedsDailyLimit(let requested, let remaining, let limit):
             return "Blocked by Cloak Spend Guardrails: max cost \(ArcUSDC(microUnits: requested).formattedUSD) exceeds your remaining daily budget (\(ArcUSDC(microUnits: remaining).formattedUSD) left of \(ArcUSDC(microUnits: limit).formattedUSD))."
+        case .exceedsMonthlyLimit(let requested, let remaining, let limit):
+            return "Blocked by Cloak Spend Guardrails: max cost \(ArcUSDC(microUnits: requested).formattedUSD) exceeds your remaining monthly budget (\(ArcUSDC(microUnits: remaining).formattedUSD) left of \(ArcUSDC(microUnits: limit).formattedUSD))."
         case .duplicateInFlight:
             return "Blocked duplicate payment retry while an identical authorization is already in flight."
         case .ledgerCorrupted(let quarantinedPath, let reason):
@@ -176,20 +185,35 @@ public enum SpendDecision: Equatable, Sendable {
     case rejected(SpendRejection)
 }
 
-/// Today's completed and pending spend totals for one Connected App.
+/// Today's and this month's completed and pending spend totals for one Connected App.
 public struct AppSpendSummary: Equatable, Sendable {
     public let spentTodayMicroUSD: UInt64
     public let reservedMicroUSD: UInt64
+    public let spentThisMonthMicroUSD: UInt64
+    public let reservedThisMonthMicroUSD: UInt64
 
-    public static let empty = AppSpendSummary(spentTodayMicroUSD: 0, reservedMicroUSD: 0)
+    public static let empty = AppSpendSummary(
+        spentTodayMicroUSD: 0, reservedMicroUSD: 0, spentThisMonthMicroUSD: 0, reservedThisMonthMicroUSD: 0)
 
-    public init(spentTodayMicroUSD: UInt64, reservedMicroUSD: UInt64) {
+    public init(
+        spentTodayMicroUSD: UInt64,
+        reservedMicroUSD: UInt64,
+        spentThisMonthMicroUSD: UInt64 = 0,
+        reservedThisMonthMicroUSD: UInt64 = 0
+    ) {
         self.spentTodayMicroUSD = spentTodayMicroUSD
         self.reservedMicroUSD = reservedMicroUSD
+        self.spentThisMonthMicroUSD = spentThisMonthMicroUSD
+        self.reservedThisMonthMicroUSD = reservedThisMonthMicroUSD
     }
 
     public func remainingTodayMicroUSD(limit: UInt64) -> UInt64 {
         let committed = spentTodayMicroUSD.saturatingAdd(reservedMicroUSD)
+        return limit > committed ? (limit - committed) : 0
+    }
+
+    public func remainingThisMonthMicroUSD(limit: UInt64) -> UInt64 {
+        let committed = spentThisMonthMicroUSD.saturatingAdd(reservedThisMonthMicroUSD)
         return limit > committed ? (limit - committed) : 0
     }
 }
@@ -198,25 +222,32 @@ public struct AppSpendSummary: Equatable, Sendable {
 public struct SpendSnapshot: Equatable, Sendable {
     public let spentTodayMicroUSD: UInt64
     public let reservedMicroUSD: UInt64
+    public let spentThisMonthMicroUSD: UInt64
+    public let reservedThisMonthMicroUSD: UInt64
     public let recentReceipts: [SpendReceipt]
-    /// Per-app spend and pending reservation totals for today.
+    /// Per-app spend and pending reservation totals for today & this month.
     public let appTotals: [UUID: AppSpendSummary]
     /// Non-nil when the persisted ledger failed to read or decode; spending is blocked
     /// until the user explicitly recovers via `SpendLedger.acknowledgeAndResetCorruptLedger`.
     public let corruption: CorruptLedgerState?
 
     public static let empty = SpendSnapshot(
-        spentTodayMicroUSD: 0, reservedMicroUSD: 0, recentReceipts: [], appTotals: [:], corruption: nil)
+        spentTodayMicroUSD: 0, reservedMicroUSD: 0, spentThisMonthMicroUSD: 0, reservedThisMonthMicroUSD: 0,
+        recentReceipts: [], appTotals: [:], corruption: nil)
 
     public init(
         spentTodayMicroUSD: UInt64,
         reservedMicroUSD: UInt64,
+        spentThisMonthMicroUSD: UInt64 = 0,
+        reservedThisMonthMicroUSD: UInt64 = 0,
         recentReceipts: [SpendReceipt],
         appTotals: [UUID: AppSpendSummary] = [:],
         corruption: CorruptLedgerState? = nil
     ) {
         self.spentTodayMicroUSD = spentTodayMicroUSD
         self.reservedMicroUSD = reservedMicroUSD
+        self.spentThisMonthMicroUSD = spentThisMonthMicroUSD
+        self.reservedThisMonthMicroUSD = reservedThisMonthMicroUSD
         self.recentReceipts = recentReceipts
         self.appTotals = appTotals
         self.corruption = corruption
@@ -229,6 +260,12 @@ public struct SpendSnapshot: Equatable, Sendable {
     public func remainingTodayMicroUSD(limit: UInt64) -> UInt64 {
         guard corruption == nil else { return 0 }
         let committed = spentTodayMicroUSD.saturatingAdd(reservedMicroUSD)
+        return limit > committed ? (limit - committed) : 0
+    }
+
+    public func remainingThisMonthMicroUSD(limit: UInt64) -> UInt64 {
+        guard corruption == nil else { return 0 }
+        let committed = spentThisMonthMicroUSD.saturatingAdd(reservedThisMonthMicroUSD)
         return limit > committed ? (limit - committed) : 0
     }
 
@@ -250,6 +287,25 @@ public struct SpendSnapshot: Equatable, Sendable {
         }
         return base
     }
+
+    /// Formats this month's spending with pending reservations cleanly:
+    /// e.g. `"This month: $4.20 of $50.00"`.
+    public static func formatMonthLine(
+        spentMicroUSD: UInt64,
+        limitMicroUSD: UInt64?,
+        pendingMicroUSD: UInt64
+    ) -> String {
+        let spent = ArcUSDC(microUnits: spentMicroUSD).formattedUSD
+        let base: String = if let limitMicroUSD {
+            "This month: \(spent) of \(ArcUSDC(microUnits: limitMicroUSD).formattedUSD)"
+        } else {
+            "This month: \(spent)"
+        }
+        if pendingMicroUSD > 0 {
+            return "\(base) · \(ArcUSDC(microUnits: pendingMicroUSD).formattedUSD) pending"
+        }
+        return base
+    }
 }
 
 /// Thread-safe actor enforcing deterministic budgets, atomic concurrent
@@ -259,6 +315,8 @@ public actor SpendLedger {
         var receipts: [SpendReceipt]
         var dailyCommittedMicroUSD: [String: UInt64]
         var dailyCommittedByAppMicroUSD: [String: UInt64]?
+        var monthlyCommittedMicroUSD: [String: UInt64]?
+        var monthlyCommittedByAppMicroUSD: [String: UInt64]?
     }
 
     private var receipts: [SpendReceipt] = []
@@ -269,12 +327,17 @@ public actor SpendLedger {
     /// Cumulative settled and ambiguous spend per `(day, appID)` keyed by
     /// `"\(yyyy-MM-dd)|\(appUUID)"` so per-app daily caps also survive history clearing.
     private var dailyCommittedByAppMicroUSD: [String: UInt64] = [:]
+    /// Cumulative settled and ambiguous spend per local calendar month (`yyyy-MM`).
+    private var monthlyCommittedMicroUSD: [String: UInt64] = [:]
+    /// Cumulative settled and ambiguous spend per `(month, appID)` keyed by `"\(yyyy-MM)|\(appUUID)"`.
+    private var monthlyCommittedByAppMicroUSD: [String: UInt64] = [:]
     /// Non-nil when an existing ledger file failed to read or decode. Blocks new spends
     /// and prevents `persist()` from overwriting the unreadable file until explicit recovery.
     private var corruptState: CorruptLedgerState?
     private let file: URL?
     private let maxStoredReceipts: Int
     private static let maxTrackedDays = 14
+    private static let maxTrackedMonths = 12
 
     public init(file: URL? = nil, maxStoredReceipts: Int = 200) {
         self.file = file
@@ -293,14 +356,20 @@ public actor SpendLedger {
             let loadedReceipts: [SpendReceipt]
             let loadedDaily: [String: UInt64]?
             let loadedDailyByApp: [String: UInt64]?
+            let loadedMonthly: [String: UInt64]?
+            let loadedMonthlyByApp: [String: UInt64]?
             if let ledger = try? JSONDecoder().decode(PersistedLedger.self, from: data) {
                 loadedReceipts = ledger.receipts
                 loadedDaily = ledger.dailyCommittedMicroUSD
                 loadedDailyByApp = ledger.dailyCommittedByAppMicroUSD
+                loadedMonthly = ledger.monthlyCommittedMicroUSD
+                loadedMonthlyByApp = ledger.monthlyCommittedByAppMicroUSD
             } else if let legacy = try? JSONDecoder().decode([SpendReceipt].self, from: data) {
                 loadedReceipts = legacy
                 loadedDaily = nil
                 loadedDailyByApp = nil
+                loadedMonthly = nil
+                loadedMonthlyByApp = nil
             } else {
                 // Fail closed: preserve the unreadable bytes in an owner-only quarantine
                 // copy and refuse spending until the user explicitly recovers.
@@ -373,16 +442,53 @@ public actor SpendLedger {
                 }
                 self.dailyCommittedByAppMicroUSD = rebuiltByApp
             }
+            if var loadedMonthly {
+                for receipt in promotedAmbiguous {
+                    let key = Self.monthKey(for: receipt.timestamp)
+                    loadedMonthly[key] = (loadedMonthly[key] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
+                }
+                self.monthlyCommittedMicroUSD = loadedMonthly
+            } else {
+                // Upgrade path from daily-only ledgers: aggregate persisted daily totals per month.
+                var rebuiltMonthly: [String: UInt64] = [:]
+                for (dayKey, amount) in self.dailyCommittedMicroUSD {
+                    let month = String(dayKey.prefix(7))
+                    if month.count == 7 {
+                        rebuiltMonthly[month] = (rebuiltMonthly[month] ?? 0).saturatingAdd(amount)
+                    }
+                }
+                self.monthlyCommittedMicroUSD = rebuiltMonthly
+            }
+            if var loadedMonthlyByApp {
+                for receipt in promotedAmbiguous {
+                    if let appID = receipt.appID {
+                        let key = Self.appMonthKey(for: receipt.timestamp, appID: appID)
+                        loadedMonthlyByApp[key] = (loadedMonthlyByApp[key] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
+                    }
+                }
+                self.monthlyCommittedByAppMicroUSD = loadedMonthlyByApp
+            } else {
+                var rebuiltMonthlyByApp: [String: UInt64] = [:]
+                for (appDayKey, amount) in self.dailyCommittedByAppMicroUSD {
+                    let parts = appDayKey.split(separator: "|", maxSplits: 1)
+                    if parts.count == 2, parts[0].count >= 7 {
+                        let key = "\(parts[0].prefix(7))|\(parts[1])"
+                        rebuiltMonthlyByApp[key] = (rebuiltMonthlyByApp[key] ?? 0).saturatingAdd(amount)
+                    }
+                }
+                self.monthlyCommittedByAppMicroUSD = rebuiltMonthlyByApp
+            }
         }
     }
 
     /// Evaluates `quote` deterministically and atomically reserves up to
-    /// `quote.maxMicroUSD` against today's global and optional per-app budgets
-    /// before any payment is signed.
+    /// `quote.maxMicroUSD` against today's & this month's global and optional
+    /// per-app budgets before any payment is signed.
     public func authorize(
         _ quote: SpendQuote,
         policy: SpendPolicy,
         appDailyLimitMicroUSD: UInt64? = nil,
+        appMonthlyLimitMicroUSD: UInt64? = nil,
         appPerCallLimitMicroUSD: UInt64? = nil,
         now: Date = .now
     ) -> SpendDecision {
@@ -404,7 +510,8 @@ public actor SpendLedger {
             }
         }
 
-        let hasPerAppCap = quote.appID != nil && (appDailyLimitMicroUSD != nil || appPerCallLimitMicroUSD != nil)
+        let hasPerAppCap = quote.appID != nil
+            && (appDailyLimitMicroUSD != nil || appMonthlyLimitMicroUSD != nil || appPerCallLimitMicroUSD != nil)
         if policy.enabled || hasPerAppCap {
             if let corrupt = corruptState {
                 return .rejected(.ledgerCorrupted(
@@ -439,22 +546,41 @@ public actor SpendLedger {
                     remaining: remaining,
                     limit: policy.dailyLimitMicroUSD))
             }
+            if let monthlyLimit = policy.monthlyLimitMicroUSD {
+                let (mSpent, mReserved) = totalsThisMonth(at: now)
+                let mCommitted = mSpent.saturatingAdd(mReserved)
+                let mRemaining = monthlyLimit > mCommitted ? (monthlyLimit - mCommitted) : 0
+                guard quote.maxMicroUSD <= mRemaining else {
+                    return .rejected(.exceedsMonthlyLimit(
+                        requested: quote.maxMicroUSD,
+                        remaining: mRemaining,
+                        limit: monthlyLimit))
+                }
+            }
         }
 
-        // 4. Enforce per-app daily and per-request limits when configured on the app.
+        // 4. Enforce per-app daily, monthly, and per-request limits when configured on the app.
         if let appID = quote.appID {
             if let appPerCall = appPerCallLimitMicroUSD, quote.maxMicroUSD > appPerCall {
                 return .rejected(.exceedsPerCallLimit(requested: quote.maxMicroUSD, limit: appPerCall))
             }
+            let summary = totals(for: appID, at: now)
             if let appDaily = appDailyLimitMicroUSD {
-                let summary = totalsToday(for: appID, at: now)
-                let committed = summary.spentTodayMicroUSD.saturatingAdd(summary.reservedMicroUSD)
-                let remaining = appDaily > committed ? (appDaily - committed) : 0
+                let remaining = summary.remainingTodayMicroUSD(limit: appDaily)
                 guard quote.maxMicroUSD <= remaining else {
                     return .rejected(.exceedsDailyLimit(
                         requested: quote.maxMicroUSD,
                         remaining: remaining,
                         limit: appDaily))
+                }
+            }
+            if let appMonthly = appMonthlyLimitMicroUSD {
+                let remaining = summary.remainingThisMonthMicroUSD(limit: appMonthly)
+                guard quote.maxMicroUSD <= remaining else {
+                    return .rejected(.exceedsMonthlyLimit(
+                        requested: quote.maxMicroUSD,
+                        remaining: remaining,
+                        limit: appMonthly))
                 }
             }
         }
@@ -532,14 +658,17 @@ public actor SpendLedger {
         persist()
     }
 
-    /// Current spend totals for today (global + per-app) and recent receipts (newest first).
+    /// Current spend totals for today & this month (global + per-app) and recent receipts (newest first).
     public func snapshot(now: Date = .now) -> SpendSnapshot {
         let (spent, reserved) = totalsToday(at: now)
+        let (monthSpent, monthReserved) = totalsThisMonth(at: now)
         return SpendSnapshot(
             spentTodayMicroUSD: spent,
             reservedMicroUSD: reserved,
+            spentThisMonthMicroUSD: monthSpent,
+            reservedThisMonthMicroUSD: monthReserved,
             recentReceipts: Array(receipts.prefix(30)),
-            appTotals: appTotalsToday(at: now),
+            appTotals: appTotals(at: now),
             corruption: corruptState
         )
     }
@@ -558,6 +687,8 @@ public actor SpendLedger {
         receipts = []
         dailyCommittedMicroUSD = [:]
         dailyCommittedByAppMicroUSD = [:]
+        monthlyCommittedMicroUSD = [:]
+        monthlyCommittedByAppMicroUSD = [:]
         if carryForwardSpentTodayMicroUSD > 0 {
             recordDailySpend(carryForwardSpentTodayMicroUSD, on: now, appID: nil)
         }
@@ -566,7 +697,7 @@ public actor SpendLedger {
     }
 
     /// Clears non-active receipts from display history while preserving
-    /// today's committed spend totals so clearing history never resets limits.
+    /// today's and this month's committed spend totals so clearing history never resets limits.
     public func clearHistory() {
         guard corruptState == nil else { return }
         receipts.removeAll { $0.status != .reserved }
@@ -583,37 +714,77 @@ public actor SpendLedger {
         return (spent, reserved)
     }
 
-    private func totalsToday(for appID: UUID, at now: Date) -> AppSpendSummary {
-        let spent = dailyCommittedByAppMicroUSD[Self.appDayKey(for: now, appID: appID)] ?? 0
-        let startOfDay = Calendar.current.startOfDay(for: now)
+    private func totalsThisMonth(at now: Date) -> (spent: UInt64, reserved: UInt64) {
+        let key = Self.monthKey(for: now)
+        let spent = monthlyCommittedMicroUSD[key] ?? 0
         var reserved: UInt64 = 0
-        for receipt in receipts where receipt.appID == appID && receipt.status == .reserved && receipt.timestamp >= startOfDay {
+        for receipt in receipts where receipt.status == .reserved && Self.monthKey(for: receipt.timestamp) == key {
             reserved = reserved.saturatingAdd(receipt.authorizedMaxMicroUSD)
         }
-        return AppSpendSummary(spentTodayMicroUSD: spent, reservedMicroUSD: reserved)
+        return (spent, reserved)
     }
 
-    private func appTotalsToday(at now: Date) -> [UUID: AppSpendSummary] {
-        let prefix = Self.dayKey(for: now) + "|"
-        var spentByApp: [UUID: UInt64] = [:]
-        for (key, amount) in dailyCommittedByAppMicroUSD where key.hasPrefix(prefix) {
-            if let uuid = UUID(uuidString: String(key.dropFirst(prefix.count))) {
-                spentByApp[uuid] = amount
+    private func totals(for appID: UUID, at now: Date) -> AppSpendSummary {
+        let daySpent = dailyCommittedByAppMicroUSD[Self.appDayKey(for: now, appID: appID)] ?? 0
+        let monthKey = Self.monthKey(for: now)
+        let monthSpent = monthlyCommittedByAppMicroUSD[Self.appMonthKey(for: now, appID: appID)] ?? 0
+        let startOfDay = Calendar.current.startOfDay(for: now)
+        var dayReserved: UInt64 = 0
+        var monthReserved: UInt64 = 0
+        for receipt in receipts where receipt.appID == appID && receipt.status == .reserved {
+            if receipt.timestamp >= startOfDay {
+                dayReserved = dayReserved.saturatingAdd(receipt.authorizedMaxMicroUSD)
+            }
+            if Self.monthKey(for: receipt.timestamp) == monthKey {
+                monthReserved = monthReserved.saturatingAdd(receipt.authorizedMaxMicroUSD)
+            }
+        }
+        return AppSpendSummary(
+            spentTodayMicroUSD: daySpent,
+            reservedMicroUSD: dayReserved,
+            spentThisMonthMicroUSD: monthSpent,
+            reservedThisMonthMicroUSD: monthReserved)
+    }
+
+    private func appTotals(at now: Date) -> [UUID: AppSpendSummary] {
+        let dayPrefix = Self.dayKey(for: now) + "|"
+        var daySpentByApp: [UUID: UInt64] = [:]
+        for (key, amount) in dailyCommittedByAppMicroUSD where key.hasPrefix(dayPrefix) {
+            if let uuid = UUID(uuidString: String(key.dropFirst(dayPrefix.count))) {
+                daySpentByApp[uuid] = amount
+            }
+        }
+        let monthKey = Self.monthKey(for: now)
+        let monthPrefix = monthKey + "|"
+        var monthSpentByApp: [UUID: UInt64] = [:]
+        for (key, amount) in monthlyCommittedByAppMicroUSD where key.hasPrefix(monthPrefix) {
+            if let uuid = UUID(uuidString: String(key.dropFirst(monthPrefix.count))) {
+                monthSpentByApp[uuid] = amount
             }
         }
         let startOfDay = Calendar.current.startOfDay(for: now)
-        var reservedByApp: [UUID: UInt64] = [:]
-        for receipt in receipts where receipt.status == .reserved && receipt.timestamp >= startOfDay {
-            if let appID = receipt.appID {
-                reservedByApp[appID] = (reservedByApp[appID] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
+        var dayReservedByApp: [UUID: UInt64] = [:]
+        var monthReservedByApp: [UUID: UInt64] = [:]
+        for receipt in receipts where receipt.status == .reserved {
+            guard let appID = receipt.appID else { continue }
+            if receipt.timestamp >= startOfDay {
+                dayReservedByApp[appID] = (dayReservedByApp[appID] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
+            }
+            if Self.monthKey(for: receipt.timestamp) == monthKey {
+                monthReservedByApp[appID] = (monthReservedByApp[appID] ?? 0).saturatingAdd(receipt.authorizedMaxMicroUSD)
             }
         }
-        let allIDs = Set(spentByApp.keys).union(reservedByApp.keys)
+        let allIDs = Set(daySpentByApp.keys)
+            .union(dayReservedByApp.keys)
+            .union(monthSpentByApp.keys)
+            .union(monthReservedByApp.keys)
         var result: [UUID: AppSpendSummary] = [:]
         for id in allIDs {
             result[id] = AppSpendSummary(
-                spentTodayMicroUSD: spentByApp[id] ?? 0,
-                reservedMicroUSD: reservedByApp[id] ?? 0)
+                spentTodayMicroUSD: daySpentByApp[id] ?? 0,
+                reservedMicroUSD: dayReservedByApp[id] ?? 0,
+                spentThisMonthMicroUSD: monthSpentByApp[id] ?? 0,
+                reservedThisMonthMicroUSD: monthReservedByApp[id] ?? 0)
         }
         return result
     }
@@ -621,9 +792,13 @@ public actor SpendLedger {
     private func recordDailySpend(_ microUSD: UInt64, on date: Date, appID: UUID?) {
         let key = Self.dayKey(for: date)
         dailyCommittedMicroUSD[key] = (dailyCommittedMicroUSD[key] ?? 0).saturatingAdd(microUSD)
+        let mKey = Self.monthKey(for: date)
+        monthlyCommittedMicroUSD[mKey] = (monthlyCommittedMicroUSD[mKey] ?? 0).saturatingAdd(microUSD)
         if let appID {
             let appKey = Self.appDayKey(for: date, appID: appID)
             dailyCommittedByAppMicroUSD[appKey] = (dailyCommittedByAppMicroUSD[appKey] ?? 0).saturatingAdd(microUSD)
+            let appMKey = Self.appMonthKey(for: date, appID: appID)
+            monthlyCommittedByAppMicroUSD[appMKey] = (monthlyCommittedByAppMicroUSD[appMKey] ?? 0).saturatingAdd(microUSD)
         }
         if dailyCommittedMicroUSD.count > Self.maxTrackedDays {
             let keep = Set(dailyCommittedMicroUSD.keys.sorted().suffix(Self.maxTrackedDays))
@@ -631,6 +806,14 @@ public actor SpendLedger {
             dailyCommittedByAppMicroUSD = dailyCommittedByAppMicroUSD.filter { entry in
                 guard let day = entry.key.split(separator: "|").first.map(String.init) else { return false }
                 return keep.contains(day)
+            }
+        }
+        if monthlyCommittedMicroUSD.count > Self.maxTrackedMonths {
+            let keep = Set(monthlyCommittedMicroUSD.keys.sorted().suffix(Self.maxTrackedMonths))
+            monthlyCommittedMicroUSD = monthlyCommittedMicroUSD.filter { keep.contains($0.key) }
+            monthlyCommittedByAppMicroUSD = monthlyCommittedByAppMicroUSD.filter { entry in
+                guard let month = entry.key.split(separator: "|").first.map(String.init) else { return false }
+                return keep.contains(month)
             }
         }
     }
@@ -650,8 +833,17 @@ public actor SpendLedger {
         return String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
     }
 
+    private static func monthKey(for date: Date) -> String {
+        let comps = Calendar.current.dateComponents([.year, .month], from: date)
+        return String(format: "%04d-%02d", comps.year ?? 0, comps.month ?? 0)
+    }
+
     private static func appDayKey(for date: Date, appID: UUID) -> String {
         "\(dayKey(for: date))|\(appID.uuidString)"
+    }
+
+    private static func appMonthKey(for date: Date, appID: UUID) -> String {
+        "\(monthKey(for: date))|\(appID.uuidString)"
     }
 
     private func persist() {
@@ -661,7 +853,9 @@ public actor SpendLedger {
         let payload = PersistedLedger(
             receipts: receipts,
             dailyCommittedMicroUSD: dailyCommittedMicroUSD,
-            dailyCommittedByAppMicroUSD: dailyCommittedByAppMicroUSD)
+            dailyCommittedByAppMicroUSD: dailyCommittedByAppMicroUSD,
+            monthlyCommittedMicroUSD: monthlyCommittedMicroUSD,
+            monthlyCommittedByAppMicroUSD: monthlyCommittedByAppMicroUSD)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? Places.writeOwnerOnlyAtomically(data, to: file)
     }

@@ -1,5 +1,7 @@
+import AppKit
 import CloakChat
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Pre-send cloud request review sheet ("Review cloud request").
 /// Displays the exact prepared outbound request that will be dispatched if approved.
@@ -248,6 +250,7 @@ struct SentCloudReceiptSheet: View {
 
     @State private var showAliasMap = false
     @State private var showIncludedMessages = false
+    @State private var exportedStatus: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -423,7 +426,19 @@ struct SentCloudReceiptSheet: View {
                 .padding(18)
             }
             Divider()
-            HStack {
+            HStack(spacing: 10) {
+                Button {
+                    exportSingleReceipt()
+                } label: {
+                    Label("Export Audit Receipt…", systemImage: "square.and.arrow.up")
+                }
+                .controlSize(.regular)
+                if let exportedStatus {
+                    Text(exportedStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
                 Button("Done", action: onClose)
                     .buttonStyle(.borderedProminent)
@@ -434,6 +449,25 @@ struct SentCloudReceiptSheet: View {
         }
         .frame(width: 560, height: 560)
         .textSelection(.enabled)
+    }
+
+    private func exportSingleReceipt() {
+        let panel = NSSavePanel()
+        panel.title = "Export Redacted Cloud Receipt"
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "cloak-receipt-\(receipt.turnID.uuidString.prefix(8).lowercased()).json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let bundle = CloudReceiptBundleExporter.makeBundle(
+            receipts: [receipt],
+            build: CloudReceiptBundle.BuildPosture(
+                release: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
+                securityProfile: AppSettings.standard.securityProfile.title))
+        do {
+            try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: url)
+            exportedStatus = "Saved (\(bundle.bundleSHA256.prefix(10))…)"
+        } catch {
+            exportedStatus = "Export failed"
+        }
     }
 
     private var header: some View {

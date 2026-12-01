@@ -8,6 +8,7 @@ public enum PaymentProtocol: String, Codable, Hashable, Sendable, CaseIterable {
     case mpp
     case circleCCTP = "circle_cctp"
     case circleGateway = "circle_gateway"
+    case relay
 
     public var label: String {
         switch self {
@@ -16,6 +17,7 @@ public enum PaymentProtocol: String, Codable, Hashable, Sendable, CaseIterable {
         case .mpp: "MPP"
         case .circleCCTP: "Circle CCTP"
         case .circleGateway: "Circle Gateway"
+        case .relay: "Relay Protocol"
         }
     }
 }

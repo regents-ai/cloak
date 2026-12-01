@@ -1,8 +1,83 @@
+import AppKit
 import CloakChat
 import Foundation
 import Observation
 import os
 import UserNotifications
+
+/// Live macOS notification permission state for proactive zkAPI 30-day expiry reminders.
+enum ExpiryNotificationPermission: Equatable, Sendable {
+    case authorized
+    case notDetermined
+    case denied
+    case unavailable
+
+    var label: String {
+        switch self {
+        case .authorized: "Armed (10d, 5d, 2d, 24h alerts)"
+        case .notDetermined: "Not enabled yet"
+        case .denied: "Blocked in macOS Settings"
+        case .unavailable: "Unavailable in unsigned/CLI run"
+        }
+    }
+
+    @MainActor
+    static func check() async -> ExpiryNotificationPermission {
+        guard Bundle.main.bundleIdentifier != nil else { return .unavailable }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .provisional: return .authorized
+        case .denied: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
+        }
+    }
+
+    @MainActor
+    static func requestAndSchedule(for expiry: Date?) async -> ExpiryNotificationPermission {
+        guard Bundle.main.bundleIdentifier != nil else { return .unavailable }
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        if granted, let expiry {
+            let reminders = ExpiryGuard.reminders(for: expiry, now: .now)
+            center.removePendingNotificationRequests(withIdentifiers: ExpiryGuard.notificationIDs)
+            for item in reminders {
+                let content = UNMutableNotificationContent()
+                content.title = item.title
+                content.body = item.body
+                content.sound = .default
+                let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireAt)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: item.id, content: content, trigger: trigger))
+            }
+        }
+        return await check()
+    }
+
+    @MainActor
+    static func sendTestAlert() async -> Bool {
+        guard Bundle.main.bundleIdentifier != nil else { return false }
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        guard granted else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = "Cloak expiry alerts are armed"
+        content.body = "You'll be notified 10, 5, 2, and 1 day before any zkAPI deposit reaches its 30-day limit."
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "sh.regents.cloak.expiry.test",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
+        return (try? await center.add(request)) != nil
+    }
+
+    @MainActor
+    static func openSystemNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
 
 extension ExpiryGuard {
     /// Wires `CloakChat.ExpiryGuard` to live `Payer`, `AppSettings`, `Observations`, and

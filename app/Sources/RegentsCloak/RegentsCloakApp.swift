@@ -114,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let menuBarIndicator = MenuBarIndicator()
     /// Made at its window's first show or the quick prompt's first Return.
     private var madeChat: Chat?
+    /// In-memory cloud request receipts recorded by Chat during this session (used by Trust & Proofs).
+    var chatSentCloudReceipts: [SentCloudReceipt] {
+        madeChat.map { Array($0.sentCloudReceipts.values) } ?? []
+    }
     private var conversations: Chat {
         if let madeChat { return madeChat }
         let chat = Chat(
@@ -761,7 +765,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
-                neuralDetector: NeuralPIIManager.shared.detector),
+                neuralDetector: NeuralPIIManager.shared.detector,
+                autoFailoverRoutes: { primary in
+                    guard AppSettings.smartAutoFailover(in: .standard), primary.isCloud else { return [] }
+                    let profile = AppSettings.securityProfile(in: .standard)
+                    let preset = UserDefaults.standard.string(forKey: AppSettings.Key.smartPrivatePreset.rawValue)
+                        .flatMap(SmartPrivatePreset.init(rawValue:)) ?? .coding
+                    let availability = PrivateCloudAvailability(
+                        nearReady: true, veniceReady: true, boundlessReady: true, zkapiReady: true)
+                    let plan = SmartPrivateRouter.plan(
+                        preset: preset,
+                        availability: availability,
+                        profile: profile,
+                        health: SmartRouterHealthTracker.shared.snapshot())
+                    return plan.orderedRails.compactMap { rail -> Door.MacRoute? in
+                        let mapped: Door.MacRoute = switch rail {
+                        case .near: .near
+                        case .venice: .venice
+                        case .boundless: .tempo
+                        case .zkapi: .zkapi
+                        }
+                        return mapped == primary ? nil : mapped
+                    }
+                },
+                onRailOutcome: { route, succeeded, errorCode in
+                    let rail: PrivateCloudRail? = switch route {
+                    case .near: .near
+                    case .venice: .venice
+                    case .tempo: .boundless
+                    case .zkapi: .zkapi
+                    case .local: nil
+                    }
+                    guard let rail else { return }
+                    if succeeded {
+                        SmartRouterHealthTracker.shared.recordSuccess(for: rail)
+                    } else if let errorCode, let kind = SmartRouterFailureKind.classify(errorCode: errorCode) {
+                        SmartRouterHealthTracker.shared.recordFailure(for: rail, kind: kind)
+                    }
+                }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in
             guard AppSettings.standard.doorTripwireHUD else { return .block }

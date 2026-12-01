@@ -1,19 +1,25 @@
+import CloakChat
 import CloakControl
+import CloakDoor
 import CloakSupervisor
 import SwiftUI
 
 /// Cloak's runtime status pane inside Settings (`Settings → Status`):
 /// current phase, fix actions if attention is needed, rewording model download,
-/// release/model/memory/check readouts, and technical details on demand.
+/// release/model/memory/check readouts, Trust & Proofs drawer, and technical details on demand.
 struct DetailsView: View {
     let supervisor: Supervisor
     let download: ModelDownload
     let near: NearMode
+    let door: Door
+    let payer: Payer
+    let settings: AppSettings
     let showTour: () -> Void
     @State private var memory: Memory?
     @State private var verification: ReleaseVerification?
     @State private var recentCrash: DiagnosticReport.CrashInfo?
     @State private var showingDiagnostics = false
+    @State private var showingTrustProofs = false
     @State private var showVerifySteps = false
     @State private var technical = false
 
@@ -98,6 +104,15 @@ struct DetailsView: View {
                 LabeledContent("Rewriter", value: supervisor.resting ? "\(status.model.label), unloaded" : status.model.label)
                 LabeledContent("Memory", value: memory.map { $0.total.map(Memory.text) ?? "Can't be measured" } ?? "Measuring…")
                 LabeledContent("Last check", value: lastCheck(status.check))
+                LabeledContent("Trust & Proofs") {
+                    Button {
+                        showingTrustProofs = true
+                    } label: {
+                        Label("Inspect Attestations & Receipts…", systemImage: "checkmark.shield")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
                 LabeledContent("Diagnostics") {
                     Button("Create Redacted Report…") { showingDiagnostics = true }
                         .controlSize(.small)
@@ -150,6 +165,17 @@ struct DetailsView: View {
             DiagnosticReportSheet(
                 supervisor: supervisor,
                 negotiatedCryptoSummary: near.negotiatedCryptoSummary
+            )
+        }
+        .sheet(isPresented: $showingTrustProofs) {
+            TrustProofsSheet(
+                supervisor: supervisor,
+                near: near,
+                door: door,
+                payer: payer,
+                settings: settings,
+                chatReceipts: { AppDelegate.current?.chatSentCloudReceipts ?? [] },
+                onClose: { showingTrustProofs = false }
             )
         }
         .task {

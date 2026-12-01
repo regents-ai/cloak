@@ -273,7 +273,14 @@ struct SettingsView: View {
                             case .preferences:
                                 GeneralPane(settings: settings, prompt: prompt, updates: updates)
                             case .status:
-                                DetailsView(supervisor: supervisor, download: download, near: near, showTour: showTour)
+                                DetailsView(
+                                    supervisor: supervisor,
+                                    download: download,
+                                    near: near,
+                                    door: door,
+                                    payer: payer,
+                                    settings: settings,
+                                    showTour: showTour)
                             case .advanced:
                                 AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
                             case .feedback:
@@ -457,6 +464,7 @@ private struct WalletsPane: View {
     let openCloudProvider: (SettingsView.CloudProviderTab) -> Void
     @State private var showingTerms = false
     @State private var showingRecovery = false
+    @State private var showingCrossRailBridge = false
 
     private var boundlessStatus: String {
         if let deposit = wallet.look?.deposit, deposit.gone != true, deposit.left.units > 0 {
@@ -567,6 +575,16 @@ private struct WalletsPane: View {
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Spacer()
+                            if settings.securityProfile == .privateCloud {
+                                Button {
+                                    showingCrossRailBridge = true
+                                } label: {
+                                    Label("Bridge Across Rails…", systemImage: "arrow.left.arrow.right")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tip("Bridge across Arc USDC, Venice Base USDC (gasless), Boundless Tempo USDC.e, and zkAPI Ethereum ETH in 1–5 seconds via Relay.link.")
+                            }
                             Button {
                                 showingRecovery = true
                             } label: {
@@ -670,6 +688,21 @@ private struct WalletsPane: View {
         }
         .sheet(isPresented: $showingRecovery) {
             WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
+        }
+        .sheet(isPresented: $showingCrossRailBridge) {
+            CrossRailBridgeSheet(
+                supervisor: supervisor,
+                settings: settings,
+                wallet: wallet,
+                veniceMode: veniceMode,
+                arcMode: arcMode,
+                payer: payer,
+                openZkAPITab: {
+                    showingCrossRailBridge = false
+                    showFunds()
+                },
+                onClose: { showingCrossRailBridge = false }
+            )
         }
         .task(id: "\(settings.walletTermsAccepted)-\(settings.securityProfile.rawValue)-\(running)-\(tokenReady)") {
             guard settings.securityProfile.allowsAnyCloud, settings.walletTermsAccepted else { return }

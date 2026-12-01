@@ -559,6 +559,21 @@ struct AgentsView: View {
                     )
                 }
             }
+            if settings.securityProfile == .privateCloud {
+                LabeledContent {
+                    Toggle("Auto-failover across Private Cloud rails", isOn: $settings.smartAutoFailover)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Smart Private Cloud failover")
+                        Text("If the primary cloud provider is rate-limited, offline, or depleted before dispatch, automatically try your next healthy configured Private Cloud rail. Never bypasses Spending limits or Allowed connections.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
         } header: {
             Text("Default Destination")
         } footer: {
@@ -572,6 +587,9 @@ struct AgentsView: View {
     private var spendGuardrailsSection: some View {
         let snapshot = door.spendSnapshot
         let dailyLimit = ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD
+        let monthlyTrimmed = settings.spendMonthlyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
+        let monthlyLimit: UInt64? = monthlyTrimmed.isEmpty ? nil : ArcUSDC.parseUSD(monthlyTrimmed)?.microUnits
+        let monthlyValid = monthlyTrimmed.isEmpty || monthlyLimit != nil
         let perCallValid = ArcUSDC.parseUSD(settings.spendPerCallLimitUSD) != nil
         let dailyValid = ArcUSDC.parseUSD(settings.spendDailyLimitUSD) != nil
         Section {
@@ -626,6 +644,22 @@ struct AgentsView: View {
                     .foregroundStyle(.secondary)
                 }
             }
+            LabeledContent("This month") {
+                if snapshot.corruption != nil {
+                    Text("Blocked · ledger quarantined")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.orange)
+                } else {
+                    Text(
+                        SpendSnapshot.formatMonthLine(
+                            spentMicroUSD: snapshot.spentThisMonthMicroUSD,
+                            limitMicroUSD: settings.spendGuardEnabled ? monthlyLimit : nil,
+                            pendingMicroUSD: snapshot.reservedThisMonthMicroUSD)
+                    )
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+            }
             LabeledContent {
                 Toggle("Enforce spending limits", isOn: $settings.spendGuardEnabled)
                     .toggleStyle(.switch)
@@ -662,6 +696,22 @@ struct AgentsView: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .tip("Enter a valid USD amount like 5.00")
+                        }
+                    }
+                }
+                LabeledContent("Monthly budget (USD)") {
+                    HStack(spacing: 6) {
+                        Text("$")
+                            .foregroundStyle(.secondary)
+                        TextField("Monthly budget", text: $settings.spendMonthlyLimitUSD, prompt: Text("50.00"))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(width: 96)
+                        if !monthlyValid {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .tip("Enter a valid USD amount like 50.00, or leave blank for no monthly cap")
                         }
                     }
                 }
@@ -1321,6 +1371,7 @@ private struct AppPolicySheet: View {
     @State private var modelOverride: String
     @State private var allowedAlternatives: Set<Door.MacRoute>
     @State private var dailyLimitUSD: String
+    @State private var monthlyLimitUSD: String
     @State private var perRequestLimitUSD: String
     @State private var projectID: UUID?
     @State private var isPaused: Bool
@@ -1342,6 +1393,8 @@ private struct AppPolicySheet: View {
         _allowedAlternatives = State(initialValue: Set(app.policy.allowedAlternatives))
         _dailyLimitUSD = State(
             initialValue: app.policy.dailyLimitMicroUSD.map { Self.plainUSDString($0) } ?? "")
+        _monthlyLimitUSD = State(
+            initialValue: app.policy.monthlyLimitMicroUSD.map { Self.plainUSDString($0) } ?? "")
         _perRequestLimitUSD = State(
             initialValue: app.policy.perRequestLimitMicroUSD.map { Self.plainUSDString($0) } ?? "")
         _projectID = State(initialValue: app.policy.projectID)
@@ -1366,6 +1419,12 @@ private struct AppPolicySheet: View {
         return ArcUSDC.parseUSD(trimmed)?.microUnits
     }
 
+    private var parsedMonthly: UInt64? {
+        let trimmed = monthlyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        return ArcUSDC.parseUSD(trimmed)?.microUnits
+    }
+
     private var parsedPerRequest: UInt64? {
         let trimmed = perRequestLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return nil }
@@ -1374,8 +1433,9 @@ private struct AppPolicySheet: View {
 
     private var limitsValid: Bool {
         let dailyOK = dailyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedDaily != nil
+        let monthlyOK = monthlyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedMonthly != nil
         let perCallOK = perRequestLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || parsedPerRequest != nil
-        return dailyOK && perCallOK
+        return dailyOK && monthlyOK && perCallOK
     }
 
     var body: some View {
@@ -1459,10 +1519,30 @@ private struct AppPolicySheet: View {
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)
                     }
+                    LabeledContent("This month") {
+                        Text(
+                            SpendSnapshot.formatMonthLine(
+                                spentMicroUSD: spendSummary.spentThisMonthMicroUSD,
+                                limitMicroUSD: parsedMonthly,
+                                pendingMicroUSD: spendSummary.reservedThisMonthMicroUSD)
+                        )
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
                     LabeledContent("Daily limit (USD)") {
                         HStack(spacing: 4) {
                             Text("$").foregroundStyle(.secondary)
                             TextField("Daily limit", text: $dailyLimitUSD, prompt: Text("Inherit global"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 120)
+                        }
+                    }
+                    LabeledContent("Monthly limit (USD)") {
+                        HStack(spacing: 4) {
+                            Text("$").foregroundStyle(.secondary)
+                            TextField("Monthly limit", text: $monthlyLimitUSD, prompt: Text("Inherit global"))
                                 .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
                                 .font(.callout.monospaced())
@@ -1518,6 +1598,7 @@ private struct AppPolicySheet: View {
                         policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
                         policy.allowedAlternatives = orderedAlts
                         policy.dailyLimitMicroUSD = parsedDaily
+                        policy.monthlyLimitMicroUSD = parsedMonthly
                         policy.perRequestLimitMicroUSD = parsedPerRequest
                         policy.projectID = projectID
                         policy.isPaused = isPaused

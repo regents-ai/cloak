@@ -94,17 +94,17 @@ struct ExpiryGuardTests {
         }
     }
 
-    @Test func schedules10d5d2dRemindersAndClearsWhenWithdrawn() {
+    @Test func schedules10d5d2d1dRemindersAndClearsWhenWithdrawn() {
         let base = Date(timeIntervalSince1970: 1_780_000_000)
         let expiry30d = base.addingTimeInterval(30 * Self.day)
 
-        let allThree = ExpiryGuard.reminders(for: expiry30d, now: base)
-        #expect(allThree.map(\.daysBefore) == [10, 5, 2])
-        #expect(allThree.map(\.id) == ExpiryGuard.notificationIDs)
+        let allFour = ExpiryGuard.reminders(for: expiry30d, now: base)
+        #expect(allFour.map(\.daysBefore) == [10, 5, 2, 1])
+        #expect(allFour.map(\.id) == ExpiryGuard.notificationIDs)
 
-        // At day 23 (7 days before expiry), 10d has passed so only 5d and 2d remain.
-        let twoLeft = ExpiryGuard.reminders(for: expiry30d, now: base.addingTimeInterval(23 * Self.day))
-        #expect(twoLeft.map(\.daysBefore) == [5, 2])
+        // At day 23 (7 days before expiry), 10d has passed so 5d, 2d, and 1d (24h) remain.
+        let threeLeft = ExpiryGuard.reminders(for: expiry30d, now: base.addingTimeInterval(23 * Self.day))
+        #expect(threeLeft.map(\.daysBefore) == [5, 2, 1])
 
         // Once withdrawn (`expiry == nil`) or already expired, reminders clear completely.
         #expect(ExpiryGuard.reminders(for: nil, now: base).isEmpty)

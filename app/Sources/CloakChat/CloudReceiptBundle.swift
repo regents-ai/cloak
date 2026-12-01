@@ -1,0 +1,304 @@
+import CloakControl
+import CryptoKit
+import Foundation
+
+/// Tamper-evident, strictly redacted audit receipt bundle exported from Cloak's
+/// in-memory `SentCloudReceipt` records and live build verification posture.
+///
+/// Privacy invariants (enforced structurally by the schema):
+/// - NEVER exports raw unredacted personal details (`CloudRequestReplacement.original`).
+/// - NEVER exports plaintext prompts or wire messages — only the SHA-256 digest of
+///   the redacted outbound text (`outgoingTextSHA256`) and placeholder kinds (`["PERSON", "EMAIL"]`).
+/// - NEVER exports wallet private keys, API keys, or local file paths.
+public struct CloudReceiptBundle: Codable, Equatable, Sendable {
+    public struct BuildPosture: Codable, Equatable, Sendable {
+        public let release: String
+        public let securityProfile: String
+        public let binarySHA256: String?
+        public let appleCDHash: String?
+        public let appleTeamID: String?
+        public let pqKeyFingerprint: String?
+
+        public init(
+            release: String,
+            securityProfile: String,
+            binarySHA256: String? = nil,
+            appleCDHash: String? = nil,
+            appleTeamID: String? = nil,
+            pqKeyFingerprint: String? = nil
+        ) {
+            self.release = release
+            self.securityProfile = securityProfile
+            self.binarySHA256 = binarySHA256
+            self.appleCDHash = appleCDHash
+            self.appleTeamID = appleTeamID
+            self.pqKeyFingerprint = pqKeyFingerprint
+        }
+    }
+
+    public struct AttestationSummary: Codable, Equatable, Sendable {
+        public let modelID: String
+        public let checkedAt: Date
+        public let tlsProtocol: String?
+        public let tlsKeyExchange: String?
+        public let isHybridPostQuantumTLS: Bool
+
+        public init(
+            modelID: String,
+            checkedAt: Date,
+            tlsProtocol: String? = nil,
+            tlsKeyExchange: String? = nil,
+            isHybridPostQuantumTLS: Bool = false
+        ) {
+            self.modelID = modelID
+            self.checkedAt = checkedAt
+            self.tlsProtocol = tlsProtocol
+            self.tlsKeyExchange = tlsKeyExchange
+            self.isHybridPostQuantumTLS = isHybridPostQuantumTLS
+        }
+    }
+
+    public struct SignatureSummary: Codable, Equatable, Sendable {
+        public let kind: String
+        public let verified: Bool
+        public let signingAlgo: String?
+        public let signingAddress: String?
+        public let requestHash: String?
+        public let responseHash: String?
+        public let chatId: String?
+
+        public init(from signature: NearResponseSignature) {
+            self.kind = signature.kind?.rawValue ?? "unverified"
+            self.verified = signature.isVerified
+            self.signingAlgo = signature.signingAlgo
+            self.signingAddress = signature.signingAddress
+            self.requestHash = signature.requestHash
+            self.responseHash = signature.responseHash
+            self.chatId = signature.chatId
+        }
+    }
+
+    public struct Entry: Codable, Equatable, Identifiable, Sendable {
+        public var id: UUID { receiptID }
+        public let receiptID: UUID
+        public let sentAt: Date
+        public let providerName: String
+        public let modelName: String
+        public let destination: String
+        public let transport: String
+        public let rewrittenLocally: Bool
+        public let replacementCount: Int
+        /// Placeholder categories only (e.g. `"PERSON"`, `"EMAIL"`) — never raw values.
+        public let replacedKinds: [String]
+        public let restoredPlaceholderCount: Int
+        /// SHA-256 hex digest of the redacted outbound prompt text (never plaintext).
+        public let outgoingTextSHA256: String
+        public let priorTurnCount: Int
+        public let spendingMethod: String
+        public let spendingDetail: String
+        public let degradedNotice: String?
+        public let nearSignature: SignatureSummary?
+
+        public init(from receipt: SentCloudReceipt) {
+            self.receiptID = receipt.turnID
+            self.sentAt = receipt.sentAt
+            self.providerName = receipt.providerName
+            self.modelName = receipt.modelName
+            self.destination = receipt.destination
+            self.transport = receipt.transport
+            self.rewrittenLocally = receipt.rewrittenLocally
+            self.replacementCount = receipt.replacementCount
+            self.replacedKinds = Array(Set(receipt.replacements.map(\.kind))).sorted()
+            self.restoredPlaceholderCount = receipt.restoredPlaceholderCount
+            self.outgoingTextSHA256 = CloudReceiptBundleExporter.sha256Hex(receipt.outgoingText)
+            self.priorTurnCount = receipt.includedContext.priorTurnCount
+            self.spendingMethod = receipt.spending.method
+            self.spendingDetail = receipt.spending.detail
+            self.degradedNotice = receipt.degradedNotice
+            self.nearSignature = receipt.nearSignature.map(SignatureSummary.init(from:))
+        }
+    }
+
+    public let schemaVersion: Int
+    public let exportedAt: Date
+    public let redactionPolicy: String
+    public let build: BuildPosture
+    public let teeAttestation: AttestationSummary?
+    public let entries: [Entry]
+    /// Deterministic SHA-256 digest over canonical payload fields (excluding `bundleSHA256`).
+    public let bundleSHA256: String
+
+    public init(
+        exportedAt: Date = .now,
+        build: BuildPosture,
+        teeAttestation: AttestationSummary? = nil,
+        entries: [Entry]
+    ) {
+        self.schemaVersion = 1
+        self.exportedAt = exportedAt
+        self.redactionPolicy = "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted."
+        self.build = build
+        self.teeAttestation = teeAttestation
+        self.entries = entries.sorted { $0.sentAt > $1.sentAt }
+        self.bundleSHA256 = CloudReceiptBundleExporter.computeDigest(
+            schemaVersion: 1,
+            exportedAt: exportedAt,
+            build: build,
+            teeAttestation: teeAttestation,
+            entries: self.entries)
+    }
+
+    /// Recomputes and checks `bundleSHA256` to verify the bundle has not been modified.
+    public var hasValidIntegrityDigest: Bool {
+        let expected = CloudReceiptBundleExporter.computeDigest(
+            schemaVersion: schemaVersion,
+            exportedAt: exportedAt,
+            build: build,
+            teeAttestation: teeAttestation,
+            entries: entries)
+        return expected == bundleSHA256
+    }
+}
+
+/// Builds, serializes, and atomically writes `0o600` redacted audit bundles.
+public enum CloudReceiptBundleExporter {
+    public static func makeBundle(
+        receipts: [SentCloudReceipt],
+        build: CloudReceiptBundle.BuildPosture,
+        teeAttestation: CloudReceiptBundle.AttestationSummary? = nil,
+        exportedAt: Date = .now
+    ) -> CloudReceiptBundle {
+        // Deduplicate by turnID while preserving newest-first ordering.
+        var seen = Set<UUID>()
+        var uniqueEntries: [CloudReceiptBundle.Entry] = []
+        for receipt in receipts.sorted(by: { $0.sentAt > $1.sentAt }) {
+            guard seen.insert(receipt.turnID).inserted else { continue }
+            uniqueEntries.append(CloudReceiptBundle.Entry(from: receipt))
+        }
+        return CloudReceiptBundle(
+            exportedAt: exportedAt,
+            build: build,
+            teeAttestation: teeAttestation,
+            entries: uniqueEntries)
+    }
+
+    public static func encodeJSON(_ bundle: CloudReceiptBundle) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(bundle)
+    }
+
+    public static func saveOwnerOnly(_ bundle: CloudReceiptBundle, to url: URL) throws {
+        let data = try encodeJSON(bundle)
+        try Places.writeOwnerOnlyAtomically(data, to: url)
+    }
+
+    public static func sha256Hex(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func computeDigest(
+        schemaVersion: Int,
+        exportedAt: Date,
+        build: CloudReceiptBundle.BuildPosture,
+        teeAttestation: CloudReceiptBundle.AttestationSummary?,
+        entries: [CloudReceiptBundle.Entry]
+    ) -> String {
+        struct CanonicalPayload: Encodable {
+            let schemaVersion: Int
+            let exportedAt: Date
+            let build: CloudReceiptBundle.BuildPosture
+            let teeAttestation: CloudReceiptBundle.AttestationSummary?
+            let entries: [CloudReceiptBundle.Entry]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        let payload = CanonicalPayload(
+            schemaVersion: schemaVersion,
+            exportedAt: exportedAt,
+            build: build,
+            teeAttestation: teeAttestation,
+            entries: entries)
+        let bytes = (try? encoder.encode(payload)) ?? Data()
+        return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Reviewed summary of Cloak's formal state-machine and containment specs in `formal/`.
+public enum FormalVerificationCatalog {
+    public struct SpecItem: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public let engine: String
+        public let mappedCode: String
+        public let invariants: [String]
+    }
+
+    public static let scopeDisclaimer =
+        "Bounded TLA+ model checking and Z3 SMT policy proofs verify the stated safety invariants inside each specification's bounds. They do not prove the entire Swift/Rust/Linux implementation bug-free or replace an independent security audit."
+
+    public static let stateMachines: [SpecItem] = [
+        SpecItem(
+            id: "ModeIsolation",
+            name: "ModeIsolation.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "Conversation.swift · LocalContext.swift",
+            invariants: ["ModeLockedAfterFirstTurn", "NoLocalAccessToCloud"]
+        ),
+        SpecItem(
+            id: "CloakDoorFailClosed",
+            name: "CloakDoorFailClosed.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "CloakDoor/Door.swift · PrivacyShield.swift",
+            invariants: [
+                "NoSecretLeakOrSpend",
+                "NoRawFallbackOnRewriterError",
+                "NeuralPiiFailClosed",
+                "NoAliasRestoreInToolArgs",
+            ]
+        ),
+        SpecItem(
+            id: "ZkApiExpiryGuard",
+            name: "ZkApiExpiryGuard.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "CloakChat/ExpiryGuard.swift · Payer.swift",
+            invariants: [
+                "NoGasShortfallFreeze",
+                "NoWithdrawWhileTurnActive",
+                "NoActiveEscrowWhenWithdrawn",
+            ]
+        ),
+        SpecItem(
+            id: "TempoChannel",
+            name: "TempoChannel.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "guest/sender · mpp 0.20.0",
+            invariants: ["WithinDeposit", "SingleSettlement", "GracePeriodRespected", "NoSpendAfterClose"]
+        ),
+        SpecItem(
+            id: "SessionHistoryIsolation",
+            name: "SessionHistoryIsolation.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "cloak-session-guard.ts · guest/runner",
+            invariants: ["NoRawSecretInSessionStore", "NoEncodedRedactionBypass"]
+        ),
+    ]
+
+    public static let containmentPolicies: [SpecItem] = [
+        SpecItem(
+            id: "GuestBoundaryZ3",
+            name: "cloak-guest-boundary.yaml (6 Z3 SMT proofs)",
+            engine: "OpenShell Z3 SMT",
+            mappedCode: "guest/init · Linux VM isolation boundary",
+            invariants: [
+                "NoDirectL4Exfiltration",
+                "NoUnauthorizedEgress",
+                "NonRootGuestExecution",
+                "PayDiskFilesystemIsolation",
+                "WrapperBoundaryPreserved",
+            ]
+        ),
+    ]
+}

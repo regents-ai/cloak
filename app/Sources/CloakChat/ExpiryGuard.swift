@@ -108,6 +108,7 @@ public final class ExpiryGuard {
         "sh.regents.cloak.expiry.10d",
         "sh.regents.cloak.expiry.5d",
         "sh.regents.cloak.expiry.2d",
+        "sh.regents.cloak.expiry.1d",
     ]
     public static let autoWithdrawFailureID = "sh.regents.cloak.expiry.autowithdraw.failed"
     /// Automatically withdraw 3 days before expiry when opted in.
@@ -141,7 +142,7 @@ public final class ExpiryGuard {
         watchTask = task
     }
 
-    /// Computes the remaining future expiry reminders (10, 5, and 2 days before expiry) at `now`.
+    /// Computes the remaining future expiry reminders (10, 5, 2, and 1 day before expiry) at `now`.
     public static func reminders(for expiry: Date?, now: Date) -> [ExpiryReminder] {
         guard let expiry, expiry > now else { return [] }
         let formatted = expiry.formatted(date: .abbreviated, time: .omitted)
@@ -160,6 +161,11 @@ public final class ExpiryGuard {
                 notificationIDs[2], 2,
                 "Action needed: zkAPI deposit expires in 2 days",
                 "Withdraw now in Cloak Funds so unspent ETH isn't claimed after expiry."
+            ),
+            (
+                notificationIDs[3], 1,
+                "URGENT: zkAPI deposit expires in 24 hours",
+                "Final reminder — withdraw your unspent ETH in Cloak Funds before \(formatted) so the operator cannot claim it."
             ),
         ]
         return schedule.compactMap { item in

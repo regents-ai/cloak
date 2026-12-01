@@ -371,7 +371,7 @@ struct VoiceNotesView: View {
         liveTranscript = ""
         recordingStartedAt = .now
         voice.startDictation(
-            currentDraft: { "" },
+            currentDraft: { liveTranscript },
             onUpdate: { text in
                 liveTranscript = text
             }

@@ -934,11 +934,14 @@ final class Chat {
             zkapiReady: zkapiReady)
     }
 
-    /// Deterministic routing decision for a plain-English Private Cloud intent preset.
+    /// Deterministic routing decision for a plain-English Private Cloud intent preset,
+    /// honoring Security Profile and runtime provider cooldowns.
     func smartPrivateDecision(for preset: SmartPrivatePreset? = nil) -> SmartPrivateDecision {
         SmartPrivateRouter.resolve(
             preset: preset ?? settings.smartPrivatePreset,
-            availability: privateCloudAvailability)
+            availability: privateCloudAvailability,
+            profile: settings.securityProfile,
+            health: SmartRouterHealthTracker.shared.snapshot())
     }
 
     /// Applies a plain-English Private Cloud intent (`Fast`, `Coding`, `Reasoning`),
