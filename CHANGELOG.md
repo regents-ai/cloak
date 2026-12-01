@@ -2,6 +2,27 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.6.0 (Beta) — 2026-12-01
+
+### Cross-Rail Bridge, Smart Private Router Failover & Monthly Budgets
+- **Cross-Rail Bridge (`Relay.link` + Circle CCTP V2 / Gateway)**: Added `guest/sender/src/relay.rs`, `CrossRailBridge.swift`, and `CrossRailBridgeSheet.swift` bridging all 12 directed pairs across **Arc USDC** (native USDC gas), **Venice Base USDC** (gasless EIP-3009 `ReceiveWithAuthorization`, $0 Base ETH needed), **Boundless Tempo USDC.e** (locally ABI-encoded TIP-20 transfer paying gas in `USDC.e`), and **zkAPI Ethereum ETH** (Tor-isolated deposit-address handoff into `payer.quoteTransfer`) in 1–5 seconds with zero arbitrary calldata signing, fail-closed fee/chain/profile/network validation, and a persistent `0600` status journal.
+- **Smart Private Router with Runtime Failover**: Upgraded `SmartPrivateRouter` with `SmartRouterHealthTracker` cooldowns on `429` rate limits, `5xx` outages, and depleted balances, strictly enforcing `SecurityProfile` (`Local Mac only` and `zkAPI only` never cross boundaries), with an opt-in **Smart Private Cloud failover** switch in **Settings → Connected Apps**.
+- **Global & Per-App Monthly Spend Caps**: Extended `SpendPolicy`, `SpendLedger`, `AgentAppPolicy`, and Connected Apps UI with calendar-month spending caps and live `"This month"` spend tracking persisting across restarts and history clears.
+
+### Verifiable Privacy, Trust & Proofs Drawer & Proactive Expiry Alerts
+- **Trust & Proofs Drawer (`TrustProofsView.swift`)**: Accessible from **Settings → General → Status** to inspect live NEAR AI Intel TDX + NVIDIA GPU enclave attestations, negotiated hybrid post-quantum TLS sessions, live binary SHA-256 / Apple `CDHash` / ML-DSA-65 pins, and formal verification posture (5 Everystate TLA+ state machines + 6 OpenShell Z3 SMT guest containment proofs with honest bounded-model scope notes).
+- **Tamper-Evident Redacted Cloud Audit Receipt Exporter (`CloudReceiptBundle.swift`)**: Export SHA-256 fingerprinted `0600` JSON audit bundles from Trust & Proofs or individual **What Cloak sent** sheets — structurally omitting raw PII originals, secrets, and plaintext prompts.
+- **Proactive zkAPI 30-Day Expiry Alerts**: Added a final 24-hour urgent reminder (`10d`, `5d`, `2d`, `24h`) plus live macOS notification authorization status and one-click **Enable Alerts** / **Test Alert** controls in `VWallet` and `TrustProofsSheet`.
+
+### macOS System Services, Local Folder RAG & Shortcuts Intents
+- **macOS `NSServices` (`CloakServicesProvider.swift`)**: Added system-wide right-click → Services actions (**Ask Cloak Privately**, **Scrub Secrets with Cloak**, **Rewrite Privately with Cloak**).
+- **Persistent Local Folder RAG (`LocalFolderRAGIndex.swift`)**: Added owner-only SQLite FTS5 + `NLEmbedding` hybrid local search with exact line/page citations, automatic exclusion of dotfiles/keys/`.env`, and a Quick Bar **Search Folders** toggle.
+- **5 New App Intents (`CloakIntents.swift`)**: Added `ScrubSecretsIntent`, `SwitchSecurityProfileIntent`, `OpenQuickBarIntent`, `UnloadLocalModelsIntent`, and `OpenVoiceNotesIntent`.
+
+### Offline Voice Notes & Darkbloom Local Coding-Agent Handoff
+- **100% Offline Voice Notes (`VoiceNotesStore.swift`, `VoiceNotesView.swift`)**: Live mic dictation and local audio/video transcription via Apple `SpeechAnalyzer` plus local Apple Silicon summarization and action-item extraction (including a fix ensuring live dictation accumulates phrases instead of clearing on update).
+- **Darkbloom Local Coexistence (`DarkbloomHandoff.swift`)**: Sub-second handoff routing local CloakDoor coding-agent traffic straight to Darkbloom's `--me-first` loopback endpoint with zero duplicate model RAM, and automatic memory-ceiling yield/resume when a heavy built-in worker runs.
+
 ## v0.5.6 (Beta) — 2026-11-30
 
 ### Tiny-Download & UX Polish
