@@ -59,5 +59,61 @@
 	<string>Cloak transcribes speech strictly on-device using macOS offline speech recognition. Audio is never sent to Apple or any server.</string>
 	<key>OSAScriptingDefinition</key>
 	<string>RegentsCloak.sdef</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Ask Cloak Privately</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>askCloakPrivately</string>
+			<key>NSPortName</key>
+			<string>Cloak</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Scrub Secrets with Cloak</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>scrubSecretsWithCloak</string>
+			<key>NSPortName</key>
+			<string>Cloak</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSReturnTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Rewrite Privately with Cloak</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>rewritePrivatelyWithCloak</string>
+			<key>NSPortName</key>
+			<string>Cloak</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

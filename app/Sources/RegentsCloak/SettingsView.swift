@@ -44,6 +44,7 @@ struct SettingsView: View {
     /// Sub-tabs inside Settings → Local Models.
     enum LocalSubTab: String, CaseIterable, Identifiable {
         case models
+        case voiceNotes
         case localAccess
         case projects
         case offlineData
@@ -53,6 +54,7 @@ struct SettingsView: View {
         var title: String {
             switch self {
             case .models: "Models"
+            case .voiceNotes: "Voice Notes"
             case .localAccess: "Local Access"
             case .projects: "Projects"
             case .offlineData: "Offline Data"
@@ -293,6 +295,14 @@ struct SettingsView: View {
                                 LlamaPane(
                                     settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
                                     rewording: supervisor.manifest.rewordingModel)
+                            case .voiceNotes:
+                                VoiceNotesView(
+                                    supervisor: supervisor,
+                                    downloads: downloads,
+                                    openInChat: { draft in
+                                        AppDelegate.current?.openLocalChatWithDraft(draft)
+                                    }
+                                )
                             case .localAccess:
                                 LocalAccessPane(settings: settings)
                             case .projects:
@@ -868,6 +878,17 @@ private struct GeneralPane: View {
                 ) {
                     Switch("Clipboard Secret Guard", isOn: $settings.clipboardSecretGuard)
                 }
+                Row(
+                    "macOS Services & Shortcuts",
+                    note: "Right-click selected text in any Mac app → Services for Ask Cloak Privately, Scrub Secrets with Cloak (in-place), or Rewrite Privately. Also exposes Apple Shortcuts actions for Scrub Secrets, Switch Security Profile, Quick Bar, and Unload Models."
+                ) {
+                    Button("Keyboard Shortcuts…") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .controlSize(.small)
+                }
             }
             UpdatesSection(updates: updates)
         }
@@ -911,6 +932,8 @@ private struct LocalAccessPane: View {
     @State private var notesMemory = ""
     @State private var memoryDirty = false
     @State private var memoryStatus: String?
+    @State private var ragStats = LocalFolderRAGStats.empty
+    @State private var isReindexingRAG = false
     @State private var calendarStatus = PersonalDataConnectors.calendarStatus()
     @State private var remindersStatus = PersonalDataConnectors.remindersStatus()
     @State private var contactsStatus = PersonalDataConnectors.contactsStatus()
@@ -1030,22 +1053,57 @@ private struct LocalAccessPane: View {
             Section {
                 ApprovedFoldersRows(
                     folders: $settings.localApprovedFolders,
-                    emptyText: "No folders approved yet. Local Mode can search read-only Markdown, text, and code excerpts inside folders you explicitly approve.")
+                    emptyText: "No folders approved yet. Local Mode and Quick Bar can search indexed read-only Markdown, PDFs, text, and code excerpts inside folders you explicitly approve.")
                 HStack {
                     Button("Add Folder…") {
                         pickLocalFolders(
                             title: "Approve Local Folder",
-                            message: "Cloak Local Mode can search read-only text, Markdown, and code files inside this folder. Never sent off this Mac.",
+                            message: "Cloak Local Mode indexes read-only text, PDFs, Markdown, and code files locally on this Mac. Never uploaded.",
                             existing: settings.localApprovedFolders
-                        ) { settings.localApprovedFolders = $0 }
+                        ) {
+                            settings.localApprovedFolders = $0
+                            reindexApprovedFolders()
+                        }
                     }
                     Spacer()
                     Text("Always skips dotfiles, .env, and private keys.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if !settings.localApprovedFolders.isEmpty || ragStats.chunkCount > 0 {
+                    HStack(spacing: 8) {
+                        if isReindexingRAG {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Indexing local folders on this Mac…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            let sizeText = ByteCountFormatter.string(fromByteCount: ragStats.databaseBytes, countStyle: .file)
+                            Text("Local RAG Index: \(ragStats.fileCount) files · \(ragStats.chunkCount) chunks (\(sizeText))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                        Button("Re-index Now") {
+                            reindexApprovedFolders()
+                        }
+                        .controlSize(.small)
+                        .disabled(isReindexingRAG || settings.localApprovedFolders.isEmpty)
+                        if ragStats.chunkCount > 0 {
+                            Button("Clear Index") {
+                                clearRAGIndex()
+                            }
+                            .controlSize(.small)
+                            .disabled(isReindexingRAG)
+                        }
+                    }
+                }
             } header: {
-                Text("Approved Local Folders")
+                Text("Approved Local Folders & RAG Index")
+            } footer: {
+                Text("Indexed locally with SQLite FTS5 + Apple NaturalLanguage inside Application Support (excluded from Spotlight & Time Machine). Private Cloud Quick Bar queries always scrub secrets locally first.")
             }
 
             Section {
@@ -1089,9 +1147,14 @@ private struct LocalAccessPane: View {
         .onAppear {
             loadMemory()
             refreshStatuses()
+            refreshRAGStats()
         }
         .onReturn {
             refreshStatuses()
+            refreshRAGStats()
+        }
+        .onChange(of: settings.localApprovedFolders) {
+            reindexApprovedFolders()
         }
     }
 
@@ -1160,6 +1223,37 @@ private struct LocalAccessPane: View {
     private func openMemoryFolder() {
         try? FileManager.default.createDirectory(at: memoryStore.folder, withIntermediateDirectories: true)
         NSWorkspace.shared.open(memoryStore.folder)
+    }
+
+    private func refreshRAGStats() {
+        Task {
+            let stats = await Task.detached(priority: .utility) {
+                LocalFolderRAGIndex.shared.stats()
+            }.value
+            ragStats = stats
+        }
+    }
+
+    private func reindexApprovedFolders() {
+        let folders = settings.localApprovedFolders
+        guard !isReindexingRAG else { return }
+        isReindexingRAG = true
+        Task {
+            let updated = await Task.detached(priority: .utility) {
+                LocalFolderRAGIndex.shared.index(folders: folders)
+            }.value
+            ragStats = updated
+            isReindexingRAG = false
+        }
+    }
+
+    private func clearRAGIndex() {
+        Task {
+            await Task.detached(priority: .utility) {
+                LocalFolderRAGIndex.shared.clear()
+            }.value
+            ragStats = .empty
+        }
     }
 
     private func permissionBinding(

@@ -296,6 +296,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private lazy var prompt: QuickPrompt = makeQuickPrompt()
+    private lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in
+        self.prompt.present(withAttachedContext: attachedText, autoPrompt: autoPrompt)
+    }
 
     private func makeQuickPrompt() -> QuickPrompt {
         QuickPrompt(
@@ -456,6 +459,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         ]
                         return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
                     }
+                    var items: [[String: Any]] = []
+                    #if DARKBLOOM
+                    let darkbloomIDs: [String] = await MainActor.run {
+                        guard AppSettings.standard.darkbloomLocalHandoff,
+                              let dm = AppDelegate.current?.madeDarkbloomMode,
+                              dm.isOn,
+                              dm.localEndpointURL != nil
+                        else { return [] }
+                        return dm.activeServingModelIDs
+                    }
+                    for id in darkbloomIDs {
+                        items.append(["id": id, "object": "model", "owned_by": "darkbloom-local"])
+                    }
+                    #endif
                     let chatModels = manifest.answerModels.filter { $0.name != manifest.model }
                     let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
                     let ordered: [Manifest.Model] = {
@@ -466,8 +483,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         let rest = chatModels.filter { $0.engine != .vmlx && $0.engine != .nano }
                         return accelerated.reversed() + rest.reversed()
                     }()
-                    let items: [[String: Any]] = ordered.map { model in
-                        ["id": model.name, "object": "model", "owned_by": "cloak-local"]
+                    for model in ordered {
+                        items.append(["id": model.name, "object": "model", "owned_by": "cloak-local"])
                     }
                     let payload: [String: Any] = ["object": "list", "data": items]
                     return try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
@@ -479,11 +496,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let requestedModel = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["model"] as? String
                     let chatModels = manifest.answerModels.filter { $0.name != manifest.model }
                     let chosenName = UserDefaults.standard.string(forKey: AppSettings.Key.answerModel.rawValue)
-                    guard let model = (requestedModel.flatMap { id in chatModels.first(where: { $0.name == id }) })
+                    let resolvedBuiltInModel = (requestedModel.flatMap { id in chatModels.first(where: { $0.name == id }) })
                         ?? (chosenName.flatMap { id in chatModels.first(where: { $0.name == id }) })
                         ?? chatModels.last(where: { $0.engine == .vmlx || $0.engine == .nano })
                         ?? chatModels.last
-                    else {
+
+                    #if DARKBLOOM
+                    let builtInMemGB = Double(resolvedBuiltInModel?.memory ?? 0) / 1_073_741_824.0
+                    let totalMacGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+                    let handoffDecision: DarkbloomLocalHandoff.Decision = await MainActor.run {
+                        guard let dm = AppDelegate.current?.madeDarkbloomMode else { return .useBuiltIn }
+                        let endpoint = dm.localEndpointURL ?? LocalServerDiscovery.readDarkbloomLocalBaseURL()
+                        return DarkbloomLocalHandoff.decide(
+                            DarkbloomLocalHandoff.Input(
+                                enabled: AppSettings.standard.darkbloomLocalHandoff,
+                                hasExplicitExternalServer: false,
+                                darkbloomRunning: dm.isOn,
+                                darkbloomEndpoint: endpoint,
+                                darkbloomServingModelIDs: dm.activeServingModelIDs,
+                                requestedModelID: requestedModel,
+                                builtInWorkerMemoryGB: builtInMemGB,
+                                darkbloomMemoryGB: dm.selectedModelMemoryGB ?? 0,
+                                totalMacMemoryGB: totalMacGB
+                            )
+                        )
+                    }
+                    switch handoffDecision {
+                    case .routeViaDarkbloom(let endpoint, let darkbloomModelID):
+                        let token: String? = await { @MainActor in
+                            await AppDelegate.current?.madeDarkbloomMode?.key()
+                        }()
+                        let response = try await LocalServerDiscovery.complete(
+                            baseURL: endpoint,
+                            modelID: darkbloomModelID,
+                            body: body,
+                            bearerToken: token
+                        )
+                        await MainActor.run {
+                            AppDelegate.current?.madeDarkbloomMode?.recordLocalHandoff(
+                                "Routed local app via Darkbloom --me-first (\(darkbloomModelID))"
+                            )
+                        }
+                        return response
+                    case .yieldDarkbloomForBuiltIn(let reason):
+                        await MainActor.run {
+                            AppDelegate.current?.madeDarkbloomMode?.beginLocalPriorityBurst(reason: reason)
+                        }
+                    case .useBuiltIn:
+                        break
+                    }
+                    defer {
+                        if case .yieldDarkbloomForBuiltIn = handoffDecision {
+                            Task { @MainActor in
+                                AppDelegate.current?.madeDarkbloomMode?.endLocalPriorityBurst()
+                            }
+                        }
+                    }
+                    #endif
+
+                    guard let model = resolvedBuiltInModel else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("No local model is configured in Settings → Local Models.")
                     }
                     let supportsVision = LocalModelCatalog.builtInRecord(for: model.name)?.capabilities.images ?? false
@@ -849,6 +920,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ClipboardSecretGuard.shared.setEnabled(enabled)
             }
         }
+        // Register system-wide macOS Services ("Ask Cloak Privately",
+        // "Scrub Secrets with Cloak", "Rewrite Privately with Cloak").
+        NSApp.servicesProvider = servicesProvider
+        NSUpdateDynamicServices()
         // Enforcing a stricter Security Profile immediately stops disallowed
         // outbound services (Tor/VM in Local Only, network serving outside Private Cloud).
         Task { [unowned self, supervisor] in
@@ -1412,6 +1487,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func inspectDoorRequest(_ id: UUID) {
         settingsSelection.pendingInspectRequestID = id
         showSettings(on: .connectedApps)
+    }
+
+    /// Immediately releases any local LLM weights currently held in Apple Silicon unified memory.
+    func unloadLocalModels() {
+        supervisor.unloadLocalModels()
+    }
+
+    /// Opens a fresh Local Mode chat pre-filled with `draft` (e.g. from Offline Voice Notes).
+    func openLocalChatWithDraft(_ draft: String) {
+        openNewChat(mode: .llama)
+        conversations.compose(draft)
+        showChat()
+    }
+
+    /// Opens Settings → Local Models → Voice Notes directly.
+    func showVoiceNotes() {
+        showLocalModelsSettings(.voiceNotes)
     }
 
     /// Settings, on General with a specific sub-tab selected.

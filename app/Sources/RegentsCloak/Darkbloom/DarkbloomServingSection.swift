@@ -79,6 +79,42 @@ struct DarkbloomServingSection: View {
                 }
             }
 
+            if mode.localBurstYielded {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.shield.fill")
+                        .foregroundStyle(.teal)
+                    Text(mode.lastHandoffNote ?? "Temporarily yielded for local model burst — auto-resumes when idle.")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            } else if let handoffNote = mode.lastHandoffNote {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.swap")
+                        .foregroundStyle(.green)
+                    Text(handoffNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            }
+
+            LabeledContent {
+                Toggle("Instant Local Handoff", isOn: $settings.darkbloomLocalHandoff)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Local Coding-Agent Coexistence")
+                    Text("Routes local CloakDoor apps straight to Darkbloom's --me-first endpoint for sub-second handoff with zero duplicate RAM, and auto-yields if a heavy separate local model runs.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             if case .pause(let reason) = mode.qosDecision {
                 HStack(spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled")

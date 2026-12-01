@@ -15,7 +15,10 @@ let package = Package(
         .target(
             name: "CloakSupervisor",
             dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")]),
-        .target(name: "CloakChat", dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")]),
+        .target(
+            name: "CloakChat",
+            dependencies: ["CloakControl", .product(name: "CloakHost", package: "host")],
+            linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "CloakDarkbloom"),
         .target(
             name: "CloakDoor",

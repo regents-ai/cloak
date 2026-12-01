@@ -1,4 +1,5 @@
 import AppIntents
+import CloakChat
 import CloakControl
 import CloakSupervisor
 import Foundation
@@ -132,7 +133,7 @@ struct OpenCloakFundsIntent: AppIntent {
 struct TakeCloakTourIntent: AppIntent {
     static let title: LocalizedStringResource = "Take Cloak Tour"
     static let description = IntentDescription(
-        "Opens Cloak's 3-step Welcome Tour.",
+        "Opens Cloak's 2-step Welcome Tour.",
         categoryName: "Navigation"
     )
     static let supportedModes: IntentModes = .foreground
@@ -197,8 +198,132 @@ struct IsCloakRunningIntent: AppIntent {
     }
 }
 
+enum CloakSecurityProfileOption: String, AppEnum {
+    case localOnly
+    case anonPrivateCloud
+    case privateCloud
+
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Security Profile")
+
+    static let caseDisplayRepresentations: [CloakSecurityProfileOption: DisplayRepresentation] = [
+        .localOnly: DisplayRepresentation(title: "Local Mac only", subtitle: "Blocks all cloud AI, wallets, and network serving"),
+        .anonPrivateCloud: DisplayRepresentation(title: "zkAPI only", subtitle: "Local AI plus Tor-routed zkAPI Anon Inference"),
+        .privateCloud: DisplayRepresentation(title: "Cloud allowed", subtitle: "Local AI plus all 4 Private Cloud rails"),
+    ]
+
+    var profile: SecurityProfile {
+        switch self {
+        case .localOnly: .localOnly
+        case .anonPrivateCloud: .anonCloud
+        case .privateCloud: .privateCloud
+        }
+    }
+}
+
+struct SwitchSecurityProfileIntent: AppIntent {
+    static let title: LocalizedStringResource = "Switch Cloak Security Profile"
+    static let description = IntentDescription(
+        "Changes Cloak's Allowed Connections Security Profile (Local Mac only, zkAPI only, or Cloud allowed) for Focus and Shortcuts automations.",
+        categoryName: "Privacy Controls"
+    )
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: "Security Profile")
+    var profile: CloakSecurityProfileOption
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Switch Cloak to \(\.$profile)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let target = profile.profile
+        AppSettings.standard.securityProfile = target
+        return .result(dialog: "Switched Cloak Security Profile to \(target.title).")
+    }
+}
+
+struct ScrubSecretsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Scrub Secrets with Cloak"
+    static let description = IntentDescription(
+        "Replaces API keys, private keys, JWTs, and credentials in text with [REDACTED_SECRET] 100% locally on this Mac.",
+        categoryName: "Privacy Controls"
+    )
+    static let supportedModes: IntentModes = .background
+
+    @Parameter(title: "Text")
+    var text: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Scrub secrets from \(\.$text)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let (scrubbed, count) = ClipboardSecretGuard.scrubText(text)
+        let dialog = count == 0
+            ? "No secrets detected."
+            : "Scrubbed \(count) secret\(count == 1 ? "" : "s") locally."
+        return .result(value: scrubbed, dialog: "\(dialog)")
+    }
+}
+
+struct OpenQuickBarIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Cloak Quick Bar"
+    static let description = IntentDescription(
+        "Summons Cloak's Floating Quick Bar over any app for instant private AI answers or local secret scrubbing.",
+        categoryName: "Chat"
+    )
+    static let supportedModes: IntentModes = .foreground
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppDelegate.current?.toggleQuickBar()
+        return .result()
+    }
+}
+
+struct UnloadLocalModelsIntent: AppIntent {
+    static let title: LocalizedStringResource = "Unload Local Models from RAM"
+    static let description = IntentDescription(
+        "Immediately releases any local LLM weights currently held in Apple Silicon unified memory.",
+        categoryName: "Privacy Controls"
+    )
+    static let supportedModes: IntentModes = .background
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        AppDelegate.current?.unloadLocalModels()
+        return .result(dialog: "Unloaded local models from unified memory.")
+    }
+}
+
+struct OpenVoiceNotesIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open Cloak Offline Voice Notes"
+    static let description = IntentDescription(
+        "Opens Cloak's 100% offline voice notes and local meeting transcription library.",
+        categoryName: "Navigation"
+    )
+    static let supportedModes: IntentModes = .foreground
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AppDelegate.current?.showVoiceNotes()
+        return .result()
+    }
+}
+
 struct CloakAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: OpenQuickBarIntent(),
+            phrases: [
+                "Open \(.applicationName) quick bar",
+                "Ask \(.applicationName)",
+            ],
+            shortTitle: "Open Quick Bar",
+            systemImageName: "sparkles.rectangle.stack"
+        )
         AppShortcut(
             intent: NewPrivateChatIntent(),
             phrases: [
@@ -208,6 +333,24 @@ struct CloakAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "New Private Chat",
             systemImageName: "bubble.left.and.text.bubble.right"
+        )
+        AppShortcut(
+            intent: SwitchSecurityProfileIntent(),
+            phrases: [
+                "Switch \(.applicationName) security profile",
+                "Change \(.applicationName) security profile",
+            ],
+            shortTitle: "Switch Security Profile",
+            systemImageName: "lock.shield"
+        )
+        AppShortcut(
+            intent: UnloadLocalModelsIntent(),
+            phrases: [
+                "Unload local models in \(.applicationName)",
+                "Free \(.applicationName) memory",
+            ],
+            shortTitle: "Unload Local Models",
+            systemImageName: "memorychip"
         )
         AppShortcut(
             intent: StartCloakIntent(),

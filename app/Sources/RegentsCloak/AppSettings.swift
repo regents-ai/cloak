@@ -90,6 +90,7 @@ final class AppSettings {
         case servingIdleComputePercent
         case servingIdleMaxRAMGB
         case servingIdleAfterMinutes
+        case darkbloomLocalHandoff
         case projectProfiles
         case activeProjectProfileID
         case securityProfile
@@ -627,6 +628,21 @@ final class AppSettings {
             let clamped = max(1, min(120, newValue))
             withMutation(keyPath: \.servingIdleAfterMinutes) {
                 defaults.set(clamped, forKey: Key.servingIdleAfterMinutes.rawValue)
+            }
+        }
+    }
+
+    /// When enabled (default `true`), local CloakDoor coding-agent traffic performs sub-second
+    /// handoff to Darkbloom's `--me-first` loopback endpoint while Darkbloom is serving, and
+    /// cleanly yields Darkbloom if a separate heavy built-in local model needs RAM headroom.
+    var darkbloomLocalHandoff: Bool {
+        get {
+            access(keyPath: \.darkbloomLocalHandoff)
+            return defaults.object(forKey: Key.darkbloomLocalHandoff.rawValue) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.darkbloomLocalHandoff) {
+                defaults.set(newValue, forKey: Key.darkbloomLocalHandoff.rawValue)
             }
         }
     }
@@ -1464,6 +1480,7 @@ final class AppSettings {
             case .servingIdleComputePercent: withMutation(keyPath: \.servingIdleComputePercent, remove)
             case .servingIdleMaxRAMGB: withMutation(keyPath: \.servingIdleMaxRAMGB, remove)
             case .servingIdleAfterMinutes: withMutation(keyPath: \.servingIdleAfterMinutes, remove)
+            case .darkbloomLocalHandoff: withMutation(keyPath: \.darkbloomLocalHandoff, remove)
             case .activeProjectProfileID: withMutation(keyPath: \.activeProjectProfileID, remove)
             case .securityProfile: withMutation(keyPath: \.securityProfile, remove)
             case .doorPaused: withMutation(keyPath: \.doorPaused, remove)

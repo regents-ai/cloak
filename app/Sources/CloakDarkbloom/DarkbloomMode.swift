@@ -185,6 +185,13 @@ public final class DarkbloomMode {
     /// True when Cloak automatically paused network serving due to a Mac QoS guardrail
     /// and will resume automatically once the guardrail clears.
     public private(set) var pausedByQoS = false
+    /// True when Cloak temporarily yielded Darkbloom network serving during a heavy
+    /// local built-in model burst and will auto-resume after a short quiet window.
+    public private(set) var localBurstYielded = false
+    /// Human-readable description of the most recent local coding-agent handoff or yield.
+    public private(set) var lastHandoffNote: String?
+
+    @ObservationIgnored private var localBurstResumeTask: Task<Void, Never>?
 
     @ObservationIgnored private var isWindowOpen = false
     @ObservationIgnored private var lastSetupState: String?
@@ -730,6 +737,57 @@ public final class DarkbloomMode {
     public func clearDiagnostic() {
         diagnosticTitle = nil
         diagnosticOutput = nil
+    }
+
+    /// Loopback URL (`http://127.0.0.1:<port>`) currently exposed by Darkbloom when serving.
+    public var localEndpointURL: URL? {
+        guard let raw = snapshot?.endpoint?.baseUrl, !raw.isEmpty else { return nil }
+        let normalized = raw.hasPrefix("http://") || raw.hasPrefix("https://") ? raw : "http://\(raw)"
+        guard var url = URL(string: normalized) else { return nil }
+        if url.path == "/v1" {
+            url.deleteLastPathComponent()
+        }
+        return url
+    }
+
+    /// Model IDs currently serving on Darkbloom (`loaded` or `routable`), loaded first.
+    public var activeServingModelIDs: [String] {
+        guard let snapshot else { return [] }
+        let loaded = snapshot.models.filter { $0.serving && $0.loaded }.map(\.id)
+        let routable = snapshot.models.filter { $0.serving && !$0.loaded && $0.registration == "routable" }.map(\.id)
+        return loaded + routable
+    }
+
+    /// Records a sub-second local coding-agent handoff via Darkbloom's `--me-first` loopback server.
+    public func recordLocalHandoff(_ note: String) {
+        lastHandoffNote = note
+    }
+
+    /// Temporarily yields Darkbloom network serving when Cloak launches a heavy
+    /// built-in local worker that would otherwise exceed safe unified RAM headroom.
+    public func beginLocalPriorityBurst(reason: String) {
+        localBurstResumeTask?.cancel()
+        localBurstResumeTask = nil
+        lastHandoffNote = reason
+        if alsoServe, isOn, !localBurstYielded {
+            localBurstYielded = true
+            stop()
+        }
+    }
+
+    /// Schedules automatic Darkbloom resume after local bursts quiet down.
+    public func endLocalPriorityBurst(resumeAfterSeconds: Double = 30) {
+        guard localBurstYielded else { return }
+        localBurstResumeTask?.cancel()
+        localBurstResumeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(1, resumeAfterSeconds)))
+            guard let self, !Task.isCancelled, self.localBurstYielded else { return }
+            self.localBurstYielded = false
+            self.lastHandoffNote = "Resumed Darkbloom Earn after local coding burst."
+            if self.alsoServe, !self.isOn, self.startBlock == nil {
+                self.start()
+            }
+        }
     }
 
     /// Evaluates Mac QoS guardrails (battery, thermal safety, quiet hours, in-use RAM cap).

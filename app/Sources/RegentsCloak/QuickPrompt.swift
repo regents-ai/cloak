@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CloakChat
 import CloakDoor
 import CloakSupervisor
 import Observation
@@ -92,6 +93,7 @@ final class QuickPrompt {
                 onSubmitInline: { [weak self] in self?.submit(openInChat: false) },
                 onSubmitChat: { [weak self] in self?.submit(openInChat: true) },
                 onToggleClipboard: { [weak self] in self?.toggleClipboardAttachment() },
+                onToggleFolderSearch: { [weak self] in self?.toggleFolderSearch() },
                 onScrubClipboard: { [weak self] in self?.scrubClipboardDirectly() },
                 onSelectRoute: { [weak self] route in self?.selectRoute(route) },
                 onDownloadLocalModel: { [weak self] in self?.triggerRecommendedLocalDownload() },
@@ -162,16 +164,34 @@ final class QuickPrompt {
     }
 
     func present() {
+        present(withAttachedContext: nil, autoPrompt: nil)
+    }
+
+    /// Presents the Floating Quick Bar, optionally pre-loaded with highlighted text
+    /// from a macOS System Service and/or an immediate preset prompt.
+    func present(withAttachedContext attachedText: String?, autoPrompt: String?) {
         presentedAt = .now
         state.notice = nil
         state.errorText = nil
         let caps = capabilities()
         state.capabilities = caps
+        state.approvedFolderCount = settings.localApprovedFolders.count
+        if state.approvedFolderCount == 0 {
+            state.searchFoldersEnabled = false
+        }
         // Enforce Security Profile fail-closed: never allow Private Cloud when unavailable or disallowed.
         if caps.privateCloudProvider == nil {
             state.route = .local
         } else if !caps.hasLocalModel {
             state.route = .privateCloud
+        }
+        if let attachedText, !attachedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let capped = String(attachedText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(12_000))
+            state.attachedClipboard = capped
+            state.attachedLabel = "Selection"
+            state.clipboardSecretKinds = ClipboardSecretGuard.detectKinds(in: capped)
+        } else {
+            state.attachedLabel = "Clipboard"
         }
         state.clipboardAvailable = NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -189,6 +209,11 @@ final class QuickPrompt {
         panel.alphaValue = 1
         panel.makeKeyAndOrderFront(nil)
         startResizeObserver()
+
+        if let autoPrompt, !autoPrompt.isEmpty {
+            state.draft = autoPrompt
+            submit(openInChat: false)
+        }
     }
 
     func dismiss() {
@@ -223,8 +248,14 @@ final class QuickPrompt {
         // Cap opt-in context cleanly to keep local prompts snappy.
         let capped = String(trimmed.prefix(12_000))
         state.attachedClipboard = capped
+        state.attachedLabel = "Clipboard"
         state.clipboardSecretKinds = ClipboardSecretGuard.detectKinds(in: capped)
         state.notice = nil
+    }
+
+    private func toggleFolderSearch() {
+        guard state.approvedFolderCount > 0 else { return }
+        state.searchFoldersEnabled.toggle()
     }
 
     private func scrubClipboardDirectly() {
@@ -304,29 +335,16 @@ final class QuickPrompt {
             : .local
         state.route = activeRoute
 
-        // Always scrub secrets locally at 0ms before any Private Cloud prompt leaves the Mac.
-        let outgoingPrompt: String
-        let localScrubCount: Int
-        if activeRoute == .privateCloud {
-            let (scrubbed, count) = ClipboardSecretGuard.scrubText(fullPrompt)
-            outgoingPrompt = scrubbed
-            localScrubCount = count
-        } else {
-            outgoingPrompt = fullPrompt
-            localScrubCount = 0
-        }
+        let foldersForRAG = state.searchFoldersEnabled ? settings.localApprovedFolders : []
 
         // Stream an instant answer directly inside the floating Quick Bar.
         answerTask?.cancel()
         state.isAnswering = true
-        if activeRoute == .privateCloud {
-            let provider = caps.privateCloudProvider ?? "Private Cloud"
-            state.statusNote = localScrubCount > 0
-                ? "Scrubbed \(localScrubCount) secret\(localScrubCount == 1 ? "" : "s") locally · Asking \(provider)…"
-                : "Asking \(provider) privately…"
-        } else {
-            state.statusNote = "Thinking on this Mac…"
-        }
+        state.statusNote = !foldersForRAG.isEmpty
+            ? "Searching indexed local folders…"
+            : (activeRoute == .privateCloud
+                ? "Asking \(caps.privateCloudProvider ?? "Private Cloud") privately…"
+                : "Thinking on this Mac…")
         state.answerText = ""
         state.answerFooter = nil
         state.errorText = nil
@@ -336,6 +354,51 @@ final class QuickPrompt {
         answerTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                var enrichedPrompt = fullPrompt
+                var ragHitCount = 0
+                if !foldersForRAG.isEmpty {
+                    let hits = await Task.detached(priority: .userInitiated) {
+                        LocalFolderRAGIndex.shared.search(
+                            query: fullPrompt,
+                            folders: foldersForRAG,
+                            limit: 4,
+                            maxTotalCharacters: 4_000
+                        )
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    if !hits.isEmpty {
+                        ragHitCount = hits.count
+                        let excerpts = hits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
+                        enrichedPrompt = """
+                        [Local Folder Context (RAG)]
+                        \(excerpts)
+                        [/Local Folder Context]
+
+                        \(fullPrompt)
+                        """
+                    }
+                }
+
+                // Always scrub secrets locally at 0ms before any Private Cloud prompt leaves the Mac.
+                let outgoingPrompt: String
+                let localScrubCount: Int
+                if activeRoute == .privateCloud {
+                    let (scrubbed, count) = ClipboardSecretGuard.scrubText(enrichedPrompt)
+                    outgoingPrompt = scrubbed
+                    localScrubCount = count
+                    let provider = caps.privateCloudProvider ?? "Private Cloud"
+                    let ragTag = ragHitCount > 0 ? " · \(ragHitCount) local excerpts" : ""
+                    self.state.statusNote = localScrubCount > 0
+                        ? "Scrubbed \(localScrubCount) secret\(localScrubCount == 1 ? "" : "s") locally\(ragTag) · Asking \(provider)…"
+                        : "Asking \(provider) privately\(ragTag)…"
+                } else {
+                    outgoingPrompt = enrichedPrompt
+                    localScrubCount = 0
+                    self.state.statusNote = ragHitCount > 0
+                        ? "Thinking locally with \(ragHitCount) indexed folder excerpt\(ragHitCount == 1 ? "" : "s")…"
+                        : "Thinking on this Mac…"
+                }
+
                 let result = try await handler(
                     outgoingPrompt,
                     activeRoute,
@@ -360,15 +423,16 @@ final class QuickPrompt {
                 if let result {
                     self.state.answerText = result.text
                     let totalScrubbed = max(localScrubCount, result.scrubbedSecretCount)
+                    let ragSuffix = ragHitCount > 0 ? " · \(ragHitCount) folder citation\(ragHitCount == 1 ? "" : "s")" : ""
                     if result.route == .privateCloud {
                         let provider = result.providerLabel ?? caps.privateCloudProvider ?? "Private Cloud"
                         if totalScrubbed > 0 {
-                            self.state.answerFooter = "Answered via Private Cloud (\(provider)) · \(totalScrubbed) secret\(totalScrubbed == 1 ? "" : "s") scrubbed locally"
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix) · \(totalScrubbed) secret\(totalScrubbed == 1 ? "" : "s") scrubbed locally"
                         } else {
-                            self.state.answerFooter = "Answered via Private Cloud (\(provider)) · secrets scrubbed locally"
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix) · secrets scrubbed locally"
                         }
                     } else {
-                        self.state.answerFooter = "Answered 100% locally on this Mac"
+                        self.state.answerFooter = "Answered 100% locally on this Mac\(ragSuffix)"
                     }
                 } else {
                     // No local model ready on disk — open full Chat cleanly with the prompt pre-filled.
@@ -438,8 +502,11 @@ final class QuickPrompt {
 private final class QuickBarState {
     var draft = ""
     var attachedClipboard: String?
+    var attachedLabel = "Clipboard"
     var clipboardAvailable = false
     var clipboardSecretKinds: [String] = []
+    var approvedFolderCount = 0
+    var searchFoldersEnabled = false
     var route: QuickBarRoute = .local
     var capabilities: QuickBarCapabilities = .localOnlyDefault
     var isAnswering = false
@@ -559,6 +626,7 @@ private struct QuickBarView: View {
     let onSubmitInline: () -> Void
     let onSubmitChat: () -> Void
     let onToggleClipboard: () -> Void
+    let onToggleFolderSearch: () -> Void
     let onScrubClipboard: () -> Void
     let onSelectRoute: (QuickBarRoute) -> Void
     let onDownloadLocalModel: () -> Void
@@ -649,7 +717,7 @@ private struct QuickBarView: View {
             // 2. Opt-in Context & Quick Actions bar
             HStack(spacing: 6) {
                 QuickBarChip(
-                    title: state.attachedClipboard.map { "Clipboard (\($0.count) chars)" } ?? "Attach Clipboard",
+                    title: state.attachedClipboard.map { "\(state.attachedLabel) (\($0.count) chars)" } ?? "Attach Clipboard",
                     symbol: state.attachedClipboard != nil ? "doc.on.clipboard.fill" : "doc.on.clipboard",
                     tint: state.attachedClipboard != nil
                         ? (state.clipboardSecretKinds.isEmpty ? .accentColor : .orange)
@@ -657,6 +725,16 @@ private struct QuickBarView: View {
                     active: state.attachedClipboard != nil,
                     action: onToggleClipboard
                 )
+
+                if state.approvedFolderCount > 0 {
+                    QuickBarChip(
+                        title: state.searchFoldersEnabled ? "Folders ON (\(state.approvedFolderCount))" : "Search Folders",
+                        symbol: state.searchFoldersEnabled ? "folder.fill" : "folder",
+                        tint: .teal,
+                        active: state.searchFoldersEnabled,
+                        action: onToggleFolderSearch
+                    )
+                }
 
                 if state.attachedClipboard != nil || state.clipboardAvailable {
                     QuickBarChip(title: "Explain", symbol: "sparkles", tint: .secondary, active: false) {

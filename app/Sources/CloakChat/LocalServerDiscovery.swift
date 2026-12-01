@@ -221,7 +221,13 @@ public enum LocalServerDiscovery {
     }
 
     /// Sends an OpenAI `/v1/chat/completions` JSON payload strictly to a loopback local server.
-    public static func complete(baseURL: URL, modelID: String, body: Data, timeout: TimeInterval = 180) async throws -> Data {
+    public static func complete(
+        baseURL: URL,
+        modelID: String,
+        body: Data,
+        bearerToken: String? = nil,
+        timeout: TimeInterval = 180
+    ) async throws -> Data {
         guard isLoopback(baseURL) else { throw DiscoveryError.nonLoopbackRejected }
         let endpoint = baseURL.appending(path: "v1/chat/completions")
         var outbound = body
@@ -236,6 +242,9 @@ public enum LocalServerDiscovery {
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let bearerToken, !bearerToken.isEmpty {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        }
         request.httpBody = outbound
 
         let session = loopbackSession(timeout: timeout)
@@ -295,7 +304,10 @@ public enum LocalServerDiscovery {
         return parseModels(data: data, kind: kind, baseURL: baseURL)
     }
 
-    private static func readDarkbloomLocalBaseURL(from file: URL?) -> URL? {
+    /// Reads Darkbloom's loopback base URL from `~/.darkbloom/local.json`, if present.
+    public static func readDarkbloomLocalBaseURL(
+        from file: URL? = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".darkbloom/local.json")
+    ) -> URL? {
         guard let file,
             let data = try? Data(contentsOf: file),
             let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -1485,10 +1485,16 @@ public enum LocalContextBuilder {
         }
 
         if !options.approvedFolders.isEmpty {
-            let matches = ApprovedFolderSearch.search(query: query, folders: options.approvedFolders)
-            if !matches.isEmpty {
-                let body = matches.map { "### \($0.relativePath)\n\($0.snippet)" }.joined(separator: "\n\n")
-                sections.append("## Approved Local Folder Matches\n" + body)
+            let ragHits = LocalFolderRAGIndex.shared.search(query: query, folders: options.approvedFolders)
+            if !ragHits.isEmpty {
+                let body = ragHits.map { "### \($0.formattedHeader)\n\($0.snippet)" }.joined(separator: "\n\n")
+                sections.append("## Indexed Local Folder Matches (RAG)\n" + body)
+            } else {
+                let matches = ApprovedFolderSearch.search(query: query, folders: options.approvedFolders)
+                if !matches.isEmpty {
+                    let body = matches.map { "### \($0.relativePath)\n\($0.snippet)" }.joined(separator: "\n\n")
+                    sections.append("## Approved Local Folder Matches\n" + body)
+                }
             }
         }
 
