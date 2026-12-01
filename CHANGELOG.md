@@ -2,6 +2,13 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.6.1 (Beta) — 2026-12-01
+
+### Private Cloud Brand Headers & Categorized Credits Gallery
+- **Private Cloud Settings Brand Headers (`ProviderMarks.swift`, `SettingsView.swift`)**: Replaced the generic SF-Symbol banners at the top of each **Settings → Private Cloud** tab with native vector `PrivateCloudBrandHeader` cards pairing each cloud provider and blockchain (**Boundless + Tempo**, **NEAR AI**, **Venice + Base**, and **Ethereum / zkAPI**), rail subtitle, clickable quick-link pills, and a `Funds…` shortcut matching `DarkbloomBrandHeader`.
+- **Categorized Credits & Open Source Galleries (`CreditsView.swift`)**: Added adaptive dark/light **Local** (Thinking Machines, Qwen, Newmean AI), **Private Cloud** (Boundless + Tempo, NEAR AI, Venice + Base, Ethereum), and **Inference Serving** (Darkbloom) card galleries above the detailed repository and license attribution lists.
+- **Native Vector Brand Marks**: Added pure-Swift vector `BrandMark` outlines for Thinking Machines, Qwen, NEAR AI, Base, and two-tone Ethereum alongside Boundless, Tempo, Venice, and Darkbloom.
+
 ## v0.6.0 (Beta) — 2026-12-01
 
 ### Cross-Rail Bridge, Smart Private Router Failover & Monthly Budgets
