@@ -2,6 +2,13 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.6.2 (Beta) — 2026-12-01
+
+### Ora Inkling 2 Mini GGUFs with `libmtmd` Vision & Event-Driven Darkbloom QoS
+- **Ora Computing Inkling 2 Mini GGUFs & `llama.cpp b12858` (`LocalModelCatalog.swift`, `llama-worker`)**: Upgraded bundled `llama.cpp` to `b12858`, added Ora Computing's 2.6 bpw (8.4 GB, 97.9% benchmark retention) and 2.4 bpw (7.8 GB, 96.3% retention) compressed 26B MoE GGUF variants, and enabled `libmtmd` multimodal vision (`mmproj`) in `llama-worker` so local image/screenshot Q&A runs natively on Metal.
+- **Event-Driven Background QoS Monitor for Darkbloom (`DarkbloomQoSMonitor.swift`, `DarkbloomMode.swift`, `ServingQoS.swift`)**: Added an OS-event-driven background guardrail monitor (`IOPSNotificationCreateRunLoopSource` AC/battery callbacks, `.NSProcessInfoPowerStateDidChange` Low Power Mode, `ProcessInfo.thermalStateDidChangeNotification`, wake/clock notifications, and exact quiet-hours boundary scheduling) with zero timer wakeups under default settings and zero control calls when Darkbloom isn't running — keeping battery, Low Power Mode, thermal, and quiet-hours guardrails active even when Settings is closed, with draining-stop race safety.
+- **Unified Security Profile Labels (`AppSettings.swift`, `Chat.swift`, `README.md`)**: Aligned in-app Security Profile copy (`Local Mac only`, `zkAPI only`, `Cloud allowed`) across Settings, Chat, README, and web documentation, and added official Homebrew Cask install support (`brew install --cask regents-ai/tap/regents-cloak`).
+
 ## v0.6.1 (Beta) — 2026-12-01
 
 ### Private Cloud Brand Headers & Categorized Credits Gallery
