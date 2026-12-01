@@ -1016,6 +1016,9 @@ public final class Supervisor {
     /// worker and tor, in that order, each within its limit.
     private func shutDown() {
         coverTraffic.stop()
+        if runtimePacks.state(for: .linuxVM).isBusy {
+            runtimePacks.cancel(.linuxVM)
+        }
         let preparation = self.preparation
         preparation?.cancel()
         for watch in stack.watches { watch.cancel() }

@@ -14,14 +14,42 @@ import SwiftUI
 ///   with 1-click Copy or Continue in Chat.
 /// - `Return` answers inline when a local model is ready (or opens Chat otherwise);
 ///   `⇧Return` always hands the draft straight into a new Chat thread.
+enum QuickBarRoute: String, Equatable, Sendable {
+    case local
+    case privateCloud
+}
+
+struct QuickBarCapabilities: Equatable, Sendable {
+    let hasLocalModel: Bool
+    let isDownloadingLocalModel: Bool
+    let recommendedLocalModelTitle: String
+    /// Non-nil only when the active Security Profile allows cloud inference AND a Private Cloud rail is ready.
+    let privateCloudProvider: String?
+
+    static let localOnlyDefault = QuickBarCapabilities(
+        hasLocalModel: false,
+        isDownloadingLocalModel: false,
+        recommendedLocalModelTitle: "Inkling 2 Mini",
+        privateCloudProvider: nil
+    )
+}
+
+struct QuickBarAnswer: Equatable, Sendable {
+    let text: String
+    let route: QuickBarRoute
+    let providerLabel: String?
+    let scrubbedSecretCount: Int
+}
+
 @MainActor
 @Observable
 final class QuickPrompt {
     typealias InstantAnswerHandler = @MainActor (
         _ prompt: String,
+        _ route: QuickBarRoute,
         _ onStage: @escaping @Sendable (LocalAnswerStage) -> Void,
         _ onPartial: @escaping @Sendable (String) -> Void
-    ) async throws -> String?
+    ) async throws -> QuickBarAnswer?
 
     /// Why the shortcut last chosen isn't the one working, in plain words,
     /// naming what is still the shortcut; nil when it is, or there is none.
@@ -31,6 +59,9 @@ final class QuickPrompt {
     @ObservationIgnored private let panel: QuickBarPanel
     @ObservationIgnored private let state = QuickBarState()
     @ObservationIgnored private let voice = LocalVoice()
+    @ObservationIgnored private let capabilities: @MainActor () -> QuickBarCapabilities
+    @ObservationIgnored private let startRecommendedDownload: @MainActor () -> Void
+    @ObservationIgnored private let openLocalModels: @MainActor () -> Void
     @ObservationIgnored private let hand: (String) -> Void
     @ObservationIgnored private let instantAnswer: InstantAnswerHandler?
     @ObservationIgnored private var hosting: NSHostingController<QuickBarView>!
@@ -40,10 +71,16 @@ final class QuickPrompt {
 
     init(
         settings: AppSettings,
-        instantAnswer: InstantAnswerHandler? = nil,
+        capabilities: @escaping @MainActor () -> QuickBarCapabilities,
+        startRecommendedDownload: @escaping @MainActor () -> Void,
+        openLocalModels: @escaping @MainActor () -> Void,
+        instantAnswer: InstantAnswerHandler?,
         hand: @escaping (String) -> Void
     ) {
         self.settings = settings
+        self.capabilities = capabilities
+        self.startRecommendedDownload = startRecommendedDownload
+        self.openLocalModels = openLocalModels
         self.instantAnswer = instantAnswer
         self.hand = hand
         self.panel = QuickBarPanel()
@@ -56,6 +93,9 @@ final class QuickPrompt {
                 onSubmitChat: { [weak self] in self?.submit(openInChat: true) },
                 onToggleClipboard: { [weak self] in self?.toggleClipboardAttachment() },
                 onScrubClipboard: { [weak self] in self?.scrubClipboardDirectly() },
+                onSelectRoute: { [weak self] route in self?.selectRoute(route) },
+                onDownloadLocalModel: { [weak self] in self?.triggerRecommendedLocalDownload() },
+                onOpenLocalModels: { [weak self] in self?.openLocalModelsSettings() },
                 onApplyPreset: { [weak self] prefix in self?.applyQuickAction(prefix) },
                 onCopyAnswer: { [weak self] in self?.copyAnswerAndDismiss() },
                 onStopAnswer: { [weak self] in self?.stopAnswering() },
@@ -125,6 +165,14 @@ final class QuickPrompt {
         presentedAt = .now
         state.notice = nil
         state.errorText = nil
+        let caps = capabilities()
+        state.capabilities = caps
+        // Enforce Security Profile fail-closed: never allow Private Cloud when unavailable or disallowed.
+        if caps.privateCloudProvider == nil {
+            state.route = .local
+        } else if !caps.hasLocalModel {
+            state.route = .privateCloud
+        }
         state.clipboardAvailable = NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         state.focusRequestID &+= 1
@@ -195,6 +243,28 @@ final class QuickPrompt {
         state.notice = "Scrubbed \(count) secret\(count == 1 ? "" : "s") on clipboard locally."
     }
 
+    private func selectRoute(_ route: QuickBarRoute) {
+        let caps = capabilities()
+        state.capabilities = caps
+        if route == .privateCloud && caps.privateCloudProvider == nil {
+            state.route = .local
+            return
+        }
+        state.route = route
+        state.errorText = nil
+    }
+
+    private func triggerRecommendedLocalDownload() {
+        startRecommendedDownload()
+        state.capabilities = capabilities()
+        state.notice = "Started downloading \(state.capabilities.recommendedLocalModelTitle) in the background."
+    }
+
+    private func openLocalModelsSettings() {
+        dismiss()
+        openLocalModels()
+    }
+
     private func applyQuickAction(_ prefix: String) {
         if state.attachedClipboard == nil && state.clipboardAvailable {
             toggleClipboardAttachment()
@@ -227,11 +297,38 @@ final class QuickPrompt {
             return
         }
 
-        // Stream an instant local answer directly inside the floating Quick Bar.
+        let caps = capabilities()
+        state.capabilities = caps
+        let activeRoute: QuickBarRoute = (state.route == .privateCloud && caps.privateCloudProvider != nil)
+            ? .privateCloud
+            : .local
+        state.route = activeRoute
+
+        // Always scrub secrets locally at 0ms before any Private Cloud prompt leaves the Mac.
+        let outgoingPrompt: String
+        let localScrubCount: Int
+        if activeRoute == .privateCloud {
+            let (scrubbed, count) = ClipboardSecretGuard.scrubText(fullPrompt)
+            outgoingPrompt = scrubbed
+            localScrubCount = count
+        } else {
+            outgoingPrompt = fullPrompt
+            localScrubCount = 0
+        }
+
+        // Stream an instant answer directly inside the floating Quick Bar.
         answerTask?.cancel()
         state.isAnswering = true
-        state.statusNote = "Thinking on this Mac…"
+        if activeRoute == .privateCloud {
+            let provider = caps.privateCloudProvider ?? "Private Cloud"
+            state.statusNote = localScrubCount > 0
+                ? "Scrubbed \(localScrubCount) secret\(localScrubCount == 1 ? "" : "s") locally · Asking \(provider)…"
+                : "Asking \(provider) privately…"
+        } else {
+            state.statusNote = "Thinking on this Mac…"
+        }
         state.answerText = ""
+        state.answerFooter = nil
         state.errorText = nil
         state.notice = nil
 
@@ -240,11 +337,14 @@ final class QuickPrompt {
             guard let self else { return }
             do {
                 let result = try await handler(
-                    fullPrompt,
+                    outgoingPrompt,
+                    activeRoute,
                     { [weak self] stage in
                         Task { @MainActor in
                             guard let self, self.state.isAnswering else { return }
-                            self.state.statusNote = stage == .startingModel ? "Loading local model…" : "Answering on this Mac…"
+                            if activeRoute == .local {
+                                self.state.statusNote = stage == .startingModel ? "Loading local model…" : "Answering on this Mac…"
+                            }
                         }
                     },
                     { [weak self] partial in
@@ -258,7 +358,18 @@ final class QuickPrompt {
                 self.state.isAnswering = false
                 self.state.statusNote = nil
                 if let result {
-                    self.state.answerText = result
+                    self.state.answerText = result.text
+                    let totalScrubbed = max(localScrubCount, result.scrubbedSecretCount)
+                    if result.route == .privateCloud {
+                        let provider = result.providerLabel ?? caps.privateCloudProvider ?? "Private Cloud"
+                        if totalScrubbed > 0 {
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider)) · \(totalScrubbed) secret\(totalScrubbed == 1 ? "" : "s") scrubbed locally"
+                        } else {
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider)) · secrets scrubbed locally"
+                        }
+                    } else {
+                        self.state.answerFooter = "Answered 100% locally on this Mac"
+                    }
                 } else {
                     // No local model ready on disk — open full Chat cleanly with the prompt pre-filled.
                     self.dismiss()
@@ -300,7 +411,7 @@ final class QuickPrompt {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, state, voice] in
             for await _ in Observations({
-                (state.attachedClipboard != nil, state.answerText.count, state.isAnswering, state.notice, state.errorText, voice.state)
+                (state.attachedClipboard != nil, state.answerText.count, state.isAnswering, state.notice, state.errorText, state.route, state.capabilities, voice.state)
             }) {
                 guard let self, self.panel.isVisible else { break }
                 await Task.yield()
@@ -329,9 +440,12 @@ private final class QuickBarState {
     var attachedClipboard: String?
     var clipboardAvailable = false
     var clipboardSecretKinds: [String] = []
+    var route: QuickBarRoute = .local
+    var capabilities: QuickBarCapabilities = .localOnlyDefault
     var isAnswering = false
     var statusNote: String?
     var answerText = ""
+    var answerFooter: String?
     var errorText: String?
     var notice: String?
     var focusRequestID: UInt64 = 0
@@ -343,6 +457,7 @@ private final class QuickBarState {
         isAnswering = false
         statusNote = nil
         answerText = ""
+        answerFooter = nil
         errorText = nil
         notice = nil
     }
@@ -445,6 +560,9 @@ private struct QuickBarView: View {
     let onSubmitChat: () -> Void
     let onToggleClipboard: () -> Void
     let onScrubClipboard: () -> Void
+    let onSelectRoute: (QuickBarRoute) -> Void
+    let onDownloadLocalModel: () -> Void
+    let onOpenLocalModels: () -> Void
     let onApplyPreset: (String) -> Void
     let onCopyAnswer: () -> Void
     let onStopAnswer: () -> Void
@@ -552,6 +670,31 @@ private struct QuickBarView: View {
 
                 Spacer(minLength: 4)
 
+                if let cloudProvider = state.capabilities.privateCloudProvider {
+                    HStack(spacing: 2) {
+                        QuickBarRoutePill(
+                            title: "Local",
+                            symbol: "laptopcomputer",
+                            selected: state.route == .local,
+                            tint: .green
+                        ) {
+                            onSelectRoute(.local)
+                        }
+                        QuickBarRoutePill(
+                            title: cloudProvider,
+                            symbol: "cloud",
+                            selected: state.route == .privateCloud,
+                            tint: .accentColor
+                        ) {
+                            onSelectRoute(.privateCloud)
+                        }
+                    }
+                    .padding(2)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+                    .tip("Switch between 100% offline local answers and Private Cloud (with local secret scrubbing).")
+                }
+
                 Button("Open in Chat") {
                     onSubmitChat()
                 }
@@ -561,6 +704,58 @@ private struct QuickBarView: View {
                 .tip("Open this prompt in a full Cloak Chat window (⇧Return)")
             }
             .padding(.horizontal, 16)
+
+            if state.route == .local && !state.capabilities.hasLocalModel {
+                HStack(spacing: 8) {
+                    if state.capabilities.isDownloadingLocalModel {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Downloading \(state.capabilities.recommendedLocalModelTitle) in background…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Button("View Progress") {
+                            onOpenLocalModels()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                    } else {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                        Text("No local model downloaded yet.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        if let cloudProvider = state.capabilities.privateCloudProvider {
+                            Button("Use \(cloudProvider)") {
+                                onSelectRoute(.privateCloud)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                        }
+                        Button("Download \(state.capabilities.recommendedLocalModelTitle)") {
+                            onDownloadLocalModel()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+                .padding(.horizontal, 16)
+            }
 
             if !state.clipboardSecretKinds.isEmpty {
                 HStack(spacing: 6) {
@@ -626,7 +821,7 @@ private struct QuickBarView: View {
 
                     if !state.answerText.isEmpty {
                         HStack(spacing: 8) {
-                            Text("Answered 100% locally on this Mac")
+                            Text(state.answerFooter ?? "Answered 100% locally on this Mac")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -682,5 +877,29 @@ private struct QuickBarChip: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+    }
+}
+
+private struct QuickBarRoutePill: View {
+    let title: String
+    let symbol: String
+    let selected: Bool
+    let tint: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(selected ? tint : .secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(selected ? tint.opacity(0.16) : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

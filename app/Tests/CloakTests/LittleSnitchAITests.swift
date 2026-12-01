@@ -40,6 +40,7 @@ struct LittleSnitchAITests {
         )
         #expect(outcome.mode == .nativeConfig)
         #expect(AgentAutoWirer.isWired(toolID: "claude-code", baseURL: "http://127.0.0.1:8742", openAIBaseURL: "http://127.0.0.1:8742/v1", home: home))
+        #expect(AgentAutoWirer.wiredAPIKey(toolID: "claude-code", home: home) == "cloak-testpass123")
 
         let wiredJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any]
         #expect(wiredJSON?["theme"] as? String == "dark")
@@ -81,8 +82,10 @@ struct LittleSnitchAITests {
                 home: home
             )
             #expect(AgentAutoWirer.isWired(toolID: tool.id, baseURL: "http://127.0.0.1:8742", openAIBaseURL: "http://127.0.0.1:8742/v1", home: home))
+            #expect(AgentAutoWirer.wiredAPIKey(toolID: tool.id, home: home) == "cloak-pass-\(tool.id)")
             #expect(try AgentAutoWirer.unwire(toolID: tool.id, home: home))
             #expect(!AgentAutoWirer.isWired(toolID: tool.id, baseURL: "http://127.0.0.1:8742", openAIBaseURL: "http://127.0.0.1:8742/v1", home: home))
+            #expect(AgentAutoWirer.wiredAPIKey(toolID: tool.id, home: home) == nil)
         }
     }
 

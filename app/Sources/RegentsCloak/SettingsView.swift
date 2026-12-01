@@ -108,6 +108,7 @@ struct SettingsView: View {
         var generalTab: GeneralSubTab = .preferences
         var localTab: LocalSubTab = .models
         var cloudProvider: CloudProviderTab = .boundless
+        var pendingInspectRequestID: UUID?
     }
 
     let settings: AppSettings
@@ -354,7 +355,8 @@ struct SettingsView: View {
                 case .connectedApps:
                     AgentsView(
                         door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
-                        showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds)
+                        showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds,
+                        pendingInspectRequestID: $selection.pendingInspectRequestID)
                 #if DARKBLOOM
                 case .serving:
                     DarkbloomView(mode: darkbloom, settings: settings, embedded: true)

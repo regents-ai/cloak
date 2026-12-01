@@ -99,6 +99,65 @@ public enum AgentAutoWirer {
         }
     }
 
+    /// Reads back the scoped Cloak API key written for `toolID`, if present.
+    /// Used by the 1-click **Test** button in Connected Apps to verify real
+    /// loopback authentication without spending cloud tokens.
+    public static func wiredAPIKey(
+        toolID: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        switch toolID {
+        case "claude-code":
+            let path = home.appending(path: ".claude/settings.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let env = root["env"] as? [String: Any],
+                  let key = env["ANTHROPIC_API_KEY"] as? String,
+                  !key.isEmpty
+            else { return nil }
+            return key
+        case "opencode":
+            let path = home.appending(path: ".config/opencode/opencode.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let providers = root["provider"] as? [String: Any],
+                  let cloak = providers["cloak"] as? [String: Any],
+                  let options = cloak["options"] as? [String: Any],
+                  let key = options["apiKey"] as? String,
+                  !key.isEmpty
+            else { return nil }
+            return key
+        case "goose":
+            let path = home.appending(path: ".config/goose/config.yaml")
+            guard let text = try? String(contentsOf: path, encoding: .utf8) else { return nil }
+            for line in text.split(separator: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("OPENAI_API_KEY:") {
+                    let raw = trimmed.dropFirst("OPENAI_API_KEY:".count)
+                        .trimmingCharacters(in: .whitespaces)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    if !raw.isEmpty { return raw }
+                }
+            }
+            return nil
+        default:
+            let path = home.appending(path: ".cloak/agents/\(toolID).env")
+            guard let text = try? String(contentsOf: path, encoding: .utf8) else { return nil }
+            for prefix in ["export CLOAK_CODEX_API_KEY=", "export OPENAI_API_KEY="] {
+                for line in text.split(separator: "\n") {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix(prefix) {
+                        let raw = trimmed.dropFirst(prefix.count)
+                            .trimmingCharacters(in: .whitespaces)
+                            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                        if !raw.isEmpty { return raw }
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
     /// Safely wires `tool` to route through Cloak's localhost endpoint using its dedicated `apiKey`.
     public static func wire(
         tool: DetectedCodingTool,

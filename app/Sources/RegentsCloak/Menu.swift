@@ -61,6 +61,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         door: Door,
         indicator: MenuBarIndicator,
         showChat: @escaping () -> Void, showConnectedApps: @escaping () -> Void,
+        inspectDoorRequest: @escaping (UUID) -> Void,
         showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void,
         showSettings: @escaping () -> Void, checkForUpdates: @escaping () -> Void,
@@ -111,7 +112,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if #available(macOS 27.0, *) {
             #if DARKBLOOM
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 fundsBadge: fundsBadge,
@@ -120,7 +121,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             )
             #else
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 fundsBadge: fundsBadge,

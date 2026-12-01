@@ -2,6 +2,32 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.5.5 (Beta) — 2026-11-30
+
+### Tiny Base Download & On-Demand Runtime Packs
+- **~86% smaller initial download (25.3 MiB DMG / 76 MB installed, down from 181 MB / 320 MB)**: Split heavy optional runtimes — the Apple Silicon MLX engine (`Cloak-Runtime-vmlx-*.tar.gz`, 22.2 MiB) and Sealed Linux MicroVM (`Cloak-Runtime-linux-vm-*.tar.gz`, 134.0 MiB) — into SHA-256-pinned on-demand runtime packs verified against Cloak's Apple-notarized `manifest.json` (`RuntimePackManager`) and manageable under **Settings → General → Status**.
+
+### First-60-Seconds Onboarding & 5-Tab Settings
+- **2-step Welcome to Cloak**: Added hardware capability detection, automatic detection of installed coding tools and local model servers (`LocalToolDetector`), and two direct starting paths.
+- **5-tab Settings consolidation**: Collapsed 12 sidebar items into **General**, **Local Models**, **Private Cloud**, **Connected Apps**, and **Darkbloom Earn**.
+
+### "Little Snitch for AI" for Connected Apps
+- **Safe, reversible 1-click wiring (`AgentAutoWirer`)**: Wire and cleanly restore `Claude Code`, `OpenCode`, `Goose`, `Codex`, `Grok Build`, and `Cursor` with scoped Cloak API keys and automatic config backups.
+- **Live AI Traffic feed in Menu Bar**: Shows live sender, destination, PII redaction counts, blocked secrets, and per-request spend directly inside `MenuPanel`.
+- **Interactive Liquid Glass Privacy Tripwire HUD (`PrivacyTripwireHUD`)**: Non-activating floating alert when a connected app attempts to send credentials or secrets (`Block`, `Scrub & Send`, or `Reroute Local` — failing closed on timeout).
+
+### Anywhere Floating Quick Bar & Opt-In Clipboard Secret Guard
+- **640pt Spotlight-style Liquid Glass Quick Bar (`QuickPrompt`)**: Opt-in clipboard attachment, inline 100% offline `SpeechAnalyzer` dictation (`LocalVoice`), instant 0ms local secret scrubbing, streaming local replies, and `⇧Return` to Chat.
+- **Opt-in Clipboard Secret Guard (`ClipboardSecretGuard`)**: Strictly off by default; detects pasted credentials locally and offers 1-click scrubbing without ever reading clipboard contents silently.
+
+### RAM & Disk Hygiene
+- **Zero-copy APFS weight reuse (`LocalWeightCacheReuse`)**: Verifies SHA-256 and imports matching model weights via `clonefile(2)` from HuggingFace, LM Studio, Ollama, and Darkbloom local caches without duplicating disk space.
+- **Live RAM pill, 1-click Unload & memory-pressure auto-unload**: Shows resident local-model RAM in the menu bar with 1-click **Unload** and automatically releases loaded local weights under macOS kernel `DispatchSourceMemoryPressure`.
+
+### Unified Private Balance & Darkbloom Fix
+- **Unified Private Balance Overview (`UnifiedBalanceSummary` / `UnifiedBalanceCard`)**: Exact integer micro-USD balance aggregation across Boundless, Venice, and Arc in **Funds → Overview** and **Settings → Private Cloud → Wallets**, keeping zkAPI ETH and NEAR AI API keys distinctly labeled alongside equal alphabetical per-provider rails.
+- **Darkbloom v0.10.19 Status fix**: Fixed **Status** staying stuck on `Loading` for Darkbloom on-demand routable models (`serving: true, loaded: false, registration: "routable"`).
+
 ## v0.5.4 (Beta) — 2026-11-30
 
 ### Security Profile & Onboarding Polish

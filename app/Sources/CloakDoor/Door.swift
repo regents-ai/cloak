@@ -498,11 +498,13 @@ public final class Door {
         public let ok: Bool
         public let summary: String
         public let modelCount: Int
+        public let latencyMs: Int?
 
-        public init(ok: Bool, summary: String, modelCount: Int = 0) {
+        public init(ok: Bool, summary: String, modelCount: Int = 0, latencyMs: Int? = nil) {
             self.ok = ok
             self.summary = summary
             self.modelCount = modelCount
+            self.latencyMs = latencyMs
         }
     }
 
@@ -1098,16 +1100,27 @@ public final class Door {
     }
 
     /// Verifies live loopback connectivity, Bearer auth, and provider model listing
-    /// over `http://127.0.0.1:<port>/v1/models` using a one-shot in-memory probe token
-    /// that can only access `GET /v1/models` and is cleared immediately afterward.
-    public func verifyConnection() async -> ConnectionCheck {
+    /// over `http://127.0.0.1:<port>/v1/models`. When `apiKey` is provided, tests
+    /// that exact scoped app credential end-to-end; otherwise uses a one-shot
+    /// in-memory probe token that can only access `GET /v1/models`.
+    public func verifyConnection(using apiKey: String? = nil) async -> ConnectionCheck {
         guard state == .open else {
             return ConnectionCheck(ok: false, summary: "Door is closed. Start Cloak to open 127.0.0.1:\(port).")
         }
-        let pass = Pass.make()
+        let pass: String
+        let usedProbe: Bool
+        if let apiKey, !apiKey.isEmpty {
+            pass = apiKey
+            usedProbe = false
+        } else {
+            pass = Pass.make()
+            probeFingerprint = Pass.fingerprint(pass)
+            usedProbe = true
+        }
         let currentPort = port
-        probeFingerprint = Pass.fingerprint(pass)
-        defer { probeFingerprint = nil }
+        defer {
+            if usedProbe { probeFingerprint = nil }
+        }
 
         guard let url = URL(string: "http://127.0.0.1:\(currentPort)/v1/models") else {
             return ConnectionCheck(ok: false, summary: "Invalid local door address.")
@@ -1124,25 +1137,29 @@ public final class Door {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
+        let started = ContinuousClock.now
         do {
             let (data, response) = try await session.data(for: request)
+            let elapsed = started.duration(to: .now)
+            let latencyMs = max(1, Int(elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000))
             guard let http = response as? HTTPURLResponse else {
-                return ConnectionCheck(ok: false, summary: "Door returned a non-HTTP response.")
+                return ConnectionCheck(ok: false, summary: "Door returned a non-HTTP response.", latencyMs: latencyMs)
             }
             if http.statusCode == 200, let ids = Self.orderedIDs(data) {
                 let noun = ids.count == 1 ? "model" : "models"
                 return ConnectionCheck(
                     ok: true,
                     summary: "Connected on 127.0.0.1:\(currentPort) · \(ids.count) \(noun) ready",
-                    modelCount: ids.count)
+                    modelCount: ids.count,
+                    latencyMs: latencyMs)
             }
             if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                 let err = root["error"] as? [String: Any],
                 let message = err["message"] as? String, !message.isEmpty
             {
-                return ConnectionCheck(ok: false, summary: message)
+                return ConnectionCheck(ok: false, summary: message, latencyMs: latencyMs)
             }
-            return ConnectionCheck(ok: false, summary: "Door answered HTTP \(http.statusCode).")
+            return ConnectionCheck(ok: false, summary: "Door answered HTTP \(http.statusCode).", latencyMs: latencyMs)
         } catch {
             return ConnectionCheck(ok: false, summary: error.localizedDescription)
         }

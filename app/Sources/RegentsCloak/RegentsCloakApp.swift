@@ -249,27 +249,183 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     private lazy var credits = AppWindow { CreditsView.window() }
-    private lazy var prompt = QuickPrompt(
-        settings: .standard,
-        instantAnswer: { [unowned self] text, onStage, onPartial in
-            let installed = self.downloads.filter { $0.state == .installed }
-            let preferredName = AppSettings.standard.answerModel
-            let chosen = installed.first { $0.model.name == preferredName }?.model ?? installed.first?.model
-            guard let model = chosen else { return nil }
-            let answer = try await self.supervisor.answer(
-                [.user(text)],
-                with: model,
-                reasoningEffort: .fast,
-                onStage: onStage,
-                onPartial: onPartial
-            )
-            return answer.text
-        },
-        hand: { [unowned self] text in
-            conversations.compose(text)
-            showChat()
+    private var recommendedChatDownload: ModelDownload? {
+        let chatDownloads = downloads.filter { !$0.rewords }
+        return chatDownloads.first(where: { $0.fits && $0.model.engine == .vmlx })
+            ?? chatDownloads.first(where: \.fits)
+            ?? chatDownloads.first
+    }
+
+    private func readyQuickBarCloudProvider() -> String? {
+        let settings = AppSettings.standard
+        guard settings.securityProfile.allowsAnyCloud else { return nil }
+        let nearReady = settings.securityProfile.allowsNear && nearMode.sendBlock == nil
+        let veniceReady: Bool = {
+            guard settings.securityProfile.allowsTokenInference else { return false }
+            guard !settings.tokenTor || supervisor.phase == .running else { return false }
+            guard let vm = madeChat?.veniceMode else { return false }
+            switch settings.venicePays {
+            case .key: return vm.hasKey == true
+            case .wallet: return vm.presence.address != nil
+            }
+        }()
+        if settings.doorPayment == .near {
+            if nearReady { return "NEAR AI" }
+            if veniceReady { return "Venice" }
+        } else {
+            if veniceReady { return "Venice" }
+            if nearReady { return "NEAR AI" }
         }
-    )
+        return nil
+    }
+
+    private static func extractOpenAIReply(from data: Data) -> String? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = root["choices"] as? [[String: Any]],
+              let first = choices.first,
+              let message = first["message"] as? [String: Any]
+        else { return nil }
+        if let content = message["content"] as? String {
+            return content.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let parts = message["content"] as? [[String: Any]] {
+            let joined = parts.compactMap { $0["text"] as? String }.joined()
+            return joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    private lazy var prompt: QuickPrompt = makeQuickPrompt()
+
+    private func makeQuickPrompt() -> QuickPrompt {
+        QuickPrompt(
+            settings: .standard,
+            capabilities: { [unowned self] in
+                let chatDownloads = self.downloads.filter { !$0.rewords }
+                let hasLocal = chatDownloads.contains { $0.state == .installed }
+                    || AppSettings.externalLocalSelection(in: .standard) != nil
+                let isDownloading = chatDownloads.contains { $0.isUnderWay }
+                let recTitle = self.recommendedChatDownload.map {
+                    LocalModelCatalog.builtInRecord(for: $0.model.name)?.name ?? $0.model.name
+                } ?? "Inkling 2 Mini"
+                if AppSettings.standard.securityProfile.allowsNear && self.nearMode.hasKey == nil {
+                    Task { try? await self.nearMode.find() }
+                }
+                return QuickBarCapabilities(
+                    hasLocalModel: hasLocal,
+                    isDownloadingLocalModel: isDownloading,
+                    recommendedLocalModelTitle: recTitle,
+                    privateCloudProvider: self.readyQuickBarCloudProvider()
+                )
+            },
+            startRecommendedDownload: { [unowned self] in
+                self.recommendedChatDownload?.start()
+            },
+            openLocalModels: { [unowned self] in
+                self.showLocalModelsSettings(.models)
+            },
+            instantAnswer: { [unowned self] text, route, onStage, onPartial in
+                switch route {
+                case .local:
+                    let installed = self.downloads.filter { !$0.rewords && $0.state == .installed }
+                    let preferredName = AppSettings.standard.answerModel
+                    let chosen = installed.first { $0.model.name == preferredName }?.model ?? installed.first?.model
+                    guard let model = chosen else { return nil }
+                    let answer = try await self.supervisor.answer(
+                        [.user(text)],
+                        with: model,
+                        reasoningEffort: .fast,
+                        onStage: onStage,
+                        onPartial: onPartial
+                    )
+                    return QuickBarAnswer(text: answer.text, route: .local, providerLabel: nil, scrubbedSecretCount: 0)
+
+                case .privateCloud:
+                    let settings = AppSettings.standard
+                    guard settings.securityProfile.allowsAnyCloud,
+                          let provider = self.readyQuickBarCloudProvider()
+                    else {
+                        throw LocalServerDiscovery.DiscoveryError.unreachable(
+                            "Private Cloud is unavailable with the '\(settings.securityProfile.title)' security profile."
+                        )
+                    }
+                    let payload: [String: Any] = [
+                        "messages": [["role": "user", "content": text]],
+                        "stream": false,
+                    ]
+                    let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
+                    let responseData: Data
+                    if provider == "NEAR AI" {
+                        let nearRoute: NearRoute
+                        if settings.nearTor {
+                            guard let socket = self.supervisor.torSocket else {
+                                throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI through Tor.")
+                            }
+                            nearRoute = .tor(socket: socket, near: Chat.newIdentity(), intel: Chat.newIdentity())
+                        } else {
+                            nearRoute = .direct
+                        }
+                        let near = self.near
+                        let defaultModel = settings.nearModel
+                        let allowedModels = self.nearMode.allowedModelIDs
+                        let proofAge = settings.proofFreshness
+                        let requireSignature = settings.nearRequireSignature
+                        responseData = try await near.complete(
+                            defaultModel: defaultModel,
+                            allowedModels: allowedModels,
+                            route: nearRoute,
+                            proofAge: proofAge,
+                            key: { try NearKeychain.key() },
+                            body: body,
+                            requireSignature: requireSignature
+                        )
+                    } else {
+                        let useTor = settings.tokenTor
+                        let identity = Chat.newIdentity()
+                        let exchange: Exchange = { request, keep in
+                            if useTor {
+                                try await self.supervisor.exchange(request: request, keep: keep)
+                            } else {
+                                try await self.supervisor.exchangeDirect(request: request, keep: keep)
+                            }
+                        }
+                        let transport = Remote.veniceTransport(identity: identity) {
+                            if useTor {
+                                try await self.supervisor.venice($0)
+                            } else {
+                                try await self.supervisor.veniceDirect($0)
+                            }
+                        }
+                        let auth: VeniceAuth
+                        switch settings.venicePays {
+                        case .key:
+                            auth = .key(try ProviderKeychain.venice.key())
+                        case .wallet:
+                            guard let address = try await VeniceWalletKeychain.address() else {
+                                throw LocalServerDiscovery.DiscoveryError.unreachable("Create and fund your Venice Base USDC wallet in Funds first.")
+                            }
+                            auth = .wallet(Remote.veniceSigner(address: address, key: { try VeniceWalletKeychain.key() }, exchange: exchange))
+                        }
+                        var veniceBody = payload
+                        if let preferred = settings.veniceModel?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !preferred.isEmpty {
+                            veniceBody["model"] = preferred
+                        }
+                        let veniceData = try JSONSerialization.data(withJSONObject: veniceBody, options: [.withoutEscapingSlashes])
+                        responseData = try await Venice(auth: auth, transport: transport).complete(body: veniceData)
+                    }
+                    guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
+                        throw LocalServerDiscovery.DiscoveryError.unreachable("\(provider) returned an empty reply.")
+                    }
+                    return QuickBarAnswer(text: reply, route: .privateCloud, providerLabel: provider, scrubbedSecretCount: 0)
+                }
+            },
+            hand: { [unowned self] text in
+                conversations.compose(text)
+                showChat()
+            }
+        )
+    }
     private var menu: StatusMenu?
     /// Made at launch, with the menu.
     private lazy var updates = Updates()
@@ -569,7 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             supervisor: supervisor, download: download, settings: .standard,
             door: door,
             indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, showFunds: showFunds, showTour: showTour,
+            showChat: showChat, showConnectedApps: showAgents, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
             showDetails: showDetails, showSettings: showSettings, checkForUpdates: updates.check,
             submitPrompt: { [unowned self] text in
                 conversations.compose(text)
@@ -1250,6 +1406,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settingsSelection.pane = pane
         settings.show()
+    }
+
+    /// Opens Settings → Connected Apps and immediately highlights/opens the given request.
+    func inspectDoorRequest(_ id: UUID) {
+        settingsSelection.pendingInspectRequestID = id
+        showSettings(on: .connectedApps)
     }
 
     /// Settings, on General with a specific sub-tab selected.

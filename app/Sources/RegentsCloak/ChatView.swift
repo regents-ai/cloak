@@ -1656,7 +1656,7 @@ private struct LlamaCard: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    LocalBusy(answering: answering)
+                    LocalBusy(answering: answering, runtimePacks: chat.supervisor.runtimePacks)
                     Spacer()
                     Button("Stop") { chat.stopAnswer(in: conversation) }
                 }
@@ -1941,6 +1941,7 @@ private struct Busy: View {
 /// model reasons, and switches to "Writing reply…" once tokens begin streaming.
 private struct LocalBusy: View {
     let answering: Chat.Answering
+    let runtimePacks: RuntimePackManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phrases: [String] = Self.answeringPhrases
     @State private var phraseIndex = 0
@@ -1965,9 +1966,27 @@ private struct LocalBusy: View {
         "Refining the thought…",
     ]
 
+    private var activeVmlxState: RuntimePackManager.PackState? {
+        guard answering.stage == .startingModel, answering.partial.isEmpty else { return nil }
+        let state = runtimePacks.state(for: .vmlx)
+        return state.isBusy ? state : nil
+    }
+
     private var statusText: String {
         if !answering.partial.isEmpty {
             return "Writing reply…"
+        }
+        if let packState = activeVmlxState {
+            switch packState {
+            case .downloading(let done, let total):
+                let doneText = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+                let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                return "Downloading Apple Silicon MLX Engine (\(doneText) / \(totalText))…"
+            case .extracting:
+                return "Verifying Apple Silicon MLX Engine SHA-256…"
+            default:
+                break
+            }
         }
         switch answering.stage {
         case .startingModel:
@@ -1982,20 +2001,35 @@ private struct LocalBusy: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityHidden(true)
-            Text(statusText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .id(statusText)
-                .transition(reduceMotion ? .identity : .opacity)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: statusText)
-            Text(timerInterval: answering.started...Date.distantFuture, countsDown: false)
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityHidden(true)
+                Text(statusText)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .id(statusText)
+                    .transition(reduceMotion ? .identity : .opacity)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: statusText)
+                Text(timerInterval: answering.started...Date.distantFuture, countsDown: false)
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+            }
+            if case .downloading(let done, let total) = activeVmlxState, total > 0 {
+                HStack(spacing: 8) {
+                    ProgressView(value: Double(done), total: Double(total))
+                        .controlSize(.small)
+                        .frame(maxWidth: 220)
+                    Button("Cancel") {
+                        runtimePacks.cancel(.vmlx)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
         .accessibilityElement(children: .combine)
         .task(id: taskKey) {

@@ -577,8 +577,16 @@ struct StartupProgressView: View {
                         if isActive && step == .checking,
                            case .downloading(let done, let total) = supervisor.runtimePacks.state(for: .linuxVM),
                            total > 0 {
-                            ProgressView(value: Double(done), total: Double(total))
-                                .controlSize(.small)
+                            HStack(spacing: 8) {
+                                ProgressView(value: Double(done), total: Double(total))
+                                    .controlSize(.small)
+                                Button("Cancel") {
+                                    supervisor.send(.stop)
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

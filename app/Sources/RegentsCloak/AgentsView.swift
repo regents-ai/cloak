@@ -21,6 +21,8 @@ struct AgentsView: View {
     let showDoorSettings: () -> Void
     /// Opens the unified Funds sheet.
     let showFunds: () -> Void
+    /// Optional request ID deep-linked from MenuPanel's Live AI Traffic feed.
+    @Binding var pendingInspectRequestID: UUID?
 
     /// Nil while no app is being added.
     @State private var adding: Adding?
@@ -37,6 +39,8 @@ struct AgentsView: View {
     @State private var detectedTools: [DetectedCodingTool] = []
     @State private var wiredToolIDs: Set<String> = []
     @State private var wiringToolID: String?
+    @State private var testingToolID: String?
+    @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
     @State private var lastWireOutcome: AgentAutoWirer.WireOutcome?
     @State private var wireError: String?
 
@@ -104,9 +108,13 @@ struct AgentsView: View {
             await door.load()
             await door.refreshSpendSnapshot()
             await refreshDetectedTools()
+            openPendingRequestIfNeeded()
             if case .refused = line {
                 showAdvancedDetails = true
             }
+        }
+        .onChange(of: pendingInspectRequestID) {
+            openPendingRequestIfNeeded()
         }
         .textSelection(.enabled)
         .sheet(item: $adding) { stage in
@@ -224,44 +232,65 @@ struct AgentsView: View {
             ForEach(detectedTools) { tool in
                 let isWired = wiredToolIDs.contains(tool.id)
                 let isBusy = wiringToolID == tool.id
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: isWired ? "checkmark.shield.fill" : "terminal")
-                        .font(.callout)
-                        .foregroundStyle(isWired ? Color.green : Color.secondary)
-                        .frame(width: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(tool.name)
-                                .font(.callout.weight(.medium))
-                            if isWired {
-                                Text("Wired")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.14), in: Capsule())
+                let isTesting = testingToolID == tool.id
+                let testResult = toolTestResults[tool.id]
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: isWired ? "checkmark.shield.fill" : "terminal")
+                            .font(.callout)
+                            .foregroundStyle(isWired ? Color.green : Color.secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(tool.name)
+                                    .font(.callout.weight(.medium))
+                                if isWired {
+                                    Text("Wired")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.green.opacity(0.14), in: Capsule())
+                                }
                             }
+                            Text(tool.path)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        Text(tool.path)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        if isWired {
+                            Button(isTesting ? "Testing…" : "Test") {
+                                testWiredTool(tool)
+                            }
+                            .controlSize(.small)
+                            .disabled(isBusy || isTesting)
+                            .tip("Verify live localhost auth, latency, and Privacy Shield status without spending cloud tokens.")
+                            Button("Disconnect") {
+                                disconnectTool(tool)
+                            }
+                            .controlSize(.small)
+                            .disabled(isBusy || isTesting)
+                        } else {
+                            Button(isBusy ? "Connecting…" : "Connect 1-Click") {
+                                connectTool(tool)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isBusy)
+                        }
                     }
-                    Spacer(minLength: 8)
-                    if isWired {
-                        Button("Disconnect") {
-                            disconnectTool(tool)
+                    if let testResult {
+                        HStack(spacing: 5) {
+                            Image(systemName: testResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(testResult.ok ? Color.green : Color.orange)
+                            Text(toolTestLine(testResult))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(testResult.ok ? Color.secondary : Color.orange)
                         }
-                        .controlSize(.small)
-                        .disabled(isBusy)
-                    } else {
-                        Button(isBusy ? "Connecting…" : "Connect 1-Click") {
-                            connectTool(tool)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(isBusy)
+                        .padding(.leading, 28)
                     }
                 }
                 .padding(.vertical, 2)
@@ -361,12 +390,56 @@ struct AgentsView: View {
                     door.remove(existing.id)
                 }
                 wiredToolIDs.remove(tool.id)
+                toolTestResults.removeValue(forKey: tool.id)
                 if lastWireOutcome?.toolID == tool.id {
                     lastWireOutcome = nil
                 }
             } catch {
                 wireError = "Couldn't restore \(tool.name) config: \(error.localizedDescription)"
             }
+        }
+    }
+
+    private func testWiredTool(_ tool: DetectedCodingTool) {
+        testingToolID = tool.id
+        wireError = nil
+        Task { @MainActor in
+            defer { testingToolID = nil }
+            let wiredKey = await Task.detached(priority: .userInitiated) {
+                AgentAutoWirer.wiredAPIKey(toolID: tool.id)
+            }.value
+            let result = await door.verifyConnection(using: wiredKey)
+            toolTestResults[tool.id] = result
+        }
+    }
+
+    private func toolTestLine(_ check: Door.ConnectionCheck) -> String {
+        guard check.ok else { return check.summary }
+        var parts = ["200 OK"]
+        if let ms = check.latencyMs {
+            parts.append("\(ms)ms")
+        }
+        if check.modelCount > 0 {
+            parts.append("\(check.modelCount) \(check.modelCount == 1 ? "model" : "models")")
+        }
+        if settings.doorMaskEntities {
+            parts.append("Redaction ON")
+        } else if settings.doorBlockSecrets {
+            parts.append("Secret Guard ON")
+        } else {
+            parts.append("Privacy Shield off")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func openPendingRequestIfNeeded() {
+        guard let targetID = pendingInspectRequestID else { return }
+        pendingInspectRequestID = nil
+        guard let request = door.requests.first(where: { $0.id == targetID }) else { return }
+        if let receipt = request.sentReceipt {
+            inspectingReceipt = receipt
+        } else if !request.messages.isEmpty {
+            openedTexts = request.id
         }
     }
 
@@ -870,7 +943,7 @@ struct AgentsView: View {
         } header: {
             Text("Privacy Shield (Chat & Connected Apps)")
         } footer: {
-            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. On-this-Mac requests stay strictly local.")
+            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. Local Mac only requests stay strictly on this Mac.")
         }
     }
 

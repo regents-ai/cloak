@@ -18,6 +18,7 @@ final class MenuPanelController: NSObject {
     struct Actions {
         let showChat: () -> Void
         let showConnectedApps: () -> Void
+        let inspectDoorRequest: (UUID) -> Void
         let showFunds: () -> Void
         let showTour: () -> Void
         let showDetails: () -> Void
@@ -191,7 +192,7 @@ final class MenuPanelController: NSObject {
         resizeTask?.cancel()
         resizeTask = Task { [weak self, supervisor, download, door, indicator] in
             for await _ in Observations({
-                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
+                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
             }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
@@ -446,6 +447,11 @@ private struct MenuPanelView: View {
                 attentionBanner(reason: reason)
             }
 
+            if supervisor.phase.state != .preparing,
+               let activePack = supervisor.runtimePacks.activeDownload {
+                runtimePackProgressCard(pack: activePack.pack, state: activePack.state)
+            }
+
             if download.state != .installed && (download.isUnderWay || settings.securityProfile.allowsAnyCloud) {
                 Button {
                     dismiss()
@@ -563,6 +569,55 @@ private struct MenuPanelView: View {
                 .controlSize(.small)
                 .tip("Stops new Connected Apps requests through Cloak and cancels queued requests. Requests already sent may still incur charges.")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func runtimePackProgressCard(
+        pack: Manifest.RuntimePack,
+        state: RuntimePackManager.PackState
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(runtimePackStatusText(pack: pack, state: state))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if case .downloading = state {
+                    Button("Cancel") {
+                        supervisor.runtimePacks.cancel(pack.id)
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            }
+            if case .downloading(let done, let total) = state, total > 0 {
+                ProgressView(value: Double(done), total: Double(total))
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
+    }
+
+    private func runtimePackStatusText(
+        pack: Manifest.RuntimePack,
+        state: RuntimePackManager.PackState
+    ) -> String {
+        switch state {
+        case .downloading(let done, let total):
+            let doneText = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+            let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "Downloading \(pack.title) (\(doneText) / \(totalText))…"
+        case .extracting:
+            return "Verifying \(pack.title) SHA-256…"
+        default:
+            return pack.title
         }
     }
 
@@ -786,7 +841,7 @@ private struct MenuPanelView: View {
             ForEach(door.requests.prefix(3)) { req in
                 Button {
                     dismiss()
-                    actions.showConnectedApps()
+                    actions.inspectDoorRequest(req.id)
                 } label: {
                     HStack(alignment: .center, spacing: 7) {
                         trafficStatusIcon(for: req)
