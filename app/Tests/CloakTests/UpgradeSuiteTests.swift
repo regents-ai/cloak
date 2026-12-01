@@ -108,6 +108,20 @@ struct UpgradeSuiteTests {
                 policy: defaultPolicy,
                 condition: ServingHostCondition(onBattery: true, thermal: .nominal, hour: 14)) == .pause(reason: .onBattery))
 
+        // Low Power Mode on AC power -> pause (battery takes priority over Low Power Mode)
+        #expect(
+            ServingQoS.evaluate(
+                policy: defaultPolicy,
+                condition: ServingHostCondition(onBattery: false, lowPowerMode: true, thermal: .nominal, hour: 14)) == .pause(reason: .lowPowerMode))
+        #expect(
+            ServingQoS.evaluate(
+                policy: defaultPolicy,
+                condition: ServingHostCondition(onBattery: true, lowPowerMode: true, thermal: .nominal, hour: 14)) == .pause(reason: .onBattery))
+        #expect(
+            ServingQoS.evaluate(
+                policy: ServingQoSPolicy(pauseOnBattery: false, pauseOnHighThermal: true),
+                condition: ServingHostCondition(onBattery: false, lowPowerMode: true, thermal: .nominal, hour: 14)) == .allow)
+
         // Daytime quiet hours (9..18)
         let workHours = ServingQoSPolicy(
             pauseOnBattery: false, pauseOnHighThermal: false,
@@ -139,6 +153,54 @@ struct UpgradeSuiteTests {
         #expect(ids == ["darkbloom", "antseed", "gonka"])
         #expect(ServingNetworkDescriptor.catalog.first?.status == .active)
         #expect(ServingNetworkDescriptor.catalog.dropFirst().allSatisfy { $0.status == .evaluating })
+    }
+
+    @Test func servingQoSBoundarySchedulingHasZeroTimersUnderDefaultPolicy() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 21, minute: 30, second: 0))!
+
+        // Default policy has quiet hours off and in-use compute at 0 -> ZERO scheduled timers!
+        let defaultCond = ServingHostCondition(
+            onBattery: false, thermal: .nominal, hour: 21, idleSeconds: 10, selectedModelMemoryGB: 20.0)
+        #expect(ServingQoS.nextQuietHoursBoundary(policy: .default, after: now, calendar: utc) == nil)
+        #expect(ServingQoS.nextScheduledEvaluationDelay(policy: .default, condition: defaultCond, now: now, calendar: utc) == nil)
+
+        // Overnight quiet hours (22..7) at 21:30 -> next boundary is 22:00 (1800s away, +1s buffer).
+        let overnight = ServingQoSPolicy(quietHoursEnabled: true, quietStartHour: 22, quietEndHour: 7)
+        let boundary1 = ServingQoS.nextQuietHoursBoundary(policy: overnight, after: now, calendar: utc)
+        #expect(boundary1 == utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 22, minute: 0, second: 0)))
+        let delay1 = ServingQoS.nextScheduledEvaluationDelay(policy: overnight, condition: defaultCond, now: now, calendar: utc)
+        #expect(delay1 == 1801.0)
+
+        // At exact 22:00 boundary -> next boundary is 07:00 next morning (9h away).
+        let at22 = utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 22, minute: 0, second: 0))!
+        let boundary2 = ServingQoS.nextQuietHoursBoundary(policy: overnight, after: at22, calendar: utc)
+        #expect(boundary2 == utc.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 7, minute: 0, second: 0)))
+
+        // Equal start/end hours -> disabled (nil).
+        let emptyQuiet = ServingQoSPolicy(quietHoursEnabled: true, quietStartHour: 9, quietEndHour: 9)
+        #expect(ServingQoS.nextQuietHoursBoundary(policy: emptyQuiet, after: now, calendar: utc) == nil)
+
+        // Opt-in active RAM cap with oversized model schedules exact remaining idle seconds when active on AC,
+        // 30s when idle on AC, and nil while already blocked on battery!
+        let capped = ServingQoSPolicy(
+            pauseOnBattery: true, pauseOnHighThermal: true,
+            inUseComputePercent: 50, inUseMaxRAMGB: 16,
+            idleComputePercent: 100, idleMaxRAMGB: 28,
+            idleAfterMinutes: 5)
+        let activeAC = ServingHostCondition(
+            onBattery: false, thermal: .nominal, hour: 14, idleSeconds: 120, selectedModelMemoryGB: 24.0)
+        // 5 min (300s) - 120s + 1s buffer = 181s
+        #expect(ServingQoS.nextScheduledEvaluationDelay(policy: capped, condition: activeAC, now: now, calendar: utc) == 181.0)
+
+        let idleAC = ServingHostCondition(
+            onBattery: false, thermal: .nominal, hour: 14, idleSeconds: 310, selectedModelMemoryGB: 24.0)
+        #expect(ServingQoS.nextScheduledEvaluationDelay(policy: capped, condition: idleAC, now: now, calendar: utc) == 30.0)
+
+        let activeBattery = ServingHostCondition(
+            onBattery: true, thermal: .nominal, hour: 14, idleSeconds: 120, selectedModelMemoryGB: 24.0)
+        #expect(ServingQoS.nextScheduledEvaluationDelay(policy: capped, condition: activeBattery, now: now, calendar: utc) == nil)
     }
 
     @Test func servingResourceLimitsEnforceInUseVsIdleRAMAndCLIFlags() {

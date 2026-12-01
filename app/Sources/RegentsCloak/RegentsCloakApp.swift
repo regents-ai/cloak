@@ -170,9 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }()
     #if DARKBLOOM
-    /// Made at its window's first show; it follows Darkbloom only while the
-    /// Inference Serving Settings tab is open.
+    /// Made at its window's first show (or at launch when Darkbloom is installed);
+    /// UI SSE follows Darkbloom only while Inference Serving Settings is open, while
+    /// `darkbloomQoSMonitor` keeps OS power/thermal/quiet-hours guardrails active in the background.
     private var madeDarkbloomMode: DarkbloomMode?
+    private let darkbloomQoSMonitor = DarkbloomQoSMonitor()
     private var darkbloomMode: DarkbloomMode {
         if let madeDarkbloomMode { return madeDarkbloomMode }
         let manifest = Launch.manifest
@@ -189,6 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hostCondition: { AppDelegate.liveServingHostCondition() }
         ))
         madeDarkbloomMode = mode
+        darkbloomQoSMonitor.start(mode: mode, settings: settings)
         return mode
     }
 
@@ -207,12 +210,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        let lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         let thermal = ServingHostCondition.ThermalLevel(ProcessInfo.processInfo.thermalState)
         let hour = Calendar.current.component(.hour, from: .now)
         let idleSeconds: Double? = CGEventType(rawValue: ~0).map { anyEvent in
             CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyEvent)
         }
-        return ServingHostCondition(onBattery: onBattery, thermal: thermal, hour: hour, idleSeconds: idleSeconds)
+        return ServingHostCondition(
+            onBattery: onBattery,
+            lowPowerMode: lowPowerMode,
+            thermal: thermal,
+            hour: hour,
+            idleSeconds: idleSeconds)
     }
 
     func showDarkbloom() {
@@ -961,6 +970,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ClipboardSecretGuard.shared.setEnabled(enabled)
             }
         }
+        #if DARKBLOOM
+        // Keep event-driven Mac QoS guardrails (IOKit AC/battery, Low Power Mode,
+        // thermal pressure, quiet hours) active in the background when Darkbloom is installed.
+        if Darkbloom.systemFits, FileManager.default.fileExists(atPath: Darkbloom.cli.path) {
+            _ = darkbloomMode
+        }
+        #endif
         // Register system-wide macOS Services ("Ask Cloak Privately",
         // "Scrub Secrets with Cloak", "Rewrite Privately with Cloak").
         NSApp.servicesProvider = servicesProvider
@@ -1572,6 +1588,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// and ends once every app with a request under way has been answered.
     /// NEAR mode's helper ends at once, a message under way or not.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if DARKBLOOM
+        darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)
+        #endif
         near.stop()
         let pendingDoor = doorTurn
         supervisor.quit { [server, door, logger] in

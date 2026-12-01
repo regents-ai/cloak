@@ -551,7 +551,7 @@ private struct DarkbloomQoSSection: View {
 
     var body: some View {
         Section {
-            Toggle("Pause on battery power", isOn: $settings.servingPauseOnBattery)
+            Toggle("Pause on battery or Low Power Mode", isOn: $settings.servingPauseOnBattery)
                 .onChange(of: settings.servingPauseOnBattery) { _, _ in mode.evaluateQoS() }
             Toggle("Pause if Mac runs hot", isOn: $settings.servingPauseOnHighThermal)
                 .onChange(of: settings.servingPauseOnHighThermal) { _, _ in mode.evaluateQoS() }
@@ -584,7 +584,7 @@ private struct DarkbloomQoSSection: View {
         } header: {
             Text("Mac Guardrails")
         } footer: {
-            Text("Cloak automatically pauses network serving when a guardrail triggers and resumes once your Mac is plugged in, cool, and outside quiet hours.")
+            Text("Event-driven OS guardrails stay active even when Settings is closed — pausing network serving automatically on battery, Low Power Mode, thermal pressure, or quiet hours, and resuming once clear.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

@@ -192,6 +192,12 @@ public final class DarkbloomMode {
     public private(set) var lastHandoffNote: String?
 
     @ObservationIgnored private var localBurstResumeTask: Task<Void, Never>?
+    @ObservationIgnored private var qosMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var qosBoundaryTask: Task<Void, Never>?
+    @ObservationIgnored private var qosReconcileTask: Task<Void, Never>?
+    @ObservationIgnored private var qosReconcilePending = false
+    @ObservationIgnored private var qosNow: @Sendable () -> Date = { .now }
+    @ObservationIgnored private var isMonitoringQoS = false
 
     @ObservationIgnored private var isWindowOpen = false
     @ObservationIgnored private var lastSetupState: String?
@@ -555,8 +561,9 @@ public final class DarkbloomMode {
         ask(.accountSignIn, failing: "Couldn't sign in")
     }
 
-    /// Stops following Darkbloom, cancels background tasks, and hides the key;
-    /// nothing Darkbloom runs stops.
+    /// Stops following Darkbloom, cancels background UI tasks, and hides the key;
+    /// nothing Darkbloom runs stops, and event-driven background QoS monitoring
+    /// (when started) remains active with zero SSE polling.
     public func close() {
         isWindowOpen = false
         following?.cancel()
@@ -569,6 +576,9 @@ public final class DarkbloomMode {
         earningsTask?.cancel()
         earningsTask = nil
         shownKey = nil
+        if isMonitoringQoS {
+            rescheduleQoSBoundaryTimer()
+        }
     }
 
     public func install(updating: Bool = false) {
@@ -696,6 +706,9 @@ public final class DarkbloomMode {
             }
             start()
         }
+        if isMonitoringQoS {
+            rescheduleQoSBoundaryTimer()
+        }
     }
 
     public func setAlsoServe(_ on: Bool) {
@@ -790,9 +803,16 @@ public final class DarkbloomMode {
         }
     }
 
-    /// Evaluates Mac QoS guardrails (battery, thermal safety, quiet hours, in-use RAM cap).
-    /// Auto-pauses network serving when a guardrail triggers and auto-resumes
-    /// once host conditions return to `.allow`.
+    /// True while Darkbloom is mid-stop/draining so QoS recovery waits for the
+    /// daemon to finish stopping instead of dropping `pausedByQoS` early.
+    private var isDrainingStop: Bool {
+        snapshot?.state == "draining"
+            || snapshot?.operations.contains(where: { $0.state == "running" && $0.action == "stop" }) == true
+    }
+
+    /// Evaluates Mac QoS guardrails (battery, Low Power Mode, thermal safety, quiet
+    /// hours, in-use RAM cap). Auto-pauses network serving when a guardrail triggers
+    /// and auto-resumes once host conditions return to `.allow`.
     public func evaluateQoS() {
         let policy = parts.qosPolicy()
         var condition = parts.hostCondition()
@@ -810,11 +830,250 @@ public final class DarkbloomMode {
             }
         case .allow:
             if pausedByQoS {
+                if isDrainingStop {
+                    if isMonitoringQoS {
+                        rescheduleQoSBoundaryTimer(overrideDelay: parts.reconnectDelay)
+                    }
+                    return
+                }
                 pausedByQoS = false
                 if alsoServe, !isOn, startBlock == nil {
                     start()
                 }
             }
+        }
+        if isMonitoringQoS {
+            rescheduleQoSBoundaryTimer()
+        }
+    }
+
+    /// Starts event-driven background QoS monitoring that remains active even when
+    /// the Settings window is closed (`close()` cancels the 2s UI SSE stream, but
+    /// OS power/thermal/wake/quiet-hours guardrails stay active with zero polling).
+    public func startBackgroundQoSMonitoring(
+        signals: AsyncStream<Void>,
+        now: @escaping @Sendable () -> Date = { .now }
+    ) {
+        guard parts.systemFits() else { return }
+        stopBackgroundQoSMonitoring()
+        isMonitoringQoS = true
+        qosNow = now
+        qosMonitorTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.handleHostConditionChange()
+            for await _ in signals {
+                guard !Task.isCancelled else { break }
+                self.handleHostConditionChange()
+            }
+        }
+    }
+
+    /// Stops background QoS monitoring and cancels any scheduled boundary timer.
+    public func stopBackgroundQoSMonitoring() {
+        isMonitoringQoS = false
+        qosReconcilePending = false
+        qosMonitorTask?.cancel()
+        qosMonitorTask = nil
+        qosBoundaryTask?.cancel()
+        qosBoundaryTask = nil
+        qosReconcileTask?.cancel()
+        qosReconcileTask = nil
+    }
+
+    /// Coalesced entry point for OS power/thermal/wake/clock signals and scheduled
+    /// guardrail boundaries. Serializes reconciliation so bursts of macOS
+    /// notifications never race.
+    public func handleHostConditionChange() {
+        guard parts.systemFits() else { return }
+        if qosReconcileTask != nil {
+            qosReconcilePending = true
+            return
+        }
+        qosReconcileTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                self.qosReconcilePending = false
+                await self.reconcileQoSOnce()
+                if !self.qosReconcilePending { break }
+            }
+            self?.qosReconcileTask = nil
+        }
+    }
+
+    private func reconcileQoSOnce() async {
+        if isFollowing {
+            evaluateQoS()
+            return
+        }
+
+        // Fast zero-overhead path when Settings is closed and Darkbloom is neither
+        // running nor paused by a previous QoS guardrail: no HTTP, no subprocesses.
+        guard pausedByQoS || parts.isDaemonAlive() else {
+            let policy = parts.qosPolicy()
+            let condition = parts.hostCondition()
+            lastHostCondition = condition
+            qosDecision = ServingQoS.evaluate(policy: policy, condition: condition)
+            if isMonitoringQoS {
+                rescheduleQoSBoundaryTimer()
+            }
+            return
+        }
+
+        await refreshSnapshotOnce()
+        guard !Task.isCancelled else { return }
+
+        let policy = parts.qosPolicy()
+        var condition = parts.hostCondition()
+        if condition.selectedModelMemoryGB == nil {
+            condition.selectedModelMemoryGB = selectedModelMemoryGB
+        }
+        lastHostCondition = condition
+        let decision = ServingQoS.evaluate(policy: policy, condition: condition)
+        qosDecision = decision
+
+        switch decision {
+        case .pause:
+            if alsoServe, isOn, !pausedByQoS {
+                pausedByQoS = true
+                await stopForQoS()
+            }
+        case .allow:
+            if pausedByQoS {
+                if isDrainingStop {
+                    if isMonitoringQoS {
+                        rescheduleQoSBoundaryTimer(overrideDelay: parts.reconnectDelay)
+                    }
+                    return
+                }
+                pausedByQoS = false
+                if alsoServe, !isOn, startBlock == nil {
+                    start()
+                }
+            }
+        }
+        if isMonitoringQoS {
+            rescheduleQoSBoundaryTimer()
+        }
+    }
+
+    /// Performs a single one-shot state refresh from Darkbloom's loopback control
+    /// API when Settings is closed, avoiding a persistent 2-second SSE stream.
+    private func refreshSnapshotOnce() async {
+        var freshSnapshot: DarkbloomSnapshot?
+        if found == nil || found?.control == nil {
+            do throws(DarkbloomFailure) {
+                switch try await parts.find() {
+                case .ready(var ready):
+                    if ready.control == nil, parts.isDaemonAlive() {
+                        try? await parts.run(ready.binary, ["desktop", "ensure"], "Couldn't connect")
+                        if let discovered = try? parts.discoverControl(),
+                            let snap = try? await discovered.state(),
+                            snap.protocol == 1, snap.version == ready.version
+                        {
+                            ready.control = discovered
+                            ready.snapshot = snap
+                        }
+                    }
+                    self.found = ready
+                    freshSnapshot = ready.snapshot
+                case .missing, .outdated:
+                    return
+                }
+            } catch {
+                return
+            }
+        }
+
+        if freshSnapshot == nil, var control = found?.control {
+            do {
+                freshSnapshot = try await control.state()
+            } catch {
+                if let rediscovered = try? parts.discoverControl(),
+                    let snap = try? await rediscovered.state(),
+                    snap.protocol == 1, snap.version == found?.version
+                {
+                    control = rediscovered
+                    found?.control = rediscovered
+                    freshSnapshot = snap
+                } else {
+                    return
+                }
+            }
+        }
+
+        guard let freshSnapshot, !Task.isCancelled else { return }
+        let freshSetup = await parts.readSetup(freshSnapshot.endpoint != nil)
+        guard !Task.isCancelled else { return }
+
+        self.setup = freshSetup
+        self.snapshot = freshSnapshot
+        self.lastSetupState = freshSnapshot.state
+        self.lastSetupReadAt = .now
+
+        if !starting, !pausedByQoS {
+            let daemonActive = ["starting", "running", "draining"].contains(freshSnapshot.state)
+                || freshSetup.job?.running == true
+            let networkMode = freshSetup.job?.mode == .both || freshSetup.job?.mode == .network
+            let liveAlsoServe = daemonActive && networkMode
+            if alsoServe != liveAlsoServe {
+                alsoServe = liveAlsoServe
+            }
+        }
+    }
+
+    private func stopForQoS() async {
+        startTask?.cancel()
+        startGeneration &+= 1
+        starting = false
+        lastCloakActionAt = .now
+        lastChangeFromCLI = false
+        lastSetupReadAt = nil
+        guard let control = found?.control else { return }
+        failure = nil
+        do throws(DarkbloomError) {
+            let op = try await control.act(.stop)
+            asked[op.id] = "Couldn't stop"
+        } catch {
+            failure = DarkbloomFailure("Couldn't stop", detail: error.reason)
+        }
+    }
+
+    private func rescheduleQoSBoundaryTimer(overrideDelay: Duration? = nil) {
+        qosBoundaryTask?.cancel()
+        qosBoundaryTask = nil
+        guard isMonitoringQoS else { return }
+
+        let delayDuration: Duration?
+        if let overrideDelay {
+            delayDuration = overrideDelay
+        } else {
+            let policy = parts.qosPolicy()
+            var condition = lastHostCondition ?? parts.hostCondition()
+            // Only schedule active-RAM idle checks when Darkbloom network serving is
+            // actually active or paused by QoS (avoiding timers when serving is off).
+            if alsoServe, isOn || pausedByQoS {
+                if condition.selectedModelMemoryGB == nil {
+                    condition.selectedModelMemoryGB = selectedModelMemoryGB
+                }
+            } else {
+                condition.selectedModelMemoryGB = nil
+            }
+            if let seconds = ServingQoS.nextScheduledEvaluationDelay(
+                policy: policy,
+                condition: condition,
+                now: qosNow()
+            ) {
+                delayDuration = .seconds(seconds)
+            } else {
+                delayDuration = nil
+            }
+        }
+
+        guard let delayDuration else { return }
+        let tolerance: Duration = delayDuration >= .seconds(60) ? .seconds(5) : .seconds(1)
+        qosBoundaryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delayDuration, tolerance: tolerance)
+            guard let self, !Task.isCancelled, self.isMonitoringQoS else { return }
+            self.handleHostConditionChange()
         }
     }
 

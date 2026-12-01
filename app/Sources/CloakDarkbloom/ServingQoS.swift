@@ -93,6 +93,8 @@ public struct ServingHostCondition: Equatable, Sendable {
     }
 
     public var onBattery: Bool
+    /// Whether macOS Low Power Mode is currently enabled (`ProcessInfo.isLowPowerModeEnabled`).
+    public var lowPowerMode: Bool
     public var thermal: ThermalLevel
     /// Local hour of day (0...23).
     public var hour: Int
@@ -103,12 +105,14 @@ public struct ServingHostCondition: Equatable, Sendable {
 
     public init(
         onBattery: Bool,
+        lowPowerMode: Bool = false,
         thermal: ThermalLevel,
         hour: Int,
         idleSeconds: Double? = nil,
         selectedModelMemoryGB: Double? = nil
     ) {
         self.onBattery = onBattery
+        self.lowPowerMode = lowPowerMode
         self.thermal = thermal
         self.hour = ((hour % 24) + 24) % 24
         self.idleSeconds = idleSeconds
@@ -123,6 +127,7 @@ public enum ServingQoSDecision: Equatable, Sendable {
 
     public enum PauseReason: Equatable, Sendable {
         case onBattery
+        case lowPowerMode
         case highThermal
         case quietHours(start: Int, end: Int)
         case exceedsInUseRAMLimit(modelGB: Double, limitGB: Int)
@@ -131,6 +136,8 @@ public enum ServingQoSDecision: Equatable, Sendable {
             switch self {
             case .onBattery:
                 "Paused on battery — plug in to resume earning."
+            case .lowPowerMode:
+                "Paused in Low Power Mode — disable Low Power Mode to resume earning."
             case .highThermal:
                 "Paused for Mac thermal safety — resumes once cool."
             case .quietHours(let start, let end):
@@ -206,6 +213,9 @@ public enum ServingQoS {
         if policy.pauseOnBattery, condition.onBattery {
             return .pause(reason: .onBattery)
         }
+        if policy.pauseOnBattery, condition.lowPowerMode {
+            return .pause(reason: .lowPowerMode)
+        }
         if policy.quietHoursEnabled, isInQuietHours(hour: condition.hour, start: policy.quietStartHour, end: policy.quietEndHour) {
             return .pause(reason: .quietHours(start: policy.quietStartHour, end: policy.quietEndHour))
         }
@@ -218,6 +228,72 @@ public enum ServingQoS {
             return .pause(reason: .exceedsInUseRAMLimit(modelGB: modelGB, limitGB: policy.inUseMaxRAMGB))
         }
         return .allow
+    }
+
+    /// Next strictly-future quiet-hours transition timestamp (`quietStartHour:00` or
+    /// `quietEndHour:00`), or `nil` when quiet hours are disabled or empty.
+    public static func nextQuietHoursBoundary(
+        policy: ServingQoSPolicy,
+        after now: Date,
+        calendar: Calendar = .current
+    ) -> Date? {
+        guard policy.quietHoursEnabled else { return nil }
+        let start = ((policy.quietStartHour % 24) + 24) % 24
+        let end = ((policy.quietEndHour % 24) + 24) % 24
+        guard start != end else { return nil }
+        let candidates = [start, end].compactMap { boundaryHour in
+            calendar.nextDate(
+                after: now,
+                matching: DateComponents(hour: boundaryHour, minute: 0, second: 0),
+                matchingPolicy: .nextTime
+            )
+        }
+        return candidates.min()
+    }
+
+    /// Computes the next scheduled re-evaluation delay (seconds) needed purely for
+    /// time-based guardrails (quiet-hours boundaries and opt-in active-RAM idle checks).
+    /// Returns `nil` when all active guardrails are purely OS-event-driven (the default
+    /// policy), guaranteeing zero periodic timer wakeups when idle or on battery.
+    public static func nextScheduledEvaluationDelay(
+        policy: ServingQoSPolicy,
+        condition: ServingHostCondition,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> TimeInterval? {
+        var delays: [TimeInterval] = []
+        if let boundary = nextQuietHoursBoundary(policy: policy, after: now, calendar: calendar) {
+            delays.append(max(1.0, boundary.timeIntervalSince(now) + 1.0))
+        }
+        // Only schedule an idle-transition check when the opt-in active RAM cap actually
+        // constrains the active model AND we are not already paused by a power/thermal/quiet gate.
+        let blockedByNonIdleGate: Bool = {
+            if policy.pauseOnHighThermal, condition.thermal >= .serious { return true }
+            if policy.pauseOnBattery, condition.onBattery || condition.lowPowerMode { return true }
+            if policy.quietHoursEnabled,
+                isInQuietHours(hour: condition.hour, start: policy.quietStartHour, end: policy.quietEndHour)
+            {
+                return true
+            }
+            return false
+        }()
+        if !blockedByNonIdleGate,
+            policy.inUseComputePercent > 0,
+            policy.inUseMaxRAMGB > 0,
+            let modelGB = condition.selectedModelMemoryGB,
+            modelGB > Double(policy.inUseMaxRAMGB),
+            let idleSeconds = condition.idleSeconds
+        {
+            let threshold = Double(policy.idleAfterMinutes * 60)
+            if idleSeconds < threshold {
+                // Sleep until the earliest moment the Mac could become idle.
+                delays.append(max(5.0, (threshold - idleSeconds) + 1.0))
+            } else {
+                // Serving an oversized model on AC while idle: relax to a 30s check.
+                delays.append(30.0)
+            }
+        }
+        return delays.min()
     }
 
     public static func isInQuietHours(hour: Int, start: Int, end: Int) -> Bool {

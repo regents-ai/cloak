@@ -479,6 +479,218 @@ struct DarkbloomTests {
         mode.close()
     }
 
+    @Test("Background QoS pauses and resumes Darkbloom on battery/Low Power Mode even when Settings is closed")
+    @MainActor
+    func backgroundQoSPausesAndResumesWhileSettingsClosedAndHandlesDrain() async {
+        final class FakeHostState: @unchecked Sendable {
+            private let lock = NSLock()
+            var condition = ServingHostCondition(onBattery: false, lowPowerMode: false, thermal: .nominal, hour: 14)
+            var daemonState = "running"
+            var jobRunning = true
+            var stopCount = 0
+            var startCount = 0
+
+            func readCondition() -> ServingHostCondition { lock.withLock { condition } }
+            func setCondition(_ c: ServingHostCondition) { lock.withLock { condition = c } }
+            func setDaemon(state: String, jobRunning: Bool) {
+                lock.withLock {
+                    self.daemonState = state
+                    self.jobRunning = jobRunning
+                }
+            }
+            func recordStop() { lock.withLock { stopCount += 1 } }
+            func recordStart() { lock.withLock { startCount += 1 } }
+            func snapshotAndSetup(model: DarkbloomSnapshot.Model) -> (DarkbloomSnapshot, DarkbloomSetup, Bool) {
+                lock.withLock {
+                    var m = model
+                    m.serving = (daemonState == "running")
+                    m.loaded = (daemonState == "running")
+                    let snap = DarkbloomSnapshot(
+                        version: "0.10.19",
+                        linked: true,
+                        state: daemonState,
+                        providerStatus: daemonState == "running" ? "online" : nil,
+                        models: [m],
+                        operations: [],
+                        memory: .init(totalGb: 48, pinBudgetGb: 32),
+                        endpoint: daemonState == "running" ? .init(baseUrl: "http://127.0.0.1:8001/v1", authenticated: true) : nil
+                    )
+                    let setup = DarkbloomSetup(
+                        job: .init(mode: .both, bind: "127.0.0.1:8001", models: [model.id], loaded: true, running: jobRunning, runsAtLoad: false)
+                    )
+                    return (snap, setup, jobRunning || daemonState == "running" || daemonState == "draining")
+                }
+            }
+            func counts() -> (stops: Int, starts: Int) { lock.withLock { (stopCount, startCount) } }
+        }
+
+        let host = FakeHostState()
+        let model = DarkbloomSnapshot.Model(
+            id: "ternary-bonsai-2-27b",
+            displayName: "Bonsai 2 27B",
+            sizeGb: 8.6,
+            memoryGb: 10.0,
+            downloaded: true,
+            serving: true,
+            loaded: true,
+            eligible: true,
+            network: true,
+            registration: "routable"
+        )
+        let (events, emit) = AsyncThrowingStream.makeStream(of: DarkbloomSnapshot.self)
+        defer { emit.finish() }
+        let (signals, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer { signal.finish() }
+
+        let client = DarkbloomControlClient(
+            state: { () async throws(DarkbloomError) in host.snapshotAndSetup(model: model).0 },
+            cloud: { () async throws(DarkbloomError) in DarkbloomCloudEarnings(linked: true) },
+            endpointKey: { () async throws(DarkbloomError) in nil },
+            act: { action throws(DarkbloomError) in
+                if case .stop = action {
+                    host.recordStop()
+                    host.setDaemon(state: "draining", jobRunning: true)
+                    return DarkbloomSnapshot.Operation(id: "op-stop", action: "stop", state: "running")
+                }
+                return DarkbloomSnapshot.Operation(id: "op-other", action: "noop", state: "succeeded")
+            },
+            events: { events }
+        )
+
+        let mode = DarkbloomMode(parts: DarkbloomMode.Parts(
+            systemFits: { true },
+            cloakMemory: { 8 * 1_073_741_824 },
+            find: { () async throws(DarkbloomFailure) in
+                .ready(Darkbloom.Found(
+                    binary: URL(filePath: "/tmp/darkbloom"),
+                    version: "0.10.19",
+                    flags: ["--local", "--me-first", "--route", "--bind", "--model"],
+                    control: client,
+                    snapshot: host.snapshotAndSetup(model: model).0
+                ))
+            },
+            discoverControl: { () throws(DarkbloomFailure) in client },
+            isDaemonAlive: { host.snapshotAndSetup(model: model).2 },
+            run: { _, args, _ throws(DarkbloomFailure) in
+                if args.first == "start" {
+                    host.recordStart()
+                    host.setDaemon(state: "running", jobRunning: true)
+                }
+            },
+            install: { _ throws(DarkbloomFailure) in },
+            capture: { _, _ in "" },
+            readSetup: { _ in host.snapshotAndSetup(model: model).1 },
+            fetchPricing: { nil },
+            fetchCapabilities: { _ in [:] },
+            hostSupports: { _ in true },
+            openURL: { _ in },
+            loadChosenModel: { nil },
+            saveChosenModel: { _ in },
+            qosPolicy: { .default },
+            hostCondition: { host.readCondition() },
+            pollInterval: .milliseconds(20),
+            reconnectDelay: .milliseconds(30)
+        ))
+        defer { mode.stopBackgroundQoSMonitoring() }
+
+        // Open Settings so mode knows we're serving, then close Settings (cancels SSE).
+        mode.open()
+        await Self.until { mode.connected && mode.alsoServe && mode.isOn }
+        mode.startBackgroundQoSMonitoring(signals: signals)
+        mode.close()
+
+        // 1. Unplug power while Settings is closed -> pauses Darkbloom via one-shot control.act(.stop).
+        host.setCondition(ServingHostCondition(onBattery: true, lowPowerMode: false, thermal: .nominal, hour: 14))
+        signal.yield(())
+        await Self.until { mode.pausedByQoS && host.counts().stops == 1 }
+        #expect(mode.qosDecision == .pause(reason: .onBattery))
+
+        // 2. Plug back in while daemon is still draining -> preserves pausedByQoS until stopped, then auto-resumes!
+        host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: false, thermal: .nominal, hour: 14))
+        signal.yield(())
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(mode.pausedByQoS == true)
+        #expect(host.counts().starts == 0)
+
+        // Daemon finishes draining -> automatic retry detects stopped state and resumes Darkbloom!
+        host.setDaemon(state: "stopped", jobRunning: false)
+        await Self.until { !mode.pausedByQoS && host.counts().starts == 1 }
+        #expect(mode.qosDecision == .allow)
+
+        // 3. Low Power Mode enabled while plugged into AC -> pauses in background, then resumes when turned off.
+        host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: true, thermal: .nominal, hour: 14))
+        signal.yield(())
+        await Self.until { mode.pausedByQoS && host.counts().stops == 2 }
+        #expect(mode.qosDecision == .pause(reason: .lowPowerMode))
+
+        host.setDaemon(state: "stopped", jobRunning: false)
+        host.setCondition(ServingHostCondition(onBattery: false, lowPowerMode: false, thermal: .nominal, hour: 14))
+        signal.yield(())
+        await Self.until { !mode.pausedByQoS && host.counts().starts == 2 }
+    }
+
+    @Test("Background QoS does zero control API or binary probes when Darkbloom is not alive")
+    @MainActor
+    func backgroundQoSDoesZeroControlCallsWhenDaemonIsNotAlive() async {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var findCalls = 0
+            var stateCalls = 0
+            func incFind() { lock.withLock { findCalls += 1 } }
+            func incState() { lock.withLock { stateCalls += 1 } }
+            func read() -> (find: Int, state: Int) { lock.withLock { (findCalls, stateCalls) } }
+        }
+        let counter = Counter()
+        let (signals, signal) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        defer { signal.finish() }
+
+        let client = DarkbloomControlClient(
+            state: { () async throws(DarkbloomError) in
+                counter.incState()
+                throw .unreachable
+            },
+            cloud: { () async throws(DarkbloomError) in DarkbloomCloudEarnings(linked: false) },
+            endpointKey: { () async throws(DarkbloomError) in nil },
+            act: { _ throws(DarkbloomError) in DarkbloomSnapshot.Operation(id: "noop", action: "noop", state: "succeeded") },
+            events: { AsyncThrowingStream { $0.finish() } }
+        )
+
+        let mode = DarkbloomMode(parts: DarkbloomMode.Parts(
+            systemFits: { true },
+            cloakMemory: { 8 * 1_073_741_824 },
+            find: { () async throws(DarkbloomFailure) in
+                counter.incFind()
+                return .missing
+            },
+            discoverControl: { () throws(DarkbloomFailure) in client },
+            isDaemonAlive: { false },
+            run: { _, _, _ throws(DarkbloomFailure) in },
+            install: { _ throws(DarkbloomFailure) in },
+            capture: { _, _ in "" },
+            readSetup: { _ in DarkbloomSetup() },
+            fetchPricing: { nil },
+            fetchCapabilities: { _ in [:] },
+            hostSupports: { _ in true },
+            openURL: { _ in },
+            loadChosenModel: { nil },
+            saveChosenModel: { _ in },
+            qosPolicy: { .default },
+            hostCondition: { ServingHostCondition(onBattery: true, thermal: .nominal, hour: 14) },
+            pollInterval: .milliseconds(20),
+            reconnectDelay: .milliseconds(20)
+        ))
+        defer { mode.stopBackgroundQoSMonitoring() }
+
+        mode.startBackgroundQoSMonitoring(signals: signals)
+        signal.yield(())
+        signal.yield(())
+        try? await Task.sleep(for: .milliseconds(60))
+
+        #expect(mode.qosDecision == .pause(reason: .onBattery))
+        #expect(counter.read().find == 0)
+        #expect(counter.read().state == 0)
+    }
+
     // MARK: - Helpers
 
     private static func until(_ condition: @MainActor () async -> Bool) async {
