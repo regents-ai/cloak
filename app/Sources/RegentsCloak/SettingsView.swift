@@ -271,7 +271,12 @@ struct SettingsView: View {
                         Group {
                             switch selection.generalTab {
                             case .preferences:
-                                GeneralPane(settings: settings, prompt: prompt, updates: updates)
+                                GeneralPane(
+                                    settings: settings,
+                                    prompt: prompt,
+                                    updates: updates,
+                                    openFirewall: { selection.pane = .connectedApps }
+                                )
                             case .status:
                                 DetailsView(
                                     supervisor: supervisor,
@@ -802,10 +807,13 @@ private struct GeneralPane: View {
     @Bindable var settings: AppSettings
     let prompt: QuickPrompt
     let updates: Updates
+    let openFirewall: () -> Void
     @State private var login = LoginItem.stage
 
     var body: some View {
         let profile = settings.securityProfile
+        let firewall = settings.firewallLevel
+        let customNotes = firewall == .custom ? FirewallLevel.customHighlights(from: settings.firewallSnapshot) : []
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
@@ -838,7 +846,74 @@ private struct GeneralPane: View {
                 }
                 .padding(.vertical, 2)
             } header: {
-                Text("Allowed connections")
+                Text("1. Where AI can run (Allowed connections)")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Picker(
+                            "Cloak Firewall",
+                            selection: Binding<FirewallPreset?>(
+                                get: { firewall.preset },
+                                set: { picked in
+                                    if let picked {
+                                        settings.applyFirewallPreset(picked)
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(FirewallPreset.allCases) { preset in
+                                Text(preset.title).tag(Optional(preset))
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        if firewall == .custom {
+                            Text("Custom")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                            Button("Reset") {
+                                settings.applyFirewallPreset(.standard)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    Text(firewall.summary)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let preset = firewall.preset {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(preset.bullets, id: \.self) { item in
+                                Label(item, systemImage: "checkmark.shield.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .symbolRenderingMode(.hierarchical)
+                                    .tint(.green)
+                            }
+                        }
+                    } else if !customNotes.isEmpty {
+                        Label(customNotes.joined(separator: " · "), systemImage: "slider.horizontal.3")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Text("Your local files and notes never leave this Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Private words, spend cap & rules…", action: openFirewall)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 2)
+            } header: {
+                Text("2. Cloak Firewall")
             }
 
             Section {
@@ -856,22 +931,6 @@ private struct GeneralPane: View {
                         }
                     }
                 }
-            }
-            Section {
-                Row(
-                    "Rewrite wording",
-                    note: profile.enforcesPromptRewriting
-                        ? "Locked ON when Allowed connections is set to zkAPI only. Rephrases the request locally while preserving its meaning."
-                        : "Rephrases the request locally while preserving its meaning. Always on for Connected Apps and Agent tasks."
-                ) {
-                    Picker("Prompt rewriting", selection: $settings.promptRewriting) {
-                        ForEach(PromptRewriting.allCases.filter { !profile.enforcesPromptRewriting || $0 != .off }) {
-                            Text($0.title).tag($0)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(maxWidth: 220)
-                }
                 Row("Save chat history", note: "Off: new chats stay in memory only and disappear when Cloak quits.") {
                     Switch("Save chat history", isOn: $settings.savedChats)
                 }
@@ -884,7 +943,7 @@ private struct GeneralPane: View {
                     Switch("Read replies aloud automatically", isOn: $settings.localVoiceAutoSpeak)
                 }
             }
-            Section("Quick Bar & Clipboard") {
+            Section("Quick Bar & Shortcuts") {
                 Row(
                     "Floating Quick Bar",
                     note: "Summon Cloak over any app for instant offline answers, voice dictation, and opt-in clipboard actions."
@@ -904,12 +963,6 @@ private struct GeneralPane: View {
                             }
                         }
                     }
-                }
-                Row(
-                    "Clipboard Secret Guard",
-                    note: "Off by default. When enabled, watches for newly copied API keys or private keys locally (skipping password managers) and offers 1-click Scrub or Clear."
-                ) {
-                    Switch("Clipboard Secret Guard", isOn: $settings.clipboardSecretGuard)
                 }
                 Row(
                     "macOS Services & Shortcuts",
@@ -2028,6 +2081,7 @@ private struct PrivateCloudPane: View {
     let showGeneral: () -> Void
     let showStatus: () -> Void
     @State private var confirmingDisableTraces = false
+    @State private var showProviderAdvanced = false
 
     private var allowedProviders: [SettingsView.CloudProviderTab] {
         SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
@@ -2076,15 +2130,20 @@ private struct PrivateCloudPane: View {
                                     walletTermsPrompt
                                 }
                             } else {
-                                Section {
-                                    tokenTorToggle
-                                }
                                 if !tokenReady {
                                     Section {
                                         StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
                                     }
                                 }
                                 WalletSections(wallet: wallet, running: tokenReady)
+                                Section {
+                                    DisclosureGroup(
+                                        "Advanced transport (\(settings.tokenTor ? "Tor" : "Direct HTTPS") · \(settings.firewallLevel.title) Firewall)",
+                                        isExpanded: $showProviderAdvanced
+                                    ) {
+                                        tokenTorToggle
+                                    }
+                                }
                             }
 
                         case .near:
@@ -2096,11 +2155,6 @@ private struct PrivateCloudPane: View {
                             } footer: {
                                 if nearMode.hasKey != true {
                                     Text("Get a free or paid API key at [cloud.near.ai](https://cloud.near.ai).")
-                                }
-                            }
-                            Section {
-                                Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
-                                    Switch("Route through Tor", isOn: $settings.nearTor)
                                 }
                             }
                             Section {
@@ -2177,15 +2231,23 @@ private struct PrivateCloudPane: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                Row(
-                                    "Require response signature",
-                                    note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
+                                DisclosureGroup(
+                                    "Advanced transport & verification (\(settings.nearTor ? "Tor" : "Direct") · \(settings.nearRequireSignature ? "Sig required" : "Sig verified"))",
+                                    isExpanded: $showProviderAdvanced
                                 ) {
-                                    Switch("Require response signature", isOn: $settings.nearRequireSignature)
-                                }
-                                Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
-                                    Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
-                                        .foregroundStyle(.secondary)
+                                    Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
+                                        Switch("Route through Tor", isOn: $settings.nearTor)
+                                    }
+                                    Row(
+                                        "Require response signature",
+                                        note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
+                                    ) {
+                                        Switch("Require response signature", isOn: $settings.nearRequireSignature)
+                                    }
+                                    Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
+                                        Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             } footer: {
                                 Text("Hardware attestation verifies the enclave server and its Ed25519 signing/encryption key, not model weights. Powered by [NEAR AI Cloud](https://cloud.near.ai) · [NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack).")
@@ -2198,15 +2260,20 @@ private struct PrivateCloudPane: View {
                                     walletTermsPrompt
                                 }
                             } else {
-                                Section {
-                                    tokenTorToggle
-                                }
                                 if !tokenReady {
                                     Section {
                                         StartRow(supervisor: supervisor, download: download, showDetails: showStatus)
                                     }
                                 }
                                 VeniceFundsSections(venice: veniceMode, settings: settings, running: tokenReady)
+                                Section {
+                                    DisclosureGroup(
+                                        "Advanced transport (\(settings.tokenTor ? "Tor" : "Direct HTTPS") · \(settings.firewallLevel.title) Firewall)",
+                                        isExpanded: $showProviderAdvanced
+                                    ) {
+                                        tokenTorToggle
+                                    }
+                                }
                             }
 
                         case .zkapi:
@@ -2251,6 +2318,7 @@ private struct PrivateCloudPane: View {
             refreshActiveProvider()
         }
         .onChange(of: selectedProvider) { _, _ in
+            showProviderAdvanced = false
             refreshActiveProvider()
         }
         .onChange(of: settings.securityProfile) { _, _ in

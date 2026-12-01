@@ -684,7 +684,7 @@ struct DarkbloomTests {
         mode.startBackgroundQoSMonitoring(signals: signals)
         signal.yield(())
         signal.yield(())
-        try? await Task.sleep(for: .milliseconds(60))
+        await Self.until { mode.qosDecision == .pause(reason: .onBattery) }
 
         #expect(mode.qosDecision == .pause(reason: .onBattery))
         #expect(counter.read().find == 0)

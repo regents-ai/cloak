@@ -1293,6 +1293,77 @@ final class AppSettings {
         }
     }
 
+    /// Live snapshot of all underlying switches governed by the simplified **Cloak Firewall** dial.
+    var firewallSnapshot: FirewallSettingsSnapshot {
+        let rewriteMode: FirewallRewriteMode = switch promptRewriting {
+        case .review: .review
+        case .automatic: .automatic
+        case .off: .off
+        }
+        return FirewallSettingsSnapshot(
+            securityProfile: securityProfile,
+            blockSecrets: doorBlockSecrets,
+            tripwireHUD: doorTripwireHUD,
+            maskEntities: doorMaskEntities,
+            neuralPIIFailurePolicyIsBlock: doorNeuralPIIFailurePolicy == .block,
+            spendGuardEnabled: spendGuardEnabled,
+            rewriteMode: rewriteMode,
+            tokenTor: tokenTor,
+            nearTor: nearTor,
+            nearRequireSignature: nearRequireSignature,
+            cover: cover,
+            clipboardSecretGuard: clipboardSecretGuard,
+            boundlessAttribution: boundlessAttribution
+        )
+    }
+
+    /// Plain-English active firewall level (`Standard`, `Strict`, `Paranoid`, or `Custom`).
+    var firewallLevel: FirewallLevel {
+        FirewallLevel.detect(from: firewallSnapshot)
+    }
+
+    /// Atomically applies a **Cloak Firewall** preset across all underlying privacy, transport,
+    /// and spend controls without ever silently widening `SecurityProfile` or silently triggering
+    /// unrequested model downloads.
+    func applyFirewallPreset(_ preset: FirewallPreset) {
+        let next = FirewallLevel.applying(preset, to: firewallSnapshot)
+        if next.securityProfile != securityProfile {
+            securityProfile = next.securityProfile
+        }
+        doorBlockSecrets = next.blockSecrets
+        doorTripwireHUD = next.tripwireHUD
+        doorMaskEntities = next.maskEntities
+        doorNeuralPIIFailurePolicy = next.neuralPIIFailurePolicyIsBlock ? .block : .allowDegradedRegexOnly
+        spendGuardEnabled = next.spendGuardEnabled
+        switch next.rewriteMode {
+        case .review: promptRewriting = .review
+        case .automatic: promptRewriting = .automatic
+        case .off: promptRewriting = .off
+        }
+        tokenTor = next.tokenTor
+        nearTor = next.nearTor
+        nearRequireSignature = next.nearRequireSignature
+        cover = next.cover
+        clipboardSecretGuard = next.clipboardSecretGuard
+        boundlessAttribution = next.boundlessAttribution
+
+        // Never enable fail-closed Neural PII without weights already on disk (avoids silent downloads
+        // and avoids immediate HTTP 503 neural_pii_unavailable blocks on cloud sends).
+        let neural = NeuralPIIManager.shared
+        switch preset {
+        case .standard:
+            if doorNeuralPII {
+                doorNeuralPII = false
+                neural.unloadModel()
+            }
+        case .strict, .paranoid:
+            if neural.isInstalledOnDisk {
+                doorNeuralPII = true
+                neural.refreshInstallState(loadIfPresent: true)
+            }
+        }
+    }
+
     var doorPrivacyPolicy: PrivacyShieldPolicy {
         Self.doorPrivacyPolicy(in: defaults)
     }

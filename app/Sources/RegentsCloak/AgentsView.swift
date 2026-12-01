@@ -36,6 +36,10 @@ struct AgentsView: View {
     @State private var checkingConnection = false
     @State private var connectionCheck: Door.ConnectionCheck?
     @State private var showAdvancedDetails = false
+    @State private var showDefaultRouteOptions = false
+    @State private var showMoreSpendLimits = false
+    @State private var showCustomFirewallRules = false
+    @State private var showNeuralPIIFailurePolicy = false
     @State private var detectedTools: [DetectedCodingTool] = []
     @State private var wiredToolIDs: Set<String> = []
     @State private var wiringToolID: String?
@@ -68,40 +72,16 @@ struct AgentsView: View {
         let snapshot = door.spendSnapshot
 
         Form {
-            statusAndPauseSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
+            // Card 1 — Apps on this Mac (Status, 1-Click Detected Tools, Connected Apps & Default Route)
+            appsOnThisMacSection(line: line, snapshot: snapshot, dailyLimit: dailyLimit)
 
-            if let problem = door.problem {
-                Section {
-                    HStack(spacing: 8) {
-                        Label(problem, systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
-                        Spacer()
-                        Button("Try Again") { Task { await door.load() } }
-                    }
-                }
-            }
+            // Card 2 — Cloak Firewall (Level preset, Private words, Daily spend cap & Customize rules)
+            cloakFirewallSection(snapshot: snapshot)
 
-            // 0. Detected Coding Agents — 1-Click Reversible Wiring
-            if !detectedTools.isEmpty {
-                detectedToolsSection
-            }
-
-            // 1. App → Model/provider → Spending
-            appsSection(snapshot: snapshot, globalDailyLimit: dailyLimit)
-
-            // 2. Default for all apps
-            defaultDestinationSection
-
-            // 3. Spending limits
-            spendGuardrailsSection
-
-            // 4. Activity & "What Cloak sent" inspector
+            // Card 3 — Recent Activity ("What Cloak blocked or sent")
             activitySection
 
-            // 5. Privacy Shield (4 distinct plain-English controls)
-            privacyShieldSection
-
-            // 6. Advanced & Connection Details (URLs, headers, compatibility, port, Test Connection)
+            // Collapsed bottom disclosure — Connection URLs, CLI MCP Firewall & Git Hook
             advancedConnectionSection(line: line)
         }
         .task {
@@ -154,10 +134,10 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - Top Status & Global Pause
+    // MARK: - Card 1: Apps on this Mac
 
     @ViewBuilder
-    private func statusAndPauseSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
+    private func appsOnThisMacSection(line: DoorLine, snapshot: SpendSnapshot, dailyLimit: UInt64?) -> some View {
         Section {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: settings.doorPaused ? "pause.circle.fill" : (line == .open ? "checkmark.circle.fill" : "circle.dashed"))
@@ -182,19 +162,28 @@ struct AgentsView: View {
                     Text(
                         settings.doorPaused
                             ? "New and queued requests through Cloak are blocked. Local chat stays ready."
-                            : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges. Controls requests routed through Cloak only."
+                            : "Stops new requests through Cloak and cancels queued requests. Controls traffic routed through Cloak."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
+                Button(settings.doorPaused ? "Resume" : "Pause apps") {
                     settings.doorPaused.toggle()
                 }
                 .controlSize(.small)
             }
             .padding(.vertical, 2)
+
+            if let problem = door.problem {
+                HStack(spacing: 8) {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                    Spacer()
+                    Button("Try Again") { Task { await door.load() } }
+                }
+            }
 
             switch line {
             case .open, .opening:
@@ -212,6 +201,56 @@ struct AgentsView: View {
                     Button("Try Again", action: openDoor)
                 }
             }
+
+            if !detectedTools.isEmpty {
+                detectedToolsRows
+            }
+
+            if door.apps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No custom apps connected yet.")
+                        .font(.callout.weight(.medium))
+                    Text("Use 1-Click Connect above or add a scoped key for any OpenAI/Anthropic coding agent or script.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
+            } else {
+                ForEach(door.apps) { app in
+                    let effectiveRoute = door.effectiveRoute(for: app)
+                    let projectName = app.policy.projectID.flatMap { pid in
+                        settings.projectProfiles.first { $0.id == pid }?.name
+                    }
+                    AppRow(
+                        app: app,
+                        effectiveRoute: effectiveRoute,
+                        usesDefaultRoute: app.policy.route == nil,
+                        spendSummary: snapshot.spendSummary(for: app.id),
+                        effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (effectiveRoute.usesSpendLedger ? dailyLimit : nil),
+                        projectName: projectName,
+                        onConfigure: { configuringAppID = app.id },
+                        onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
+                        onRemove: { removing = app }
+                    )
+                }
+            }
+
+            defaultDestinationRows
+        } header: {
+            HStack {
+                Text("Apps on this Mac")
+                Spacer()
+                Button {
+                    adding = .naming(stop: nil)
+                } label: {
+                    Label("Connect an app…", systemImage: "plus")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+            }
+        } footer: {
+            Text("1-Click Connect creates a scoped Cloak key and backs up existing settings before editing so Disconnect restores them cleanly. Per-app Rules override the default route.")
         }
     }
 
@@ -224,113 +263,105 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - 0. Detected Coding Agents (1-Click Wiring)
-
     @ViewBuilder
-    private var detectedToolsSection: some View {
-        Section {
-            ForEach(detectedTools) { tool in
-                let isWired = wiredToolIDs.contains(tool.id)
-                let isBusy = wiringToolID == tool.id
-                let isTesting = testingToolID == tool.id
-                let testResult = toolTestResults[tool.id]
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: isWired ? "checkmark.shield.fill" : "terminal")
-                            .font(.callout)
-                            .foregroundStyle(isWired ? Color.green : Color.secondary)
-                            .frame(width: 18)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(tool.name)
-                                    .font(.callout.weight(.medium))
-                                if isWired {
-                                    Text("Wired")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.green)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Color.green.opacity(0.14), in: Capsule())
-                                }
+    private var detectedToolsRows: some View {
+        ForEach(detectedTools) { tool in
+            let isWired = wiredToolIDs.contains(tool.id)
+            let isBusy = wiringToolID == tool.id
+            let isTesting = testingToolID == tool.id
+            let testResult = toolTestResults[tool.id]
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: isWired ? "checkmark.shield.fill" : "terminal")
+                        .font(.callout)
+                        .foregroundStyle(isWired ? Color.green : Color.secondary)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(tool.name)
+                                .font(.callout.weight(.medium))
+                            if isWired {
+                                Text("Wired")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.14), in: Capsule())
                             }
-                            Text(tool.path)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
                         }
-                        Spacer(minLength: 8)
-                        if isWired {
-                            Button(isTesting ? "Testing…" : "Test") {
-                                testWiredTool(tool)
-                            }
-                            .controlSize(.small)
-                            .disabled(isBusy || isTesting)
-                            .tip("Verify live localhost auth, latency, and Privacy Shield status without spending cloud tokens.")
-                            Button("Disconnect") {
-                                disconnectTool(tool)
-                            }
-                            .controlSize(.small)
-                            .disabled(isBusy || isTesting)
-                        } else {
-                            Button(isBusy ? "Connecting…" : "Connect 1-Click") {
-                                connectTool(tool)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(isBusy)
-                        }
+                        Text(tool.path)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    if let testResult {
-                        HStack(spacing: 5) {
-                            Image(systemName: testResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(testResult.ok ? Color.green : Color.orange)
-                            Text(toolTestLine(testResult))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(testResult.ok ? Color.secondary : Color.orange)
+                    Spacer(minLength: 8)
+                    if isWired {
+                        Button(isTesting ? "Testing…" : "Test") {
+                            testWiredTool(tool)
                         }
-                        .padding(.leading, 28)
+                        .controlSize(.small)
+                        .disabled(isBusy || isTesting)
+                        .tip("Verify live localhost auth, latency, and Cloak Firewall status without spending cloud tokens.")
+                        Button("Disconnect") {
+                            disconnectTool(tool)
+                        }
+                        .controlSize(.small)
+                        .disabled(isBusy || isTesting)
+                    } else {
+                        Button(isBusy ? "Connecting…" : "Connect 1-Click") {
+                            connectTool(tool)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isBusy)
                     }
                 }
-                .padding(.vertical, 2)
-            }
-            if let outcome = lastWireOutcome {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.caption)
-                        Text(outcome.summary)
-                            .font(.caption)
-                            .fixedSize(horizontal: false, vertical: true)
+                if let testResult {
+                    HStack(spacing: 5) {
+                        Image(systemName: testResult.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(testResult.ok ? Color.green : Color.orange)
+                        Text(toolTestLine(testResult))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(testResult.ok ? Color.secondary : Color.orange)
                     }
-                    if let hint = outcome.launchHint {
-                        HStack(spacing: 8) {
-                            Text(hint)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                            Spacer(minLength: 4)
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(hint, forType: .string)
-                            }
-                            .controlSize(.mini)
+                    .padding(.leading, 28)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        if let outcome = lastWireOutcome {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.caption)
+                    Text(outcome.summary)
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let hint = outcome.launchHint {
+                    HStack(spacing: 8) {
+                        Text(hint)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(hint, forType: .string)
                         }
+                        .controlSize(.mini)
                     }
                 }
-                .padding(.vertical, 2)
             }
-            if let wireError {
-                Text(wireError)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        } header: {
-            Text("Detected on This Mac")
-        } footer: {
-            Text("1-Click Connect creates a scoped Cloak API key and backs up existing settings before editing, so Disconnect restores them cleanly.")
+            .padding(.vertical, 2)
+        }
+        if let wireError {
+            Text(wireError)
+                .font(.caption)
+                .foregroundStyle(.orange)
         }
     }
 
@@ -443,107 +474,30 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - 1. Apps (App → Model/provider → Spending)
+    // MARK: - Default Route Rows (nested inside Card 1)
 
     @ViewBuilder
-    private func appsSection(snapshot: SpendSnapshot, globalDailyLimit: UInt64?) -> some View {
-        Section {
-            if door.apps.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("No apps connected yet.")
-                        .font(.callout.weight(.medium))
-                    Text("Connect Claude Code, Codex, Grok Build, OpenCode, Goose, or any OpenAI/Anthropic tool to give it a destination, spending limit, and inspectable requests.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Connect an app…") {
-                        adding = .naming(stop: nil)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.vertical, 4)
-            } else {
-                ForEach(door.apps) { app in
-                    let effectiveRoute = door.effectiveRoute(for: app)
-                    let projectName = app.policy.projectID.flatMap { pid in
-                        settings.projectProfiles.first { $0.id == pid }?.name
-                    }
-                    AppRow(
-                        app: app,
-                        effectiveRoute: effectiveRoute,
-                        usesDefaultRoute: app.policy.route == nil,
-                        spendSummary: snapshot.spendSummary(for: app.id),
-                        effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (effectiveRoute.usesSpendLedger ? globalDailyLimit : nil),
-                        projectName: projectName,
-                        onConfigure: { configuringAppID = app.id },
-                        onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
-                        onRemove: { removing = app }
-                    )
+    private var defaultDestinationRows: some View {
+        LabeledContent("Default route") {
+            let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+            Picker("Default route", selection: $settings.doorPayment) {
+                ForEach(allowedRails) { rail in
+                    Text(rail.title).tag(rail)
                 }
             }
-        } header: {
-            HStack {
-                Text("Apps")
-                Spacer()
-                Button {
-                    adding = .naming(stop: nil)
-                } label: {
-                    Label("Connect an app…", systemImage: "plus")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.borderless)
-            }
-        } footer: {
-            Text("Each app can use its own model or provider, spending limits, project private terms, and pause switch.")
+            .labelsHidden()
+            .frame(maxWidth: 260)
         }
-    }
-
-    // MARK: - 2. Default for all apps
-
-    @ViewBuilder
-    private var defaultDestinationSection: some View {
-        Section {
-            LabeledContent("Default for all apps") {
-                let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
-                Picker("Default for all apps", selection: $settings.doorPayment) {
-                    ForEach(allowedRails) { rail in
-                        Text(rail.title).tag(rail)
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 260)
-            }
-            if settings.securityProfile != .privateCloud {
-                Label(
-                    "Allowed connections (\(settings.securityProfile.shortTitle)) restricts Connected Apps to \(DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }.map(\.shortTitle).joined(separator: " & ")).",
-                    systemImage: settings.securityProfile.symbol
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            let railCaption: (String, String) = switch settings.doorPayment {
-            case .local:
-                if let ext = settings.externalLocalSelection {
-                    ("server.rack", "Default routes to \(ext.displayName) via \(ext.serverName) on 127.0.0.1 ($0/token, no Tor/VM). Cloak cannot verify whether an external server forwards requests off this Mac.")
-                } else {
-                    ("laptopcomputer", "Default runs 100% on this Mac via Cloak's local worker ($0/token, no Tor/VM). Privacy Shield still checks prompts & tool outputs.")
-                }
-            case .near:
-                ("cpu", "Default routes through hardware-attested NEAR AI Gateway (Intel TDX + NVIDIA GPU · \(Near.encryptionLabel)) with your NEAR API key and Privacy Shield.")
-            case .venice:
-                ("dollarsign.circle", "Default routes through Venice AI (\(settings.venicePays == .key ? "API key" : "Base USDC wallet"), \(settings.tokenTor ? "Tor" : "direct HTTPS")) with Local Rewrite, Privacy Shield, and Spending limits.")
-            case .tempo:
-                ("dollarsign.circle", "Default routes through Boundless (Tempo USDC.e over Tor) with Local Rewrite, Privacy Shield, and Spending limits.")
-            case .zkapi:
-                ("theatermasks", "Default routes through zkAPI Anon Inference (fresh one-time ZK keys over Tor) with Local Rewrite, Privacy Shield, and Spending limits.")
-            }
-            Label(railCaption.1, systemImage: railCaption.0)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
+        if settings.securityProfile != .privateCloud {
+            Label(
+                "Allowed connections (\(settings.securityProfile.shortTitle)) restricts apps to \(DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }.map(\.shortTitle).joined(separator: " & ")).",
+                systemImage: settings.securityProfile.symbol
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        DisclosureGroup("Default model & auto-failover", isExpanded: $showDefaultRouteOptions) {
             LabeledContent {
                 TextField("Default model override", text: $settings.doorModel, prompt: Text("Auto"))
                     .labelsHidden()
@@ -567,31 +521,30 @@ struct AgentsView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Smart Private Cloud failover")
-                        Text("If the primary cloud provider is rate-limited, offline, or depleted before dispatch, automatically try your next healthy configured Private Cloud rail. Never bypasses Spending limits or Allowed connections.")
+                        Text("If the primary cloud provider is rate-limited, offline, or depleted, try the next healthy Private Cloud rail. Never leaves Local ($0) or bypasses spend caps.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-        } header: {
-            Text("Default Destination")
-        } footer: {
-            Text("Applies to apps set to “Default for all apps”. Per-app rules override this default.")
         }
     }
 
-    // MARK: - 3. Spending limits
+    // MARK: - Card 2: Cloak Firewall (Level Preset, Private Words, Daily Cap & Customize)
 
     @ViewBuilder
-    private var spendGuardrailsSection: some View {
-        let snapshot = door.spendSnapshot
+    private func cloakFirewallSection(snapshot: SpendSnapshot) -> some View {
+        let firewall = settings.firewallLevel
+        let customNotes = firewall == .custom ? FirewallLevel.customHighlights(from: settings.firewallSnapshot) : []
+        let neural = NeuralPIIManager.shared
         let dailyLimit = ArcUSDC.parseUSD(settings.spendDailyLimitUSD)?.microUnits ?? SpendPolicy.defaultDailyLimitMicroUSD
         let monthlyTrimmed = settings.spendMonthlyLimitUSD.trimmingCharacters(in: .whitespacesAndNewlines)
         let monthlyLimit: UInt64? = monthlyTrimmed.isEmpty ? nil : ArcUSDC.parseUSD(monthlyTrimmed)?.microUnits
         let monthlyValid = monthlyTrimmed.isEmpty || monthlyLimit != nil
         let perCallValid = ArcUSDC.parseUSD(settings.spendPerCallLimitUSD) != nil
         let dailyValid = ArcUSDC.parseUSD(settings.spendDailyLimitUSD) != nil
+
         Section {
             if let corruption = snapshot.corruption {
                 VStack(alignment: .leading, spacing: 8) {
@@ -604,7 +557,7 @@ struct AgentsView: View {
                             Text(
                                 "Cloak could not verify your local spending history (\(corruption.reason)). "
                                     + (corruption.quarantinedFile.map { "The unreadable file was preserved at \($0.lastPathComponent). " } ?? "")
-                                    + "Paid cloud requests under Spending limits stay blocked until you reset the ledger."
+                                    + "Paid cloud requests stay blocked until you reset the ledger."
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -628,188 +581,278 @@ struct AgentsView: View {
                 .padding(10)
                 .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
-            LabeledContent("Today") {
-                if snapshot.corruption != nil {
-                    Text("Blocked · ledger quarantined")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.orange)
-                } else {
-                    Text(
-                        SpendSnapshot.formatTodayLine(
-                            spentMicroUSD: snapshot.spentTodayMicroUSD,
-                            limitMicroUSD: settings.spendGuardEnabled ? dailyLimit : nil,
-                            pendingMicroUSD: snapshot.reservedMicroUSD)
-                    )
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-            }
-            LabeledContent("This month") {
-                if snapshot.corruption != nil {
-                    Text("Blocked · ledger quarantined")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.orange)
-                } else {
-                    Text(
-                        SpendSnapshot.formatMonthLine(
-                            spentMicroUSD: snapshot.spentThisMonthMicroUSD,
-                            limitMicroUSD: settings.spendGuardEnabled ? monthlyLimit : nil,
-                            pendingMicroUSD: snapshot.reservedThisMonthMicroUSD)
-                    )
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-            }
-            LabeledContent {
-                Toggle("Enforce spending limits", isOn: $settings.spendGuardEnabled)
-                    .toggleStyle(.switch)
+
+            // 1. Firewall Level (Standard / Strict / Paranoid / Custom)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Picker(
+                        "Firewall level",
+                        selection: Binding<FirewallPreset?>(
+                            get: { firewall.preset },
+                            set: { picked in
+                                if let picked {
+                                    settings.applyFirewallPreset(picked)
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(FirewallPreset.allCases) { preset in
+                            Text(preset.title).tag(Optional(preset))
+                        }
+                    }
+                    .pickerStyle(.segmented)
                     .labelsHidden()
+                    if firewall == .custom {
+                        Text("Custom")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                        Button("Reset") {
+                            settings.applyFirewallPreset(.standard)
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                Text(firewall.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !customNotes.isEmpty {
+                    Label(customNotes.joined(separator: " · "), systemImage: "slider.horizontal.3")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if (firewall == .strict || firewall == .paranoid) && !settings.doorNeuralPII && !neural.isInstalledOnDisk {
+                    HStack(spacing: 8) {
+                        Label("Optional: add on-device Neural PII (\(neural.formattedSize)) to catch unfamiliar person/org names.", systemImage: "cpu")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Download") {
+                            settings.doorNeuralPII = true
+                            neural.downloadAndLoad()
+                        }
+                        .controlSize(.mini)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+
+            // 2. Private Words (always 1 click away)
+            LabeledContent {
+                TextField(
+                    "Private words",
+                    text: $settings.doorPrivateTerms,
+                    prompt: Text("e.g. Acme Labs, cedar-relay, alice.eth"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.callout)
+                    .frame(maxWidth: 280)
             } label: {
                 HStack(spacing: 2) {
-                    Text("Enforce global limits")
+                    Text("Private words")
                     InfoButton(
-                        "About Spending Limits",
-                        hint: "Deterministic spending caps enforced in Swift outside the model — connected apps cannot bypass them."
-                    ) {
-                        BulletNote(
-                            "Deterministic Spending Limits",
-                            bullets: [
-                                "Checks chain ID, allowed networks, model pricing (plus zkAPI protocol request caps), prompt length, and max_tokens before sending.",
-                                "Pending reservations count against today's budget while requests are in flight, explaining why a request can be blocked before settled spend reaches the cap.",
-                                "Per-app daily and per-request caps are enforced alongside global limits.",
-                                "Post-payment parse failures or timeouts stay conservatively counted as ambiguous spend — never silently refunded.",
-                            ])
-                    }
+                        "About Private Words",
+                        note: "Comma-separated names, companies, or private repo slugs automatically replaced with placeholders before anything leaves your Mac."
+                    )
                 }
             }
-            if settings.spendGuardEnabled {
-                LabeledContent("Daily budget (USD)") {
-                    HStack(spacing: 6) {
-                        Text("$")
-                            .foregroundStyle(.secondary)
-                        TextField("Daily budget", text: $settings.spendDailyLimitUSD, prompt: Text("5.00"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospaced())
-                            .frame(width: 96)
-                        if !dailyValid {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .tip("Enter a valid USD amount like 5.00")
-                        }
-                    }
-                }
-                LabeledContent("Monthly budget (USD)") {
-                    HStack(spacing: 6) {
-                        Text("$")
-                            .foregroundStyle(.secondary)
-                        TextField("Monthly budget", text: $settings.spendMonthlyLimitUSD, prompt: Text("50.00"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospaced())
-                            .frame(width: 96)
-                        if !monthlyValid {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .tip("Enter a valid USD amount like 50.00, or leave blank for no monthly cap")
-                        }
-                    }
-                }
-                LabeledContent("Max per request (USD)") {
-                    HStack(spacing: 6) {
-                        Text("$")
-                            .foregroundStyle(.secondary)
-                        TextField("Max per request", text: $settings.spendPerCallLimitUSD, prompt: Text("0.50"))
-                            .labelsHidden()
-                            .textFieldStyle(.roundedBorder)
-                            .font(.callout.monospaced())
-                            .frame(width: 96)
-                        if !perCallValid {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .tip("Enter a valid USD amount like 0.50")
-                        }
-                    }
-                }
-                LabeledContent {
-                    HStack(spacing: 6) {
-                        ForEach(PaymentNetwork.all) { net in
-                            let allowed = settings.spendAllowedNetworks.contains(net.id)
-                            Button {
-                                var next = settings.spendAllowedNetworks
-                                if allowed { next.remove(net.id) } else { next.insert(net.id) }
-                                settings.spendAllowedNetworks = next
-                            } label: {
-                                Text(net.name)
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule().fill(allowed ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            allowed ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12),
-                                            lineWidth: 0.75)
-                                    )
-                                    .foregroundStyle(allowed ? Color.primary : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                            .tip("\(net.name) (chain \(net.chainID)\(net.circleDomain.map { ", Circle domain \($0)" } ?? "")): \(net.roleSummary)")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("Allowed networks")
-                        InfoButton(
-                            "About Payment Networks",
-                            note: "Ethereum (1), Base (8453), Tempo (4217), and Arc (5042). Arc uses USDC gas with public settlement (not anonymous)."
-                        )
-                    }
-                }
+            if let project = settings.activeProjectProfile, !project.parsedPrivateTerms.isEmpty {
+                let count = project.parsedPrivateTerms.count
+                Label(
+                    "Active project “\(project.name)” adds \(count) private \(count == 1 ? "word" : "words") automatically.",
+                    systemImage: "folder.badge.gearshape"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            if settings.securityProfile.allowsAnyCloud {
-                LabeledContent("Funds") {
-                    Button("Manage Funds…", action: showFunds)
-                }
-            }
-            if !snapshot.recentReceipts.isEmpty {
-                ForEach(snapshot.recentReceipts.prefix(5)) { receipt in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(receipt.service)
-                                .fontWeight(.medium)
-                            Text("\(PaymentNetwork.network(for: receipt.network).name) · \(receipt.asset) · \(receipt.leavesThisMac)")
+
+            // 3. Single Daily Spend Cap (Monthly, per-call, networks & receipts collapsed underneath)
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if settings.spendGuardEnabled {
+                        HStack(spacing: 4) {
+                            Text("$")
+                                .foregroundStyle(.secondary)
+                            TextField("Daily cap", text: $settings.spendDailyLimitUSD, prompt: Text("5.00"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 82)
+                            Text("/ day")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if !dailyValid {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .tip("Enter a valid USD amount like 5.00")
+                            }
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
-                            Text(ArcUSDC(microUnits: micro).formattedUSD)
-                                .font(.callout.monospacedDigit())
-                            Text(receipt.status == .reserved ? "Pending" : receipt.status.rawValue.capitalized)
-                                .font(.caption)
-                                .foregroundStyle(
-                                    receipt.status == .settled
-                                        ? Color.green
-                                        : (receipt.status == .ambiguous || receipt.status == .reserved ? Color.orange : Color.secondary))
+                    }
+                    Toggle("Daily spend cap", isOn: $settings.spendGuardEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Daily spend cap")
+                    Text(
+                        snapshot.corruption != nil
+                            ? "Blocked · ledger quarantined"
+                            : "Today: " + SpendSnapshot.formatTodayLine(
+                                spentMicroUSD: snapshot.spentTodayMicroUSD,
+                                limitMicroUSD: settings.spendGuardEnabled ? dailyLimit : nil,
+                                pendingMicroUSD: snapshot.reservedMicroUSD)
+                    )
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(snapshot.corruption != nil ? Color.orange : Color.secondary)
+                }
+            }
+
+            DisclosureGroup(
+                "More limits & receipts",
+                isExpanded: Binding(
+                    get: { showMoreSpendLimits || !monthlyValid || !perCallValid },
+                    set: { showMoreSpendLimits = $0 }
+                )
+            ) {
+                LabeledContent("This month") {
+                    if snapshot.corruption != nil {
+                        Text("Blocked · ledger quarantined")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text(
+                            SpendSnapshot.formatMonthLine(
+                                spentMicroUSD: snapshot.spentThisMonthMicroUSD,
+                                limitMicroUSD: settings.spendGuardEnabled ? monthlyLimit : nil,
+                                pendingMicroUSD: snapshot.reservedThisMonthMicroUSD)
+                        )
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                if settings.spendGuardEnabled {
+                    LabeledContent("Monthly cap (USD)") {
+                        HStack(spacing: 6) {
+                            Text("$")
+                                .foregroundStyle(.secondary)
+                            TextField("Monthly cap", text: $settings.spendMonthlyLimitUSD, prompt: Text("50.00"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 96)
+                            if !monthlyValid {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .tip("Enter a valid USD amount like 50.00, or leave blank for no monthly cap")
+                            }
+                        }
+                    }
+                    LabeledContent("Max per request (USD)") {
+                        HStack(spacing: 6) {
+                            Text("$")
+                                .foregroundStyle(.secondary)
+                            TextField("Max per request", text: $settings.spendPerCallLimitUSD, prompt: Text("0.50"))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.callout.monospaced())
+                                .frame(width: 96)
+                            if !perCallValid {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .tip("Enter a valid USD amount like 0.50")
+                            }
+                        }
+                    }
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            ForEach(PaymentNetwork.all) { net in
+                                let allowed = settings.spendAllowedNetworks.contains(net.id)
+                                Button {
+                                    var next = settings.spendAllowedNetworks
+                                    if allowed { next.remove(net.id) } else { next.insert(net.id) }
+                                    settings.spendAllowedNetworks = next
+                                } label: {
+                                    Text(net.name)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Capsule().fill(allowed ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                        )
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                allowed ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12),
+                                                lineWidth: 0.75)
+                                        )
+                                        .foregroundStyle(allowed ? Color.primary : Color.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .tip("\(net.name) (chain \(net.chainID)\(net.circleDomain.map { ", Circle domain \($0)" } ?? "")): \(net.roleSummary)")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Allowed networks")
+                            InfoButton(
+                                "About Payment Networks",
+                                note: "Ethereum (1), Base (8453), Tempo (4217), and Arc (5042). Arc uses USDC gas with public settlement (not anonymous)."
+                            )
                         }
                     }
                 }
+                if settings.securityProfile.allowsAnyCloud {
+                    LabeledContent("Funds") {
+                        Button("Manage Funds…", action: showFunds)
+                    }
+                }
+                if !snapshot.recentReceipts.isEmpty {
+                    ForEach(snapshot.recentReceipts.prefix(5)) { receipt in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(receipt.service)
+                                    .fontWeight(.medium)
+                                Text("\(PaymentNetwork.network(for: receipt.network).name) · \(receipt.asset) · \(receipt.leavesThisMac)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
+                                Text(ArcUSDC(microUnits: micro).formattedUSD)
+                                    .font(.callout.monospacedDigit())
+                                Text(receipt.status == .reserved ? "Pending" : receipt.status.rawValue.capitalized)
+                                    .font(.caption)
+                                    .foregroundStyle(
+                                        receipt.status == .settled
+                                            ? Color.green
+                                            : (receipt.status == .ambiguous || receipt.status == .reserved ? Color.orange : Color.secondary))
+                            }
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Clear Receipts") {
+                            Task { await door.clearSpendReceipts() }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                }
+            }
+
+            // 4. All granular privacy/transport toggles consolidated in ONE Customize disclosure
+            DisclosureGroup("Customize firewall rules", isExpanded: $showCustomFirewallRules) {
+                customizeFirewallRulesRows
             }
         } header: {
-            HStack {
-                Text("Spending Limits")
-                Spacer()
-                if !snapshot.recentReceipts.isEmpty {
-                    Button("Clear Receipts") {
-                        Task { await door.clearSpendReceipts() }
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
-                }
-            }
+            Text("Cloak Firewall")
+        } footer: {
+            Text("Cloak Firewall protects your chats, coding agents, MCP tools, and Git commits — blocking secrets and scrubbing private details before anything leaves your Mac. Your local files and notes never leave this Mac.")
         }
     }
 
@@ -854,146 +897,185 @@ struct AgentsView: View {
         }
     }
 
-    // MARK: - 5. Privacy Shield
+    // MARK: - Customize Firewall Rules (collapsed inside Card 2)
 
     @ViewBuilder
-    private var privacyShieldSection: some View {
-        Section {
+    private var customizeFirewallRulesRows: some View {
+        LabeledContent {
+            Toggle("Block secrets", isOn: $settings.doorBlockSecrets)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 2) {
+                    Text("Block secrets")
+                    InfoButton(
+                        "About Block secrets",
+                        hint: "Stops a request when Cloak detects a credential or recovery phrase."
+                    ) {
+                        BulletNote(
+                            "Block secrets",
+                            bullets: [
+                                "Checks messages, system prompts, tool definitions, and tool results locally before sending or paying.",
+                                "Blocks PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",
+                                "Secrets are never logged, persisted, or restored in replies.",
+                            ])
+                    }
+                }
+                Text("Stops a request when Cloak detects a credential or recovery phrase.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if settings.doorBlockSecrets {
             LabeledContent {
-                Toggle("Block secrets", isOn: $settings.doorBlockSecrets)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 2) {
-                        Text("Block secrets")
-                        InfoButton(
-                            "About Block secrets",
-                            hint: "Stops a request when Cloak detects a credential or recovery phrase."
-                        ) {
-                            BulletNote(
-                                "Block secrets",
-                                bullets: [
-                                    "Checks messages, system prompts, tool definitions, and tool results locally before sending or paying.",
-                                    "Blocks PEM private keys, AWS/OpenAI/Anthropic/GitHub/Stripe/Slack tokens, JWTs, wallet private keys, and .env secrets before dispatch.",
-                                    "Secrets are never logged, persisted, or restored in replies.",
-                                ])
-                        }
+                HStack(spacing: 8) {
+                    Button("Preview Alert") {
+                        PrivacyTripwireHUDController.shared.preview()
                     }
-                    Text("Stops a request when Cloak detects a credential or recovery phrase.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if settings.doorBlockSecrets {
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        Button("Preview HUD") {
-                            PrivacyTripwireHUDController.shared.preview()
-                        }
-                        .controlSize(.small)
-                        Toggle("Interactive Tripwire HUD", isOn: $settings.doorTripwireHUD)
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Interactive Tripwire HUD")
-                        Text("Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a secret is caught. Automatically blocks if you don't respond.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            LabeledContent {
-                Toggle("Replace personal details", isOn: $settings.doorMaskEntities)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 2) {
-                        Text("Replace personal details")
-                        InfoButton(
-                            "About Replace personal details",
-                            hint: "Replaces detected details and the terms you selected with placeholders."
-                        ) {
-                            BulletNote(
-                                "Replace personal details",
-                                bullets: [
-                                    "Replaces emails, Ethereum addresses, ENS names, /Users/... paths, non-loopback IPs, optional neural PII detections, and your Private Terms with placeholders ([PERSON_1], [ORG_1], [PATH_1]).",
-                                    "Alias maps stay strictly in memory and are wiped when a conversation ends or Cloak stops.",
-                                    "A completed scan reports what was replaced; it is not proof that every identifying detail was removed.",
-                                ])
-                        }
-                    }
-                    Text("Replaces detected details and the terms you selected with placeholders.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if settings.doorMaskEntities {
-                LabeledContent {
-                    TextField(
-                        "Private terms",
-                        text: $settings.doorPrivateTerms,
-                        prompt: Text("e.g. Acme Labs, cedar-relay, alice.eth"))
+                    .controlSize(.small)
+                    Toggle("Interactive alert banner", isOn: $settings.doorTripwireHUD)
+                        .toggleStyle(.switch)
                         .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .font(.callout)
-                        .frame(maxWidth: 280)
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("Private terms")
-                        InfoButton(
-                            "About Private Terms",
-                            note: "Comma-separated names, companies, or private repo slugs to replace with placeholders before sending."
-                        )
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Interactive alert banner")
+                    Text("Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a secret is caught. Automatically blocks on timeout.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        LabeledContent {
+            Toggle("Replace personal details", isOn: $settings.doorMaskEntities)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 2) {
+                    Text("Replace personal details")
+                    InfoButton(
+                        "About Replace personal details",
+                        hint: "Replaces detected details and your private words with placeholders."
+                    ) {
+                        BulletNote(
+                            "Replace personal details",
+                            bullets: [
+                                "Replaces emails, Ethereum addresses, ENS names, /Users/... paths, non-loopback IPs, optional neural PII detections, and your Private words with placeholders ([PERSON_1], [ORG_1], [PATH_1]).",
+                                "Alias maps stay strictly in memory and are wiped when a conversation ends or Cloak stops.",
+                                "Restores recognized placeholders in replies you see; secret values and tool-call arguments are never restored.",
+                            ])
                     }
                 }
-                if let project = settings.activeProjectProfile, !project.parsedPrivateTerms.isEmpty {
-                    let count = project.parsedPrivateTerms.count
-                    Label(
-                        "Active project “\(project.name)” adds \(count) shielded \(count == 1 ? "term" : "terms") automatically (unless an app chooses its own project).",
-                        systemImage: "folder.badge.gearshape"
+                Text("Replaces detected emails, addresses, paths, and your private words with placeholders.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if settings.doorMaskEntities {
+            neuralPIIRow
+        }
+        LabeledContent {
+            Picker("Rewrite wording", selection: $settings.promptRewriting) {
+                ForEach(PromptRewriting.allCases.filter { !settings.securityProfile.enforcesPromptRewriting || $0 != .off }) {
+                    Text($0.title).tag($0)
+                }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 200)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Rewrite wording")
+                Text(
+                    settings.securityProfile.enforcesPromptRewriting
+                        ? "Locked ON under zkAPI only. Rephrases prompts locally to reduce stylometric fingerprints."
+                        : "Rephrases prompts locally while preserving code, paths, URLs, and meaning."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        if settings.securityProfile.allowsAnyCloud {
+            LabeledContent {
+                Toggle("Route Boundless & Venice through Tor", isOn: $settings.tokenTor)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tor for Boundless & Venice")
+                    Text("Hides your IP from Boundless and Venice (off uses faster direct HTTPS).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                Toggle("Route NEAR through Tor", isOn: $settings.nearTor)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tor for NEAR AI")
+                    Text("Hides your IP from NEAR and Intel attestation servers (~30s hardware check).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                Toggle("Require NEAR response signature", isOn: $settings.nearRequireSignature)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Require NEAR response signature")
+                    Text("Fail closed if NEAR omits an Ed25519 signature (tampered signatures are always rejected).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent {
+                Toggle("Cover traffic", isOn: $settings.cover)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(settings.securityProfile.enforcesTorAndCover)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cover traffic")
+                    Text(
+                        settings.securityProfile.enforcesTorAndCover
+                            ? "Locked ON under zkAPI only. Fetches random public pages over Tor to blur prompt timing."
+                            : "Periodically fetches random public pages over Tor while Cloak runs."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-                neuralPIIRow
             }
-            LabeledContent {
-                Picker("Rewrite wording", selection: $settings.promptRewriting) {
-                    ForEach(PromptRewriting.allCases.filter { !settings.securityProfile.enforcesPromptRewriting || $0 != .off }) {
-                        Text($0.title).tag($0)
-                    }
-                }
+        }
+        LabeledContent {
+            Toggle("Clipboard Secret Guard", isOn: $settings.clipboardSecretGuard)
+                .toggleStyle(.switch)
                 .labelsHidden()
-                .frame(maxWidth: 200)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Rewrite wording")
-                    Text("Rephrases the request locally while preserving its meaning.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Clipboard Secret Guard")
+                Text("Watches locally for newly copied API keys or private keys (skipping password managers) and offers 1-click Scrub or Clear.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            LabeledContent {
-                Text(settings.doorMaskEntities ? "Active for displayed replies" : "Off")
-                    .font(.callout)
-                    .foregroundStyle(settings.doorMaskEntities ? .green : .secondary)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Restore names in replies")
-                    Text("Restores recognized placeholders in the displayed reply. Secret values and tool-call arguments are never auto-restored.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        }
+        LabeledContent {
+            Text(settings.doorMaskEntities ? "Active for displayed replies" : "Off")
+                .font(.callout)
+                .foregroundStyle(settings.doorMaskEntities ? .green : .secondary)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Restore names in replies")
+                Text("Restores recognized placeholders in replies you see. Secret values and tool-call arguments are never restored.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Privacy Shield (Chat & Connected Apps)")
-        } footer: {
-            Text("Cloak replaces selected or detected details before sending, then restores recognized placeholders in the reply you see. Local Mac only requests stay strictly on this Mac.")
         }
     }
 
@@ -1097,7 +1179,11 @@ struct AgentsView: View {
                     Button("Change Port in Advanced…", action: showDoorSettings)
                 }
                 LabeledContent {
-                    Copyable(text: "cloak mcp-proxy --read-only -- <mcp-server-command>")
+                    Copyable(
+                        text: settings.firewallLevel.mcpDefaultReadOnly
+                            ? "cloak mcp-proxy --read-only -- <mcp-server-command>"
+                            : "cloak mcp-proxy -- <mcp-server-command>"
+                    )
                 } label: {
                     HStack(spacing: 2) {
                         Text("MCP Privacy Firewall")
@@ -1251,7 +1337,13 @@ struct AgentsView: View {
                 }
             }
             if settings.doorNeuralPII {
-                LabeledContent("On inspection error") {
+                DisclosureGroup(
+                    "On inspection error: \(settings.doorNeuralPIIFailurePolicy == .block ? "Block (fail-closed)" : "Degraded (regex-only)")",
+                    isExpanded: Binding(
+                        get: { showNeuralPIIFailurePolicy || settings.doorNeuralPIIFailurePolicy != .block },
+                        set: { showNeuralPIIFailurePolicy = $0 }
+                    )
+                ) {
                     Picker("On inspection error", selection: $settings.doorNeuralPIIFailurePolicy) {
                         Text("Block cloud sends").tag(NeuralPIIFailurePolicy.block)
                         Text("Degraded (regex-only)").tag(NeuralPIIFailurePolicy.allowDegradedRegexOnly)
@@ -1259,15 +1351,15 @@ struct AgentsView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 310)
+                    Text(
+                        settings.doorNeuralPIIFailurePolicy == .block
+                            ? "Fail-closed (default): cloud sends are blocked if Neural PII is unloaded or fails inference."
+                            : "Degraded opt-in: cloud sends continue with deterministic regex + Private words masking and are visibly tagged degraded-regex-only."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
                 .padding(.top, 2)
-                Text(
-                    settings.doorNeuralPIIFailurePolicy == .block
-                        ? "Fail-closed (default): cloud sends are blocked if Neural PII is unloaded or fails inference."
-                        : "Degraded opt-in: cloud sends continue with deterministic regex + Private Terms masking and are visibly tagged degraded-regex-only."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
         }
         .onAppear {
