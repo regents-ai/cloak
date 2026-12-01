@@ -18,8 +18,8 @@ struct CreditsView: View {
         let content = NSHostingController(
             rootView: CreditsView(onClose: { [weak window] in window?.close() }))
         window.contentViewController = content
-        window.contentMinSize = NSSize(width: 580, height: 480)
-        window.setContentSize(NSSize(width: 620, height: 580))
+        window.contentMinSize = NSSize(width: 600, height: 520)
+        window.setContentSize(NSSize(width: 680, height: 640))
         window.setFrameAutosaveName("sh.regents.cloak.window.credits")
         return window
     }
@@ -158,6 +158,14 @@ struct CreditsView: View {
                 .init("Qwen 3.8 27B", "https://huggingface.co/lmstudio-community/Qwen3.8-27B-MLX-4bit"),
             ]
         ),
+        Entry(
+            name: "Newmean PII Medium",
+            summary: "Opt-in 12.1 MB on-device neural PII detector powering Cloak's fail-closed Universal Privacy Shield.",
+            license: "Apache-2.0",
+            links: [
+                .init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium"),
+            ]
+        ),
     ]
 
     private static let infrastructure: [Entry] = [
@@ -205,10 +213,52 @@ struct CreditsView: View {
         ),
     ]
 
+    private static let localColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+    private static let cloudColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                section("Cloud & Payment Integrations", entries: Self.integrations)
+                Section {
+                    LazyVGrid(columns: Self.localColumns, spacing: 10) {
+                        ForEach(IntegrationCardSpec.localCards) { spec in
+                            IntegrationCardView(spec: spec)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Local")
+                } footer: {
+                    Text("Companies behind the open-weight local models and on-device privacy detector recommended in Cloak.")
+                }
+
+                Section {
+                    LazyVGrid(columns: Self.cloudColumns, spacing: 10) {
+                        ForEach(IntegrationCardSpec.privateCloudCards) { spec in
+                            IntegrationCardView(spec: spec)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Private Cloud")
+                } footer: {
+                    Text("Four independent private cloud providers and settlement rails.")
+                }
+
+                Section {
+                    LazyVGrid(columns: Self.cloudColumns, spacing: 10) {
+                        ForEach(IntegrationCardSpec.inferenceServingCards) { spec in
+                            IntegrationCardView(spec: spec)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Inference Serving")
+                } footer: {
+                    Text("Serve local Apple silicon inference for your Mac apps or earn payouts on Darkbloom.")
+                }
+
+                section("Cloud & Payment Links", entries: Self.integrations)
                 section("Local Inference Engines", entries: Self.engines)
                 section("Local Models", entries: Self.models)
                 section("Privacy, Sandbox & Infrastructure", entries: Self.infrastructure)
@@ -239,7 +289,7 @@ struct CreditsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
-        .frame(minWidth: 580, minHeight: 480)
+        .frame(minWidth: 600, minHeight: 520)
         .textSelection(.enabled)
         .sheet(isPresented: $showingNotices) {
             LicenseNoticesSheet()

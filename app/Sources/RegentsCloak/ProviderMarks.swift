@@ -55,6 +55,61 @@ struct BrandMark: Shape {
         box: CGSize(width: 1334.4, height: 196),
         origin: CGPoint(x: 249.527, y: 0))
 
+    /// Official Thinking Machines stacked geometric wordmark (`thinkingmachines.ai`).
+    static let thinkingMachines = BrandMark(
+        outlines: [
+            "M14 2H48V9H34.5V47H27.5V9H14Z",
+            "M57 2H64V21H85V2H92V47H85V28H64V47H57Z",
+            "M104 2H111V47H104Z",
+            "M124 2H131L151 34V2H158V47H151L131 15V47H124Z",
+            "M171 2H178V21H185L197 2H205.5L191.5 24.5L206 47H197.5L185 28H178V47H171Z",
+            "M215 2H222V47H215Z",
+            "M234 2H241L262 34V2H269V47H262L241 15V47H234Z",
+            "M288 2H309L316 9V15H309V11.5L306.5 9H290.5L288 11.5V37.5L290.5 40H306.5L309 37.5V29H299V22.5H316V40L309 47H288L281 40V9Z",
+            "M2 79H10L23 108L36 79H44V124H36.5V95.5L26 118H20L9.5 95.5V124H2Z",
+            "M67.5 79H75.5L91 124H83.5L80 113.5H63L59.5 124H52ZM65.2 106.8H77.8L71.5 87.5Z",
+            "M104.5 79H126L133 86V92H125.5V88.5L123 86H107.5L105 88.5V114.5L107.5 117H123L125.5 114.5V111H133V117L126 124H104.5L97.5 117V86Z",
+            "M143 79H150V98H171V79H178V124H171V105H150V124H143Z",
+            "M190 79H197V124H190Z",
+            "M210 79H217L237 111V79H244V124H237L217 92V124H210Z",
+            "M257 79H288V86H264V98H286V104.5H264V117H288V124H257Z",
+            "M303.5 79H323.5L330 85.5V91H322.5V88L320.5 86H306.5L304.5 88V95.5L306.5 97.5H323.5L330 104V117.5L323.5 124H303.5L297 117.5V111H304.5V115L306.5 117H320.5L322.5 115V106.5L320.5 104.5H303.5L297 98V85.5Z",
+        ],
+        box: CGSize(width: 332, height: 126))
+
+    /// Official Qwen three-blade geometric mark (`qwen.ai`).
+    static let qwen = BrandMark(
+        outlines: [
+            "M19.713 2.825H13.806C13.806 2.574 13.74 2.322 13.61 2.097L12.819 0.728C12.558 0.278 12.079 0.001 11.559 0H9.979C9.459 0 8.979 0.275 8.719 0.728L6.299 4.918C6.039 5.367 6.039 5.922 6.299 6.371L7.09 7.741C7.35 8.189 7.83 8.468 8.35 8.468H19.71C20.23 8.468 20.71 8.193 20.97 7.74L21.76 6.37C22.019 5.921 22.019 5.368 21.76 4.919L20.97 3.549C20.709 3.099 20.23 2.822 19.71 2.821Z",
+            "M0.195 9.905L3.146 15.02C2.926 15.148 2.743 15.331 2.615 15.551L1.824 16.921C1.564 17.37 1.564 17.924 1.824 18.373L2.614 19.743C2.874 20.191 3.354 20.47 3.874 20.47H8.714C9.234 20.47 9.714 20.195 9.974 19.742L10.764 18.372C11.023 17.923 11.023 17.37 10.764 16.921L5.086 7.083C4.825 6.633 4.346 6.356 3.826 6.355H2.246C1.726 6.355 1.246 6.631 0.986 7.083L0.196 8.453C-0.064 8.902 -0.064 9.456 0.196 9.905Z",
+            "M16.084 23.272L19.035 18.157C19.252 18.282 19.504 18.353 19.763 18.353H21.345C21.865 18.353 22.345 18.078 22.605 17.625L23.395 16.255C23.654 15.806 23.654 15.253 23.395 14.804L20.975 10.613C20.715 10.164 20.235 9.887 19.716 9.885H18.134C17.614 9.885 17.134 10.161 16.875 10.613L11.197 20.451C10.937 20.9 10.937 21.454 11.197 21.903L11.987 23.273C12.247 23.721 12.727 24 13.247 24H14.829C15.349 24 15.829 23.725 16.089 23.272Z",
+        ],
+        box: CGSize(width: 24, height: 24))
+
+    /// Official NEAR Protocol / NEAR AI mark (`cloud.near.ai`).
+    static let near = BrandMark(
+        outlines: [
+            "M70.6 5.2L53.4 33.1C52.1 35 54.6 37.3 56.4 35.7L74.9 17.6C75.4 17.2 76.1 17.5 76.1 18.2V70.4C76.1 71.1 75.2 71.4 74.8 70.9L21.9 5.5C19.6 2.7 16.3 1 12.7 1H11C4.9 1 0 5.9 0 12V78C0 84.1 4.9 89 11 89C14.8 89 18.4 87 20.4 83.8L36.6 56.9C37.9 55 35.4 52.7 33.6 54.3L15.1 72.4C14.6 72.8 13.9 72.5 13.9 71.8V19.6C13.9 18.9 14.8 18.6 15.2 19.1L68.1 84.5C70.4 87.3 73.7 89 77.3 89H79C85.1 89 90 84.1 90 78V12C90 5.9 85.1 1 79 1C75.2 1 71.6 3 69.6 5.2Z",
+        ],
+        box: CGSize(width: 90, height: 90))
+
+    /// Official Base network mark (`base.org`).
+    static let base = BrandMark(
+        outlines: [
+            "M54.921 110.034C85.359 110.034 110.034 85.402 110.034 55.017C110.034 24.6319 85.359 0 54.921 0C26.0432 0 2.35281 22.1714 0 50.3923H72.8467V59.6416H0C2.35281 87.8625 26.0432 110.034 54.921 110.034Z",
+        ],
+        box: CGSize(width: 111, height: 111))
+
+    /// Ethereum upper diamond facet (`ethereum.org`).
+    static let ethereumTop = BrandMark(
+        outlines: ["M12 2.2L5.8 12.3L12 16L18.2 12.3L12 2.2Z"],
+        box: CGSize(width: 24, height: 24))
+
+    /// Ethereum lower chevron facet (`ethereum.org`).
+    static let ethereumBottom = BrandMark(
+        outlines: ["M12 17.5L5.8 13.8L12 21.8L18.2 13.8L12 17.5Z"],
+        box: CGSize(width: 24, height: 24))
+
     /// The outlines, scaled to fit `rect` and centred in it. Filled with
     /// the even-odd rule, as Boundless's file fills its own.
     func path(in rect: CGRect) -> Path {
@@ -230,5 +285,459 @@ struct DarkbloomBrandHeader: View {
             }
             .padding(.vertical, 2)
         }
+    }
+}
+
+/// Two-tone Ethereum diamond matching the official emblem.
+struct EthereumMark: View {
+    var size: CGFloat = 18
+
+    var body: some View {
+        ZStack {
+            BrandMark.ethereumTop.fill(.primary)
+            BrandMark.ethereumBottom.fill(.primary.opacity(0.65))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Shared partner + integration card metadata used by both Private Cloud
+/// settings headers (`SettingsView`) and the categorized Credits gallery
+/// (`CreditsView`).
+struct IntegrationCardSpec: Identifiable {
+    enum MarkKind {
+        case thinkingMachinesWordmark
+        case qwen
+        case newmean
+        case boundless
+        case tempo
+        case near
+        case venice
+        case base
+        case ethereum
+        case darkbloom
+    }
+
+    struct Partner: Identifiable {
+        let id: String
+        let name: String
+        let mark: MarkKind
+        let url: URL
+        var hidesTextLabel: Bool = false
+
+        init(_ id: String, name: String, mark: MarkKind, url: String, hidesTextLabel: Bool = false) {
+            self.id = id
+            self.name = name
+            self.mark = mark
+            self.url = URL(string: url)!
+            self.hidesTextLabel = hidesTextLabel
+        }
+    }
+
+    struct PillLink: Identifiable {
+        let title: String
+        let url: URL
+        var id: String { title + url.absoluteString }
+
+        init(_ title: String, _ url: String) {
+            self.title = title
+            self.url = URL(string: url)!
+        }
+    }
+
+    let id: String
+    let eyebrow: String
+    let partners: [Partner]
+    let note: String
+    let noteURL: URL?
+    let summary: String
+    let pills: [PillLink]
+
+    // MARK: - Local AI (recommended local model creators)
+
+    static let thinkingMachines = IntegrationCardSpec(
+        id: "thinking-machines",
+        eyebrow: "LOCAL AI",
+        partners: [
+            Partner("thinking-machines", name: "Thinking Machines", mark: .thinkingMachinesWordmark, url: "https://thinkingmachines.ai", hidesTextLabel: true)
+        ],
+        note: "Inkling 2 Mini · 2 Small",
+        noteURL: URL(string: "https://huggingface.co/thinkingmachines/Inkling-2-Mini"),
+        summary: "Open-weight reasoning models running offline on Apple silicon via MLX and nanoattention.",
+        pills: [.init("thinkingmachines.ai", "https://thinkingmachines.ai")]
+    )
+
+    static let qwen = IntegrationCardSpec(
+        id: "qwen",
+        eyebrow: "LOCAL AI",
+        partners: [
+            Partner("qwen", name: "Qwen", mark: .qwen, url: "https://qwen.ai")
+        ],
+        note: "Qwen 3.8 Flash Next · 3.8 · 3.5",
+        noteURL: URL(string: "https://huggingface.co/Qwen"),
+        summary: "Recommended local coding, vision, and on-device prompt rewriting models from the Qwen team.",
+        pills: [.init("qwen.ai", "https://qwen.ai")]
+    )
+
+    static let newmean = IntegrationCardSpec(
+        id: "newmean",
+        eyebrow: "LOCAL AI",
+        partners: [
+            Partner("newmean", name: "Newmean AI", mark: .newmean, url: "https://huggingface.co/newmean-ai/pii-medium")
+        ],
+        note: "Newmean PII · On-device NER",
+        noteURL: URL(string: "https://huggingface.co/newmean-ai/pii-medium"),
+        summary: "Compact 12.1 MB on-device neural PII detector powering Cloak's opt-in fail-closed Privacy Shield.",
+        pills: [.init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium")]
+    )
+
+    static let localCards: [IntegrationCardSpec] = [
+        .thinkingMachines,
+        .qwen,
+        .newmean,
+    ]
+
+    // MARK: - Private Cloud (company + blockchain cards)
+
+    static let boundless = IntegrationCardSpec(
+        id: "boundless-tempo",
+        eyebrow: "PRIVATE CLOUD",
+        partners: [
+            Partner("boundless", name: "Boundless", mark: .boundless, url: "https://boundless.network"),
+            Partner("tempo", name: "Tempo", mark: .tempo, url: "https://tempo.xyz"),
+        ],
+        note: "Tempo USDC.e · MPP",
+        noteURL: URL(string: "https://mpp.dev"),
+        summary: "Pay-per-prompt open-weight inference over HTTP 402 MPP sessions using Tempo USDC.e.",
+        pills: [
+            .init("Boundless", "https://boundless.network"),
+            .init("Tempo", "https://tempo.xyz"),
+        ]
+    )
+
+    static let near = IntegrationCardSpec(
+        id: "near",
+        eyebrow: "PRIVATE CLOUD",
+        partners: [
+            Partner("near", name: "NEAR AI", mark: .near, url: "https://cloud.near.ai")
+        ],
+        note: "Hardware TEE",
+        noteURL: URL(string: "https://cloud.near.ai"),
+        summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with E2EE v3 encryption and optional Trace Commons export.",
+        pills: [
+            .init("NEAR AI Cloud", "https://cloud.near.ai"),
+            .init("Gateway", "https://gateway.near.ai"),
+        ]
+    )
+
+    static let venice = IntegrationCardSpec(
+        id: "venice-base",
+        eyebrow: "PRIVATE CLOUD",
+        partners: [
+            Partner("venice", name: "Venice", mark: .venice, url: "https://venice.ai"),
+            Partner("base", name: "Base", mark: .base, url: "https://base.org"),
+        ],
+        note: "Base USDC · x402",
+        noteURL: URL(string: "https://venice.ai"),
+        summary: "Zero-data-retention cloud inference paid per prompt via Base USDC (x402) or your own Venice API key.",
+        pills: [
+            .init("Venice", "https://venice.ai"),
+            .init("Base", "https://base.org"),
+        ]
+    )
+
+    static let zkapi = IntegrationCardSpec(
+        id: "ethereum-zkapi",
+        eyebrow: "PRIVATE CLOUD",
+        partners: [
+            Partner("ethereum", name: "Ethereum", mark: .ethereum, url: "https://ethereum.org")
+        ],
+        note: "zkAPI · ETH",
+        noteURL: URL(string: "https://zkapi.openanonymity.ai"),
+        summary: "Unlinkable zero-knowledge ETH credentials minted freshly per prompt over Tor with Cover Traffic and local prompt rewriting.",
+        pills: [
+            .init("zkAPI", "https://zkapi.openanonymity.ai"),
+            .init("Ethereum", "https://ethereum.org"),
+        ]
+    )
+
+    static let privateCloudCards: [IntegrationCardSpec] = [
+        .boundless,
+        .near,
+        .venice,
+        .zkapi,
+    ]
+
+    // MARK: - Inference Serving
+
+    static let darkbloom = IntegrationCardSpec(
+        id: "darkbloom",
+        eyebrow: "DARKBLOOM EARN",
+        partners: [
+            Partner("darkbloom", name: "Darkbloom", mark: .darkbloom, url: "https://darkbloom.dev")
+        ],
+        note: "EigenLayer · Apple Silicon",
+        noteURL: URL(string: "https://eigenlayer.xyz"),
+        summary: "Decentralized Apple silicon inference serving runtime and network by Eigen Labs.",
+        pills: [
+            .init("darkbloom.dev", "https://darkbloom.dev"),
+            .init("eigenlayer.xyz", "https://eigenlayer.xyz"),
+        ]
+    )
+
+    static let inferenceServingCards: [IntegrationCardSpec] = [
+        .darkbloom
+    ]
+}
+
+/// Renders a partner's official vector mark at consistent optical sizing.
+struct PartnerMarkGlyph: View {
+    let kind: IntegrationCardSpec.MarkKind
+    var scale: CGFloat = 1.0
+
+    private static let eigenBlue = Color(red: 0x14 / 255.0, green: 0x56 / 255.0, blue: 0xFF / 255.0)
+
+    var body: some View {
+        Group {
+            switch kind {
+            case .thinkingMachinesWordmark:
+                BrandMark.thinkingMachines
+                    .fill(.primary, style: FillStyle(eoFill: true))
+                    .frame(width: 72 * scale, height: 28 * scale)
+            case .qwen:
+                BrandMark.qwen
+                    .fill(.primary, style: FillStyle(eoFill: true))
+                    .frame(width: 17 * scale, height: 17 * scale)
+            case .newmean:
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 15 * scale, weight: .semibold))
+                    .foregroundStyle(.primary)
+            case .boundless:
+                BrandMark.boundless
+                    .fill(.primary, style: FillStyle(eoFill: true))
+                    .frame(width: 18 * scale, height: 18 * scale)
+            case .tempo:
+                BrandMark.tempo
+                    .fill(.primary)
+                    .frame(width: 14 * scale, height: 14 * scale)
+            case .near:
+                BrandMark.near
+                    .fill(.primary)
+                    .frame(width: 16 * scale, height: 16 * scale)
+            case .venice:
+                BrandMark.venice
+                    .fill(.primary, style: FillStyle(eoFill: true))
+                    .frame(width: 17 * scale, height: 19 * scale)
+            case .base:
+                BrandMark.base
+                    .fill(.primary)
+                    .frame(width: 16 * scale, height: 16 * scale)
+            case .ethereum:
+                EthereumMark(size: 18 * scale)
+            case .darkbloom:
+                BrandMark.darkbloomMark
+                    .fill(Self.eigenBlue)
+                    .frame(width: 15 * scale, height: 18 * scale)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Interactive partner lockup (mark + company/blockchain name) that opens the
+/// partner's site when clicked.
+private struct PartnerLockupLink: View {
+    let partner: IntegrationCardSpec.Partner
+    var markScale: CGFloat = 1.0
+    var font: Font = .system(size: 14, weight: .semibold)
+
+    var body: some View {
+        Link(destination: partner.url) {
+            HStack(spacing: 6) {
+                PartnerMarkGlyph(kind: partner.mark, scale: markScale)
+                if !partner.hidesTextLabel {
+                    Text(partner.name)
+                        .font(font)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hover(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .accessibilityLabel(partner.name)
+        .tip("Open \(partner.url.host() ?? partner.name)")
+    }
+}
+
+/// Top brand card header for each tab inside Settings → Private Cloud, pairing
+/// the cloud company and blockchain marks with quick links, rail badge, summary,
+/// and the Funds shortcut — visually matching `DarkbloomBrandHeader`.
+struct PrivateCloudBrandHeader: View {
+    let spec: IntegrationCardSpec
+    let showFunds: () -> Void
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(spacing: 5) {
+                        Text(spec.eyebrow)
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(1.0)
+                            .foregroundStyle(.secondary)
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Text(spec.note)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        ForEach(spec.pills) { pill in
+                            Link(destination: pill.url) {
+                                HStack(spacing: 3) {
+                                    Text(pill.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .fixedSize()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.quaternary.opacity(0.6), in: Capsule())
+                                .contentShape(.capsule)
+                            }
+                            .buttonStyle(.plain)
+                            .hover(Capsule())
+                            .tip("Open \(pill.url.host() ?? pill.title)")
+                        }
+                        Button("Funds…", action: showFunds)
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+                }
+
+                HStack(alignment: .center, spacing: 6) {
+                    ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, partner in
+                        if idx > 0 {
+                            Text("+")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        PartnerLockupLink(
+                            partner: partner,
+                            markScale: 1.15,
+                            font: .title3.weight(.semibold)
+                        )
+                    }
+                }
+                .padding(.leading, -6)
+
+                Text(spec.summary)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+}
+
+/// Centered dark/light adaptive integration card used in Credits & Open Source
+/// (`Local`, `Private Cloud`, and `Inference Serving` galleries).
+struct IntegrationCardView: View {
+    let spec: IntegrationCardSpec
+    @State private var hovering = false
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(spec.eyebrow)
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(1.1)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 2)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, partner in
+                        if idx > 0 {
+                            Text("+")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        PartnerLockupLink(partner: partner)
+                    }
+                }
+                VStack(spacing: 2) {
+                    ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, partner in
+                        HStack(spacing: 4) {
+                            PartnerLockupLink(partner: partner, markScale: 0.95, font: .system(size: 13, weight: .semibold))
+                            if idx == 0 && spec.partners.count > 1 {
+                                Text("+")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 2)
+
+            if let noteURL = spec.noteURL {
+                Link(destination: noteURL) {
+                    Text(spec.note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
+                .tip("Open \(noteURL.host() ?? spec.note)")
+            } else {
+                Text(spec.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 96)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .background(
+            Color.primary.opacity(hovering ? 0.055 : 0.03),
+            in: shape
+        )
+        .overlay(
+            shape.stroke(Color.primary.opacity(hovering ? 0.22 : 0.11), lineWidth: 1)
+        )
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovering)
     }
 }

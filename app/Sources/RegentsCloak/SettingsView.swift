@@ -2070,13 +2070,7 @@ private struct PrivateCloudPane: View {
                         case .wallets:
                             EmptyView()
                         case .boundless:
-                            providerBanner(
-                                symbol: "arrow.triangle.branch",
-                                title: "Boundless",
-                                summary: "Pay-per-prompt open-weight inference over HTTP 402 MPP sessions using Tempo USDC.e.",
-                                siteTitle: "boundless.network",
-                                siteURL: URL(string: "https://boundless.network")!
-                            )
+                            PrivateCloudBrandHeader(spec: .boundless, showFunds: showFunds)
                             if !settings.walletTermsAccepted {
                                 Section {
                                     walletTermsPrompt
@@ -2094,13 +2088,7 @@ private struct PrivateCloudPane: View {
                             }
 
                         case .near:
-                            providerBanner(
-                                symbol: "cpu",
-                                title: "NEAR AI",
-                                summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with XChaCha20-Poly1305 encryption and optional Trace Commons export.",
-                                siteTitle: "cloud.near.ai",
-                                siteURL: URL(string: "https://cloud.near.ai")!
-                            )
+                            PrivateCloudBrandHeader(spec: .near, showFunds: showFunds)
                             Section {
                                 Row("Key", note: "Your API key from cloud.near.ai, kept in macOS Keychain. NEAR ties requests to your account.") {
                                     KeyRow(mode: nearMode)
@@ -2204,13 +2192,7 @@ private struct PrivateCloudPane: View {
                             }
 
                         case .venice:
-                            providerBanner(
-                                symbol: "bolt.shield",
-                                title: "Venice",
-                                summary: "Zero-data-retention cloud inference paid per prompt via Base USDC (x402) or your own Venice API key.",
-                                siteTitle: "venice.ai",
-                                siteURL: URL(string: "https://venice.ai")!
-                            )
+                            PrivateCloudBrandHeader(spec: .venice, showFunds: showFunds)
                             if !settings.walletTermsAccepted {
                                 Section {
                                     walletTermsPrompt
@@ -2228,13 +2210,7 @@ private struct PrivateCloudPane: View {
                             }
 
                         case .zkapi:
-                            providerBanner(
-                                symbol: "theatermasks",
-                                title: "zkAPI",
-                                summary: "Unlinkable zero-knowledge ETH credentials minted freshly per prompt over Tor with Cover Traffic and local prompt rewriting.",
-                                siteTitle: "zkapi.openanonymity.ai",
-                                siteURL: URL(string: "https://zkapi.openanonymity.ai")!
-                            )
+                            PrivateCloudBrandHeader(spec: .zkapi, showFunds: showFunds)
                             if !settings.walletTermsAccepted {
                                 Section {
                                     walletTermsPrompt
@@ -2290,48 +2266,6 @@ private struct PrivateCloudPane: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The copies in Cloak's Traces folder are deleted. Traces NEAR AI Gateway already submitted stay with Trace Commons until you withdraw them there.")
-        }
-    }
-
-    private func providerBanner(
-        symbol: String,
-        title: String,
-        summary: String,
-        siteTitle: String,
-        siteURL: URL
-    ) -> some View {
-        Section {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.headline)
-                        Spacer(minLength: 6)
-                        Link(destination: siteURL) {
-                            HStack(spacing: 3) {
-                                Text(siteTitle)
-                                    .font(.caption)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption2)
-                            }
-                            .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        Button("Funds…", action: showFunds)
-                            .controlSize(.small)
-                    }
-                    Text(summary)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.vertical, 2)
         }
     }
 
