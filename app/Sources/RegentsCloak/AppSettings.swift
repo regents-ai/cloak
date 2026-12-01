@@ -192,8 +192,8 @@ final class AppSettings {
     }
 
     /// App-wide Security & Privacy Profile governing which modes, Connected Apps
-    /// rails, and integrations are permitted (`Local Only`, `Anon Private Cloud`,
-    /// or `Private Cloud AI`).
+    /// rails, and integrations are permitted (`Local Mac only`, `zkAPI only`,
+    /// or `Cloud allowed`).
     var securityProfile: SecurityProfile {
         get {
             access(keyPath: \.securityProfile)

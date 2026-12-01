@@ -1119,7 +1119,7 @@ final class Chat {
     }
 
     /// Why Send Original Text is off now, or nil when it is on: enforces
-    /// `SecurityProfile.enforcesPromptRewriting` (Anon Private Cloud locks
+    /// `SecurityProfile.enforcesPromptRewriting` (`zkAPI only` locks
     /// rewriting ON so raw prompts can never bypass the local rewriter).
     func originalBlock(in mode: Kind, for conversation: Conversation? = nil) -> String? {
         if settings.securityProfile.enforcesPromptRewriting {
