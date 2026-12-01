@@ -23,7 +23,7 @@ image=/boot/vmlinuz-$kernel
 cp $image /out/Image
 
 mkdir -p $root/usr/bin $root/usr/sbin $root/usr/lib/$arch $root/usr/lib/modules $root/usr/lib/cloak \
-	$root/usr/local/bin $root/usr/local/lib/node_modules/@earendil-works \
+	$root/usr/local/bin \
 	$root/proc $root/sys $root/dev $root/tmp $root/newroot $root/run/cloak $root/home \
 	$root/etc/cloak $root/etc/alternatives $root/etc/ld.so.conf.d $root/opt/cloak $root/var/lib/cloak-pay
 ln -s usr/bin $root/bin
@@ -76,36 +76,23 @@ cp -a /etc/ssl /etc/ca-certificates $root/etc/
 mkdir -p $root/usr/share/ca-certificates
 cp -a /usr/share/ca-certificates/. $root/usr/share/ca-certificates/
 cp -a /wrapper $root/opt/cloak/wrapper
-tar -xJf /node/node-v24.22.2-linux-arm64.tar.xz -C /tmp
-install -m 0755 /tmp/node-v24.22.2-linux-arm64/bin/node $root/usr/local/bin/node
-mkdir -p $root/usr/local/share/doc/node
-cp /tmp/node-v24.22.2-linux-arm64/LICENSE $root/usr/local/share/doc/node/
-pi=$root/usr/local/lib/node_modules/@earendil-works/pi-coding-agent
-mkdir $pi
-tar -xzf /pi/earendil-works-pi-coding-agent-1.3.0.tgz -C $pi --strip-components 1 --no-same-owner
-ln -s ../lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js $root/usr/local/bin/pi
+mkdir -p /tmp/fx $root/usr/local/share/doc/fx
+tar -xzf /fx/fx-linux-aarch64.tar.gz -C /tmp/fx
+install -m 0755 /tmp/fx/fx $root/usr/local/bin/fx
+cp /tmp/fx/LICENSE /tmp/fx/THIRD_PARTY_NOTICES.md $root/usr/local/share/doc/fx/
 
 # Everystate: statically-linked Linux arm64 TLA+ model checker & trace conformance
 # verifier (MIT, zero JVM) + its formal-verification skill, available read-only on
-# PATH inside Pi's bubblewrap sandbox for private offline protocol verification.
+# PATH inside the bubblewrap sandbox for private offline protocol verification.
 mkdir -p /tmp/everystate $root/usr/local/share/doc/everystate $root/usr/local/share/cloak/skills
 tar -xzf /everystate/everystate-0.4.4.tgz -C /tmp/everystate --strip-components 1 --no-same-owner
 install -m 0755 /tmp/everystate/native/linux-arm64/everystate $root/usr/local/bin/everystate
 cp /tmp/everystate/LICENSE $root/usr/local/share/doc/everystate/LICENSE
 cp -a /tmp/everystate/skills/formal-verification $root/usr/local/share/cloak/skills/formal-verification
 
-# NVlabs/SoL-Pi: standalone zero-patch Pi 1.3.0 efficiency extension (MIT),
-# installed read-only under /usr/local/lib/node_modules/sol-pi. Driven solely
-# by Cloak's read-only sol-pi.json (actionFusion + observationPack only).
-if [ -d /sol-pi/src/sol-pi ]; then
-	mkdir -p $root/usr/local/lib/node_modules/sol-pi/src $root/usr/local/share/doc/sol-pi
-	cp -a /sol-pi/src/sol-pi $root/usr/local/lib/node_modules/sol-pi/src/sol-pi
-	cp /sol-pi/package.json $root/usr/local/lib/node_modules/sol-pi/package.json
-	cp /sol-pi/LICENSE $root/usr/local/share/doc/sol-pi/LICENSE
-fi
-
 # Shared libraries the dynamic programs need, from this image's glibc.
-for elf in /bin/bash /usr/bin/bwrap /usr/bin/curl $root/usr/local/bin/node /usr/lib/$arch/torsocks/libtorsocks.so $root/usr/bin/cloak-sender \
+# Note: `fx` is statically linked, so Node.js and its libstdc++/ICU footprint are gone.
+for elf in /bin/bash /usr/bin/bwrap /usr/bin/curl /usr/lib/$arch/torsocks/libtorsocks.so $root/usr/bin/cloak-sender \
 	/usr/sbin/cryptsetup /usr/sbin/mke2fs $root/opt/zkapi/bin/zkapi-walletd; do
 	ldd $elf | awk '/=>/ { print $3 } /ld-linux/ { print $1 }'
 done | sort -u | while read -r library; do
@@ -155,8 +142,8 @@ chmod 1777 $root/tmp
 	# The payment disk's tools and the libraries only they load.
 	dpkg-query -W cryptsetup-bin libcryptsetup12 libdevmapper1.02.1 libjson-c5 libpopt0 libuuid1 libblkid1 libudev1 \
 		e2fsprogs libext2fs2t64
-	(cd /node && sha256sum node-v24.22.2-linux-arm64.tar.xz)
-	(cd /pi && sha256sum earendil-works-pi-coding-agent-1.3.0.tgz)
+	(cd /fx && sha256sum fx-linux-aarch64.tar.gz)
+	(cd $root/usr/local/bin && sha256sum fx)
 	(cd /everystate && sha256sum everystate-0.4.4.tgz)
 	(cd $root/usr/local/bin && sha256sum everystate)
 	(cd /proof-setup && sha256sum request.pk request.vk withdrawal.pk withdrawal.vk)

@@ -1,9 +1,8 @@
-// Command cloak-runner runs the owner's agent tasks in a guest that serves
-// (decision 12 in docs/plan.md): Pi in the reference sandbox
-// (reference/wrapper/sandbox, bubblewrap and then torsocks) as the agent
-// user, its model requests going to the door port (127.0.0.1:8742) and so to
-// the app's door on the Mac, and everything else it and its tools open going
-// through the Tor port.
+// Command cloak-runner runs the owner's agent tasks in a guest that serves:
+// experimental `fx` (vercel-labs/fx, single native Zig binary) inside the
+// bubblewrap + torsocks sandbox as the agent user, routing model requests to
+// the door port (127.0.0.1:8742) and translating `fx ask --json` output into
+// Cloak's PiEvent JSON Lines wire format.
 //
 // It listens on vsock port 8030, for the host (CID 2) only. One connection is
 // one task, in frames of a kind byte, a 4-byte big-endian length and the
@@ -74,8 +73,8 @@ const (
 	// How long the host has to send the task once it has connected.
 	requestLimit = 10 * time.Second
 	door         = "http://127.0.0.1:8742/v1"
-	// Pinned read-only NVlabs/SoL-Pi extension entry point inside the guest image.
-	solPiExtension = "/usr/local/lib/node_modules/sol-pi/src/sol-pi/index.ts"
+	// Per-conversation saved fx session id inside the conversation's home dir.
+	fxSessionFile = ".fx-cloak-session"
 )
 
 var (
@@ -221,7 +220,8 @@ func run(conn net.Conn, out *frames, task request) (exit, error) {
 	if err != nil {
 		return exit{}, err
 	}
-	args := buildPiArgs(copied, workspace, task.Model, task.Session, solPiExtension)
+	prevFxSession := loadFxSessionID(home)
+	args := buildFxArgs(workspace, task.Model, prevFxSession)
 	cmd := exec.Command(copied+"/sandbox", args...)
 	cmd.Dir = agentHome
 	cmd.Env = []string{"HOME=" + agentHome, "PATH=/usr/bin", "TERM=dumb", "PI_PARANOID_HOME=" + home}
@@ -247,12 +247,32 @@ func run(conn net.Conn, out *frames, task request) (exit, error) {
 		_, _ = conn.Read(make([]byte, 1))
 		_ = cmd.Process.Kill()
 	}()
-	var lines sync.WaitGroup
+
+	var (
+		lines     sync.WaitGroup
+		stdoutBuf bytes.Buffer
+	)
 	lines.Add(2)
-	go func() { defer lines.Done(); out.lines('O', stdout, cmd.Process) }()
+	go func() {
+		defer lines.Done()
+		limited := io.LimitReader(stdout, maxLine)
+		_, _ = io.Copy(&stdoutBuf, limited)
+	}()
 	go func() { defer lines.Done(); out.lines('E', stderr, cmd.Process) }()
 	lines.Wait()
 	_ = cmd.Wait()
+
+	if fxSessionID, translated, ok := translateFxOutput(stdoutBuf.Bytes()); ok {
+		if fxSessionID != "" {
+			_ = saveFxSessionID(home, fxSessionID)
+		}
+		for _, frame := range translated {
+			out.send('O', frame)
+		}
+	} else if trimmed := bytes.TrimSpace(stdoutBuf.Bytes()); len(trimmed) > 0 {
+		out.send('O', trimmed)
+	}
+
 	status := cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if status.Signaled() {
 		return exit{Status: int(status.Signal()), Signalled: true}, nil
@@ -287,10 +307,7 @@ func prepare(task request) (home, workspace, copied string, err error) {
 	// Give every agent conversation its own Tor circuit for tool egress via
 	// IsolateSOCKSAuth, rather than sharing an unauthenticated circuit.
 	torsocks = append(torsocks, []byte(fmt.Sprintf("\nSOCKS5Username cloak-agent-%s\nSOCKS5Password cloak\n", task.Session))...)
-	models, err := json.Marshal(map[string]any{"providers": map[string]any{"cloak": map[string]any{
-		"baseUrl": door, "api": "openai-completions", "apiKey": task.Pass,
-		"models": []map[string]any{{"id": task.Model}},
-	}}})
+	fxSettings, err := buildFxSettingsJSON(door)
 	if err != nil {
 		return
 	}
@@ -298,43 +315,75 @@ func prepare(task request) (home, workspace, copied string, err error) {
 		name string
 		data []byte
 		mode os.FileMode
-	}{{"sandbox", sandbox, 0o700}, {"torsocks.conf", torsocks, 0o600}, {"models.json", models, 0o600}} {
+	}{
+		{"sandbox", sandbox, 0o700},
+		{"torsocks.conf", torsocks, 0o600},
+		{"fx-settings.json", fxSettings, 0o600},
+		{"cloak-pass", []byte(task.Pass), 0o600},
+	} {
 		if err = agentFile(filepath.Join(folder, file.name), file.data, file.mode); err != nil {
-			return
-		}
-	}
-	// Copy Cloak's read-only admission guard and local-only SoL-Pi config into the
-	// task wrapper folder so `sandbox` mounts both read-only into ~/.pi/agent/.
-	for _, asset := range []string{"cloak-session-guard.ts", "sol-pi.json"} {
-		data, readErr := os.ReadFile(filepath.Join(wrapper, asset))
-		if readErr != nil {
-			if errors.Is(readErr, os.ErrNotExist) {
-				continue
-			}
-			err = readErr
-			return
-		}
-		if err = agentFile(filepath.Join(folder, asset), data, 0o600); err != nil {
 			return
 		}
 	}
 	return
 }
 
-// buildPiArgs builds the argv passed to the per-task sandbox script,
-// unconditionally loading Cloak's admission-time session guard and, when
-// bundled in the guest image, NVlabs/SoL-Pi's local-only extension.
-func buildPiArgs(copied, workspace, model, session, solPiPath string) []string {
-	args := []string{workspace, "pi", "--provider", "cloak", "--model", model, "--mode", "json", "--session-id", session}
-	if _, err := os.Stat(filepath.Join(copied, "cloak-session-guard.ts")); err == nil {
-		args = append(args, "-e", filepath.Join(copied, "cloak-session-guard.ts"))
+func buildFxSettingsJSON(baseURL string) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"provider": "cloak",
+		"providers": map[string]any{
+			"cloak": map[string]any{
+				"protocol":     "openai-chat-completions",
+				"base_url":     baseURL,
+				"auth":         map[string]any{"type": "bearer", "env": "CLOAK_API_KEY"},
+				"fetch_models": false,
+				"model_defaults": map[string]any{
+					"context_window":    128000,
+					"max_output_tokens": 8192,
+					"supports_tool_use": true,
+				},
+			},
+		},
+	})
+}
+
+func buildFxArgs(workspace, model, resumeSessionID string) []string {
+	args := []string{
+		workspace,
+		"fx", "ask",
+		"--full-access",
+		"--provider", "cloak",
+		"--model", model,
+		"--json",
+		"--no-color",
 	}
-	if solPiPath != "" {
-		if _, err := os.Stat(solPiPath); err == nil {
-			args = append(args, "-e", solPiPath)
-		}
+	if resumeSessionID != "" {
+		args = append(args, "--resume", resumeSessionID)
 	}
 	return args
+}
+
+func loadFxSessionID(home string) string {
+	data, err := os.ReadFile(filepath.Join(home, fxSessionFile))
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(data))
+	if !sessionID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+func saveFxSessionID(home, id string) error {
+	if !sessionID.MatchString(id) {
+		return nil
+	}
+	path := filepath.Join(home, fxSessionFile)
+	if err := os.WriteFile(path, []byte(id+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Chown(path, agentUID, agentGID)
 }
 
 // agentFolder makes an owner-only folder of the agent's, or makes one that
