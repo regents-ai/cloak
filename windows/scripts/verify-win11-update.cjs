@@ -2,13 +2,15 @@
 const { chromium } = require("playwright-core");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { createReadStream } = require("node:fs");
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const path = require("node:path");
 const { setTimeout: pause } = require("node:timers/promises");
+const { promisify } = require("node:util");
+const run = promisify(execFile);
 
 async function sha256(file) {
   const hash = createHash("sha256");
@@ -86,10 +88,20 @@ async function verify(exe, installer, kit, proof) {
     scenario = "valid";
     await install();
     await eventually(async () => (await sha256(exe)) === target.executableSha256, 240000);
-    // The updater's restart may inherit the WebView flags. Launch explicitly if it didn't.
+    // Prove the installer reopened the app under this account before any test relaunch.
+    receipt.restartedProcessId = await eventually(async () => {
+      const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "Get-Process -Name regents-cloak -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne [int]$env:CLOAK_BOOTSTRAP_PID -and $_.Path -eq $env:CLOAK_TEST_EXE } | Select-Object -First 1 -ExpandProperty Id"
+      ], { env: { ...process.env, CLOAK_BOOTSTRAP_PID: String(app.pid), CLOAK_TEST_EXE: exe } });
+      return Number(stdout.trim()) || false;
+    }, 120000);
     if (browser.isConnected()) await browser.close().catch(() => {});
     try { browser = await eventually(connect, 10000); }
-    catch { app = launch(); browser = await eventually(connect); }
+    catch {
+      // A restarted WebView can omit the test debugging flags. Reopen to read Settings.
+      process.kill(receipt.restartedProcessId);
+      app = launch(); browser = await eventually(connect);
+    }
     await settings();
     await page.getByText("Installed version " + target.version, { exact: true }).waitFor();
     await page.screenshot({ path: path.join(proof, "updated-settings.png") });
