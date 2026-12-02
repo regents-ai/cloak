@@ -102,6 +102,13 @@ pub fn make_owner_only_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The per-boot directory is private to the owner and readable by the Windows
+/// Host Compute Service. Both entries inherit onto the two staged boot files.
+#[cfg(windows)]
+pub(crate) fn set_hyperv_boot_directory_permissions(dir: &Path) -> io::Result<()> {
+    windows_impl::set_private_dacl(dir, true, true)
+}
+
 /// Applies owner-only permissions to an existing file (`0o600` on Unix, protected owner-only
 /// DACL on Windows).
 pub fn set_owner_only_file_permissions(path: &Path) -> io::Result<()> {
@@ -348,12 +355,13 @@ mod windows_impl {
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
     use windows_sys::Win32::Security::{
-        ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GetTokenInformation,
+        ACL, CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetTokenInformation,
         NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        SECURITY_MAX_SID_SIZE, TOKEN_USER, TokenUser, WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use zeroize::Zeroize;
@@ -382,6 +390,10 @@ mod windows_impl {
     }
 
     pub fn set_owner_only_dacl(path: &Path, is_dir: bool) -> io::Result<()> {
+        set_private_dacl(path, is_dir, false)
+    }
+
+    pub(super) fn set_private_dacl(path: &Path, is_dir: bool, hyperv_boot: bool) -> io::Result<()> {
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -435,8 +447,29 @@ mod windows_impl {
                 },
             };
 
+            let mut entries = [ea; 2];
+            let mut entry_count = 1;
+            let mut system_sid = [0u32; SECURITY_MAX_SID_SIZE as usize / size_of::<u32>()];
+            if hyperv_boot {
+                let mut size = SECURITY_MAX_SID_SIZE;
+                let sid = system_sid.as_mut_ptr().cast();
+                if CreateWellKnownSid(WinLocalSystemSid, ptr::null_mut(), sid, &mut size) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if EqualSid(user_sid, sid) == 0 {
+                    entries[1] = EXPLICIT_ACCESS_W {
+                        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                        Trustee: TRUSTEE_W {
+                            ptstrName: sid.cast(),
+                            ..ea.Trustee
+                        },
+                        ..ea
+                    };
+                    entry_count = 2;
+                }
+            }
             let mut dacl: *mut ACL = ptr::null_mut();
-            let acl_status = SetEntriesInAclW(1, &ea, ptr::null(), &mut dacl);
+            let acl_status = SetEntriesInAclW(entry_count, entries.as_ptr(), ptr::null(), &mut dacl);
             if acl_status != ERROR_SUCCESS {
                 return Err(io::Error::from_raw_os_error(acl_status as i32));
             }

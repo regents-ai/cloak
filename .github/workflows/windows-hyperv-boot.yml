@@ -40,7 +40,11 @@ jobs:
           retention-days: 7
 
   boot:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     needs: guest
     timeout-minutes: 75
     steps:
@@ -74,6 +78,7 @@ jobs:
         with:
           workspaces: windows/src-tauri -> target
       - name: Boot the guest through Cloak and check the receipt
+        id: verify
         shell: pwsh
         run: |
           cargo run --locked --manifest-path windows/src-tauri/Cargo.toml --example verify_hyperv_boot -- boot-inputs boot-receipt.json
@@ -81,9 +86,19 @@ jobs:
           $receipt = Get-Content boot-receipt.json -Raw | ConvertFrom-Json
           $expected = @("$($receipt.kernelSha256)  Image", "$($receipt.initrdSha256)  initrd.gz")
           if (Compare-Object (Get-Content boot-inputs/boot.sha256) $expected) { throw 'Boot receipt differs from Linux build' }
+      - name: Show Hyper-V errors from this runner
+        if: failure() && steps.verify.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $since = (Get-Date).AddMinutes(-15)
+          $logs = Get-WinEvent -ListLog '*Hyper-V-Compute*','*Hyper-V-Worker*','*Hyper-V-VMMS*' -ErrorAction SilentlyContinue
+          foreach ($log in $logs | Where-Object IsEnabled) {
+            Get-WinEvent -FilterHashtable @{ LogName = $log.LogName; StartTime = $since; Level = 1,2,3 } -MaxEvents 8 -ErrorAction SilentlyContinue |
+              Format-List TimeCreated,ProviderName,Id,Message
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: cloak-windows-boot-receipt
+          name: cloak-windows-boot-receipt-${{ matrix.os }}
           path: boot-receipt.json
           if-no-files-found: error
           retention-days: 7

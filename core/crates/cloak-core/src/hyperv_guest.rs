@@ -906,7 +906,7 @@ pub mod windows_hcs {
         let start: HcsStartComputeSystemFn =
             unsafe { vm.library.require(c"HcsStartComputeSystem")? };
         let id = to_wide_null(&config.vm_id);
-        for path in [&config.kernel_path, &config.initrd_path] {
+        for path in [boot_dir.path(), &config.kernel_path, &config.initrd_path] {
             let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
             let hr = unsafe { grant(id.as_ptr(), wide.as_ptr()) };
             if hr < 0 {

@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Cursor, Write};
 
 use cpio::NewcBuilder;
@@ -13,10 +13,11 @@ use crate::hyperv_guest::HyperVGuestConfig;
 /// an initramfs copy, using the same Linux newc layout as CloakHost/BootFiles.swift.
 pub(crate) fn prepare(config: &mut HyperVGuestConfig) -> io::Result<TempDir> {
     let dir = tempfile::Builder::new().prefix("cloak-boot-").tempdir()?;
-    crate::storage::make_owner_only_dir(dir.path())?;
+    crate::storage::set_hyperv_boot_directory_permissions(dir.path())?;
     let kernel = dir.path().join("Image");
     let initrd = dir.path().join("initrd.gz");
-    fs::copy(&config.kernel_path, &kernel)?;
+    // Create both files here so their access rules come from the boot directory.
+    io::copy(&mut File::open(&config.kernel_path)?, &mut File::create_new(&kernel)?)?;
     let mut output = File::create_new(&initrd)?;
     let size = io::copy(&mut File::open(&config.initrd_path)?, &mut output)?;
     output.write_all(&[0; 3][..((4 - size % 4) % 4) as usize])?;
