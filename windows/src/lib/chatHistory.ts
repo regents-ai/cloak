@@ -50,16 +50,18 @@ export function useChatHistory() {
   // Each reply has the same consent and clear boundary as its originating prompt.
   function beginTurn() {
     const started = cleared.current;
-    return async (message: ChatMessage) => {
-      if (started !== cleared.current) return;
-      setMessages(prev => [...prev, message]);
-      if (sessionId) {
+    return {
+      show(message: ChatMessage) {
+        if (started === cleared.current) setMessages(prev => [...prev, message]);
+      },
+      async save(message: ChatMessage) {
+        if (!sessionId || started !== cleared.current) return;
         try {
           await invoke("save_chat_message", { sessionId, message });
         } catch {
           if (started === cleared.current) setError("Cloak couldn’t save this message. It will stay in memory.");
         }
-      }
+      },
     };
   }
 

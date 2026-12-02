@@ -408,7 +408,7 @@ export function ChatView({
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const trimmed = prompt.trim();
     if (!trimmed || sending || history.busy) return;
-    const append = history.beginTurn();
+    const turn = history.beginTurn();
     setSending(true);
     setError(null);
 
@@ -419,7 +419,8 @@ export function ChatView({
       route,
       model: activeModel,
     };
-    await append(userMsg);
+    turn.show(userMsg);
+    if (route === "local") await turn.save(userMsg);
     setPrompt("");
     setPreview(null);
 
@@ -432,7 +433,7 @@ export function ChatView({
         useRag: ragFolders.length > 0 ? useRag : false,
       });
 
-      await append({
+      const reply: ChatMessage = {
         id: resp.id,
         role: "assistant",
         text: resp.reply,
@@ -446,7 +447,14 @@ export function ChatView({
         attestationSummary: resp.attestationSummary,
         citations: resp.citations,
         guarantees: resp.guarantees,
-      });
+      };
+      turn.show(reply);
+      // The firewall verdict covers the full request, including attached notes.
+      // Keep a refused cloud exchange entirely in memory.
+      if (!resp.blocked) {
+        if (route !== "local") await turn.save(userMsg);
+        await turn.save(reply);
+      }
       await onRefreshState();
       if (resp.blocked) {
         onAnnounce("Secret blocked before cloud dispatch");
