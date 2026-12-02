@@ -1,0 +1,50 @@
+name: Windows 11 regular-user installer
+on:
+  push:
+    branches: [qa/cloak-windows11-beta]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run containing the setup artifact
+        required: true
+        type: string
+      artifact:
+        description: Setup artifact name
+        default: cloak-windows-x64-setup
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the exact installer to test
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  regular-user:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact || 'cloak-windows-x64-setup' }}
+          run-id: ${{ inputs.run_id || '46967857943' }}
+          github-token: ${{ github.token }}
+          path: installer
+      - name: Install and use Cloak from a new standard account
+        shell: pwsh
+        env:
+          INSTALLER_SHA256: ${{ inputs.sha256 || '47894d5e3430ab9a4575293f467bd2c105dae92ec3287a6afcba32d5fab92377' }}
+        run: |
+          $files = @(Get-ChildItem installer -Filter *.exe -File -Recurse)
+          if ($files.Count -ne 1) { throw 'Expected exactly one setup executable' }
+          ./windows/scripts/verify-win11-friend.ps1 -Installer $files[0].FullName -Sha256 $env:INSTALLER_SHA256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows11-standard-user-proof
+          path: C:/CloakBetaTest/proof
+          if-no-files-found: warn

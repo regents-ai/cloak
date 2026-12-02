@@ -1,0 +1,82 @@
+const { chromium } = require("playwright-core");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const fs = require("node:fs/promises");
+const http = require("node:http");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const { setTimeout: pause } = require("node:timers/promises");
+
+async function run(exe, proof) {
+  const marker = randomUUID();
+  const site = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end('<html><head><title>Friend beta guide</title></head><body><main><h1>Friend beta guide</h1><p>' + marker + '</p></main></body></html>');
+  });
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  const source = 'http://127.0.0.1:' + site.address().port + '/';
+  let app, page, browser;
+  async function launch() {
+    const unused = http.createServer();
+    unused.listen(0, '127.0.0.1');
+    await once(unused, 'listening');
+    const port = unused.address().port;
+    await new Promise(resolve => unused.close(resolve));
+    app = spawn(exe, [], { cwd: path.dirname(exe), stdio: 'ignore', env: { ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-address=127.0.0.1 --remote-debugging-port=' + port } });
+    for (let attempt = 0; attempt < 70; attempt++) {
+      if (app.exitCode !== null) throw new Error('Cloak exited ' + app.exitCode);
+      try { browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, {timeout:2000}); break; }
+      catch { await pause(500); }
+    }
+    if (!browser) throw new Error('Installed WebView2 did not open.');
+    for (let attempt = 0; attempt < 40; attempt++) {
+      page = browser.contexts().flatMap(ctx => ctx.pages()).find(p => {
+        try { const u = new URL(p.url()); return u.hostname === 'tauri.localhost' && !u.search; } catch { return false; }
+      });
+      if (page) break;
+      await pause(500);
+    }
+    if (!page) throw new Error('Could not find the main Cloak window.');
+    page.setDefaultTimeout(45000);
+    await page.getByRole('button', { name:'Websites', exact:true }).click();
+  }
+  async function closeApp() {
+    if (app && app.exitCode === null) {
+      const stopped = once(app,'exit');
+      app.kill();
+      await stopped;
+    }
+    if (browser) await browser.close().catch(() => {});
+    browser = page = app = undefined;
+  }
+  try {
+    await launch();
+    await page.getByRole('textbox', {name:'Website address'}).fill(source);
+    await page.getByRole('button', {name:'Preview page'}).click();
+    await page.getByText(marker, {exact:true}).waitFor();
+    await page.getByRole('button', {name:'Save website'}).click();
+    await page.getByText('Saved 1 page for offline reading.', {exact:true}).waitFor();
+    await closeApp();
+    await new Promise(resolve => site.close(resolve));
+    await launch();
+    await page.getByRole('button', {name:/Friend beta guide/}).click();
+    await page.getByText(marker, {exact:true}).waitFor();
+    await page.screenshot({path:path.join(proof,'offline-reader.png')});
+    await page.getByRole('button', {name:'Private Cloud',exact:true}).click();
+    const start = page.getByRole('button', {name:'Start Sealed VM',exact:true});
+    await start.waitFor();
+    if (await start.isEnabled()) {
+      await start.click();
+      await page.getByRole('button',{name:/^(Start Sealed VM|Stop VM)$/}).waitFor();
+    }
+    await fs.writeFile(path.join(proof,'vm-screen.txt'), await page.locator('main').innerText());
+    await page.screenshot({path:path.join(proof,'vm-screen.png')});
+    await fs.writeFile(path.join(proof,'offline-read.json'),JSON.stringify({marker, sourceStopped:true, coldLaunch:true, readFromInstalledApp:true},null,2));
+  } catch (err) {
+    if (page) await fs.writeFile(path.join(proof,'failure-screen.txt'),await page.locator('body').innerText().catch(()=>''));
+    throw err;
+  } finally { if (site.listening) site.close(); await closeApp(); }
+}
+run(process.argv[2],process.argv[3]).catch(error => { console.error(error); process.exitCode=1; });
