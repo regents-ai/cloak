@@ -1,17 +1,68 @@
 import Foundation
 
-/// Honest, non-custodial Unified Private Balance summary across Cloak's four
-/// equal Private Cloud rails (`Boundless`, `NEAR AI`, `Venice`, `zkAPI`) plus
-/// the optional `Arc` USDC bridge.
+/// Honest, non-custodial wallet balance summary across Cloak's self-custodial
+/// chains (`Arc`, `Base`, `Tempo`, `Ethereum`) and Private Cloud rails.
 ///
 /// Accounting invariants:
 /// - Sums USD-denominated stablecoin & credit balances in exact integer micro-USD
 ///   (`1 USD = 1_000_000` micro-USD) to avoid floating-point drift.
 /// - Never fabricates an ETH/USD exchange rate from an external price oracle:
-///   zkAPI ETH balances are displayed distinctly alongside the USD total.
-/// - Respects `SecurityProfile` strictly (hides disabled rails and excludes
+///   Ethereum (zkAPI) ETH balances are displayed distinctly alongside the USD total.
+/// - Respects `SecurityProfile` strictly (hides disabled chains/rails and excludes
 ///   their balances from the active summary).
 public struct UnifiedBalanceSummary: Sendable, Equatable {
+    public enum ChainID: String, CaseIterable, Identifiable, Sendable {
+        case arc
+        case base
+        case tempo
+        case ethereum
+
+        public var id: String { rawValue }
+
+        public var name: String {
+            switch self {
+            case .arc: "Arc"
+            case .base: "Base"
+            case .tempo: "Tempo"
+            case .ethereum: "Ethereum"
+            }
+        }
+
+        public var assetLabel: String {
+            switch self {
+            case .arc: "USDC"
+            case .base: "USDC · Venice"
+            case .tempo: "USDC.e · Boundless"
+            case .ethereum: "ETH · zkAPI"
+            }
+        }
+    }
+
+    public struct ChainRow: Identifiable, Sendable, Equatable {
+        public let id: ChainID
+        public let name: String
+        public let assetLabel: String
+        public let amountText: String
+        public let detailText: String?
+        public let hasBalance: Bool
+
+        public init(
+            id: ChainID,
+            name: String,
+            assetLabel: String,
+            amountText: String,
+            detailText: String? = nil,
+            hasBalance: Bool
+        ) {
+            self.id = id
+            self.name = name
+            self.assetLabel = assetLabel
+            self.amountText = amountText
+            self.detailText = detailText
+            self.hasBalance = hasBalance
+        }
+    }
+
     public enum ProviderID: String, CaseIterable, Identifiable, Sendable {
         case boundless
         case near
@@ -101,6 +152,9 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     public let totalZkAPIGwei: UInt64
     /// Whether NEAR AI has a saved API key (when allowed by profile).
     public let nearReady: Bool
+    /// Per-chain wallet balances allowed under the current SecurityProfile
+    /// (`Arc`, `Base`, `Tempo`, `Ethereum`).
+    public let chains: [ChainRow]
     /// Equal alphabetical provider rows allowed under the current SecurityProfile.
     public let providers: [ProviderRow]
     /// Number of allowed providers currently funded or keyed and ready to use.
@@ -197,6 +251,68 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
 
         self.providers = rows
         self.readyProviderCount = rows.filter(\.isReady).count
+
+        // Build per-chain rows matching the exact amounts summed into Total.
+        var chainRows: [ChainRow] = []
+        if inputs.profile == .privateCloud {
+            chainRows.append(ChainRow(
+                id: .arc,
+                name: ChainID.arc.name,
+                assetLabel: ChainID.arc.assetLabel,
+                amountText: Self.formatUSD(arcTotal),
+                hasBalance: arcTotal > 0
+            ))
+        }
+        if allowToken {
+            let baseDetail: String?
+            if inputs.veniceWalletMicroUSD > 0 && inputs.veniceCreditMicroUSD > 0 {
+                baseDetail = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(inputs.veniceCreditMicroUSD)) credit"
+            } else if inputs.veniceUsesKey && inputs.veniceCreditMicroUSD > 0 && inputs.veniceWalletMicroUSD == 0 {
+                baseDetail = "Venice API credit"
+            } else {
+                baseDetail = nil
+            }
+            chainRows.append(ChainRow(
+                id: .base,
+                name: ChainID.base.name,
+                assetLabel: ChainID.base.assetLabel,
+                amountText: Self.formatUSD(veniceTotal),
+                detailText: baseDetail,
+                hasBalance: veniceTotal > 0
+            ))
+
+            let tempoDetail: String?
+            if inputs.boundlessWalletMicroUSD > 0 && inputs.boundlessDepositMicroUSD > 0 {
+                tempoDetail = "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) wallet · \(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit"
+            } else {
+                tempoDetail = nil
+            }
+            chainRows.append(ChainRow(
+                id: .tempo,
+                name: ChainID.tempo.name,
+                assetLabel: ChainID.tempo.assetLabel,
+                amountText: Self.formatUSD(boundlessTotal),
+                detailText: tempoDetail,
+                hasBalance: boundlessTotal > 0
+            ))
+        }
+        if allowZk {
+            let ethDetail: String?
+            if fundingGwei > 0 && inputs.zkAPIPrivateGwei > 0 {
+                ethDetail = "\(Self.formatETH(gwei: fundingGwei)) wallet · \(Self.formatETH(gwei: inputs.zkAPIPrivateGwei)) private"
+            } else {
+                ethDetail = nil
+            }
+            chainRows.append(ChainRow(
+                id: .ethereum,
+                name: ChainID.ethereum.name,
+                assetLabel: ChainID.ethereum.assetLabel,
+                amountText: Self.formatETH(gwei: combinedZkGwei),
+                detailText: ethDetail,
+                hasBalance: combinedZkGwei > 0
+            ))
+        }
+        self.chains = chainRows
     }
 
     /// Formatted combined USD total (e.g. `"$14.20"`).

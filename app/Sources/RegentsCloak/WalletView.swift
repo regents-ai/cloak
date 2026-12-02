@@ -204,15 +204,13 @@ struct WalletView: View {
                             payer: payer,
                             nearMode: nearMode
                         )
-                        Section {
-                            UnifiedBalanceCard(
-                                summary: unified,
-                                primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge Across Rails…" : nil,
-                                primaryAction: settings.securityProfile == .privateCloud
-                                    ? { showingCrossRailBridge = true }
-                                    : nil
-                            )
-                        }
+                        UnifiedBalanceCard(
+                            summary: unified,
+                            primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge to other chains…" : nil,
+                            primaryAction: settings.securityProfile == .privateCloud
+                                ? { showingCrossRailBridge = true }
+                                : nil
+                        )
                         Section {
                             ForEach(unified.providers) { row in
                                 HStack(spacing: 10) {

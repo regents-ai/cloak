@@ -191,7 +191,7 @@ struct CrossRailBridgeSheet: View {
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cross-Rail Bridge")
+                Text("Bridge to other chains")
                     .font(.headline)
                 Text("Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH.")
                     .font(.caption)
@@ -397,7 +397,7 @@ struct CrossRailBridgeSheet: View {
 
     @ViewBuilder
     private var recentTransfersSection: some View {
-        Section("Recent Cross-Rail Transfers") {
+        Section("Recent Bridge Transfers") {
             ForEach(records.prefix(6)) { record in
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {

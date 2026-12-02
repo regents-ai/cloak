@@ -243,7 +243,7 @@ public enum CrossRailBridgePolicy {
         public var message: String {
             switch self {
             case .profileDisabled(let profile):
-                "Cross-rail bridging is disabled under '\(profile.title)'. Switch to Cloud allowed in Settings → General to enable bridging."
+                "Bridging to other chains is disabled under '\(profile.title)'. Switch to Cloud allowed in Settings → General to enable bridging."
             case .sameNetwork:
                 "Choose two different networks to bridge between."
             case .networkDisallowed(let id):
