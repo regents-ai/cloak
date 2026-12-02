@@ -3,6 +3,9 @@ name: Windows Hyper-V guest boot
 on:
   workflow_dispatch:
     inputs:
+      guest_run_id:
+        description: Build new installers using the x86-64 guest from this run
+        type: string
       installer_run_id:
         description: Existing run whose installers should be tested again (leave empty for a new build)
         type: string
@@ -25,29 +28,29 @@ jobs:
       kernel: ${{ steps.hashes.outputs.kernel }}
       initrd: ${{ steps.hashes.outputs.initrd }}
     steps:
-      - if: ${{ !inputs.installer_run_id }}
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - if: ${{ !inputs.installer_run_id }}
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
         uses: actions/setup-go@v5
         with:
           go-version-file: guest/adapter/go.mod
           cache: false
-      - if: ${{ !inputs.installer_run_id }}
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
         uses: astral-sh/setup-uv@v6
       - name: Fetch pinned sources and build the x86-64 guest
-        if: ${{ !inputs.installer_run_id }}
+        if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
         run: |
           uv run scripts/fetch_sources.py
           guest/build.sh amd64
-      - name: Fetch the original guest to check the existing installers
-        if: inputs.installer_run_id
+      - name: Fetch the original guest
+        if: inputs.installer_run_id || inputs.guest_run_id
         uses: actions/download-artifact@v4
         with:
           name: cloak-linux-x86-64
           path: guest/build/amd64
-          run-id: ${{ inputs.installer_run_id }}
+          run-id: ${{ inputs.installer_run_id || inputs.guest_run_id }}
           github-token: ${{ github.token }}
       - name: Record guest checksums
         id: hashes
