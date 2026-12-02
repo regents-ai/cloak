@@ -2,6 +2,13 @@
 
 All notable changes to Cloak are documented in this file.
 
+## v0.6.4 (Beta) — 2026-12-02
+
+### Inkling 2 Mini Cyber GGUFs, Per-Chain Wallet Balance Rows & "Bridge to other chains"
+- **Inkling 2 Mini Cyber GGUF + Vision (`reference/models.json`, `LocalModelCatalog.swift`)**: Added pinned, SHA-256 verified **Inkling 2 Mini Cyber** (`IQ4_NL` 18.3 GB and `Q6_K` 25.3 GB, `sergiogmn/Inkling-2-Mini-Cyber-GGUF`, Apache-2.0) paired with `mmproj-F16.gguf` multimodal vision under opt-in **More models…** (`Cybersecurity & CTI`) for Cloak's `llama.cpp b12858 + libmtmd` worker.
+- **Per-Chain Wallet Balances (`UnifiedBalanceSummary.swift`, `UnifiedBalanceCard.swift`, `UnifiedBalanceTests.swift`)**: Replaced the "Unified Private Balance" card (`NEAR AI Ready` badge / "Spendable across N providers" subtitle) with a direct **`Total: $X.XX`** header and per-chain rows (**Arc** `USDC`, **Base** `USDC · Venice`, **Tempo** `USDC.e · Boundless`, and **Ethereum** `ETH · zkAPI`) showing exact amounts and wallet/deposit/credit breakdowns in both **Settings → Wallets** and **Funds → Overview**.
+- **Clearer Bridge Labels (`CrossRailBridgeSheet.swift`, `CrossRailBridge.swift`, `SettingsView.swift`, `WalletView.swift`)**: Renamed **Cross-Rail Bridge** and **Bridge Across Rails…** to **Bridge to other chains** (`Recent Bridge Transfers`).
+
 ## v0.6.3 (Beta) — 2026-12-01
 
 ### Simplified Cloak Firewall, Stdio MCP Privacy Firewall, `cloak scrub`, 12 Agent Wirers & Obsidian Live RAG
