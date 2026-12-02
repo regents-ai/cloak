@@ -10,9 +10,13 @@
 //!     cargo test --locked --manifest-path guest/near/Cargo.toml
 
 use std::io::Write;
+#[cfg(windows)]
+use std::net::TcpListener;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 use std::thread;
+#[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -23,27 +27,48 @@ const WORDS: &str = "words only the person wrote";
 
 #[test]
 fn an_ask_whose_proof_cannot_be_had_sends_nothing_and_never_shows_the_key() {
-    let made = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let folder = std::env::temp_dir().join(format!(
-        "cloak-near-helper-{}-{}",
-        std::process::id(),
-        made.as_nanos()
-    ));
-    std::fs::create_dir(&folder).unwrap();
-    let socket = folder.join("socks");
-    let listener = UnixListener::bind(&socket).unwrap();
-    thread::spawn(move || {
-        for connection in listener.incoming() {
-            drop(connection);
-        }
-    });
+    #[cfg(unix)]
+    let (route, cleanup_folder) = {
+        let made = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let folder = std::env::temp_dir().join(format!(
+            "cloak-near-helper-{}-{}",
+            std::process::id(),
+            made.as_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("socks");
+        let listener = UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || {
+            for connection in listener.incoming() {
+                drop(connection);
+            }
+        });
+        let route = json!({
+            "via": "tor",
+            "socket": socket,
+            "near_identity": "near",
+            "intel_identity": "intel"
+        });
+        (route, Some(folder))
+    };
 
-    let route = json!({
-        "via": "tor",
-        "socket": socket,
-        "near_identity": "near",
-        "intel_identity": "intel"
-    });
+    #[cfg(windows)]
+    let (route, cleanup_folder): (Value, Option<std::path::PathBuf>) = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for connection in listener.incoming() {
+                drop(connection);
+            }
+        });
+        let route = json!({
+            "via": "tor_tcp",
+            "addr": addr.to_string(),
+            "near_identity": "near",
+            "intel_identity": "intel"
+        });
+        (route, None)
+    };
     let ask = json!({
         "request": "ask",
         "model": MODEL,
@@ -65,7 +90,9 @@ fn an_ask_whose_proof_cannot_be_had_sends_nothing_and_never_shows_the_key() {
     writeln!(input, "{check}").unwrap();
     drop(input);
     let output = helper.wait_with_output().unwrap();
-    std::fs::remove_dir_all(&folder).unwrap();
+    if let Some(folder) = cleanup_folder {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     assert!(output.status.success(), "{:?}", output.status);
     let stdout = String::from_utf8(output.stdout).unwrap();
