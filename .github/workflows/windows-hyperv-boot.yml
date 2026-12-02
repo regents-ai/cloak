@@ -96,11 +96,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2025
-            format: setup
-          - os: windows-2022
-            format: msi
+        os: [windows-2022, windows-2025]
+        format: [setup, msi]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

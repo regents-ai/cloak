@@ -60,7 +60,92 @@ def running_executable(pid):
     return Path(result.stdout.strip())
 
 
-def wait_for_main_webview(endpoint, process):
+def record_startup_diagnostics(process, output, receipt):
+    # Query Windows before closing the app. The helper itself has no visible window.
+    query = r"""
+$ErrorActionPreference = 'Stop'
+$file = Join-Path $env:CLOAK_PROOF_DIRECTORY 'startup-diagnostics.json'
+$details = [ordered]@{ processTree = @(); webview2Versions = @{}; windows = @() }
+function Save-Diagnostics {
+    $details | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file -Encoding UTF8
+}
+$runtime = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+foreach ($key in "HKCU:\Software\$runtime", "HKLM:\Software\WOW6432Node\$runtime") {
+    $details.webview2Versions[$key] = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+}
+$fields = 'ProcessId','ParentProcessId','Name','ExecutablePath','SessionId'
+$all = Get-CimInstance Win32_Process -Property $fields
+$ids = @([uint32]$env:CLOAK_PROOF_PID)
+for ($i = 0; $i -lt $ids.Count; $i++) {
+    $ids += @($all | Where-Object { $_.ParentProcessId -eq $ids[$i] -and $_.ProcessId -notin $ids } | ForEach-Object ProcessId)
+}
+$details.processTree = @($all | Where-Object { $_.ProcessId -in $ids } | Select-Object -Property $fields)
+Save-Diagnostics
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -Namespace CloakProof -Name Native -MemberDefinition @'
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern System.IntPtr GetForegroundWindow();
+'@
+$foreground = [CloakProof.Native]::GetForegroundWindow().ToInt64()
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$condition = [System.Windows.Automation.Condition]::TrueCondition
+$windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
+foreach ($window in $windows) {
+    $w = $window.Current
+    if ($w.ProcessId -notin $ids -and $w.Name -notmatch 'Regents Cloak|regents-cloak|WebView2') { continue }
+    $entry = [ordered]@{
+        processId = $w.ProcessId; handle = $w.NativeWindowHandle; class = $w.ClassName
+        title = $w.Name; foreground = $w.NativeWindowHandle -eq $foreground; controls = @()
+    }
+    $details.windows += $entry
+    Save-Diagnostics
+    foreach ($child in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        $control = $child.Current
+        if ($control.ControlType.ProgrammaticName -in 'ControlType.Text','ControlType.Button','ControlType.Hyperlink') {
+            $entry.controls += @{ type = $control.ControlType.ProgrammaticName; text = $control.Name }
+        }
+    }
+    Save-Diagnostics
+    if ($entry.foreground) {
+        Add-Type -AssemblyName System.Drawing
+        $rect = $w.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+            $bitmap = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
+            $graphics = [Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.CopyFromScreen([int]$rect.Left, [int]$rect.Top, 0, 0, $bitmap.Size)
+                $bitmap.Save((Join-Path $env:CLOAK_PROOF_DIRECTORY 'startup-foreground.png'), [Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+                $graphics.Dispose()
+                $bitmap.Dispose()
+            }
+        }
+    }
+}
+"""
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query],
+            env={
+                **os.environ,
+                "CLOAK_PROOF_PID": str(process.pid),
+                "CLOAK_PROOF_DIRECTORY": str(output),
+            },
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=30,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            check=False,
+        )
+        if result.returncode:
+            receipt["startupDiagnosticsError"] = result.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        receipt["startupDiagnosticsError"] = type(error).__name__
+
+
+def wait_for_main_webview(endpoint, process, receipt):
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -70,6 +155,11 @@ def wait_for_main_webview(endpoint, process):
         try:
             with urlopen(f"{endpoint}/json/list", timeout=2) as response:
                 targets = json.load(response)
+            observed = receipt.setdefault("webviewDebugTargets", [])
+            for target in targets:
+                info = {"type": target["type"], "url": target["url"]}
+                if info not in observed:
+                    observed.append(info)
             if any(t["type"] == "page" and is_main_window(t["url"]) for t in targets):
                 return
         except (URLError, TimeoutError, ConnectionError):
@@ -111,7 +201,11 @@ def verify(executable, output):
             [str(executable)], cwd=executable.parent, env=app_env
         )
         receipt["processId"] = process.pid
-        wait_for_main_webview(endpoint, process)
+        try:
+            wait_for_main_webview(endpoint, process, receipt)
+        except (OSError, RuntimeError, ValueError):
+            record_startup_diagnostics(process, output, receipt)
+            raise
         actual = running_executable(process.pid)
         receipt["runningExecutable"] = str(actual)
         if not executable.samefile(actual):
