@@ -41,6 +41,9 @@ async function verifyEngine({ getPage, proofDir }) {
   await answer.waitFor({timeout:180000});
   const answerText = (await answer.innerText()).trim();
   if (!answerText) throw new Error("The local model returned no readable answer.");
+  if (answerText.startsWith("No local AI server responded on 127.0.0.1")) {
+    throw new Error("The website reader displayed its connection instructions instead of a model response.");
+  }
   await fs.writeFile(path.join(proofDir, "local-model.json"), JSON.stringify({
     model, weightsSha256:digest, runtimeSummary:status, offlinePageAnswer:answerText
   }, null, 2));
