@@ -1373,10 +1373,13 @@ impl CloakRuntime {
     }
 
     pub fn phase3_runtime_status(&self) -> Phase3RuntimeStatusDto {
+        self.phase3_status_for_vm(self.hyperv_supervisor.status())
+    }
+
+    fn phase3_status_for_vm(&self, vm: cloak_core::VmStatus) -> Phase3RuntimeStatusDto {
         let tor = self.tor_manager.status();
         let cover = CoverTrafficPolicy::embedded();
         let preflight = self.hyperv_supervisor.preflight();
-        let vm = self.hyperv_supervisor.status();
         Phase3RuntimeStatusDto::from_core(
             tor,
             cover.locked_on_for_zkapi(),
@@ -1414,12 +1417,12 @@ impl CloakRuntime {
             ));
         }
 
-        self.hyperv_supervisor
+        let vm = self.hyperv_supervisor
             .start()
             .map_err(|e| AppError::Runtime(e.to_string()))?;
 
         #[cfg(windows)]
-        {
+        if vm.zkapi_ready {
             let supervisor = Arc::clone(&self.hyperv_supervisor);
             let opener: cloak_door::PayStreamOpener = Arc::new(move || {
                 let stream = supervisor
@@ -1434,15 +1437,16 @@ impl CloakRuntime {
                 Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
             });
             self.set_zkapi_client(Some(Arc::new(ZkApiClient::with_opener(opener))));
+        } else {
+            self.set_zkapi_client(None);
         }
 
-        Ok(self.phase3_runtime_status())
+        Ok(self.phase3_status_for_vm(vm))
     }
 
     pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
         self.set_zkapi_client(None);
-        let _ = self.hyperv_supervisor.stop();
-        self.phase3_runtime_status()
+        self.phase3_status_for_vm(self.hyperv_supervisor.stop())
     }
 }
 
@@ -3380,9 +3384,13 @@ async fn stop_zkapi_vm(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
     let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || rt.stop_zkapi_vm_internal())
+    let status = tokio::task::spawn_blocking(move || rt.stop_zkapi_vm_internal())
         .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))
+        .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))?;
+    if status.vm_state != "stopped" {
+        return Err(AppError::Runtime(status.vm_summary));
+    }
+    Ok(status)
 }
 
 // ---------------------------------------------------------------------------

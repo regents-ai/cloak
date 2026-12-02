@@ -454,7 +454,36 @@ impl HyperVGuestSupervisor {
     }
 
     pub fn status(&self) -> VmStatus {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.refresh_and_describe(&mut guard)
+    }
+
+    fn refresh_and_describe(&self, guard: &mut SupervisorInner) -> VmStatus {
+        #[cfg(windows)]
+        if let Some(vm) = guard.hcs_handle.as_ref() {
+            match vm.is_running() {
+                Ok(true) => {
+                    guard.state = VmState::Running;
+                    guard.last_error = None;
+                }
+                Ok(false) => {
+                    guard.hcs_handle.take();
+                    guard.state = VmState::Stopped;
+                    guard.vm_id = None;
+                    guard.pay_listening = false;
+                    guard.last_error = None;
+                }
+                Err(err) => {
+                    // Retain ownership so stop can be retried without launching a second VM.
+                    guard.state = VmState::Unavailable;
+                    guard.last_error = Some(err.to_string());
+                }
+            }
+        }
+        self.describe(guard)
+    }
+
+    fn describe(&self, guard: &SupervisorInner) -> VmStatus {
         let summary = match guard.state {
             VmState::Running => format!(
                 "Linux guest running (Hyper-V runtime ID {}): cloak-sender returned TURN on port 8020.",
@@ -482,8 +511,14 @@ impl HyperVGuestSupervisor {
         #[cfg(windows)]
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
-        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).state == VmState::Running {
-            return Ok(self.status());
+        {
+            let status = self.status();
+            if status.state == VmState::Running {
+                return Ok(status);
+            }
+            if status.vm_id.is_some() {
+                return Err(HyperVError::Hcs(status.summary));
+            }
         }
         let preflight = self.preflight();
         #[cfg(not(windows))]
@@ -523,8 +558,11 @@ impl HyperVGuestSupervisor {
                     guard.pay_listening = pay_listening;
                     guard.hcs_handle = Some(active);
                     guard.last_error = None;
-                    drop(guard);
-                    Ok(self.status())
+                    let status = self.refresh_and_describe(&mut guard);
+                    if status.state != VmState::Running {
+                        return Err(HyperVError::Hcs(status.summary));
+                    }
+                    Ok(status)
                 }
                 Err(err) => {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -544,8 +582,13 @@ impl HyperVGuestSupervisor {
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(windows)]
-            {
-                drop(guard.hcs_handle.take());
+            if let Some(vm) = guard.hcs_handle.as_ref() {
+                if let Err(err) = vm.stop() {
+                    guard.state = VmState::Unavailable;
+                    guard.last_error = Some(err.to_string());
+                    return self.describe(&guard);
+                }
+                guard.hcs_handle.take();
             }
             guard.vm_id = None;
             guard.pay_listening = false;
@@ -566,13 +609,11 @@ impl HyperVGuestSupervisor {
         if !ALLOWLISTED_VSOCK_PORTS.contains(&port) {
             return Err(HyperVError::PortNotAllowed(port));
         }
-        let vm_id = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.state != VmState::Running {
-                return Err(HyperVError::NotRunning);
-            }
-            guard.vm_id.clone().ok_or(HyperVError::NotRunning)?
-        };
+        let status = self.status();
+        if status.state != VmState::Running {
+            return Err(HyperVError::NotRunning);
+        }
+        let vm_id = status.vm_id.ok_or(HyperVError::NotRunning)?;
         let vm_guid = WinGuid::from_uuid_str(&vm_id)
             .ok_or_else(|| HyperVError::Socket("invalid VM GUID".to_string()))?;
         windows_hcs::connect_vsock(vm_guid, port, std::time::Duration::from_secs(30))
@@ -590,7 +631,9 @@ pub mod windows_hcs {
 
     use socket2::{Domain, Protocol, SockAddr, SockAddrStorage, Socket, Type};
     use uuid::Uuid;
-    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, LocalFree};
+    use windows_sys::Win32::Foundation::{
+        FreeLibrary, HCS_E_SYSTEM_ALREADY_STOPPED, HCS_E_SYSTEM_NOT_FOUND, HMODULE, LocalFree,
+    };
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
     };
@@ -619,6 +662,8 @@ pub mod windows_hcs {
     type HcsCloseComputeSystemFn = unsafe extern "system" fn(HcsSystem);
     type HcsWaitForOperationResultFn =
         unsafe extern "system" fn(HcsOperation, u32, *mut *mut u16) -> i32;
+    type HcsWaitForComputeSystemExitFn =
+        unsafe extern "system" fn(HcsSystem, u32, *mut *mut u16) -> i32;
     type HcsGrantVmAccessFn = unsafe extern "system" fn(*const u16, *const u16) -> i32;
 
     #[repr(C)]
@@ -722,6 +767,8 @@ pub mod windows_hcs {
         terminate: HcsTerminateComputeSystemFn,
         close_system: HcsCloseComputeSystemFn,
         wait_op: HcsWaitForOperationResultFn,
+        properties: HcsStartComputeSystemFn,
+        wait_exit: Option<HcsWaitForComputeSystemExitFn>,
     }
 
     // The supervisor serializes access to this Windows handle and owns its lifetime.
@@ -760,6 +807,9 @@ pub mod windows_hcs {
                     text
                 }
             };
+            if matches!(hr, HCS_E_SYSTEM_ALREADY_STOPPED | HCS_E_SYSTEM_NOT_FOUND) {
+                return Err(HyperVError::NotRunning);
+            }
             if hr < 0 {
                 return Err(HyperVError::Hcs(format!(
                     "{name}: HRESULT 0x{:08x} {message}",
@@ -768,15 +818,56 @@ pub mod windows_hcs {
             }
             Ok(message)
         }
+
+        pub(super) fn is_running(&self) -> Result<bool, HyperVError> {
+            let result = self.operation("read VM state", 5_000, |op| unsafe {
+                (self.properties)(self.system, op, ptr::null())
+            });
+            let json = match result {
+                Err(HyperVError::NotRunning) => return Ok(false),
+                other => other?,
+            };
+            let info: serde_json::Value = serde_json::from_str(&json)
+                .map_err(|e| HyperVError::Hcs(format!("invalid HCS VM state: {e}")))?;
+            if info["Stopped"].as_bool() == Some(true) {
+                return Ok(false);
+            }
+            match info["State"].as_str() {
+                Some("Running") => Ok(true),
+                Some("Stopped") => Ok(false),
+                state => Err(HyperVError::Hcs(format!("VM state is {}", state.unwrap_or("unknown")))),
+            }
+        }
+
+        pub(super) fn stop(&self) -> Result<(), HyperVError> {
+            match self.operation("terminate VM", 15_000, |op| unsafe {
+                (self.terminate)(self.system, op, ptr::null())
+            }) {
+                Ok(_) => {}
+                Err(HyperVError::NotRunning) => return Ok(()),
+                Err(err) => return Err(err),
+            }
+            if let Some(wait_exit) = self.wait_exit {
+                let hr = unsafe { wait_exit(self.system, 15_000, ptr::null_mut()) };
+                return match hr {
+                    0 | HCS_E_SYSTEM_ALREADY_STOPPED | HCS_E_SYSTEM_NOT_FOUND => Ok(()),
+                    _ => Err(HyperVError::Hcs(format!("wait for VM exit: HRESULT 0x{:08x}", hr as u32))),
+                };
+            }
+            // Earlier Windows 10 builds support the same 2.1 state query, but lack wait_exit.
+            if self.is_running()? {
+                Err(HyperVError::Hcs("Windows still reports the VM running after termination".into()))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     impl Drop for ActiveHcsVm {
         fn drop(&mut self) {
             if !self.system.is_null() {
-                let _ = self.operation("terminate", 10_000, |op| unsafe {
-                    (self.terminate)(self.system, op, ptr::null())
-                });
-                // ShouldTerminateOnLastHandleClosed also covers a pending start or timeout.
+                // ShouldTerminateOnLastHandleClosed covers abandonment and partial boots.
+                // The explicit stop path separately waits for and verifies system exit.
                 unsafe { (self.close_system)(self.system) };
             }
         }
@@ -804,6 +895,8 @@ pub mod windows_hcs {
                 terminate: library.require(c"HcsTerminateComputeSystem")?,
                 close_system: library.require(c"HcsCloseComputeSystem")?,
                 wait_op: library.require(c"HcsWaitForOperationResult")?,
+                properties: library.require(c"HcsGetComputeSystemProperties")?,
+                wait_exit: load_symbol(library.0, c"HcsWaitForComputeSystemExit"),
                 library,
             }
         };
@@ -812,8 +905,6 @@ pub mod windows_hcs {
             unsafe { vm.library.require(c"HcsCreateComputeSystem")? };
         let start: HcsStartComputeSystemFn =
             unsafe { vm.library.require(c"HcsStartComputeSystem")? };
-        let properties: HcsStartComputeSystemFn =
-            unsafe { vm.library.require(c"HcsGetComputeSystemProperties")? };
         let id = to_wide_null(&config.vm_id);
         for path in [&config.kernel_path, &config.initrd_path] {
             let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -839,7 +930,7 @@ pub mod windows_hcs {
         }
 
         let json = vm.operation("read VM runtime ID", 30_000, |op| unsafe {
-            properties(system, op, ptr::null())
+            (vm.properties)(system, op, ptr::null())
         })?;
         #[derive(serde::Deserialize)]
         struct Properties {

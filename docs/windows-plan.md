@@ -170,6 +170,8 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 
 On a Linux Docker builder, fetch the pinned sources with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Copy `Image`, `initrd.gz`, and `guest-manifest.txt` from `guest/build/amd64` to the Windows test machine.
 
+For the desktop app, put `Image` and `initrd.gz` under `%LOCALAPPDATA%\Regents\Cloak\guest`. In a profile that permits zkAPI, open **Private Cloud** and choose **Start Sealed VM**. The verifier below uses its own temporary directory so it can exercise the same boot operation independently of your app data.
+
 From the repo root on x86-64 Windows with Hyper-V running, build the interface with `pnpm --dir windows install --frozen-lockfile` and `pnpm --dir windows build`. In an elevated terminal, run the verifier with a guest directory and a new receipt path.
 
 ```powershell
