@@ -3,18 +3,35 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+import winreg
 
 
 def main(runtime, proof, mesa):
     env = os.environ.copy()
     env["PATH"] = str(mesa / "bin") + os.pathsep + env["PATH"]
-    env["VK_DRIVER_FILES"] = str(mesa / "share/vulkan/icd.d/lvp_icd.x86_64.json")
+    manifest = json.loads((mesa / "share/vulkan/icd.d/lvp_icd.x86_64.json").read_text())
+    manifest["ICD"]["library_path"] = str(mesa / "bin/vulkan_lvp.dll")
+    registered = proof / "qa-lavapipe-icd.json"
+    registered.write_text(json.dumps(manifest))
+    env["VK_DRIVER_FILES"] = str(registered)
+    env["VK_ICD_FILENAMES"] = str(registered)
+    env["VK_LOADER_DEBUG"] = "error,warn,driver"
+    # A Windows loader can ignore driver environment overrides in elevated runner processes.
+    # Register only on this disposable test runner. Production never installs an ICD.
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers") as drivers:
+        winreg.SetValueEx(drivers, str(registered), 0, winreg.REG_DWORD, 0)
+    # Supply the matching loader for this software driver when no Windows graphics driver ships one.
+    shutil.copyfile(mesa / "bin/vulkan-1.dll", runtime / "vulkan-1.dll")
+    inspect = subprocess.run([str(mesa / "bin/vulkaninfo.exe"), "--summary"], env=env,
+                             capture_output=True, text=True, errors="replace", timeout=60)
+    (proof / "vulkan-driver.txt").write_text(inspect.stdout + inspect.stderr, encoding="utf-8")
     env["GGML_BACKEND_PATH"] = str(runtime / "vulkan/ggml-vulkan.dll")
     env["GGML_VK_VISIBLE_DEVICES"] = "0"  # Force the normally excluded software device only in this child.
     server = str(runtime / "llama-server.exe")
