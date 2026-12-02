@@ -15,9 +15,11 @@ import {
   type AppStateSnapshot,
   type ConnectedAppDto,
   type DetectedCodingTool,
+  type DiscoveredLocalServerDto,
   type DoorRoute,
   type FirewallPreset,
   type FirewallRulePatch,
+  type RagFolderDto,
   type SecurityProfile,
   type SpendPolicyPatch,
   type TripwireDecision,
@@ -68,6 +70,8 @@ function MainShell() {
   const [tools, setTools] = useState<DetectedCodingTool[]>([]);
   const [apps, setApps] = useState<ConnectedAppDto[]>([]);
   const [activity, setActivity] = useState<ActivityEntryDto[]>([]);
+  const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]);
+  const [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]);
   const [launchAtLogin, setLaunchAtLogin] = useState(true);
   const [saveChatHistory, setSaveChatHistory] = useState(false);
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
@@ -99,17 +103,33 @@ function MainShell() {
     };
   }, []);
 
+  const refreshLocalServers = useCallback(async () => {
+    const found = await cloakIpc.discoverLocalServers();
+    setLocalServers(found);
+    return found;
+  }, []);
+
+  const refreshRagFolders = useCallback(async () => {
+    const folders = await cloakIpc.listRagFolders();
+    setRagFolders(folders);
+    return folders;
+  }, []);
+
   const refreshAll = useCallback(async () => {
-    const [snap, detected, connected, recent] = await Promise.all([
+    const [snap, detected, connected, recent, servers, folders] = await Promise.all([
       cloakIpc.getAppState(),
       cloakIpc.detectCodingTools(),
       cloakIpc.listConnectedApps(),
       cloakIpc.listRecentActivity(),
+      cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
+      cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
     ]);
     setState(snap);
     setTools(detected);
     setApps(connected);
     setActivity(recent);
+    setLocalServers(servers);
+    setRagFolders(folders);
   }, []);
 
   useEffect(() => {
@@ -421,6 +441,8 @@ function MainShell() {
         {section === "chat" && (
           <ChatView
             state={state}
+            localServers={localServers}
+            ragFolders={ragFolders}
             onRefreshState={refreshAll}
             onOpenGeneral={() => setSection("general")}
             onAnnounce={announce}
@@ -430,7 +452,11 @@ function MainShell() {
         {section === "local" && (
           <LocalModelsView
             state={state}
-            onSelectDefaultModel={handleSetDefaultRoute}
+            localServers={localServers}
+            ragFolders={ragFolders}
+            onRefreshServers={refreshLocalServers}
+            onRefreshRag={refreshRagFolders}
+            onStateUpdated={setState}
             onAnnounce={announce}
           />
         )}
@@ -440,6 +466,7 @@ function MainShell() {
             state={state}
             onUpdateRule={handleUpdateRule}
             onOpenGeneral={() => setSection("general")}
+            onAnnounce={announce}
           />
         )}
       </main>

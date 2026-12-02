@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Eraser,
   Lock,
@@ -15,7 +17,10 @@ import {
   routeAllowedInProfile,
   type AppStateSnapshot,
   type ChatTurnResponse,
+  type DiscoveredLocalServerDto,
   type DoorRoute,
+  type RagCitationDto,
+  type RagFolderDto,
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
@@ -33,11 +38,15 @@ interface ChatMessage {
   entitiesMasked?: number;
   costMicroUsd?: number;
   signatureStatus?: string | null;
+  attestationSummary?: string | null;
+  citations?: RagCitationDto[];
   guarantees?: string[];
 }
 
 interface ChatViewProps {
   state: AppStateSnapshot;
+  localServers: DiscoveredLocalServerDto[];
+  ragFolders: RagFolderDto[];
   onRefreshState: () => Promise<void>;
   onOpenGeneral: () => void;
   onAnnounce: (msg: string) => void;
@@ -46,19 +55,37 @@ interface ChatViewProps {
 const CHAT_MODES: Array<{
   route: DoorRoute;
   label: string;
-  model: string;
   phase3?: boolean;
 }> = [
-  { route: "local", label: "Local AI", model: "Inkling 2 Mini (2.6 bpw GGUF)" },
-  { route: "near", label: "NEAR TEE", model: "Qwen/Qwen3.8-27B" },
-  { route: "venice", label: "Direct Venice", model: "qwen3-235b-a22b" },
-  { route: "zkapi", label: "zkAPI", model: "Hyper-V Phase 3", phase3: true },
+  { route: "local", label: "Local AI" },
+  { route: "near", label: "NEAR TEE" },
+  { route: "venice", label: "Direct Venice" },
+  { route: "zkapi", label: "zkAPI", phase3: true },
+];
+
+const BUILTIN_LOCAL_MODELS = [
+  "Inkling 2 Mini (2.6 bpw GGUF)",
+  "Qwen 3.5 4B (Fast + Vision GGUF)",
+  "Qwen 3.8 27B (Coding + Vision GGUF)",
+];
+
+const NEAR_MODELS = [
+  "Qwen/Qwen3.8-27B",
+  "deepseek-ai/DeepSeek-V3.1",
+  "z-ai/glm-5.3-flash",
+  "Qwen/Qwen3.6-35B-A3B-FP8",
+];
+
+const VENICE_MODELS = [
+  "qwen3-235b-a22b",
+  "llama-3.3-70b",
+  "deepseek-r1-671b",
 ];
 
 const STARTER_PROMPTS = [
   {
-    label: "Summarize locally",
-    prompt: "Summarize the key differences between CUDA and Vulkan backends in llama.cpp on Windows 11.",
+    label: "Ask local notes",
+    prompt: "Summarize how Windows DPAPI and .cloakvault backups protect keys in my local notes.",
   },
   {
     label: "Test Privacy Shield secret block",
@@ -70,8 +97,17 @@ const STARTER_PROMPTS = [
   },
 ];
 
+interface ModelChoice {
+  key: string;
+  label: string;
+  model: string;
+  serverBaseUrl?: string | null;
+}
+
 export function ChatView({
   state,
+  localServers,
+  ragFolders,
   onRefreshState,
   onOpenGeneral,
   onAnnounce,
@@ -83,6 +119,13 @@ export function ChatView({
       ? state.defaultRoute
       : "local"
   );
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({
+    local: state.defaultModel,
+    near: NEAR_MODELS[0],
+    venice: VENICE_MODELS[0],
+  });
+  const [useRag, setUseRag] = useState(true);
+  const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sending, setSending] = useState(false);
@@ -90,12 +133,82 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
+  // Sync local model when user selects a discovered model in Local Models view
+  useEffect(() => {
+    setSelectedModels((prev) => ({
+      ...prev,
+      local: state.defaultModel,
+    }));
+  }, [state.defaultModel]);
+
   // Enforce SecurityProfile boundary automatically if user switches to Local PC only
   useEffect(() => {
     if (!routeAllowedInProfile(route, state.securityProfile)) {
       setRoute("local");
     }
   }, [route, state.securityProfile]);
+
+  // Build route-aware model list (including live discovered local servers)
+  const modelChoices = useMemo<ModelChoice[]>(() => {
+    if (route === "near") {
+      return NEAR_MODELS.map((m) => ({ key: `near::${m}`, label: m, model: m }));
+    }
+    if (route === "venice") {
+      return VENICE_MODELS.map((m) => ({ key: `venice::${m}`, label: m, model: m }));
+    }
+    const list: ModelChoice[] = [];
+    for (const srv of localServers) {
+      for (const m of srv.models) {
+        list.push({
+          key: `srv::${srv.baseUrl}::${m}`,
+          label: `${srv.kind} · ${m}`,
+          model: m,
+          serverBaseUrl: srv.baseUrl,
+        });
+      }
+    }
+    for (const m of BUILTIN_LOCAL_MODELS) {
+      if (!list.some((x) => x.model === m)) {
+        list.push({
+          key: `builtin::${m}`,
+          label: m,
+          model: m,
+          serverBaseUrl: null,
+        });
+      }
+    }
+    if (state.defaultModel && !list.some((x) => x.model === state.defaultModel)) {
+      list.unshift({
+        key: `active::${state.defaultModel}`,
+        label: state.defaultModel,
+        model: state.defaultModel,
+      });
+    }
+    return list;
+  }, [route, localServers, state.defaultModel]);
+
+  const activeModel = useMemo(() => {
+    const picked = selectedModels[route];
+    if (picked && modelChoices.some((c) => c.model === picked)) {
+      return picked;
+    }
+    return modelChoices[0]?.model ?? state.defaultModel;
+  }, [selectedModels, route, modelChoices, state.defaultModel]);
+
+  const handleModelChange = async (nextModel: string) => {
+    setSelectedModels((prev) => ({ ...prev, [route]: nextModel }));
+    if (route === "local") {
+      const choice = modelChoices.find((c) => c.model === nextModel);
+      if (choice && choice.serverBaseUrl !== undefined) {
+        try {
+          await cloakIpc.setLocalServer(choice.serverBaseUrl, choice.model);
+          await onRefreshState();
+        } catch (err) {
+          setError(String(err));
+        }
+      }
+    }
+  };
 
   // Debounced live pre-send secret & entity scrub preview
   useEffect(() => {
@@ -117,18 +230,30 @@ export function ChatView({
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length]);
 
-  const activeMode = CHAT_MODES.find((m) => m.route === route) ?? CHAT_MODES[0];
-  const activeModel =
-    route === "local" ? state.defaultModel : activeMode.model;
-
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
     if (route === "local") {
+      const activeServer = localServers.find((s) => s.active);
       return [
         { label: "Network egress", value: "0 bytes leave this PC", ok: true },
-        { label: "Engine", value: "llama.cpp b12858 (CUDA / Vulkan / CPU)", ok: true },
+        {
+          label: "Engine",
+          value: activeServer
+            ? `${activeServer.kind} (${activeServer.baseUrl})`
+            : "llama.cpp b12858 (CUDA / Vulkan / CPU)",
+          ok: true,
+        },
+        {
+          label: "Local notes RAG",
+          value:
+            ragFolders.length > 0 && useRag
+              ? `Active (${ragFolders.length} folder${ragFolders.length === 1 ? "" : "s"} · SQLite FTS5)`
+              : ragFolders.length > 0
+                ? "Paused for this turn"
+                : "No folders attached",
+          ok: true,
+        },
         { label: "Cost", value: "$0.00 (offline)", ok: true },
-        { label: "Files & notes", value: "Stay strictly on local disk", ok: true },
       ];
     }
     if (route === "near") {
@@ -198,7 +323,7 @@ export function ChatView({
         ok: state.spendPolicy.enabled,
       },
     ];
-  }, [route, state]);
+  }, [route, state, localServers, ragFolders.length, useRag]);
 
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const trimmed = prompt.trim();
@@ -223,6 +348,7 @@ export function ChatView({
         model: activeModel,
         prompt: trimmed,
         allowScrubAndSend,
+        useRag: ragFolders.length > 0 ? useRag : false,
       });
 
       setMessages((prev) => [
@@ -238,6 +364,8 @@ export function ChatView({
           entitiesMasked: resp.entitiesMasked,
           costMicroUsd: resp.costMicroUsd,
           signatureStatus: resp.signatureStatus,
+          attestationSummary: resp.attestationSummary,
+          citations: resp.citations,
           guarantees: resp.guarantees,
         },
       ]);
@@ -259,7 +387,7 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
-      {/* Top Mode Selector Bar */}
+      {/* Top Mode & Model Selector Bar */}
       <header
         className="flex flex-wrap items-center justify-between gap-3 pb-3"
         style={{ borderBottom: "1px solid var(--border-hairline)" }}
@@ -306,9 +434,23 @@ export function ChatView({
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          <Cpu aria-hidden="true" className="h-3.5 w-3.5" />
-          <span className="truncate max-w-[240px]">{activeModel}</span>
+        <div className="flex items-center gap-2">
+          <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+          <label htmlFor="chat-model-select" className="sr-only">
+            Active model
+          </label>
+          <select
+            id="chat-model-select"
+            value={activeModel}
+            onChange={(e) => void handleModelChange(e.target.value)}
+            className="cloak-input max-w-[260px] py-1 text-[12px]"
+          >
+            {modelChoices.map((c) => (
+              <option key={c.key} value={c.model}>
+                {c.label}
+              </option>
+            ))}
+          </select>
         </div>
       </header>
 
@@ -403,9 +545,102 @@ export function ChatView({
                         </div>
                       )}
                     </div>
+
                     <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
                       {msg.text}
                     </p>
+
+                    {/* Attestation Summary Badge (NEAR TEE) */}
+                    {msg.attestationSummary && (
+                      <div
+                        className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[11.5px]"
+                        style={{
+                          background: "var(--status-green-bg)",
+                          border: "1px solid var(--status-green-border)",
+                          color: "var(--status-green)",
+                        }}
+                      >
+                        <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                        <span className="font-medium">{msg.attestationSummary}</span>
+                      </div>
+                    )}
+
+                    {/* Local RAG Citations (Expandable Snippet Chips) */}
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="inline-flex items-center gap-1 text-[11px] font-medium"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            <BookOpen aria-hidden="true" className="h-3 w-3" />
+                            Sources:
+                          </span>
+                          {msg.citations.map((cit, i) => {
+                            const key = `${msg.id}-cit-${i}`;
+                            const isOpen = Boolean(expandedCitations[key]);
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                aria-expanded={isOpen}
+                                onClick={() =>
+                                  setExpandedCitations((prev) => ({
+                                    ...prev,
+                                    [key]: !prev[key],
+                                  }))
+                                }
+                                className="font-mono-cloak inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors duration-150"
+                                style={{
+                                  background: isOpen
+                                    ? "var(--bg-active)"
+                                    : "var(--bg-card-subtle)",
+                                  border: "1px solid var(--border-strong)",
+                                  color: "var(--text-primary)",
+                                }}
+                              >
+                                <span>
+                                  {cit.relativePath}#{cit.citation}
+                                </span>
+                                <ChevronDown
+                                  aria-hidden="true"
+                                  className="h-3 w-3 transition-transform duration-150"
+                                  style={{
+                                    transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
+                                  }}
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {msg.citations.map((cit, i) => {
+                          const key = `${msg.id}-cit-${i}`;
+                          if (!expandedCitations[key]) return null;
+                          return (
+                            <div
+                              key={`${key}-snippet`}
+                              className="rounded-[7px] px-3 py-2 text-[12px] space-y-1"
+                              style={{
+                                background: "var(--bg-card-subtle)",
+                                border: "1px solid var(--border-hairline)",
+                              }}
+                            >
+                              <p
+                                className="font-mono-cloak text-[11px] font-semibold"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {cit.relativePath} · {cit.citation}
+                              </p>
+                              <p style={{ color: "var(--text-secondary)" }}>
+                                {cit.snippet}
+                              </p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {msg.guarantees && msg.guarantees.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {msg.guarantees.map((g) => (
@@ -527,9 +762,37 @@ export function ChatView({
               className="cloak-input w-full resize-none"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                Pre-send secret scan runs 100% locally in 0ms.
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {ragFolders.length > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={useRag}
+                    onClick={() => setUseRag((v) => !v)}
+                    title="Attach local SQLite FTS5 excerpts from your indexed folders (local only)"
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"
+                    style={
+                      useRag
+                        ? {
+                            background: "var(--status-green-bg)",
+                            border: "1px solid var(--status-green-border)",
+                            color: "var(--status-green)",
+                          }
+                        : {
+                            background: "var(--bg-card-subtle)",
+                            border: "1px solid var(--border-hairline)",
+                            color: "var(--text-secondary)",
+                          }
+                    }
+                  >
+                    <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                    <span>Local notes ({ragFolders.length})</span>
+                  </button>
+                )}
+                <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  Pre-send secret scan runs 100% locally in 0ms.
+                </span>
+              </div>
+
               <div className="flex items-center gap-2">
                 {hasCloudSecrets && (
                   <button
@@ -588,7 +851,7 @@ export function ChatView({
                     />
                     <span>{item.label}</span>
                   </div>
-                  <p className="text-[12px] font-medium pl-4.5">{item.value}</p>
+                  <p className="text-[12px] font-medium pl-4.5 break-words">{item.value}</p>
                 </li>
               ))}
             </ul>

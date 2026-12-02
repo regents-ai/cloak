@@ -2,20 +2,23 @@ pub mod contract;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
 use cloak_core::{
-    AgentAutoWirer, CloakConfig, ConnectedAppRecord, LocalToolDetector, PlatformKind,
-    PrivacyShield, PrivacyShieldPolicy, ScrubEngine, SpendLedger, SpendPolicyPatch as CoreSpendPatch,
-    generate_app_api_key, storage,
+    AgentAutoWirer, CloakConfig, ConnectedAppRecord, EncryptedCredentialStore, LocalFolderRagIndex,
+    LocalToolDetector, PlatformKind, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy,
+    RagWatcher, RedactionMap, ScrubEngine, SecretStore, SpendLedger,
+    SpendPolicyPatch as CoreSpendPatch, generate_app_api_key, storage,
 };
 use cloak_door::{
-    DoorServer, DoorState, LocalLoopbackClient, LoopbackUpstreamAdapter, discover_loopback_servers,
-    is_loopback_url, verify_door_connection,
+    CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
+    LocalLoopbackClient, LoopbackUpstreamAdapter, NearSidecarClient, VeniceClient,
+    discover_loopback_servers, is_loopback_url, locate_near_sidecar, locate_sender_sidecar,
+    probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -29,10 +32,13 @@ use uuid::Uuid;
 
 use crate::contract::{
     ActivityEntryDto, AppStateSnapshot, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto,
-    CreatedAppResponse, DetectedCodingTool, DoorConnectionCheck, DoorRoute, FirewallLevel,
-    FirewallPreset, FirewallRewriteMode, FirewallRulePatch, ScrubPreviewResult, SecurityProfile,
-    SpendPolicyDto, SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent,
-    WireOutcome, parse_network_id,
+    CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
+    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
+    NearAttestationResultDto, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto,
+    RagHitDto, ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch,
+    SpendSnapshot, TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
+    VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
+    VeniceConnectionCheckDto, WireOutcome, parse_network_id,
 };
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
@@ -41,6 +47,8 @@ const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
 const EVENT_TRIPWIRE_PROMPT: &str = "cloak://tripwire-prompt";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
+/// Maximum RAG context characters injected into a Chat turn.
+const MAX_RAG_CONTEXT_CHARS: usize = 4_000;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -56,6 +64,10 @@ pub enum AppError {
     Storage(String),
     #[error("Agent wiring failed: {0}")]
     AgentWire(String),
+    #[error("Local RAG error: {0}")]
+    Rag(String),
+    #[error("Vault / credential error: {0}")]
+    Vault(String),
     #[error("Window operation failed: {0}")]
     Window(String),
 }
@@ -79,7 +91,11 @@ pub struct CloakRuntime {
     data_dir: PathBuf,
     home_dir: PathBuf,
     door_state: DoorState,
-    upstream: Arc<LoopbackUpstreamAdapter>,
+    local_upstream: Arc<LoopbackUpstreamAdapter>,
+    composite_upstream: Arc<CompositeUpstreamAdapter>,
+    credentials: Arc<Mutex<EncryptedCredentialStore>>,
+    rag_index: Arc<Mutex<LocalFolderRagIndex>>,
+    rag_watcher: Mutex<Option<RagWatcher>>,
     door_running: AtomicBool,
     bound_port: AtomicU16,
     door_server: tokio::sync::Mutex<Option<DoorServer>>,
@@ -104,6 +120,8 @@ impl CloakRuntime {
         let config_path = data_dir.join("config.json");
         let ledger_path = data_dir.join("spend-ledger.json");
         let apps_path = data_dir.join("connected-apps.json");
+        let credentials_path = data_dir.join("credentials.enc");
+        let rag_db_path = data_dir.join("local-rag.sqlite3");
 
         let mut config = CloakConfig::load_or_default(&config_path);
         enforce_core_profile_invariants(&mut config);
@@ -113,13 +131,31 @@ impl CloakRuntime {
             .local_server_url
             .clone()
             .filter(|u| is_loopback_url(u));
-        let upstream = Arc::new(
+        let local_upstream = Arc::new(
             LoopbackUpstreamAdapter::new(valid_local_url)
                 .expect("validated loopback local_server_url"),
         );
 
+        let secret_store = SecretStore::new(&data_dir);
+        let credentials_store = EncryptedCredentialStore::open(&credentials_path, secret_store)
+            .unwrap_or_else(|err| {
+                eprintln!("Regents Cloak: could not open encrypted credential store: {err}");
+                // Keep a safe in-directory handle without overwriting an unreadable file.
+                let fallback_path = data_dir.join("credentials.recovery.enc");
+                EncryptedCredentialStore::open(fallback_path, SecretStore::new(&data_dir))
+                    .expect("initialize recovery credential store")
+            });
+        let credentials = Arc::new(Mutex::new(credentials_store));
+
+        let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
+        let composite_upstream = Arc::new(CompositeUpstreamAdapter::new(
+            Arc::clone(&local_upstream),
+            Arc::clone(&credentials),
+            Arc::clone(&cloud_settings),
+        ));
+
         let spend_ledger = SpendLedger::open(Some(ledger_path), 200);
-        let door_state = DoorState::new(config, spend_ledger, upstream.clone());
+        let door_state = DoorState::new(config, spend_ledger, composite_upstream.clone());
 
         let loaded_apps: Vec<ConnectedAppRecord> = fs::read(&apps_path)
             .ok()
@@ -129,11 +165,59 @@ impl CloakRuntime {
             door_state.insert_app_record(rec.clone());
         }
 
+        let rag_index_inner = LocalFolderRagIndex::open(&rag_db_path).unwrap_or_else(|err| {
+            eprintln!("Regents Cloak: could not open SQLite RAG index ({err}); using memory DB");
+            LocalFolderRagIndex::in_memory().expect("open in-memory SQLite RAG index")
+        });
+        let existing_folders = rag_index_inner.list_folders().unwrap_or_default();
+        let rag_index = Arc::new(Mutex::new(rag_index_inner));
+
+        // Background channel + debounced reindex worker so OS file-watcher events never block.
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let rag_for_worker = Arc::clone(&rag_index);
+        std::thread::Builder::new()
+            .name("cloak-rag-watcher".to_string())
+            .spawn(move || {
+                while let Ok(first_id) = rx.recv() {
+                    let mut pending = HashSet::new();
+                    pending.insert(first_id);
+                    // Short debounce window coalescing bursts of editor writes.
+                    while let Ok(more_id) = rx.recv_timeout(Duration::from_millis(350)) {
+                        pending.insert(more_id);
+                    }
+                    for folder_id in pending {
+                        if let Ok(mut idx) = rag_for_worker.lock() {
+                            let _ = idx.reindex_folder(&folder_id);
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        let rag_watcher = match RagWatcher::new(move |folder_id, _changed_path| {
+            let _ = tx.send(folder_id);
+        }) {
+            Ok(mut watcher) => {
+                for folder in existing_folders {
+                    let _ = watcher.watch_folder(&folder.id, Path::new(&folder.path));
+                }
+                Some(watcher)
+            }
+            Err(err) => {
+                eprintln!("Regents Cloak: could not initialize RAG watcher: {err}");
+                None
+            }
+        };
+
         Self {
             data_dir,
             home_dir,
             door_state,
-            upstream,
+            local_upstream,
+            composite_upstream,
+            credentials,
+            rag_index,
+            rag_watcher: Mutex::new(rag_watcher),
             door_running: AtomicBool::new(false),
             bound_port: AtomicU16::new(initial_port),
             door_server: tokio::sync::Mutex::new(None),
@@ -164,7 +248,8 @@ impl CloakRuntime {
         self.door_running.load(Ordering::SeqCst)
     }
 
-    fn save_config(&self, cfg: &CloakConfig) -> Result<(), AppError> {
+    fn save_config_and_sync(&self, cfg: &CloakConfig) -> Result<(), AppError> {
+        self.composite_upstream.sync_from_config(cfg);
         cfg.save(&self.config_path())
             .map_err(|e| AppError::Storage(format!("Could not save config.json: {e}")))
     }
@@ -190,7 +275,7 @@ impl CloakRuntime {
             let discovered = discover_loopback_servers(Duration::from_millis(500)).await;
             if let Some(first) = discovered.first() {
                 let _ = self
-                    .upstream
+                    .local_upstream
                     .set_local_server_url(Some(first.base_url.clone()));
             }
         }
@@ -247,6 +332,148 @@ impl CloakRuntime {
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
         }
+    }
+
+    pub fn set_local_server_internal(
+        &self,
+        base_url: Option<String>,
+        model: Option<String>,
+    ) -> Result<AppStateSnapshot, AppError> {
+        let cleaned_url = base_url
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
+
+        if let Some(ref url) = cleaned_url
+            && !is_loopback_url(url)
+        {
+            return Err(AppError::InvalidInput(format!(
+                "Refused non-loopback local server address '{url}'. Local servers must use plain HTTP on 127.0.0.1, localhost, or [::1]."
+            )));
+        }
+
+        self.local_upstream
+            .set_local_server_url(cleaned_url.clone())
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+
+        let updated_cfg = self.door_state.update_config(|cfg| {
+            cfg.local_server_url = cleaned_url;
+            if let Some(m) = model {
+                let trimmed = m.trim();
+                if !trimmed.is_empty() {
+                    cfg.default_model = trimmed.to_string();
+                }
+            }
+        });
+        self.save_config_and_sync(&updated_cfg)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
+        let (has_near_key, has_venice_key) = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            (guard.has_near_key(), guard.has_venice_key())
+        };
+        let near_path = locate_near_sidecar();
+        let sender_path = locate_sender_sidecar();
+        let tor_addr = probe_local_tor_socks(Duration::from_millis(200));
+        let active_local = self.door_state.config().local_server_url;
+
+        Ok(ProviderCredentialsStatusDto {
+            has_near_key,
+            has_venice_key,
+            near_sidecar_available: near_path.is_some(),
+            near_sidecar_path: near_path.map(|p| p.to_string_lossy().into_owned()),
+            sender_sidecar_available: sender_path.is_some(),
+            tor_socks_available: tor_addr.is_some(),
+            tor_socks_addr: tor_addr.map(|a| a.to_string()),
+            active_local_server_url: active_local,
+        })
+    }
+
+    pub fn list_rag_folders_internal(&self) -> Result<Vec<RagFolderDto>, AppError> {
+        let summaries = {
+            let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .list_folders()
+                .map_err(|e| AppError::Rag(e.to_string()))?
+        };
+        let watcher_guard = self.rag_watcher.lock().map_err(|_| AppError::StateLock)?;
+        Ok(summaries
+            .into_iter()
+            .map(|s| {
+                let watching = watcher_guard
+                    .as_ref()
+                    .is_some_and(|w| w.is_watching(&s.id));
+                RagFolderDto::from_core(s, watching)
+            })
+            .collect())
+    }
+
+    pub fn add_rag_folder_internal(&self, path: &str) -> Result<RagFolderDto, AppError> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::InvalidInput(
+                "Folder path cannot be empty.".to_string(),
+            ));
+        }
+        let summary = {
+            let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .add_and_index_folder(Path::new(trimmed))
+                .map_err(|e| AppError::Rag(e.to_string()))?
+        };
+
+        let watching = {
+            let mut watcher_guard = self.rag_watcher.lock().map_err(|_| AppError::StateLock)?;
+            if let Some(watcher) = watcher_guard.as_mut() {
+                watcher
+                    .watch_folder(&summary.id, Path::new(&summary.path))
+                    .is_ok()
+            } else {
+                false
+            }
+        };
+
+        Ok(RagFolderDto::from_core(summary, watching))
+    }
+
+    pub fn remove_rag_folder_internal(&self, folder_id: &str) -> Result<bool, AppError> {
+        if let Ok(mut watcher_guard) = self.rag_watcher.lock()
+            && let Some(watcher) = watcher_guard.as_mut()
+        {
+            watcher.unwatch_folder(folder_id);
+        }
+        let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard
+            .remove_folder(folder_id)
+            .map_err(|e| AppError::Rag(e.to_string()))
+    }
+
+    pub fn reindex_rag_folder_internal(&self, folder_id: &str) -> Result<RagFolderDto, AppError> {
+        let summary = {
+            let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .reindex_folder(folder_id)
+                .map_err(|e| AppError::Rag(e.to_string()))?
+        };
+        let watching = self
+            .rag_watcher
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|w| w.is_watching(&summary.id)))
+            .unwrap_or(false);
+        Ok(RagFolderDto::from_core(summary, watching))
+    }
+
+    pub fn search_rag_internal(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<cloak_core::RagHit>, AppError> {
+        let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard
+            .search(query, limit)
+            .map_err(|e| AppError::Rag(e.to_string()))
     }
 
     fn key_fingerprint_for(&self, app_id: Uuid) -> String {
@@ -411,7 +638,6 @@ impl CloakRuntime {
         let base_url = format!("http://127.0.0.1:{port}");
         let openai_base_url = format!("{base_url}/v1");
 
-        // Locate installed path if present, otherwise use spec metadata cleanly.
         let detected = LocalToolDetector::detect_installed(
             &self.home_dir,
             &base_url,
@@ -429,7 +655,6 @@ impl CloakRuntime {
             wsl: false,
         });
 
-        // Replace any previous scoped key for this tool cleanly on re-wire.
         let _ = self.remove_apps_matching_tool(spec.id, spec.name)?;
         let created = self.create_connected_app_internal(spec.name.to_string())?;
         if let Ok(app_uuid) = Uuid::parse_str(&created.app.id)
@@ -464,8 +689,7 @@ impl CloakRuntime {
     }
 }
 
-/// Deterministic privacy-safe key fingerprint derived exclusively from the stored SHA-256 hash
-/// (zero bits of raw key material persisted or exposed).
+/// Deterministic privacy-safe key fingerprint derived exclusively from the stored SHA-256 hash.
 fn format_key_fingerprint(sha256_hex: &str) -> String {
     let prefix: String = sha256_hex.chars().take(6).collect();
     format!("cloak-•••{prefix}")
@@ -535,7 +759,7 @@ fn sync_tray_and_emit(app: &AppHandle, snapshot: &AppStateSnapshot) {
 }
 
 // ---------------------------------------------------------------------------
-// Tauri v2 IPC Commands (18 core commands from docs/windows-plan.md + HUD)
+// Phase-1 Tauri v2 IPC Commands (1–18 + Tripwire HUD)
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
@@ -555,7 +779,7 @@ async fn set_security_profile(
         cfg.set_security_profile(profile.into());
         enforce_core_profile_invariants(cfg);
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -571,7 +795,7 @@ async fn apply_firewall_preset(
         cfg.apply_firewall_preset(preset.into());
         enforce_core_profile_invariants(cfg);
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -583,7 +807,6 @@ async fn update_firewall_rule(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
-    // Enforce fail-closed SecurityProfile locks before applying any mutation.
     let profile = runtime.door_state.config().security_profile();
     if let Some(mode) = patch.rewrite_mode
         && profile.enforces_prompt_rewriting()
@@ -615,7 +838,7 @@ async fn update_firewall_rule(
         cfg.apply_firewall_patch(core_patch);
         enforce_core_profile_invariants(cfg);
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -649,7 +872,7 @@ async fn update_spend_policy(
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.apply_spend_policy_patch(core_patch);
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -664,7 +887,7 @@ async fn set_door_paused(
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.door_paused = paused;
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -697,7 +920,7 @@ async fn set_default_route(
         }
         enforce_core_profile_invariants(cfg);
     });
-    runtime.save_config(&updated_cfg)?;
+    runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -885,7 +1108,7 @@ async fn send_chat_turn(
     let profile = cfg.security_profile();
     let core_route: cloak_core::DoorRoute = request.route.into();
 
-    // 1. Fail-closed SecurityProfile check BEFORE any rewrite or upstream dispatch.
+    // 1. Fail-closed SecurityProfile check BEFORE any rewrite, RAG, or upstream dispatch.
     if let Some(refusal) = profile.route_refusal(core_route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
@@ -905,12 +1128,43 @@ async fn send_chat_turn(
         ));
     }
 
+    // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device).
+    let use_rag = request.use_rag.unwrap_or(true);
+    let rag_hits = if use_rag {
+        let rt_rag = Arc::clone(&runtime);
+        let q = trimmed.to_string();
+        tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let rag_context = if rag_hits.is_empty() {
+        None
+    } else {
+        Some(LocalFolderRagIndex::format_context_block(
+            &rag_hits,
+            MAX_RAG_CONTEXT_CHARS,
+        ))
+    };
+    let citations: Option<Vec<RagCitationDto>> = if rag_hits.is_empty() {
+        None
+    } else {
+        Some(rag_hits.iter().map(RagCitationDto::from).collect())
+    };
+
     let fw = &cfg.firewall_snapshot;
-    let scrub = scrub_with_cloak_core(trimmed, fw.mask_entities, &cfg.private_words);
+    let combined_for_scan = match &rag_context {
+        Some(ctx) => format!("{trimmed}\n\n{ctx}"),
+        None => trimmed.to_string(),
+    };
+    let scrub = scrub_with_cloak_core(&combined_for_scan, fw.mask_entities, &cfg.private_words);
     let now = Utc::now().to_rfc3339();
     let turn_id = Uuid::new_v4().to_string();
 
-    // 3. Fail-closed Secret Tripwire for cloud routes when Block secrets is ON.
+    // 4. Fail-closed Secret Tripwire for cloud routes when Block secrets is ON.
     if request.route != DoorRoute::Local
         && fw.block_secrets
         && scrub.secret_count > 0
@@ -950,7 +1204,6 @@ async fn send_chat_turn(
             ),
         });
 
-        // Surface non-activating Tripwire HUD if enabled.
         if fw.tripwire_hud {
             let prompt_event = TripwirePromptEvent {
                 id: turn_id.clone(),
@@ -983,14 +1236,25 @@ async fn send_chat_turn(
                 "Raw secret never logged or persisted".to_string(),
             ],
             timestamp: now,
+            citations,
+            attestation_summary: None,
         });
     }
 
-    // 4. Local AI: attempt real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
+    // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
     if request.route == DoorRoute::Local {
-        let (reply_text, used_model, guarantees) =
-            dispatch_local_loopback(&runtime, &cfg, &request.model, trimmed, scrub.secret_count)
-                .await;
+        let (reply_text, used_model, mut guarantees) = dispatch_local_loopback(
+            &runtime,
+            &cfg,
+            &request.model,
+            trimmed,
+            rag_context.as_deref(),
+            scrub.secret_count,
+        )
+        .await;
+        if let Some(ref cites) = citations {
+            guarantees.push(format!("{} local citation(s)", cites.len()));
+        }
 
         runtime.record_ui_activity(ActivityEntryDto {
             id: turn_id.clone(),
@@ -1029,75 +1293,261 @@ async fn send_chat_turn(
             signature_status: None,
             guarantees,
             timestamp: now,
+            citations,
+            attestation_summary: None,
         });
     }
 
-    // 5. Cloud rails (NEAR TEE, Direct Venice, Boundless Tempo):
-    // Privacy Shield & SpendGuard have verified the scrubbed wire payload; live cloud
-    // sidecar execution (`cloak-near` / `cloak-sender`) completes in Phase 2.
-    let (sig_status, guarantees, reply_text) = match request.route {
+    // 6. Prepare scrubbed + alias-protected OpenAI request payload for cloud rails.
+    let prompt_for_cloud = if request.allow_scrub_and_send && scrub.secret_count > 0 {
+        PrivacyShield::scrub_secrets(trimmed).0
+    } else {
+        trimmed.to_string()
+    };
+    let rag_for_cloud = rag_context.as_deref().map(|ctx| {
+        if request.allow_scrub_and_send && scrub.secret_count > 0 {
+            PrivacyShield::scrub_secrets(ctx).0
+        } else {
+            ctx.to_string()
+        }
+    });
+
+    let mut messages = Vec::new();
+    if let Some(ctx) = rag_for_cloud {
+        messages.push(json!({ "role": "system", "content": ctx }));
+    }
+    messages.push(json!({ "role": "user", "content": prompt_for_cloud }));
+
+    let requested_model = if request.model.trim().is_empty() || request.model == "cloak-local" {
+        match request.route {
+            DoorRoute::Near => DEFAULT_NEAR_MODEL.to_string(),
+            DoorRoute::Venice => "qwen3-235b-a22b".to_string(),
+            _ => request.model.clone(),
+        }
+    } else {
+        request.model.clone()
+    };
+
+    let raw_openai_body = serde_json::to_vec(&json!({
+        "model": requested_model,
+        "messages": messages,
+        "stream": false
+    }))
+    .map_err(|e| AppError::InvalidInput(format!("Could not encode chat payload: {e}")))?;
+
+    let mut shield_policy = cfg.privacy_shield_policy();
+    if request.allow_scrub_and_send {
+        // User explicitly confirmed Scrub & Send; secrets were already scrubbed above.
+        shield_policy.block_secrets = false;
+    }
+    let mut redaction_map = RedactionMap::new();
+    let protected =
+        PrivacyShield::protect_request_json(&raw_openai_body, &mut redaction_map, &shield_policy)
+            .map_err(|err| match err {
+                PrivacyShieldError::SecretBlocked { message, .. } => {
+                    AppError::SecurityProfileBlocked(message)
+                }
+                other => AppError::InvalidInput(other.to_string()),
+            })?;
+
+    // 7. Live cloud rail dispatch (NEAR TEE via `cloak-near` / Direct Venice via `VeniceClient`).
+    let (reply_text, sig_status, attestation_summary, guarantees, summary_line) = match request
+        .route
+    {
         DoorRoute::Near => {
-            let sig = if fw.near_require_signature {
-                "Ed25519 TEE signature required (fail-closed)"
-            } else {
-                "Ed25519 TEE signature verification ready"
-            };
-            let mut g = vec!["NEAR E2EE v3 per-field AEAD".to_string(), sig.to_string()];
+            let near_key = runtime
+                .credentials
+                .lock()
+                .map_err(|_| AppError::StateLock)?
+                .near_api_key()
+                .map(str::to_string);
+
+            let mut g = vec!["NEAR E2EE v3 per-field AEAD".to_string()];
             if fw.near_tor {
                 g.push("Tor routing enforced".to_string());
             } else {
                 g.push("Direct HTTPS to attested TEE".to_string());
             }
-            if scrub.entity_count > 0 {
-                g.push(format!("{} personal detail(s) masked", scrub.entity_count));
+            if protected.masked_count > 0 {
+                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
             }
-            (
-                Some(sig.to_string()),
-                g,
-                format!(
-                    "Privacy Shield verified your prompt for NEAR TEE ({}).\n\nRedacted wire preview: \"{}\"\n\nAttach your NEAR AI Cloud API key and `cloak-near` sidecar in Phase 2 to transmit live E2EE v3 replies ($0.00 spent).",
-                    request.model,
-                    truncate_preview(&scrub.scrubbed, 180)
+            if let Some(ref cites) = citations {
+                g.push(format!("{} local citation(s)", cites.len()));
+            }
+
+            match (near_key, NearSidecarClient::discover()) {
+                (Some(key), Ok(client)) => {
+                    match client
+                        .ask(
+                            &requested_model,
+                            &key,
+                            &protected.data,
+                            fw.near_tor,
+                            600,
+                            false,
+                            fw.near_require_signature,
+                        )
+                        .await
+                    {
+                        Ok(res) => {
+                            let (restored_bytes, restored_count) = if shield_policy.mask_entities {
+                                PrivacyShield::restore_completion_json(
+                                    &res.reply_bytes,
+                                    &redaction_map,
+                                )
+                            } else {
+                                (res.reply_bytes, 0)
+                            };
+                            let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(
+                                || {
+                                    "NEAR TEE returned an empty completion payload.".to_string()
+                                },
+                            );
+                            let att = res.proof.summary();
+                            g.push(att.clone());
+                            if let Some(ref sig) = res.signature_status {
+                                g.push(format!("Ed25519 signature: {sig}"));
+                            }
+                            if restored_count > 0 {
+                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            }
+                            (
+                                answer,
+                                res.signature_status,
+                                Some(att),
+                                g,
+                                format!("Answered live via NEAR TEE ({requested_model})"),
+                            )
+                        }
+                        Err(err) => (
+                            format!(
+                                "NEAR TEE request stopped before completing: {}\n\nCheck your NEAR API key, model name (`{}`), or Tor setting in Private Cloud.",
+                                err.message, requested_model
+                            ),
+                            None,
+                            None,
+                            g,
+                            format!("NEAR TEE error ({})", err.code),
+                        ),
+                    }
+                }
+                (None, _) => (
+                    format!(
+                        "NEAR API key is not saved yet.\n\nOpen **Private Cloud → NEAR AI · Confidential TEE**, paste your NEAR AI Cloud API key (encrypted at rest via Windows DPAPI / AEAD), and verify TEE attestation. Redacted wire preview: \"{}\"",
+                        truncate_preview(&scrub.scrubbed, 160)
+                    ),
+                    None,
+                    None,
+                    g,
+                    "NEAR API key required".to_string(),
                 ),
-            )
+                (Some(_), Err(err)) => (
+                    format!(
+                        "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v3 TEE chats.",
+                        err.message
+                    ),
+                    None,
+                    None,
+                    g,
+                    "cloak-near sidecar missing".to_string(),
+                ),
+            }
         }
-        DoorRoute::Venice | DoorRoute::Tempo => {
-            let mut g = vec![
+        DoorRoute::Venice => {
+            let venice_key = runtime
+                .credentials
+                .lock()
+                .map_err(|_| AppError::StateLock)?
+                .venice_api_key()
+                .map(str::to_string);
+
+            let mut g = vec![if fw.token_tor {
+                "Tor SOCKS5 routing enforced".to_string()
+            } else {
+                "Direct HTTPS zero-retention rail".to_string()
+            }];
+            if protected.masked_count > 0 {
+                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            }
+            if let Some(ref cites) = citations {
+                g.push(format!("{} local citation(s)", cites.len()));
+            }
+
+            match venice_key {
+                Some(key) => {
+                    let client = VeniceClient::new(fw.token_tor);
+                    match client.chat_completions(&key, &protected.data).await {
+                        Ok(raw_reply) => {
+                            let (restored_bytes, restored_count) = if shield_policy.mask_entities {
+                                PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
+                            } else {
+                                (raw_reply, 0)
+                            };
+                            let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(
+                                || "Venice returned an empty completion payload.".to_string(),
+                            );
+                            if restored_count > 0 {
+                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            }
+                            (
+                                answer,
+                                None,
+                                None,
+                                g,
+                                format!("Answered live via Direct Venice ({requested_model})"),
+                            )
+                        }
+                        Err(err) => (
+                            format!(
+                                "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+                                err.message
+                            ),
+                            None,
+                            None,
+                            g,
+                            format!("Venice error ({})", err.code),
+                        ),
+                    }
+                }
+                None => (
+                    format!(
+                        "Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: \"{}\"",
+                        truncate_preview(&scrub.scrubbed, 160)
+                    ),
+                    None,
+                    None,
+                    g,
+                    "Venice API key required".to_string(),
+                ),
+            }
+        }
+        DoorRoute::Tempo => {
+            let sender_status = match locate_sender_sidecar() {
+                Some(p) => format!("`cloak-sender` detected at {}", p.display()),
+                None => "`cloak-sender` sidecar not bundled yet".to_string(),
+            };
+            let g = vec![
                 if fw.token_tor {
                     "Tor routing enabled".to_string()
                 } else {
-                    "Direct HTTPS (zero-retention rail)".to_string()
+                    "Direct HTTPS".to_string()
                 },
-                if cfg.spend_policy.enabled {
-                    format!(
-                        "Within {}/day spend cap",
-                        cloak_core::format_micro_usd(cfg.spend_policy.daily_limit_micro_usd)
-                    )
-                } else {
-                    "Spend cap off".to_string()
-                },
+                "Tempo USDC.e MPP rail".to_string(),
             ];
-            if scrub.secret_count > 0 {
-                g.push(format!("{} secret(s) scrubbed before send", scrub.secret_count));
-            }
-            if scrub.entity_count > 0 {
-                g.push(format!("{} personal detail(s) masked", scrub.entity_count));
-            }
             (
+                format!(
+                    "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_status}).\n\nCreate or import a Tempo wallet via `.cloakvault` in **Private Cloud → Encrypted Wallets**."
+                ),
+                None,
                 None,
                 g,
-                format!(
-                    "Privacy Shield verified your prompt for {} ({}).\n\nRedacted wire preview: \"{}\"\n\nConnect a funded wallet or API key with `cloak-sender` in Phase 2 for live cloud dispatch ($0.00 spent).",
-                    request.route.display_name(),
-                    request.model,
-                    truncate_preview(&scrub.scrubbed, 180)
-                ),
+                "Boundless Tempo wallet required".to_string(),
             )
         }
         DoorRoute::Local | DoorRoute::Zkapi => unreachable!(),
     };
 
-    let status = if scrub.secret_count > 0 || scrub.entity_count > 0 {
+    let status = if scrub.secret_count > 0 || protected.masked_count > 0 {
         "scrubbed"
     } else {
         "allowed"
@@ -1108,18 +1558,13 @@ async fn send_chat_turn(
         timestamp: now.clone(),
         app_name: "Cloak Chat".to_string(),
         route: request.route,
-        model: request.model.clone(),
+        model: requested_model.clone(),
         status: status.to_string(),
         secrets_blocked: scrub.secret_count,
-        entities_masked: scrub.entity_count,
+        entities_masked: protected.masked_count as u32,
         secret_kinds: scrub.secret_kinds.clone(),
         cost_micro_usd: 0,
-        summary: format!(
-            "Privacy Shield verified ({} secret(s) scrubbed, {} detail(s) masked) · {}",
-            scrub.secret_count,
-            scrub.entity_count,
-            request.route.display_name()
-        ),
+        summary: summary_line,
         destination_host: request.route.destination_host().to_string(),
         privacy_mode: guarantees.join(" · "),
         signature_status: sig_status.clone(),
@@ -1132,18 +1577,31 @@ async fn send_chat_turn(
     Ok(ChatTurnResponse {
         id: turn_id,
         route: request.route,
-        model: request.model,
+        model: requested_model,
         reply: reply_text,
         blocked: false,
         block_reason: None,
         secrets_detected: scrub.secret_count,
         secret_kinds: scrub.secret_kinds,
-        entities_masked: scrub.entity_count,
+        entities_masked: protected.masked_count as u32,
         cost_micro_usd: 0,
         signature_status: sig_status,
         guarantees,
         timestamp: now,
+        citations,
+        attestation_summary,
     })
+}
+
+fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(openai_reply_bytes).ok()?;
+    val.get("choices")?
+        .as_array()?
+        .first()?
+        .get("message")?
+        .get("content")?
+        .as_str()
+        .map(str::to_string)
 }
 
 async fn dispatch_local_loopback(
@@ -1151,14 +1609,20 @@ async fn dispatch_local_loopback(
     cfg: &CloakConfig,
     requested_model: &str,
     prompt: &str,
+    rag_context: Option<&str>,
     local_secret_count: u32,
 ) -> (String, String, Vec<String>) {
-    // 1. Prefer explicitly configured loopback server, otherwise probe standard 127.0.0.1 ports.
     let mut target: Option<(String, String, String)> = cfg
         .local_server_url
         .as_deref()
         .filter(|u| is_loopback_url(u))
-        .map(|u| ("Local server".to_string(), u.to_string(), requested_model.to_string()));
+        .map(|u| {
+            (
+                "Local server".to_string(),
+                u.to_string(),
+                requested_model.to_string(),
+            )
+        });
 
     if target.is_none() {
         let discovered = discover_loopback_servers(Duration::from_millis(600)).await;
@@ -1172,7 +1636,7 @@ async fn dispatch_local_loopback(
                     .unwrap_or_else(|| requested_model.to_string())
             };
             let _ = runtime
-                .upstream
+                .local_upstream
                 .set_local_server_url(Some(srv.base_url.clone()));
             target = Some((srv.kind, srv.base_url, model));
         }
@@ -1181,25 +1645,24 @@ async fn dispatch_local_loopback(
     if let Some((kind, base_url, model)) = target
         && let Ok(client) = LocalLoopbackClient::new(&base_url)
     {
+        let mut messages = Vec::new();
+        if let Some(ctx) = rag_context {
+            messages.push(json!({ "role": "system", "content": ctx }));
+        }
+        messages.push(json!({ "role": "user", "content": prompt }));
+
         let body = serde_json::to_vec(&json!({
             "model": model,
-            "messages": [{ "role": "user", "content": prompt }],
+            "messages": messages,
             "stream": false
         }))
         .unwrap_or_default();
 
         if let Ok(resp_bytes) = client.chat_completions(&body).await
-            && let Ok(val) = serde_json::from_slice::<Value>(&resp_bytes)
-            && let Some(content) = val
-                .get("choices")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|c| c.get("message"))
-                .and_then(|m| m.get("content"))
-                .and_then(Value::as_str)
+            && let Some(content) = extract_assistant_text(&resp_bytes)
         {
             return (
-                content.to_string(),
+                content,
                 model,
                 vec![
                     "100% on-device (0 bytes left this PC)".to_string(),
@@ -1218,7 +1681,7 @@ async fn dispatch_local_loopback(
 
     (
         format!(
-            "No local AI server responded on 127.0.0.1 yet{secret_note}.\n\nStart Ollama (`127.0.0.1:11434`), LM Studio (`127.0.0.1:1234`), or `llama-server` (`127.0.0.1:8080`) on this PC and send again — Cloak auto-discovers loopback servers with zero cloud traffic. Built-in `llama-worker` CUDA/Vulkan bundling lands in Phase 2."
+            "No local AI server responded on 127.0.0.1 yet{secret_note}.\n\nStart Ollama (`127.0.0.1:11434`), LM Studio (`127.0.0.1:1234`), or `llama-server` (`127.0.0.1:8080`) on this PC and click **Rescan 127.0.0.1** in **Local Models** — Cloak auto-discovers loopback servers with zero cloud traffic."
         ),
         requested_model.to_string(),
         vec![
@@ -1238,6 +1701,376 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
         collected
     }
 }
+
+// ---------------------------------------------------------------------------
+// Phase-2 Tauri v2 IPC Commands (19–35 from docs/windows-plan.md Section 4)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn discover_local_servers(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<DiscoveredLocalServerDto>, AppError> {
+    let active_url = runtime.door_state.config().local_server_url;
+    let servers = discover_loopback_servers(Duration::from_millis(800)).await;
+    Ok(servers
+        .into_iter()
+        .map(|s| {
+            let active = active_url.as_deref() == Some(s.base_url.as_str());
+            DiscoveredLocalServerDto {
+                kind: s.kind,
+                base_url: s.base_url,
+                models: s.models,
+                active,
+            }
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn set_local_server(
+    base_url: Option<String>,
+    model: Option<String>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let snapshot = runtime.set_local_server_internal(base_url, model)?;
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn list_rag_folders(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<RagFolderDto>, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.list_rag_folders_internal())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn add_rag_folder(
+    path: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagFolderDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.add_rag_folder_internal(&path))
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG index worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn remove_rag_folder(
+    folder_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.remove_rag_folder_internal(&folder_id))
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG remove worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn reindex_rag_folder(
+    folder_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagFolderDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.reindex_rag_folder_internal(&folder_id))
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG reindex worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn search_rag(
+    query: String,
+    limit: Option<usize>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<RagHitDto>, AppError> {
+    let rt = Arc::clone(&runtime);
+    let max_hits = limit.unwrap_or(6).clamp(1, 50);
+    let hits = tokio::task::spawn_blocking(move || rt.search_rag_internal(&query, max_hits))
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG search worker failed: {e}")))??;
+    Ok(hits.into_iter().map(RagHitDto::from).collect())
+}
+
+#[tauri::command]
+async fn get_provider_credentials_status(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ProviderCredentialsStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.provider_credentials_status())
+        .await
+        .map_err(|e| AppError::Storage(format!("Status worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn set_near_api_key(
+    api_key: Option<String>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ProviderCredentialsStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        {
+            let mut guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .set_near_api_key(api_key)
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        rt.provider_credentials_status()
+    })
+    .await
+    .map_err(|e| AppError::Storage(format!("Credential worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn verify_near_tee(
+    model: Option<String>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<NearAttestationResultDto, AppError> {
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    if let Some(refusal) = profile.route_refusal(cloak_core::DoorRoute::Near) {
+        return Err(AppError::SecurityProfileBlocked(refusal));
+    }
+
+    let target_model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty() && m != "cloak-local")
+        .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
+
+    let client = match NearSidecarClient::discover() {
+        Ok(c) => c,
+        Err(err) => {
+            return Ok(NearAttestationResultDto {
+                ok: false,
+                model: target_model,
+                model_servers: 0,
+                gpus: 0,
+                model_key_fingerprint: None,
+                gateway_tls_sha256: None,
+                tls_protocol: None,
+                tls_key_exchange: None,
+                hybrid_pqc: false,
+                summary: err.message,
+            });
+        }
+    };
+
+    match client
+        .check(&target_model, cfg.firewall_snapshot.near_tor, 0, false)
+        .await
+    {
+        Ok(proof) => {
+            let summary = proof.summary();
+            let key_fp: String = proof.model_key.chars().take(16).collect();
+            let tls_fp: String = proof.gateway_tls_key_sha256.chars().take(16).collect();
+            Ok(NearAttestationResultDto {
+                ok: true,
+                model: target_model,
+                model_servers: proof.model_servers,
+                gpus: proof.gpus,
+                model_key_fingerprint: Some(format!("{key_fp}…")),
+                gateway_tls_sha256: Some(format!("{tls_fp}…")),
+                tls_protocol: proof.tls_protocol,
+                tls_key_exchange: proof.tls_key_exchange,
+                hybrid_pqc: proof.hybrid_pqc,
+                summary,
+            })
+        }
+        Err(err) => Ok(NearAttestationResultDto {
+            ok: false,
+            model: target_model,
+            model_servers: 0,
+            gpus: 0,
+            model_key_fingerprint: None,
+            gateway_tls_sha256: None,
+            tls_protocol: None,
+            tls_key_exchange: None,
+            hybrid_pqc: false,
+            summary: err.message,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn set_venice_api_key(
+    api_key: Option<String>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ProviderCredentialsStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        {
+            let mut guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .set_venice_api_key(api_key)
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        rt.provider_credentials_status()
+    })
+    .await
+    .map_err(|e| AppError::Storage(format!("Credential worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn test_venice_connection(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<VeniceConnectionCheckDto, AppError> {
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    if let Some(refusal) = profile.route_refusal(cloak_core::DoorRoute::Venice) {
+        return Err(AppError::SecurityProfileBlocked(refusal));
+    }
+
+    let key = {
+        let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
+        guard.venice_api_key().map(str::to_string)
+    };
+    let use_tor = cfg.firewall_snapshot.token_tor;
+    let Some(api_key) = key else {
+        return Ok(VeniceConnectionCheckDto {
+            ok: false,
+            model_count: 0,
+            sample_models: Vec::new(),
+            via_tor: use_tor,
+            latency_ms: 0,
+            summary: "No Venice API key saved yet. Enter your Venice key above and click Save key."
+                .to_string(),
+        });
+    };
+
+    let client = VeniceClient::new(use_tor);
+    match client.fetch_models(&api_key).await {
+        Ok(res) => {
+            let count = res.model_ids.len();
+            let sample: Vec<String> = res.model_ids.into_iter().take(6).collect();
+            let transport = if res.via_tor { "Tor" } else { "Direct HTTPS" };
+            Ok(VeniceConnectionCheckDto {
+                ok: true,
+                model_count: count,
+                sample_models: sample,
+                via_tor: res.via_tor,
+                latency_ms: res.latency_ms,
+                summary: format!(
+                    "Connected to Venice ({transport} · {}ms · {count} models available)",
+                    res.latency_ms
+                ),
+            })
+        }
+        Err(err) => Ok(VeniceConnectionCheckDto {
+            ok: false,
+            model_count: 0,
+            sample_models: Vec::new(),
+            via_tor: use_tor,
+            latency_ms: 0,
+            summary: err.message,
+        }),
+    }
+}
+
+#[tauri::command]
+async fn list_vault_wallets(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<VaultWalletDto>, AppError> {
+    let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
+    Ok(guard
+        .list_wallets()
+        .into_iter()
+        .map(VaultWalletDto::from)
+        .collect())
+}
+
+#[tauri::command]
+async fn create_local_wallet(
+    kind: VaultWalletKind,
+    label: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<VaultWalletDto, AppError> {
+    let core_kind = cloak_core::WalletKind::try_from(kind).map_err(AppError::InvalidInput)?;
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
+        let summary = guard
+            .create_wallet(core_kind, label)
+            .map_err(|e| AppError::Vault(e.to_string()))?;
+        Ok(VaultWalletDto::from(summary))
+    })
+    .await
+    .map_err(|e| AppError::Vault(format!("Wallet worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn export_cloakvault(
+    passphrase: String,
+    destination_path: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<VaultExportResultDto, AppError> {
+    let trimmed = destination_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Destination path cannot be empty.".to_string(),
+        ));
+    }
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        let guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
+        let summary = guard
+            .export_cloakvault(&passphrase, Path::new(&trimmed))
+            .map_err(|e| AppError::Vault(e.to_string()))?;
+        Ok(VaultExportResultDto::from(summary))
+    })
+    .await
+    .map_err(|e| AppError::Vault(format!("Vault export worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn inspect_cloakvault(
+    source_path: String,
+    passphrase: String,
+) -> Result<VaultInspectResultDto, AppError> {
+    let trimmed = source_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Source vault path cannot be empty.".to_string(),
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        let summary = EncryptedCredentialStore::inspect_cloakvault(Path::new(&trimmed), &passphrase)
+            .map_err(|e| AppError::Vault(e.to_string()))?;
+        Ok(VaultInspectResultDto::from(summary))
+    })
+    .await
+    .map_err(|e| AppError::Vault(format!("Vault inspect worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn import_cloakvault(
+    source_path: String,
+    passphrase: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<VaultImportResultDto, AppError> {
+    let trimmed = source_path.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Source vault path cannot be empty.".to_string(),
+        ));
+    }
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
+        let summary = guard
+            .import_cloakvault(Path::new(&trimmed), &passphrase)
+            .map_err(|e| AppError::Vault(e.to_string()))?;
+        Ok(VaultImportResultDto::from(summary))
+    })
+    .await
+    .map_err(|e| AppError::Vault(format!("Vault import worker failed: {e}")))?
+}
+
+// ---------------------------------------------------------------------------
+// Tripwire HUD & Quick Bar Commands
+// ---------------------------------------------------------------------------
 
 fn present_tripwire_hud(
     app: &AppHandle,
@@ -1506,7 +2339,7 @@ fn setup_tray(app: &tauri::App, initial: &AppStateSnapshot) -> tauri::Result<()>
                     let updated_cfg = runtime.door_state.update_config(|cfg| {
                         cfg.door_paused = !cfg.door_paused;
                     });
-                    let _ = runtime.save_config(&updated_cfg);
+                    let _ = runtime.save_config_and_sync(&updated_cfg);
                     let snap = runtime.snapshot();
                     sync_tray_and_emit(app, &snap);
                 }
@@ -1541,6 +2374,7 @@ pub fn run() {
         .manage(runtime.clone())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -1561,7 +2395,6 @@ pub fn run() {
             let initial_snapshot = runtime.snapshot();
             setup_tray(app, &initial_snapshot)?;
 
-            // Register Alt+Space globally without failing startup if already claimed.
             if let Err(err) = app.global_shortcut().register(alt_space) {
                 eprintln!("Regents Cloak: could not register Alt+Space shortcut: {err}");
             }
@@ -1604,6 +2437,23 @@ pub fn run() {
             list_recent_activity,
             scrub_preview,
             send_chat_turn,
+            discover_local_servers,
+            set_local_server,
+            list_rag_folders,
+            add_rag_folder,
+            remove_rag_folder,
+            reindex_rag_folder,
+            search_rag,
+            get_provider_credentials_status,
+            set_near_api_key,
+            verify_near_tee,
+            set_venice_api_key,
+            test_venice_connection,
+            list_vault_wallets,
+            create_local_wallet,
+            export_cloakvault,
+            inspect_cloakvault,
+            import_cloakvault,
             toggle_quick_bar,
             preview_tripwire_hud,
             resolve_tripwire_decision,
@@ -1612,7 +2462,6 @@ pub fn run() {
         .expect("error while running Regents Cloak");
 }
 
-/// Ensures `path` stays clean in temporary test directories.
 #[cfg(test)]
 struct TempDirGuard(PathBuf);
 
@@ -1624,7 +2473,7 @@ impl TempDirGuard {
         Self(dir)
     }
 
-    fn path(&self) -> &std::path::Path {
+    fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -1669,12 +2518,10 @@ mod tests {
         let fresh = FirewallSettingsSnapshot::fresh_defaults();
         assert_eq!(FirewallLevel::detect(&fresh), FirewallLevel::Standard);
 
-        // Paranoid tightens PrivateCloud -> AnonCloud
         let paranoid = FirewallLevel::applying(FirewallPreset::Paranoid, &fresh);
         assert_eq!(paranoid.security_profile, SecurityProfile::AnonCloud);
         assert_eq!(FirewallLevel::detect(&paranoid), FirewallLevel::Paranoid);
 
-        // Standard / Strict NEVER widen LocalOnly or AnonCloud
         let mut local = FirewallSettingsSnapshot::fresh_defaults();
         local.security_profile = SecurityProfile::LocalOnly;
         for preset in [
@@ -1726,7 +2573,7 @@ mod tests {
                 cfg.set_security_profile(cloak_core::SecurityProfile::LocalOnly);
                 cfg.apply_firewall_preset(cloak_core::FirewallPreset::Strict);
             });
-            rt.save_config(&updated).expect("save config");
+            rt.save_config_and_sync(&updated).expect("save config");
             let created = rt
                 .create_connected_app_internal("Cursor Desktop".to_string())
                 .expect("create app");
@@ -1734,12 +2581,10 @@ mod tests {
             created.one_time_api_key
         };
 
-        // Plaintext API key must NEVER appear on disk in connected-apps.json.
         let apps_raw = fs::read_to_string(data_dir.join("connected-apps.json"))
             .expect("connected-apps.json written");
         assert!(!apps_raw.contains(&created_key));
 
-        // Reload in a fresh runtime and verify config + app survived restart.
         let reloaded = CloakRuntime::open_in_dir(data_dir, home_dir);
         let snap = reloaded.snapshot();
         assert_eq!(snap.security_profile, SecurityProfile::LocalOnly);
@@ -1809,19 +2654,16 @@ mod tests {
         assert!(rt.door_running());
         assert_eq!(rt.door_port(), port);
 
-        // 1. Live loopback /healthz check succeeds
         let check = verify_door_connection(port, None).await;
         assert!(check.ok);
         assert_eq!(check.status_code, 200);
 
-        // 2. Unauthenticated completion request is rejected with 401
         let unauth_req = format!(
             "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
         );
         let (status, _) = send_raw_http(port, &unauth_req).await;
         assert_eq!(status, 401);
 
-        // 3. Authenticated request containing a secret is blocked fail-closed (400) and never logged raw
         let created = rt
             .create_connected_app_internal("Test Agent".to_string())
             .expect("issue key");
@@ -1844,13 +2686,129 @@ mod tests {
         assert_eq!(activity[0].status, "blocked");
         assert!(!activity[0].redacted_wire_preview.contains(leaked_secret));
 
-        // 4. Pausing Connected Apps immediately makes live CloakDoor return 503
         rt.door_state.update_config(|cfg| cfg.door_paused = true);
         let (paused_status, _) = send_raw_http(port, &auth_req).await;
         assert_eq!(paused_status, 503);
 
         rt.shutdown_door_server().await;
         assert!(!rt.door_running());
+    }
+
+    #[test]
+    fn phase2_local_server_rejects_non_loopback_and_persists_valid_loopback() {
+        let tmp = TempDirGuard::new("local-srv");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        let err = rt.set_local_server_internal(Some("http://192.168.1.44:11434".to_string()), None);
+        assert!(err.is_err());
+
+        let snap = rt
+            .set_local_server_internal(
+                Some("http://127.0.0.1:11434".to_string()),
+                Some("qwen3:8b".to_string()),
+            )
+            .expect("accept loopback URL");
+        assert_eq!(snap.default_model, "qwen3:8b");
+        let status = rt.provider_credentials_status().expect("status");
+        assert_eq!(
+            status.active_local_server_url.as_deref(),
+            Some("http://127.0.0.1:11434")
+        );
+    }
+
+    #[test]
+    fn phase2_rag_indexes_obsidian_notes_searches_and_skips_secrets() {
+        let tmp = TempDirGuard::new("rag");
+        let notes_dir = tmp.path().join("vault");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("privacy-architecture.md"),
+            "---\ntitle: Privacy Gateway Design\ntags: [cloak, security]\n---\n\nSee [[Threat Model]] and #local-first.\nCloakDoor enforces fail-closed zero-width secret detection.\n",
+        )
+        .unwrap();
+        fs::write(notes_dir.join(".env"), "OPENAI_API_KEY=sk-proj-secret1234567890123456").unwrap();
+
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let folder = rt
+            .add_rag_folder_internal(notes_dir.to_str().unwrap())
+            .expect("index vault");
+        assert_eq!(folder.file_count, 1);
+        assert!(folder.chunk_count >= 1);
+        assert!(folder.tag_count >= 2);
+        assert!(folder.wikilink_count >= 1);
+
+        let hits = rt
+            .search_rag_internal("zero-width secret detection", 5)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].relative_path, "privacy-architecture.md");
+        assert!(hits[0].citation.starts_with('L'));
+
+        let env_hits = rt.search_rag_internal("OPENAI_API_KEY", 5).expect("search env");
+        assert!(env_hits.is_empty());
+
+        let removed = rt.remove_rag_folder_internal(&folder.id).expect("remove");
+        assert!(removed);
+        assert!(rt.list_rag_folders_internal().unwrap().is_empty());
+    }
+
+    #[test]
+    fn phase2_credentials_create_wallet_and_roundtrip_cloakvault_without_leaking_secrets() {
+        let tmp = TempDirGuard::new("vault");
+        let data_a = tmp.path().join("data-a");
+        let data_b = tmp.path().join("data-b");
+        let home = tmp.path().join("home");
+        let export_file = tmp.path().join("backup.cloakvault");
+
+        let rt_a = CloakRuntime::open_in_dir(data_a.clone(), home.clone());
+        {
+            let mut guard = rt_a.credentials.lock().unwrap();
+            guard
+                .set_near_api_key(Some("near-secret-test-key-0001".to_string()))
+                .unwrap();
+            guard
+                .set_venice_api_key(Some("venice-secret-test-key-0002".to_string()))
+                .unwrap();
+            let wallet = guard
+                .create_wallet(cloak_core::WalletKind::Tempo, "Primary Tempo")
+                .unwrap();
+            assert!(wallet.address.starts_with("0x"));
+            assert_eq!(wallet.address.len(), 42);
+
+            let exported = guard
+                .export_cloakvault_with_rounds("correct-horse-battery-staple!", &export_file, 100_000)
+                .unwrap();
+            assert_eq!(exported.entry_count, 1);
+        }
+
+        // Plaintext API keys must NEVER appear in encrypted credentials.enc or status DTO.
+        let enc_bytes = fs::read(data_a.join("credentials.enc")).unwrap();
+        let enc_lossy = String::from_utf8_lossy(&enc_bytes);
+        assert!(!enc_lossy.contains("near-secret-test-key-0001"));
+        assert!(!enc_lossy.contains("venice-secret-test-key-0002"));
+
+        let status = rt_a.provider_credentials_status().unwrap();
+        assert!(status.has_near_key);
+        assert!(status.has_venice_key);
+
+        // Inspect & import into a brand-new profile (`data_b`).
+        let inspected = EncryptedCredentialStore::inspect_cloakvault(
+            &export_file,
+            "correct-horse-battery-staple!",
+        )
+        .unwrap();
+        assert_eq!(inspected.entries.len(), 1);
+
+        let rt_b = CloakRuntime::open_in_dir(data_b, home);
+        let imported = rt_b
+            .credentials
+            .lock()
+            .unwrap()
+            .import_cloakvault(&export_file, "correct-horse-battery-staple!")
+            .unwrap();
+        assert_eq!(imported.imported_count, 1);
+        assert_eq!(imported.wallets.len(), 1);
+        assert_eq!(imported.wallets[0].address, inspected.entries[0].address);
     }
 
     #[test]
@@ -1865,7 +2823,14 @@ mod tests {
         assert_eq!(json["defaultRoute"], "local");
         assert_eq!(json["firewallSnapshot"]["rewriteMode"], "review");
         assert_eq!(json["firewallSnapshot"]["tripwireHud"], true);
-        assert_eq!(json["firewallSnapshot"]["neuralPiiFailurePolicyIsBlock"], true);
+        assert_eq!(
+            json["firewallSnapshot"]["neuralPiiFailurePolicyIsBlock"],
+            true
+        );
         assert_eq!(json["spendPolicy"]["dailyLimitMicroUsd"], 5_000_000);
+
+        let status_json = serde_json::to_value(rt.provider_credentials_status().unwrap()).unwrap();
+        assert_eq!(status_json["hasNearKey"], false);
+        assert_eq!(status_json["hasVeniceKey"], false);
     }
 }

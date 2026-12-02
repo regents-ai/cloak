@@ -90,3 +90,42 @@ All JSON uses `camelCase` field names and exact raw values matching macOS `v0.6.
 - `PrivacyShield` never logs, persists, or restores raw secret values, and never rehydrates aliases inside `tool_calls` arguments.
 - `SpendGuard` quarantines corrupted spend ledgers fail-closed (`HTTP 503 spend_ledger_corrupted`) rather than resetting remaining budget.
 - `.cloakvault` uses PBKDF2-HMAC-SHA512 (600,000 rounds) + ChaCha20-Poly1305 with exact versioned AAD matching `WalletRecoveryVault.swift`.
+
+---
+
+## 4. Phase-2 Architecture & IPC Contract (Live Cloud Rails, Local Folder RAG, Portable `.cloakvault`)
+
+Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 while preserving macOS `v0.6.3` wire compatibility and fail-closed guarantees:
+
+### New Shared Rust Modules (`core/`)
+1. **`cloak-core::rag`** — SQLite FTS5 (`rusqlite` bundled) + Obsidian YAML frontmatter (`title`, `tags`, `aliases`), inline `#tags`, `[[wikilink]]` parser, line-cited (`L12-L48`) chunking, BM25 ranking, secret-file exclusion (`.env`, `*.pem`, `*.key`, `id_rsa`, `.git`, `node_modules`, `target`), and live cross-platform folder watcher (`notify`: `ReadDirectoryChangesW` on Windows, `FSEvents` on macOS).
+2. **`cloak-core::credentials`** — Encrypted at-rest provider credential & self-custodial EVM wallet store backed by `SecretStore` (Windows DPAPI / Unix AEAD). Generates real secp256k1 EVM keypairs (`k256` + `tiny-keccak` Keccak-256 checksummed addresses) and seals/opens portable `.cloakvault` files interoperable Mac ↔ Windows. Plaintext API keys and wallet private keys NEVER appear in `config.json`, logs, or IPC read DTOs.
+3. **`cloak-door::cloud`** — Real `CompositeUpstreamAdapter` shared by both `CloakDoor` (`127.0.0.1:8742`) and in-app Chat:
+   - `DoorRoute::Local` → `LocalLoopbackClient` + live `discover_loopback_servers` (`127.0.0.1` only: Ollama, LM Studio, `llama-server`, Splash, Jan)
+   - `DoorRoute::Near` → Live `cloak-near` subprocess helper (`models`, `check`, `ask` with E2EE v3 + Intel TDX / GPU attestation + Ed25519 signature verification; supports Direct + Windows `tor_tcp` `127.0.0.1:<port>`)
+   - `DoorRoute::Venice` → Live Direct Venice HTTPS / Tor (`socks5h://127.0.0.1:<port>`) client (`https://api.venice.ai/api/v1/models` and `/chat/completions`, strict header allowlist, zero redirects)
+   - `DoorRoute::Tempo` → `cloak-sender` sidecar discovery & Windows loopback transport seam
+4. **`cloak-cli`** — Adds `cloak rag index/search` and `cloak vault export/inspect`.
+
+### Phase-2 Tauri v2 IPC Commands (`camelCase` JSON)
+19. `discover_local_servers() -> DiscoveredLocalServerDto[]` (`kind`, `baseUrl`, `models: string[]`, `active: boolean`)
+20. `set_local_server(baseUrl: string | null, model?: string) -> AppStateSnapshot` (rejects non-loopback URLs fail-closed)
+21. `list_rag_folders() -> RagFolderDto[]` (`id`, `path`, `name`, `fileCount`, `chunkCount`, `tagCount`, `wikilinkCount`, `lastIndexedAt`, `watching`)
+22. `add_rag_folder(path: string) -> RagFolderDto` (validates directory, indexes locally with SQLite FTS5, starts live watcher)
+23. `remove_rag_folder(folderId: string) -> boolean`
+24. `reindex_rag_folder(folderId: string) -> RagFolderDto`
+25. `search_rag(query: string, limit?: number) -> RagHitDto[]` (`folderId`, `relativePath`, `citation`, `snippet`, `score`, `title`, `tags`, `wikilinks`)
+26. `get_provider_credentials_status() -> ProviderCredentialsStatusDto` (`hasNearKey`, `hasVeniceKey`, `nearSidecarAvailable`, `nearSidecarPath`, `senderSidecarAvailable`, `torSocksAvailable`, `torSocksAddr`, `activeLocalServerUrl`)
+27. `set_near_api_key(apiKey: string | null) -> ProviderCredentialsStatusDto` (saves encrypted via `SecretStore` or clears when `null`/empty)
+28. `verify_near_tee(model?: string) -> NearAttestationResultDto` (`ok`, `model`, `modelServers`, `gpus`, `modelKeyFingerprint`, `gatewayTlsSha256`, `tlsProtocol`, `tlsKeyExchange`, `hybridPqc`, `summary`)
+29. `set_venice_api_key(apiKey: string | null) -> ProviderCredentialsStatusDto`
+30. `test_venice_connection() -> VeniceConnectionCheckDto` (`ok`, `modelCount`, `sampleModels: string[]`, `viaTor`, `latencyMs`, `summary`)
+31. `list_vault_wallets() -> VaultWalletDto[]` (`id`, `kind`, `address`, `label`, `createdAt` — NEVER contains private key)
+32. `create_local_wallet(kind: "tempo" | "venice" | "arc" | "zkapi", label: string) -> VaultWalletDto`
+33. `export_cloakvault(passphrase: string, destinationPath: string) -> VaultExportResultDto` (`path`, `entryCount`, `sha256Prefix`, `summary`)
+34. `inspect_cloakvault(sourcePath: string, passphrase: string) -> VaultInspectResultDto` (`version`, `exportedAt`, `entries: VaultWalletDto[]`)
+35. `import_cloakvault(sourcePath: string, passphrase: string) -> VaultImportResultDto` (`importedCount`, `skippedDuplicates`, `wallets: VaultWalletDto[]`)
+
+### Updated ChatTurnRequest / ChatTurnResponse Fields (Additive, Backwards-Compatible)
+- `ChatTurnRequest`: adds optional `useRag?: boolean` (defaults to `true` when RAG folders are attached).
+- `ChatTurnResponse`: adds optional `citations?: RagCitationDto[]` (`relativePath`, `citation`, `snippet`) and `attestationSummary?: string | null` (populated on live NEAR TEE turns).

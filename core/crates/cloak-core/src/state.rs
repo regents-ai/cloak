@@ -183,6 +183,8 @@ pub struct ChatTurnRequest {
     pub prompt: String,
     #[serde(default)]
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub use_rag: Option<bool>,
 }
 
 /// Response DTO for `send_chat_turn`.
@@ -195,6 +197,10 @@ pub struct ChatTurnResponse {
     pub shielded_count: usize,
     pub restored_count: usize,
     pub blocked_secret_kinds: Vec<String>,
+    #[serde(default)]
+    pub citations: Vec<crate::rag::RagCitation>,
+    #[serde(default)]
+    pub attestation_summary: Option<String>,
 }
 
 /// Patch DTO for `update_firewall_rule(patch)` matching `docs/windows-plan.md` Section 3.

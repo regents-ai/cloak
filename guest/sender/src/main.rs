@@ -57,7 +57,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn main() -> std::process::ExitCode {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -123,6 +123,123 @@ fn main() -> std::process::ExitCode {
                 continue;
             }
         };
+        let runtime = Arc::clone(&runtime);
+        let network = Arc::clone(&network);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            match cloak_sender::serve(&runtime, &network, stream) {
+                Ok((name, outcome)) => eprintln!(
+                    "cloak-sender: {name} {outcome} in {:.2} s",
+                    started.elapsed().as_secs_f64()
+                ),
+                Err(error) => eprintln!("cloak-sender: connection failed: {error}"),
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let mut args = std::env::args().skip(1);
+    let mut bind_port: u16 = 0;
+    let mut socks_addr: Option<SocketAddr> = None;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--tcp" => {
+                let Some(raw) = args.next() else {
+                    eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port> [--socks 127.0.0.1:<port>]");
+                    return std::process::ExitCode::from(2);
+                };
+                let Ok(addr) = raw.parse::<SocketAddr>() else {
+                    eprintln!("cloak-sender: invalid --tcp address '{raw}'");
+                    return std::process::ExitCode::from(2);
+                };
+                if !addr.ip().is_loopback() {
+                    eprintln!("cloak-sender: refusing non-loopback bind address '{raw}'");
+                    return std::process::ExitCode::from(2);
+                }
+                bind_port = addr.port();
+            }
+            "--socks" => {
+                let Some(raw) = args.next() else {
+                    eprintln!("cloak-sender: missing --socks address");
+                    return std::process::ExitCode::from(2);
+                };
+                let Ok(addr) = raw.parse::<SocketAddr>() else {
+                    eprintln!("cloak-sender: invalid --socks address '{raw}'");
+                    return std::process::ExitCode::from(2);
+                };
+                if !addr.ip().is_loopback() {
+                    eprintln!("cloak-sender: refusing non-loopback --socks address '{raw}'");
+                    return std::process::ExitCode::from(2);
+                }
+                socks_addr = Some(addr);
+            }
+            _ => {
+                eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port> [--socks 127.0.0.1:<port>]");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+
+    let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port))) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("cloak-sender: cannot bind 127.0.0.1:{bind_port}: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let bound_port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(error) => {
+            eprintln!("cloak-sender: could not read local address: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    // Exit cleanly if the parent desktop app closes stdin so the helper can never orphan.
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+        std::process::exit(0);
+    });
+
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("runtime"),
+    );
+    let mut net = cloak_sender::Network::direct();
+    net.tor = socks_addr;
+    let network = Arc::new(net);
+
+    println!("ready 127.0.0.1:{bound_port}");
+    let _ = std::io::stdout().flush();
+
+    loop {
+        let (stream, peer) = match listener.accept() {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                eprintln!("cloak-sender: accept failed: {error}");
+                continue;
+            }
+        };
+        if !peer.ip().is_loopback() {
+            continue;
+        }
         let runtime = Arc::clone(&runtime);
         let network = Arc::clone(&network);
         std::thread::spawn(move || {

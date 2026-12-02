@@ -708,6 +708,27 @@ pub struct ChatTurnRequest {
     pub prompt: String,
     #[serde(default)]
     pub allow_scrub_and_send: bool,
+    #[serde(default)]
+    pub use_rag: Option<bool>,
+}
+
+/// Minimal line-cited local RAG reference attached to a Chat turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RagCitationDto {
+    pub relative_path: String,
+    pub citation: String,
+    pub snippet: String,
+}
+
+impl From<&cloak_core::RagHit> for RagCitationDto {
+    fn from(hit: &cloak_core::RagHit) -> Self {
+        Self {
+            relative_path: hit.relative_path.clone(),
+            citation: hit.citation.clone(),
+            snippet: hit.snippet.clone(),
+        }
+    }
 }
 
 /// Result of a Chat or Quick Bar turn with Privacy Shield pre-check metadata.
@@ -727,6 +748,10 @@ pub struct ChatTurnResponse {
     pub signature_status: Option<String>,
     pub guarantees: Vec<String>,
     pub timestamp: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub citations: Option<Vec<RagCitationDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attestation_summary: Option<String>,
 }
 
 /// Payload emitted to the non-activating Tripwire HUD window (`cloak://tripwire-prompt`).
@@ -748,4 +773,242 @@ pub enum TripwireDecision {
     Block,
     ScrubAndSend,
     RerouteLocal,
+}
+
+// ---------------------------------------------------------------------------
+// Phase-2 IPC DTOs (docs/windows-plan.md Section 4 & windows/src/types/cloak.ts)
+// ---------------------------------------------------------------------------
+
+/// Live loopback (`127.0.0.1`) OpenAI-compatible local AI server discovered on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredLocalServerDto {
+    pub kind: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+    pub active: bool,
+}
+
+/// Indexed local folder tracked by SQLite FTS5 + Obsidian RAG.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RagFolderDto {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub file_count: usize,
+    pub chunk_count: usize,
+    pub tag_count: usize,
+    pub wikilink_count: usize,
+    pub last_indexed_at: Option<String>,
+    pub watching: bool,
+}
+
+impl RagFolderDto {
+    pub fn from_core(summary: cloak_core::RagFolderSummary, watching: bool) -> Self {
+        Self {
+            id: summary.id,
+            path: summary.path,
+            name: summary.name,
+            file_count: summary.file_count,
+            chunk_count: summary.chunk_count,
+            tag_count: summary.tag_count,
+            wikilink_count: summary.wikilink_count,
+            last_indexed_at: if summary.last_indexed_at.is_empty() {
+                None
+            } else {
+                Some(summary.last_indexed_at)
+            },
+            watching,
+        }
+    }
+}
+
+/// Line-cited BM25 search hit returned by `search_rag`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RagHitDto {
+    pub folder_id: String,
+    pub relative_path: String,
+    pub citation: String,
+    pub snippet: String,
+    pub score: f64,
+    pub title: Option<String>,
+    pub tags: Vec<String>,
+    pub wikilinks: Vec<String>,
+}
+
+impl From<cloak_core::RagHit> for RagHitDto {
+    fn from(h: cloak_core::RagHit) -> Self {
+        Self {
+            folder_id: h.folder_id,
+            relative_path: h.relative_path,
+            citation: h.citation,
+            snippet: h.snippet,
+            score: h.score,
+            title: h.title,
+            tags: h.tags,
+            wikilinks: h.wikilinks,
+        }
+    }
+}
+
+/// Non-secret availability status for cloud keys, sidecars, Tor SOCKS5, and local server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCredentialsStatusDto {
+    pub has_near_key: bool,
+    pub has_venice_key: bool,
+    pub near_sidecar_available: bool,
+    pub near_sidecar_path: Option<String>,
+    pub sender_sidecar_available: bool,
+    pub tor_socks_available: bool,
+    pub tor_socks_addr: Option<String>,
+    pub active_local_server_url: Option<String>,
+}
+
+/// Live hardware Intel TDX + GPU enclave attestation result from `verify_near_tee`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearAttestationResultDto {
+    pub ok: bool,
+    pub model: String,
+    pub model_servers: usize,
+    pub gpus: usize,
+    pub model_key_fingerprint: Option<String>,
+    pub gateway_tls_sha256: Option<String>,
+    pub tls_protocol: Option<String>,
+    pub tls_key_exchange: Option<String>,
+    pub hybrid_pqc: bool,
+    pub summary: String,
+}
+
+/// Live Direct Venice API key & model catalog verification (`test_venice_connection`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceConnectionCheckDto {
+    pub ok: bool,
+    pub model_count: usize,
+    pub sample_models: Vec<String>,
+    pub via_tor: bool,
+    pub latency_ms: u64,
+    pub summary: String,
+}
+
+/// Self-custodial wallet rail kind matching `WalletKind` & `.cloakvault` format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VaultWalletKind {
+    Tempo,
+    Venice,
+    Arc,
+    Zkapi,
+}
+
+impl TryFrom<VaultWalletKind> for cloak_core::WalletKind {
+    type Error = String;
+
+    fn try_from(k: VaultWalletKind) -> Result<Self, Self::Error> {
+        match k {
+            VaultWalletKind::Tempo => Ok(Self::Tempo),
+            VaultWalletKind::Venice => Ok(Self::Venice),
+            VaultWalletKind::Arc => Ok(Self::Arc),
+            VaultWalletKind::Zkapi => Err(
+                "zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, or Arc wallet here."
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+impl From<cloak_core::WalletKind> for VaultWalletKind {
+    fn from(k: cloak_core::WalletKind) -> Self {
+        match k {
+            cloak_core::WalletKind::Tempo => Self::Tempo,
+            cloak_core::WalletKind::Venice => Self::Venice,
+            cloak_core::WalletKind::Arc => Self::Arc,
+        }
+    }
+}
+
+/// Safe public wallet DTO — structurally NEVER contains private key material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultWalletDto {
+    pub id: String,
+    pub kind: VaultWalletKind,
+    pub address: String,
+    pub label: String,
+    pub created_at: String,
+}
+
+impl From<cloak_core::VaultWalletSummary> for VaultWalletDto {
+    fn from(w: cloak_core::VaultWalletSummary) -> Self {
+        Self {
+            id: w.id.to_string(),
+            kind: w.kind.into(),
+            address: w.address,
+            label: w.label,
+            created_at: w.created_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Outcome of exporting encrypted wallets into a portable `.cloakvault` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultExportResultDto {
+    pub path: String,
+    pub entry_count: usize,
+    pub sha256_prefix: String,
+    pub summary: String,
+}
+
+impl From<cloak_core::VaultExportSummary> for VaultExportResultDto {
+    fn from(s: cloak_core::VaultExportSummary) -> Self {
+        Self {
+            path: s.path,
+            entry_count: s.entry_count,
+            sha256_prefix: s.sha256_prefix,
+            summary: s.summary,
+        }
+    }
+}
+
+/// Pure read-only verification preview of a `.cloakvault` backup file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInspectResultDto {
+    pub version: u32,
+    pub exported_at: String,
+    pub entries: Vec<VaultWalletDto>,
+}
+
+impl From<cloak_core::VaultInspectSummary> for VaultInspectResultDto {
+    fn from(s: cloak_core::VaultInspectSummary) -> Self {
+        Self {
+            version: s.version,
+            exported_at: s.exported_at.to_rfc3339(),
+            entries: s.entries.into_iter().map(VaultWalletDto::from).collect(),
+        }
+    }
+}
+
+/// Result of importing wallets from a verified `.cloakvault` backup file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultImportResultDto {
+    pub imported_count: usize,
+    pub skipped_duplicates: usize,
+    pub wallets: Vec<VaultWalletDto>,
+}
+
+impl From<cloak_core::VaultImportSummary> for VaultImportResultDto {
+    fn from(s: cloak_core::VaultImportSummary) -> Self {
+        Self {
+            imported_count: s.imported_count,
+            skipped_duplicates: s.skipped_duplicates,
+            wallets: s.wallets.into_iter().map(VaultWalletDto::from).collect(),
+        }
+    }
 }

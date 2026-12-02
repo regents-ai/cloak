@@ -1,0 +1,1193 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use cloak_core::{CloakConfig, DoorRoute, EncryptedCredentialStore};
+use rand::RngCore;
+use rand::rngs::OsRng;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+use crate::error::DoorFailure;
+use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
+
+pub const DEFAULT_VENICE_BASE_URL: &str = "https://api.venice.ai/api/v1";
+pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
+const DEFAULT_TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn sidecar_filename(stem: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("{stem}.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        stem.to_string()
+    }
+}
+
+fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var(env_var) {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let bin_name = sidecar_filename(stem);
+
+    // Sibling of current executable (packaged desktop app or CLI alongside sidecars).
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let sibling = parent.join(&bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+
+    // Development repo fallback walking up from cwd & current_exe.
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(p) = exe.parent()
+    {
+        roots.push(p.to_path_buf());
+    }
+
+    for start in roots {
+        let mut dir = start;
+        for _ in 0..6 {
+            for profile in ["release", "debug"] {
+                let candidate = dir
+                    .join("guest")
+                    .join(guest_subdir)
+                    .join("target")
+                    .join(profile)
+                    .join(&bin_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Locates the `cloak-near` (`cloak-near.exe` on Windows) attestation & E2EE sidecar binary.
+pub fn locate_near_sidecar() -> Option<PathBuf> {
+    locate_sidecar("CLOAK_NEAR_BIN", "cloak-near", "near")
+}
+
+/// Locates the `cloak-sender` (`cloak-sender.exe` on Windows) Tempo MPP payment sidecar binary.
+pub fn locate_sender_sidecar() -> Option<PathBuf> {
+    locate_sidecar("CLOAK_SENDER_BIN", "cloak-sender", "sender")
+}
+
+/// Probes for a local loopback Tor SOCKS5 listener (`CLOAK_TOR_SOCKS`, `127.0.0.1:9050`,
+/// or `127.0.0.1:9150`). Strictly rejects any non-loopback address fail-closed.
+pub fn probe_local_tor_socks(timeout: Duration) -> Option<SocketAddr> {
+    if let Ok(raw) = std::env::var("CLOAK_TOR_SOCKS") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let addr: SocketAddr = trimmed.parse().ok()?;
+            if !addr.ip().is_loopback() {
+                return None;
+            }
+            return TcpStream::connect_timeout(&addr, timeout).ok().map(|_| addr);
+        }
+    }
+
+    for port in [9050u16, 9150u16] {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+            return Some(addr);
+        }
+    }
+    None
+}
+
+/// Typed hardware attestation & TLS proof returned by `cloak-near`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearAttestationProof {
+    pub passed_at: u64,
+    pub model_servers: usize,
+    pub gpus: usize,
+    pub model_key: String,
+    pub gateway_tls_key_sha256: String,
+    pub tls_protocol: Option<String>,
+    pub tls_cipher_suite: Option<String>,
+    pub tls_key_exchange: Option<String>,
+    pub hybrid_pqc: bool,
+}
+
+impl NearAttestationProof {
+    /// Short single-line summary suitable for `ChatTurnResponse.attestationSummary`.
+    pub fn summary(&self) -> String {
+        let pqc = if self.hybrid_pqc { " · PQ-TLS" } else { "" };
+        format!(
+            "NEAR TEE verified ({} server(s), {} GPU(s){pqc})",
+            self.model_servers, self.gpus
+        )
+    }
+}
+
+/// Typed completion result returned by `NearSidecarClient::ask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearCompletionResult {
+    pub proof: NearAttestationProof,
+    pub reply_bytes: Vec<u8>,
+    pub signature_status: Option<String>,
+    pub signature_kind: Option<String>,
+    pub signature_detail: Option<String>,
+}
+
+/// Subprocess client speaking `guest/near`'s exact single-line JSON protocol
+/// (`models`, `check`, `ask` over `direct` or `tor_tcp`). Never logs API keys.
+#[derive(Debug, Clone)]
+pub struct NearSidecarClient {
+    sidecar_path: PathBuf,
+    tor_socks_override: Option<SocketAddr>,
+}
+
+impl NearSidecarClient {
+    pub fn new(sidecar_path: impl Into<PathBuf>) -> Self {
+        Self {
+            sidecar_path: sidecar_path.into(),
+            tor_socks_override: None,
+        }
+    }
+
+    pub fn discover() -> Result<Self, DoorFailure> {
+        let Some(path) = locate_near_sidecar() else {
+            return Err(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "near_sidecar_missing",
+                "cloak-near attestation helper binary was not found. Build guest/near or set CLOAK_NEAR_BIN.",
+            ));
+        };
+        Ok(Self::new(path))
+    }
+
+    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
+        self.tor_socks_override = addr;
+        self
+    }
+
+    pub fn sidecar_path(&self) -> &Path {
+        &self.sidecar_path
+    }
+
+    /// Lists live NEAR models via `cloak-near`'s `models` request.
+    pub async fn models(&self, use_tor: bool, require_pq: bool) -> Result<Vec<u8>, DoorFailure> {
+        let route = self.build_route_json(use_tor)?;
+        let req = json!({
+            "request": "models",
+            "route": route,
+            "require_pq": require_pq,
+        });
+        let answer = self.invoke_once(&req).await?;
+        parse_near_models_answer(&answer)
+    }
+
+    /// Runs hardware TEE & GPU attestation verification via `cloak-near`'s `check` request.
+    pub async fn check(
+        &self,
+        model: &str,
+        use_tor: bool,
+        proof_age_secs: u64,
+        require_pq: bool,
+    ) -> Result<NearAttestationProof, DoorFailure> {
+        let route = self.build_route_json(use_tor)?;
+        let req = json!({
+            "request": "check",
+            "model": model,
+            "route": route,
+            "proof_age": proof_age_secs,
+            "require_pq": require_pq,
+        });
+        let answer = self.invoke_once(&req).await?;
+        parse_near_check_answer(&answer)
+    }
+
+    /// Executes an E2EE v3 attested completion via `cloak-near`'s `ask` request.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ask(
+        &self,
+        model: &str,
+        api_key: &str,
+        openai_body: &[u8],
+        use_tor: bool,
+        proof_age_secs: u64,
+        require_pq: bool,
+        require_signature: bool,
+    ) -> Result<NearCompletionResult, DoorFailure> {
+        if api_key.trim().is_empty() {
+            return Err(DoorFailure::new(
+                StatusCode::UNAUTHORIZED,
+                "near_api_key_missing",
+                "NEAR API key is not configured. Add your NEAR key in Settings → Private Cloud.",
+            ));
+        }
+        let body_val: Value = serde_json::from_slice(openai_body)
+            .map_err(|_| DoorFailure::invalid("NEAR chat body must be valid JSON."))?;
+        let route = self.build_route_json(use_tor)?;
+        let req = json!({
+            "request": "ask",
+            "model": model,
+            "route": route,
+            "proof_age": proof_age_secs,
+            "key": api_key,
+            "body": body_val,
+            "require_pq": require_pq,
+            "require_signature": require_signature,
+        });
+        let answer = self.invoke_once(&req).await?;
+        parse_near_ask_answer(&answer)
+    }
+
+    fn build_route_json(&self, use_tor: bool) -> Result<Value, DoorFailure> {
+        if !use_tor {
+            return Ok(json!({"via": "direct"}));
+        }
+        let socks = match self.tor_socks_override {
+            Some(addr) if addr.ip().is_loopback() => Some(addr),
+            Some(_) => None,
+            None => probe_local_tor_socks(DEFAULT_TOR_PROBE_TIMEOUT),
+        };
+        let Some(addr) = socks else {
+            return Err(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "tor_down",
+                "Tor routing is required for NEAR, but no local Tor SOCKS5 proxy is listening on 127.0.0.1.",
+            ));
+        };
+        Ok(json!({
+            "via": "tor_tcp",
+            "addr": addr.to_string(),
+            "near_identity": fresh_tor_identity(),
+            "intel_identity": fresh_tor_identity(),
+        }))
+    }
+
+    async fn invoke_once(&self, request: &Value) -> Result<Value, DoorFailure> {
+        let mut line = serde_json::to_vec(request)
+            .map_err(|_| DoorFailure::invalid("Failed to serialize NEAR sidecar request."))?;
+        line.push(b'\n');
+
+        let mut child = Command::new(&self.sidecar_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|err| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "near_sidecar_spawn_failed",
+                    format!("Could not start cloak-near helper: {err}"),
+                )
+            })?;
+
+        let mut stdin = child.stdin.take().ok_or_else(|| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "near_sidecar_io",
+                "Failed to open stdin pipe to cloak-near.",
+            )
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "near_sidecar_io",
+                "Failed to open stdout pipe from cloak-near.",
+            )
+        })?;
+
+        let io_fut = async move {
+            stdin.write_all(&line).await.map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "near_sidecar_io",
+                    format!("Failed writing request to cloak-near: {e}"),
+                )
+            })?;
+            stdin.flush().await.map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "near_sidecar_io",
+                    format!("Failed flushing request to cloak-near: {e}"),
+                )
+            })?;
+            drop(stdin);
+
+            let mut reader = BufReader::new(stdout);
+            let mut resp_line = String::new();
+            let n = reader.read_line(&mut resp_line).await.map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "near_sidecar_io",
+                    format!("Failed reading answer from cloak-near: {e}"),
+                )
+            })?;
+            let _ = child.wait().await;
+            if n == 0 || resp_line.trim().is_empty() {
+                return Err(DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "near_sidecar_empty",
+                    "cloak-near exited without returning an answer.",
+                ));
+            }
+            serde_json::from_str::<Value>(resp_line.trim())
+                .map_err(|_| DoorFailure::invalid_upstream())
+        };
+
+        tokio::time::timeout(SIDECAR_TIMEOUT, io_fut)
+            .await
+            .map_err(|_| {
+                DoorFailure::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "near_timed_out",
+                    "NEAR attestation or inference timed out.",
+                )
+            })?
+    }
+}
+
+fn fresh_tor_identity() -> String {
+    let mut bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+#[derive(Deserialize)]
+struct WireProofLine {
+    passed_at: u64,
+    model_servers: usize,
+    gpus: usize,
+    model_key: String,
+    gateway_tls_key_sha256: String,
+    #[serde(default)]
+    tls_protocol: Option<String>,
+    #[serde(default)]
+    tls_cipher_suite: Option<String>,
+    #[serde(default)]
+    tls_key_exchange: Option<String>,
+}
+
+impl From<WireProofLine> for NearAttestationProof {
+    fn from(w: WireProofLine) -> Self {
+        let hybrid_pqc = w
+            .tls_key_exchange
+            .as_deref()
+            .is_some_and(|kex| kex.to_ascii_uppercase().contains("MLKEM"));
+        Self {
+            passed_at: w.passed_at,
+            model_servers: w.model_servers,
+            gpus: w.gpus,
+            model_key: w.model_key,
+            gateway_tls_key_sha256: w.gateway_tls_key_sha256,
+            tls_protocol: w.tls_protocol,
+            tls_cipher_suite: w.tls_cipher_suite,
+            tls_key_exchange: w.tls_key_exchange,
+            hybrid_pqc,
+        }
+    }
+}
+
+fn parse_stopped_failure(val: &Value) -> DoorFailure {
+    let stop = val.get("stop").and_then(Value::as_str).unwrap_or("failed");
+    let code_num = val.get("code").and_then(Value::as_u64);
+    let text = val
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("NEAR request failed.")
+        .to_string();
+
+    match stop {
+        "status" => match code_num {
+            Some(401) => DoorFailure::new(StatusCode::UNAUTHORIZED, "near_unauthorized", text),
+            Some(402) => DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "insufficient_funds", text),
+            Some(404) => DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", text),
+            Some(429) => DoorFailure::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", text),
+            _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "near_upstream_error", text),
+        },
+        "refused" | "pin" => DoorFailure::new(StatusCode::BAD_GATEWAY, "attestation_failed", text),
+        "connect" | "fetch" => {
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", text)
+        }
+        "request" | "line" => DoorFailure::invalid(text),
+        _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "near_failed", text),
+    }
+}
+
+pub fn parse_near_models_answer(val: &Value) -> Result<Vec<u8>, DoorFailure> {
+    match val.get("answer").and_then(Value::as_str) {
+        Some("models") => {
+            let models = val
+                .get("models")
+                .ok_or_else(DoorFailure::invalid_upstream)?;
+            serde_json::to_vec(models).map_err(|_| DoorFailure::invalid_upstream())
+        }
+        Some("stopped") => Err(parse_stopped_failure(val)),
+        _ => Err(DoorFailure::invalid_upstream()),
+    }
+}
+
+pub fn parse_near_check_answer(val: &Value) -> Result<NearAttestationProof, DoorFailure> {
+    match val.get("answer").and_then(Value::as_str) {
+        Some("passed") => {
+            let proof_val = val
+                .get("proof")
+                .cloned()
+                .ok_or_else(DoorFailure::invalid_upstream)?;
+            let wire: WireProofLine =
+                serde_json::from_value(proof_val).map_err(|_| DoorFailure::invalid_upstream())?;
+            Ok(NearAttestationProof::from(wire))
+        }
+        Some("stopped") => Err(parse_stopped_failure(val)),
+        _ => Err(DoorFailure::invalid_upstream()),
+    }
+}
+
+pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, DoorFailure> {
+    match val.get("answer").and_then(Value::as_str) {
+        Some("replied") => {
+            let proof_val = val
+                .get("proof")
+                .cloned()
+                .ok_or_else(DoorFailure::invalid_upstream)?;
+            let wire: WireProofLine =
+                serde_json::from_value(proof_val).map_err(|_| DoorFailure::invalid_upstream())?;
+            let reply_val = val
+                .get("reply")
+                .ok_or_else(DoorFailure::invalid_upstream)?;
+            let reply_bytes =
+                serde_json::to_vec(reply_val).map_err(|_| DoorFailure::invalid_upstream())?;
+
+            let sig = val.get("signature").and_then(Value::as_object);
+            let signature_status = sig
+                .and_then(|s| s.get("status"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let signature_kind = sig
+                .and_then(|s| s.get("kind"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let signature_detail = sig
+                .and_then(|s| s.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            Ok(NearCompletionResult {
+                proof: NearAttestationProof::from(wire),
+                reply_bytes,
+                signature_status,
+                signature_kind,
+                signature_detail,
+            })
+        }
+        Some("stopped") => Err(parse_stopped_failure(val)),
+        _ => Err(DoorFailure::invalid_upstream()),
+    }
+}
+
+/// Result of querying Venice's `/models` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VeniceModelsResult {
+    pub models_json: Vec<u8>,
+    pub model_ids: Vec<String>,
+    pub via_tor: bool,
+    pub latency_ms: u64,
+}
+
+/// Direct HTTPS / Tor (`socks5h://`) Venice AI client with strict header allowlist
+/// and zero redirects. Never logs the API key.
+#[derive(Debug, Clone)]
+pub struct VeniceClient {
+    base_url: String,
+    use_tor: bool,
+    tor_socks_override: Option<SocketAddr>,
+}
+
+impl VeniceClient {
+    pub fn new(use_tor: bool) -> Self {
+        Self::with_base_url(DEFAULT_VENICE_BASE_URL, use_tor)
+    }
+
+    pub fn with_base_url(base_url: impl Into<String>, use_tor: bool) -> Self {
+        Self {
+            base_url: base_url.into().trim().trim_end_matches('/').to_string(),
+            use_tor,
+            tor_socks_override: None,
+        }
+    }
+
+    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
+        self.tor_socks_override = addr;
+        self
+    }
+
+    fn build_http_client(&self) -> Result<(Client, bool), DoorFailure> {
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120));
+
+        if self.use_tor {
+            let socks = match self.tor_socks_override {
+                Some(addr) if addr.ip().is_loopback() => Some(addr),
+                Some(_) => None,
+                None => probe_local_tor_socks(DEFAULT_TOR_PROBE_TIMEOUT),
+            };
+            let Some(addr) = socks else {
+                return Err(DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "tor_down",
+                    "Tor routing is required for Venice, but no local Tor SOCKS5 proxy is listening on 127.0.0.1.",
+                ));
+            };
+            let proxy_url = format!("socks5h://{addr}");
+            let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "tor_down",
+                    format!("Invalid Tor SOCKS5 proxy address: {e}"),
+                )
+            })?;
+            builder = builder.proxy(proxy);
+        } else {
+            builder = builder.no_proxy();
+        }
+
+        let client = builder.build().map_err(|e| {
+            DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "venice_client_error",
+                format!("Could not construct Venice HTTP client: {e}"),
+            )
+        })?;
+        Ok((client, self.use_tor))
+    }
+
+    pub async fn fetch_models(&self, api_key: &str) -> Result<VeniceModelsResult, DoorFailure> {
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Err(DoorFailure::new(
+                StatusCode::UNAUTHORIZED,
+                "venice_api_key_missing",
+                "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+            ));
+        }
+        let (http, via_tor) = self.build_http_client()?;
+        let endpoint = format!("{}/models", self.base_url);
+        let started = Instant::now();
+        let resp = http
+            .get(&endpoint)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    if via_tor { "tor_down" } else { "venice_unreachable" },
+                    format!("Could not reach Venice API: {e}"),
+                )
+            })?;
+        let latency_ms = started.elapsed().as_millis().max(1) as u64;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
+        if !status.is_success() {
+            return Err(map_venice_http_error(status));
+        }
+
+        let root: Value =
+            serde_json::from_slice(&bytes).map_err(|_| DoorFailure::invalid_upstream())?;
+        let model_ids = root
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.get("id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(VeniceModelsResult {
+            models_json: bytes.to_vec(),
+            model_ids,
+            via_tor,
+            latency_ms,
+        })
+    }
+
+    pub async fn chat_completions(
+        &self,
+        api_key: &str,
+        openai_body: &[u8],
+    ) -> Result<Vec<u8>, DoorFailure> {
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Err(DoorFailure::new(
+                StatusCode::UNAUTHORIZED,
+                "venice_api_key_missing",
+                "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+            ));
+        }
+        let (http, via_tor) = self.build_http_client()?;
+        let endpoint = format!("{}/chat/completions", self.base_url);
+        let resp = http
+            .post(&endpoint)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(openai_body.to_vec())
+            .send()
+            .await
+            .map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    if via_tor { "tor_down" } else { "venice_unreachable" },
+                    format!("Could not reach Venice API: {e}"),
+                )
+            })?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
+        if !status.is_success() {
+            return Err(map_venice_http_error(status));
+        }
+        Ok(bytes.to_vec())
+    }
+}
+
+fn map_venice_http_error(status: reqwest::StatusCode) -> DoorFailure {
+    match status.as_u16() {
+        401 | 403 => DoorFailure::new(
+            StatusCode::UNAUTHORIZED,
+            "venice_unauthorized",
+            "Venice rejected the configured API key.",
+        ),
+        402 => DoorFailure::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "insufficient_funds",
+            "Venice account has insufficient credits for this request.",
+        ),
+        404 => DoorFailure::new(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            "Venice does not serve the requested model.",
+        ),
+        429 => DoorFailure::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Venice rate-limited this request. Retry shortly.",
+        ),
+        code => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "venice_upstream_error",
+            format!("Venice returned HTTP {code}."),
+        ),
+    }
+}
+
+/// Live cloud transport settings synchronized from `CloakConfig` whenever firewall toggles change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudRouteSettings {
+    pub near_tor: bool,
+    pub near_require_signature: bool,
+    pub near_proof_age_secs: u64,
+    pub near_require_pq: bool,
+    pub token_tor: bool,
+    pub default_near_model: String,
+}
+
+impl Default for CloudRouteSettings {
+    fn default() -> Self {
+        Self {
+            near_tor: false,
+            near_require_signature: false,
+            near_proof_age_secs: 600,
+            near_require_pq: false,
+            token_tor: true,
+            default_near_model: DEFAULT_NEAR_MODEL.to_string(),
+        }
+    }
+}
+
+impl CloudRouteSettings {
+    pub fn from_config(cfg: &CloakConfig) -> Self {
+        Self {
+            near_tor: cfg.firewall_snapshot.near_tor,
+            near_require_signature: cfg.firewall_snapshot.near_require_signature,
+            near_proof_age_secs: 600,
+            near_require_pq: false,
+            token_tor: cfg.firewall_snapshot.token_tor,
+            default_near_model: if cfg.default_route == DoorRoute::Near
+                && !cfg.default_model.trim().is_empty()
+                && cfg.default_model != "cloak-local"
+            {
+                cfg.default_model.clone()
+            } else {
+                DEFAULT_NEAR_MODEL.to_string()
+            },
+        }
+    }
+}
+
+/// Live composite `UpstreamAdapter` routing every `DoorRoute` to its real local or cloud
+/// transport while honoring live firewall toggles (`near_tor`, `near_require_signature`, `token_tor`)
+/// and reading keys strictly from `EncryptedCredentialStore`.
+pub struct CompositeUpstreamAdapter {
+    local: Arc<LoopbackUpstreamAdapter>,
+    credentials: Arc<Mutex<EncryptedCredentialStore>>,
+    settings: Arc<Mutex<CloudRouteSettings>>,
+    near_sidecar_override: Option<PathBuf>,
+    venice_base_url_override: Option<String>,
+    tor_socks_override: Option<SocketAddr>,
+}
+
+impl CompositeUpstreamAdapter {
+    pub fn new(
+        local: Arc<LoopbackUpstreamAdapter>,
+        credentials: Arc<Mutex<EncryptedCredentialStore>>,
+        settings: Arc<Mutex<CloudRouteSettings>>,
+    ) -> Self {
+        Self {
+            local,
+            credentials,
+            settings,
+            near_sidecar_override: None,
+            venice_base_url_override: None,
+            tor_socks_override: None,
+        }
+    }
+
+    pub fn with_near_sidecar_override(mut self, path: Option<PathBuf>) -> Self {
+        self.near_sidecar_override = path;
+        self
+    }
+
+    pub fn with_venice_base_url_override(mut self, base_url: Option<String>) -> Self {
+        self.venice_base_url_override = base_url;
+        self
+    }
+
+    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
+        self.tor_socks_override = addr;
+        self
+    }
+
+    pub fn sync_from_config(&self, cfg: &CloakConfig) {
+        if let Ok(mut guard) = self.settings.lock() {
+            *guard = CloudRouteSettings::from_config(cfg);
+        }
+    }
+
+    fn current_settings(&self) -> CloudRouteSettings {
+        self.settings
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
+        let client = match &self.near_sidecar_override {
+            Some(path) => NearSidecarClient::new(path),
+            None => NearSidecarClient::discover()?,
+        };
+        Ok(client.with_tor_socks_override(self.tor_socks_override))
+    }
+
+    fn build_venice_client(&self, use_tor: bool) -> VeniceClient {
+        let client = match &self.venice_base_url_override {
+            Some(base) => VeniceClient::with_base_url(base, use_tor),
+            None => VeniceClient::new(use_tor),
+        };
+        client.with_tor_socks_override(self.tor_socks_override)
+    }
+
+    fn near_api_key(&self) -> Option<String> {
+        self.credentials
+            .lock()
+            .ok()
+            .and_then(|c| c.near_api_key().map(str::to_string))
+    }
+
+    fn venice_api_key(&self) -> Option<String> {
+        self.credentials
+            .lock()
+            .ok()
+            .and_then(|c| c.venice_api_key().map(str::to_string))
+    }
+}
+
+impl UpstreamAdapter for CompositeUpstreamAdapter {
+    fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            match route {
+                DoorRoute::Local => self.local.list_models(route).await,
+                DoorRoute::Near => {
+                    let s = self.current_settings();
+                    let client = self.build_near_client()?;
+                    client.models(s.near_tor, s.near_require_pq).await
+                }
+                DoorRoute::Venice => {
+                    let s = self.current_settings();
+                    let key = self.venice_api_key().ok_or_else(|| {
+                        DoorFailure::new(
+                            StatusCode::UNAUTHORIZED,
+                            "venice_api_key_missing",
+                            "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                        )
+                    })?;
+                    let client = self.build_venice_client(s.token_tor);
+                    Ok(client.fetch_models(&key).await?.models_json)
+                }
+                DoorRoute::Tempo => {
+                    let sender_note = match locate_sender_sidecar() {
+                        Some(p) => format!("cloak-sender located at {}", p.display()),
+                        None => "cloak-sender sidecar not yet built or bundled".to_string(),
+                    };
+                    Err(DoorFailure::new(
+                        StatusCode::PAYMENT_REQUIRED,
+                        "tempo_wallet_required",
+                        format!(
+                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
+                        ),
+                    ))
+                }
+                DoorRoute::Zkapi => Err(DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "zkapi_requires_sealed_vm",
+                    "zkAPI Anon Inference requires the Phase-3 Hyper-V NIC-less Linux guest VM for unlinkable one-time ZK keys over Tor.",
+                )),
+            }
+        })
+    }
+
+    fn complete<'a>(
+        &'a self,
+        route: DoorRoute,
+        openai_body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            match route {
+                DoorRoute::Local => self.local.complete(route, openai_body).await,
+                DoorRoute::Near => {
+                    let s = self.current_settings();
+                    let key = self.near_api_key().ok_or_else(|| {
+                        DoorFailure::new(
+                            StatusCode::UNAUTHORIZED,
+                            "near_api_key_missing",
+                            "NEAR API key is not configured. Add your NEAR key in Settings → Private Cloud.",
+                        )
+                    })?;
+                    let model = serde_json::from_slice::<Value>(&openai_body)
+                        .ok()
+                        .and_then(|v| v.get("model")?.as_str().map(str::to_string))
+                        .filter(|m| !m.trim().is_empty() && m != "cloak-local")
+                        .unwrap_or_else(|| s.default_near_model.clone());
+                    let client = self.build_near_client()?;
+                    let result = client
+                        .ask(
+                            &model,
+                            &key,
+                            &openai_body,
+                            s.near_tor,
+                            s.near_proof_age_secs,
+                            s.near_require_pq,
+                            s.near_require_signature,
+                        )
+                        .await?;
+                    Ok(result.reply_bytes)
+                }
+                DoorRoute::Venice => {
+                    let s = self.current_settings();
+                    let key = self.venice_api_key().ok_or_else(|| {
+                        DoorFailure::new(
+                            StatusCode::UNAUTHORIZED,
+                            "venice_api_key_missing",
+                            "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                        )
+                    })?;
+                    let client = self.build_venice_client(s.token_tor);
+                    client.chat_completions(&key, &openai_body).await
+                }
+                DoorRoute::Tempo => {
+                    let sender_note = match locate_sender_sidecar() {
+                        Some(p) => format!("cloak-sender located at {}", p.display()),
+                        None => "cloak-sender sidecar not yet built or bundled".to_string(),
+                    };
+                    Err(DoorFailure::new(
+                        StatusCode::PAYMENT_REQUIRED,
+                        "tempo_wallet_required",
+                        format!(
+                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
+                        ),
+                    ))
+                }
+                DoorRoute::Zkapi => Err(DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "zkapi_requires_sealed_vm",
+                    "zkAPI Anon Inference requires the Phase-3 Hyper-V NIC-less Linux guest VM for unlinkable one-time ZK keys over Tor.",
+                )),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::http::HeaderMap;
+    use axum::routing::{get, post};
+    use cloak_core::SecretStore;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn parses_near_helper_protocol_answers_and_hybrid_pqc() {
+        let passed = json!({
+            "answer": "passed",
+            "sent": false,
+            "proof": {
+                "passed_at": 1764630000u64,
+                "model_servers": 3,
+                "gpus": 8,
+                "model_key": "aa".repeat(32),
+                "gateway_tls_key_sha256": "bb".repeat(32),
+                "tls_protocol": "TLS 1.3",
+                "tls_cipher_suite": "TLS13_AES_256_GCM_SHA384",
+                "tls_key_exchange": "X25519MLKEM768"
+            }
+        });
+        let proof = parse_near_check_answer(&passed).unwrap();
+        assert_eq!(proof.model_servers, 3);
+        assert_eq!(proof.gpus, 8);
+        assert!(proof.hybrid_pqc);
+        assert!(proof.summary().contains("PQ-TLS"));
+
+        let replied = json!({
+            "answer": "replied",
+            "sent": true,
+            "proof": passed["proof"],
+            "reply": {
+                "id": "chatcmpl-near-1",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}]
+            },
+            "signature": {
+                "status": "verified",
+                "kind": "provider_tee",
+                "chat_id": "chatcmpl-near-1",
+                "signing_algo": "ed25519",
+                "signing_address": "0xabc",
+                "request_hash": "11",
+                "response_hash": "22"
+            }
+        });
+        let completion = parse_near_ask_answer(&replied).unwrap();
+        assert_eq!(completion.signature_status.as_deref(), Some("verified"));
+        assert_eq!(completion.signature_kind.as_deref(), Some("provider_tee"));
+
+        let stopped = json!({
+            "answer": "stopped",
+            "sent": false,
+            "stop": "refused",
+            "text": "Intel quote MRTD mismatch"
+        });
+        let err = parse_near_check_answer(&stopped).unwrap_err();
+        assert_eq!(err.code, "attestation_failed");
+        assert_eq!(err.status, StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn venice_client_and_composite_adapter_work_with_live_mock_and_fail_closed_tor() {
+        let mock_venice = Router::new()
+            .route(
+                "/models",
+                get(|headers: HeaderMap| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer venice-test-key" {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+                    }
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "object": "list",
+                            "data": [{"id": "llama-3.3-70b"}, {"id": "qwen3-235b"}]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/chat/completions",
+                post(|headers: HeaderMap, body: bytes::Bytes| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer venice-test-key" {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
+                    }
+                    let req: Value = serde_json::from_slice(&body).unwrap();
+                    let msg = req["messages"][0]["content"].as_str().unwrap_or("");
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "id": "chatcmpl-venice-1",
+                            "choices": [{
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": { "role": "assistant", "content": format!("Venice: {msg}") }
+                            }]
+                        })),
+                    )
+                }),
+            );
+
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_venice).await;
+        });
+
+        let base_url = format!("http://127.0.0.1:{port}");
+        let direct_client = VeniceClient::with_base_url(&base_url, false);
+        let models = direct_client.fetch_models("venice-test-key").await.unwrap();
+        assert_eq!(models.model_ids, vec!["llama-3.3-70b", "qwen3-235b"]);
+        assert!(!models.via_tor);
+
+        // Wrong key rejected cleanly
+        let bad = direct_client.fetch_models("wrong-key").await.unwrap_err();
+        assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+
+        // Fail-closed Tor when use_tor=true and non-loopback override / unreachable Tor
+        let tor_client = VeniceClient::with_base_url(&base_url, true)
+            .with_tor_socks_override(Some(SocketAddr::from(([192, 168, 1, 1], 9050))));
+        let tor_err = tor_client.fetch_models("venice-test-key").await.unwrap_err();
+        assert_eq!(tor_err.code, "tor_down");
+        assert_eq!(tor_err.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        // CompositeUpstreamAdapter routing Venice + honest Tempo/zkAPI responses
+        let dir = tempfile::tempdir().unwrap();
+        let mut creds = EncryptedCredentialStore::open(
+            dir.path().join("credentials.enc"),
+            SecretStore::new(dir.path()),
+        )
+        .unwrap();
+        creds
+            .set_venice_api_key(Some("venice-test-key".to_string()))
+            .unwrap();
+
+        let local = Arc::new(LoopbackUpstreamAdapter::new(None).unwrap());
+        let settings = Arc::new(Mutex::new(CloudRouteSettings {
+            token_tor: false,
+            ..Default::default()
+        }));
+        let composite = CompositeUpstreamAdapter::new(
+            local,
+            Arc::new(Mutex::new(creds)),
+            settings,
+        )
+        .with_venice_base_url_override(Some(base_url));
+
+        let reply = composite
+            .complete(
+                DoorRoute::Venice,
+                br#"{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hello"}]}"#
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+        let reply_json: Value = serde_json::from_slice(&reply).unwrap();
+        assert_eq!(
+            reply_json["choices"][0]["message"]["content"].as_str(),
+            Some("Venice: hello")
+        );
+
+        let tempo_err = composite.list_models(DoorRoute::Tempo).await.unwrap_err();
+        assert_eq!(tempo_err.code, "tempo_wallet_required");
+        let zkapi_err = composite.list_models(DoorRoute::Zkapi).await.unwrap_err();
+        assert_eq!(zkapi_err.code, "zkapi_requires_sealed_vm");
+
+        server_task.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn near_sidecar_client_executes_real_subprocess_protocol() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mock_bin = dir.path().join("mock-cloak-near");
+        let script = r#"#!/bin/sh
+IFS= read -r line
+case "$line" in
+  *'"request":"check"'*)
+    printf '{"answer":"passed","sent":false,"proof":{"passed_at":1764630000,"model_servers":2,"gpus":4,"model_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gateway_tls_key_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tls_protocol":"TLS 1.3","tls_key_exchange":"X25519MLKEM768"}}\n'
+    ;;
+  *'"request":"ask"'*)
+    printf '{"answer":"replied","sent":true,"proof":{"passed_at":1764630000,"model_servers":2,"gpus":4,"model_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gateway_tls_key_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tls_protocol":"TLS 1.3","tls_key_exchange":"X25519MLKEM768"},"reply":{"id":"chatcmpl-1","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Attested reply"}}]},"signature":{"status":"verified","kind":"provider_tee","chat_id":"chatcmpl-1","signing_algo":"ed25519","signing_address":"0x123","request_hash":"11","response_hash":"22"}}\n'
+    ;;
+  *)
+    printf '{"answer":"models","sent":false,"models":{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B"}]}}\n'
+    ;;
+esac
+"#;
+        std::fs::write(&mock_bin, script).unwrap();
+        std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let client = NearSidecarClient::new(&mock_bin);
+
+        let models = client.models(false, false).await.unwrap();
+        assert!(String::from_utf8_lossy(&models).contains("Qwen/Qwen3.8-27B"));
+
+        let proof = client.check("Qwen/Qwen3.8-27B", false, 600, false).await.unwrap();
+        assert_eq!(proof.gpus, 4);
+        assert!(proof.hybrid_pqc);
+
+        let res = client
+            .ask(
+                "Qwen/Qwen3.8-27B",
+                "near-test-key",
+                br#"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"hi"}]}"#,
+                false,
+                600,
+                false,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.signature_status.as_deref(), Some("verified"));
+        assert!(String::from_utf8_lossy(&res.reply_bytes).contains("Attested reply"));
+
+        // Tor requested with unreachable / invalid override fails closed with tor_down!
+        let tor_client = NearSidecarClient::new(&mock_bin)
+            .with_tor_socks_override(Some(SocketAddr::from(([10, 0, 0, 1], 9050))));
+        let err = tor_client
+            .check("Qwen/Qwen3.8-27B", true, 600, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "tor_down");
+    }
+}

@@ -5,6 +5,7 @@
 //! reached NEAR ([`Stop::sent`]). The account key comes only inside an `ask`
 //! line, is used for that request and dropped with it; no answer quotes it.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -72,6 +73,13 @@ enum RouteLine {
         near_identity: String,
         intel_identity: String,
     },
+    /// Through tor's loopback TCP SOCKS5 port (e.g., `127.0.0.1:9050` on Windows).
+    #[serde(rename = "tor_tcp")]
+    TorTcp {
+        addr: SocketAddr,
+        near_identity: String,
+        intel_identity: String,
+    },
 }
 
 impl RouteLine {
@@ -89,6 +97,23 @@ impl RouteLine {
                 let tor = |user| {
                     Route::Tor(Proxy {
                         addr: SocksAddr::Unix(socket),
+                        user,
+                        password: PASSWORD,
+                    })
+                };
+                Routes {
+                    near: tor(near_identity),
+                    intel: tor(intel_identity),
+                }
+            }
+            RouteLine::TorTcp {
+                addr,
+                near_identity,
+                intel_identity,
+            } => {
+                let tor = |user| {
+                    Route::Tor(Proxy {
+                        addr: SocksAddr::Tcp(*addr),
                         user,
                         password: PASSWORD,
                     })
@@ -288,7 +313,7 @@ fn unreadable(error: &serde_json::Error) -> String {
 /// chat endpoint's connection. The route is a socket file on this machine
 /// whose listener counts each connection and closes it; nothing leaves
 /// this machine.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod checks {
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;

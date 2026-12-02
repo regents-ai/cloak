@@ -8,14 +8,15 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
-    AgentAutoWirer, CloakConfig, DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, FirewallLevel,
-    LocalToolDetector, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
-    PlatformKind, PrivacyShieldPolicy, ScrubEngine, ScrubSecretHit, SecurityProfile, SpendLedger,
+    AgentAutoWirer, CloakConfig, DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute,
+    EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex, LocalToolDetector,
+    MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PlatformKind,
+    PrivacyShieldPolicy, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
     format_micro_usd, generate_app_api_key, storage,
 };
 use cloak_door::{
-    DoorServer, DoorState, LoopbackUpstreamAdapter, discover_loopback_servers,
-    verify_door_connection,
+    CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
+    UpstreamAdapter, discover_loopback_servers, verify_door_connection,
 };
 use serde::Serialize;
 
@@ -44,6 +45,10 @@ enum Commands {
     McpProxy(McpProxyArgs),
     /// Detect, wire, or unwire local coding agents (Claude Code, Codex, OpenCode, Goose, etc.).
     Agents(AgentsArgs),
+    /// Index and search local folders with SQLite FTS5 + Obsidian metadata (100% on-device).
+    Rag(RagArgs),
+    /// Export or inspect portable password-encrypted `.cloakvault` wallet backups.
+    Vault(VaultArgs),
 }
 
 #[derive(Debug, Args)]
@@ -171,6 +176,72 @@ enum AgentsAction {
     },
 }
 
+#[derive(Debug, Args)]
+struct RagArgs {
+    #[command(subcommand)]
+    action: RagAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum RagAction {
+    /// Add and index a local folder into Cloak's on-device SQLite FTS5 index.
+    Index {
+        /// Folder path to index.
+        path: PathBuf,
+        /// Optional custom SQLite database path.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search indexed local folders using BM25 + Obsidian metadata.
+    Search {
+        /// Search query string.
+        query: String,
+        /// Maximum number of line-cited hits to return.
+        #[arg(long, default_value_t = 6)]
+        limit: usize,
+        /// Optional custom SQLite database path.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct VaultArgs {
+    #[command(subcommand)]
+    action: VaultAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultAction {
+    /// Export encrypted wallets from Cloak's credential store into a portable `.cloakvault` file.
+    Export {
+        /// Destination `.cloakvault` file path.
+        dest: PathBuf,
+        /// Name of environment variable holding the recovery passphrase (reads from stdin if omitted).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        /// Optional custom encrypted credential store path (`credentials.enc`).
+        #[arg(long)]
+        credentials: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify and inspect a `.cloakvault` backup file read-only without importing keys.
+    Inspect {
+        /// Path to the `.cloakvault` file to verify and inspect.
+        file: PathBuf,
+        /// Name of environment variable holding the recovery passphrase (reads from stdin if omitted).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -179,6 +250,8 @@ fn main() -> ExitCode {
         Commands::Scrub(args) => run_scrub(args),
         Commands::McpProxy(args) => run_mcp_proxy(args),
         Commands::Agents(args) => run_agents(args),
+        Commands::Rag(args) => run_rag(args),
+        Commands::Vault(args) => run_vault(args),
     }
 }
 
@@ -325,12 +398,20 @@ fn run_serve(args: ServeArgs) -> ExitCode {
     }
 
     let local_url = args.local_url.or_else(|| cfg.local_server_url.clone());
-    let upstream = match LoopbackUpstreamAdapter::new(local_url) {
+    let local_adapter = match LoopbackUpstreamAdapter::new(local_url) {
         Ok(adapter) => Arc::new(adapter),
         Err(err) => {
             eprintln!("cloak serve: {err}");
             return ExitCode::FAILURE;
         }
+    };
+    let upstream: Arc<dyn UpstreamAdapter> = match EncryptedCredentialStore::open_default() {
+        Ok(creds) => Arc::new(CompositeUpstreamAdapter::new(
+            local_adapter,
+            Arc::new(Mutex::new(creds)),
+            Arc::new(Mutex::new(CloudRouteSettings::from_config(&cfg))),
+        )),
+        Err(_) => local_adapter,
     };
 
     let ledger_path = storage::default_data_dir().join("spend-ledger.json");
@@ -837,6 +918,197 @@ fn run_agents(args: AgentsArgs) -> ExitCode {
     }
 }
 
+fn run_rag(args: RagArgs) -> ExitCode {
+    match args.action {
+        RagAction::Index { path, db, json } => {
+            let db_path = db.unwrap_or_else(LocalFolderRagIndex::default_db_path);
+            let mut index = match LocalFolderRagIndex::open(&db_path) {
+                Ok(i) => i,
+                Err(err) => {
+                    eprintln!("cloak rag index: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match index.add_and_index_folder(&path) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!(
+                            "Indexed {} ({}) — {} files, {} chunks, {} tags, {} wikilinks.",
+                            summary.name,
+                            summary.path,
+                            summary.file_count,
+                            summary.chunk_count,
+                            summary.tag_count,
+                            summary.wikilink_count
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak rag index: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        RagAction::Search {
+            query,
+            limit,
+            db,
+            json,
+        } => {
+            let db_path = db.unwrap_or_else(LocalFolderRagIndex::default_db_path);
+            let index = match LocalFolderRagIndex::open(&db_path) {
+                Ok(i) => i,
+                Err(err) => {
+                    eprintln!("cloak rag search: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match index.search(&query, limit) {
+                Ok(hits) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&hits) {
+                            println!("{s}");
+                        }
+                    } else if hits.is_empty() {
+                        println!("No matches.");
+                    } else {
+                        for hit in &hits {
+                            println!(
+                                "{} ({}) [score {:.2}]",
+                                hit.relative_path, hit.citation, hit.score
+                            );
+                            if let Some(ref title) = hit.title {
+                                println!("  title: {title}");
+                            }
+                            println!("  {}\n", hit.snippet.replace('\n', "\n  "));
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak rag search: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+fn read_passphrase(env_var: Option<&str>) -> Result<String, String> {
+    if let Some(var_name) = env_var {
+        let val = std::env::var(var_name)
+            .map_err(|_| format!("environment variable '{var_name}' is not set"))?;
+        if val.trim().is_empty() {
+            return Err(format!("environment variable '{var_name}' is empty"));
+        }
+        return Ok(val);
+    }
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("failed reading passphrase from stdin: {e}"))?;
+    let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+    if trimmed.trim().is_empty() {
+        return Err("passphrase is required via --passphrase-env <ENV_VAR> or stdin".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn run_vault(args: VaultArgs) -> ExitCode {
+    match args.action {
+        VaultAction::Export {
+            dest,
+            passphrase_env,
+            credentials,
+            json,
+        } => {
+            let passphrase = match read_passphrase(passphrase_env.as_deref()) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let store = match credentials {
+                Some(cred_path) => {
+                    let key_dir = cred_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(storage::default_data_dir);
+                    EncryptedCredentialStore::open(cred_path, SecretStore::new(key_dir))
+                }
+                None => EncryptedCredentialStore::open_default(),
+            };
+            let store = match store {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match store.export_cloakvault(&passphrase, &dest) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!("{} (sha256: {})", summary.summary, summary.sha256_prefix);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        VaultAction::Inspect {
+            file,
+            passphrase_env,
+            json,
+        } => {
+            let passphrase = match read_passphrase(passphrase_env.as_deref()) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("cloak vault inspect: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match EncryptedCredentialStore::inspect_cloakvault(&file, &passphrase) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!(
+                            "Valid .cloakvault v{} (exported {}) — {} wallet(s):",
+                            summary.version,
+                            summary.exported_at,
+                            summary.entries.len()
+                        );
+                        for entry in &summary.entries {
+                            println!("  - {:?}: {}", entry.kind, entry.address);
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak vault inspect: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
     out.clear();
     let mut limited = reader.take((max_bytes + 2) as u64);
@@ -943,5 +1215,30 @@ mod tests {
         let _ = Cli::try_parse_from(["cloak", "agents", "detect", "--json"]).unwrap();
         let _ = Cli::try_parse_from(["cloak", "agents", "wire", "claude-code"]).unwrap();
         let _ = Cli::try_parse_from(["cloak", "agents", "unwire", "claude-code"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "rag", "index", "/tmp/notes", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak", "rag", "search", "firewall", "--limit", "5", "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "vault",
+            "export",
+            "backup.cloakvault",
+            "--passphrase-env",
+            "CLOAK_VAULT_PASS",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "vault",
+            "inspect",
+            "backup.cloakvault",
+            "--passphrase-env",
+            "CLOAK_VAULT_PASS",
+            "--json",
+        ])
+        .unwrap();
     }
 }

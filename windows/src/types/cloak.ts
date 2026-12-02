@@ -167,6 +167,13 @@ export interface ChatTurnRequest {
   model: string;
   prompt: string;
   allowScrubAndSend?: boolean;
+  useRag?: boolean;
+}
+
+export interface RagCitationDto {
+  relativePath: string;
+  citation: string;
+  snippet: string;
 }
 
 export interface ChatTurnResponse {
@@ -183,7 +190,115 @@ export interface ChatTurnResponse {
   signatureStatus: string | null;
   guarantees: string[];
   timestamp: string;
+  citations?: RagCitationDto[];
+  attestationSummary?: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Phase-2 IPC DTOs (docs/windows-plan.md Section 4 verbatim)
+// ---------------------------------------------------------------------------
+
+export interface DiscoveredLocalServerDto {
+  kind: string;
+  baseUrl: string;
+  models: string[];
+  active: boolean;
+}
+
+export interface RagFolderDto {
+  id: string;
+  path: string;
+  name: string;
+  fileCount: number;
+  chunkCount: number;
+  tagCount: number;
+  wikilinkCount: number;
+  lastIndexedAt: string | null;
+  watching: boolean;
+}
+
+export interface RagHitDto {
+  folderId: string;
+  relativePath: string;
+  citation: string;
+  snippet: string;
+  score: number;
+  title: string | null;
+  tags: string[];
+  wikilinks: string[];
+}
+
+export interface ProviderCredentialsStatusDto {
+  hasNearKey: boolean;
+  hasVeniceKey: boolean;
+  nearSidecarAvailable: boolean;
+  nearSidecarPath: string | null;
+  senderSidecarAvailable: boolean;
+  torSocksAvailable: boolean;
+  torSocksAddr: string | null;
+  activeLocalServerUrl: string | null;
+}
+
+export interface NearAttestationResultDto {
+  ok: boolean;
+  model: string;
+  modelServers: number;
+  gpus: number;
+  modelKeyFingerprint: string | null;
+  gatewayTlsSha256: string | null;
+  tlsProtocol: string | null;
+  tlsKeyExchange: string | null;
+  hybridPqc: boolean;
+  summary: string;
+}
+
+export interface VeniceConnectionCheckDto {
+  ok: boolean;
+  modelCount: number;
+  sampleModels: string[];
+  viaTor: boolean;
+  latencyMs: number;
+  summary: string;
+}
+
+export type VaultWalletKind = "tempo" | "venice" | "arc" | "zkapi";
+
+export interface VaultWalletDto {
+  id: string;
+  kind: VaultWalletKind;
+  address: string;
+  label: string;
+  createdAt: string;
+}
+
+export interface VaultExportResultDto {
+  path: string;
+  entryCount: number;
+  sha256Prefix: string;
+  summary: string;
+}
+
+export interface VaultInspectResultDto {
+  version: number;
+  exportedAt: string;
+  entries: VaultWalletDto[];
+}
+
+export interface VaultImportResultDto {
+  importedCount: number;
+  skippedDuplicates: number;
+  wallets: VaultWalletDto[];
+}
+
+export const VAULT_WALLET_KIND_META: Record<
+  VaultWalletKind,
+  { label: string; rail: string }
+> = {
+  tempo: { label: "Tempo", rail: "Boundless Tempo USDC.e" },
+  venice: { label: "Venice", rail: "Base USDC (x402 gasless)" },
+  arc: { label: "Arc", rail: "Arc Mainnet USDC bridge" },
+  zkapi: { label: "zkAPI", rail: "Ethereum Mainnet ETH (ZK)" },
+};
 
 export interface TripwirePromptEvent {
   id: string;

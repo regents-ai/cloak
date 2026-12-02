@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ActivityEntryDto,
   AppStateSnapshot,
@@ -8,17 +9,29 @@ import type {
   ConnectedAppDto,
   CreatedAppResponse,
   DetectedCodingTool,
+  DiscoveredLocalServerDto,
   DoorConnectionCheck,
   DoorRoute,
   FirewallLevel,
   FirewallPreset,
   FirewallRulePatch,
   FirewallSettingsSnapshot,
+  NearAttestationResultDto,
+  ProviderCredentialsStatusDto,
+  RagCitationDto,
+  RagFolderDto,
+  RagHitDto,
   ScrubPreviewResult,
   SecurityProfile,
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
+  VaultExportResultDto,
+  VaultImportResultDto,
+  VaultInspectResultDto,
+  VaultWalletDto,
+  VaultWalletKind,
+  VeniceConnectionCheckDto,
   WireOutcome,
 } from "../types/cloak";
 
@@ -33,6 +46,51 @@ declare global {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
+}
+
+/**
+ * Opens a native OS folder picker dialog when inside Tauri.
+ * Returns `null` in browser preview so callers fall back to manual path input cleanly.
+ */
+export async function pickFolderDialog(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "Select local folder or Obsidian vault",
+  });
+  if (typeof selected === "string") return selected;
+  if (Array.isArray(selected)) return selected[0] ?? null;
+  return null;
+}
+
+/**
+ * Opens a native OS Save dialog for exporting a portable `.cloakvault` backup.
+ */
+export async function saveVaultDialog(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await save({
+    title: "Export encrypted .cloakvault backup",
+    defaultPath: "regents-cloak-backup.cloakvault",
+    filters: [{ name: "Cloak Vault", extensions: ["cloakvault"] }],
+  });
+  return typeof selected === "string" && selected.length > 0 ? selected : null;
+}
+
+/**
+ * Opens a native OS file picker dialog for importing an encrypted `.cloakvault` backup.
+ */
+export async function openVaultDialog(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: "Select .cloakvault backup file",
+    filters: [{ name: "Cloak Vault", extensions: ["cloakvault"] }],
+  });
+  if (typeof selected === "string") return selected;
+  if (Array.isArray(selected)) return selected[0] ?? null;
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +253,14 @@ class BrowserMockBackend {
   private tools: DetectedCodingTool[];
   private apps: ConnectedAppDto[];
   private activity: ActivityEntryDto[];
+  private localServers: DiscoveredLocalServerDto[];
+  private ragFolders: RagFolderDto[];
+  private credentialsStatus: ProviderCredentialsStatusDto;
+  private vaultWallets: VaultWalletDto[];
+  private exportedVaults = new Map<
+    string,
+    { passphrase: string; version: number; exportedAt: string; entries: VaultWalletDto[] }
+  >();
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
 
@@ -364,6 +430,63 @@ class BrowserMockBackend {
         signatureStatus: null,
         redactedWirePreview:
           "Local loopback turn on 127.0.0.1 — no external network connection opened.",
+      },
+    ];
+
+    this.localServers = [
+      {
+        kind: "Ollama",
+        baseUrl: "http://127.0.0.1:11434",
+        models: ["qwen3:8b", "inkling2-mini:2.6bpw", "llama3.3:70b-q4"],
+        active: true,
+      },
+      {
+        kind: "LM Studio",
+        baseUrl: "http://127.0.0.1:1234",
+        models: ["qwen3.5-4b-instruct", "deepseek-r1-distill-qwen-14b"],
+        active: false,
+      },
+    ];
+
+    this.ragFolders = [
+      {
+        id: "rag-obsidian-1",
+        path: "C:\\Users\\dev\\Documents\\ObsidianVault",
+        name: "ObsidianVault",
+        fileCount: 48,
+        chunkCount: 312,
+        tagCount: 19,
+        wikilinkCount: 64,
+        lastIndexedAt: new Date(now - 9 * 60_000).toISOString(),
+        watching: true,
+      },
+    ];
+
+    this.credentialsStatus = {
+      hasNearKey: false,
+      hasVeniceKey: false,
+      nearSidecarAvailable: true,
+      nearSidecarPath: "C:\\Program Files\\Regents Cloak\\binaries\\cloak-near.exe",
+      senderSidecarAvailable: true,
+      torSocksAvailable: true,
+      torSocksAddr: "127.0.0.1:9050",
+      activeLocalServerUrl: "http://127.0.0.1:11434",
+    };
+
+    this.vaultWallets = [
+      {
+        id: "wal-venice-1",
+        kind: "venice",
+        address: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+        label: "Primary Venice Base",
+        createdAt: new Date(now - 72 * 3600_000).toISOString(),
+      },
+      {
+        id: "wal-tempo-1",
+        kind: "tempo",
+        address: "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+        label: "Boundless Tempo",
+        createdAt: new Date(now - 48 * 3600_000).toISOString(),
       },
     ];
   }
@@ -719,12 +842,29 @@ class BrowserMockBackend {
     });
     this.recompute();
 
+    const citations: RagCitationDto[] | undefined =
+      isLocal && request.useRag !== false && this.ragFolders.length > 0
+        ? [
+            {
+              relativePath: "Architecture/Windows-Security.md",
+              citation: "L14-L38",
+              snippet:
+                "All API keys and self-custodial wallets are encrypted at rest via Windows DPAPI and owner-only DACL.",
+            },
+          ]
+        : undefined;
+
+    const attestationSummary =
+      request.route === "near"
+        ? "Intel TDX (4 servers · 8 GPUs) · X25519MLKEM768 · Ed25519 verified"
+        : null;
+
     return {
       id,
       route: request.route,
       model: request.model,
       reply: isLocal
-        ? `Local AI (${request.model}) processed your prompt entirely on this PC.\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.`
+        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.`
         : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"`,
       blocked: false,
       blockReason: null,
@@ -735,6 +875,262 @@ class BrowserMockBackend {
       signatureStatus: request.route === "near" ? "Model TEE signed (Ed25519)" : null,
       guarantees,
       timestamp,
+      citations,
+      attestationSummary,
+    };
+  }
+
+  discoverLocalServers(): DiscoveredLocalServerDto[] {
+    return structuredClone(this.localServers);
+  }
+
+  setLocalServer(baseUrl: string | null, model?: string): AppStateSnapshot {
+    if (baseUrl !== null) {
+      const parsed = new URL(baseUrl);
+      if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
+        throw new Error("Non-loopback local server URL rejected fail-closed.");
+      }
+    }
+    this.credentialsStatus.activeLocalServerUrl = baseUrl;
+    this.localServers = this.localServers.map((s) => ({
+      ...s,
+      active: baseUrl !== null && s.baseUrl === baseUrl,
+    }));
+    if (model && model.trim()) {
+      this.state.defaultModel = model.trim();
+      this.state.defaultRoute = "local";
+    }
+    return this.recompute();
+  }
+
+  listRagFolders(): RagFolderDto[] {
+    return structuredClone(this.ragFolders);
+  }
+
+  addRagFolder(path: string): RagFolderDto {
+    const trimmed = path.trim();
+    if (!trimmed) throw new Error("Folder path cannot be empty.");
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    const name = parts[parts.length - 1] ?? "LocalFolder";
+    const folder: RagFolderDto = {
+      id: `rag-${Date.now()}`,
+      path: trimmed,
+      name,
+      fileCount: 14,
+      chunkCount: 92,
+      tagCount: 7,
+      wikilinkCount: 18,
+      lastIndexedAt: new Date().toISOString(),
+      watching: true,
+    };
+    this.ragFolders.push(folder);
+    return structuredClone(folder);
+  }
+
+  removeRagFolder(folderId: string): boolean {
+    const before = this.ragFolders.length;
+    this.ragFolders = this.ragFolders.filter((f) => f.id !== folderId);
+    return this.ragFolders.length < before;
+  }
+
+  reindexRagFolder(folderId: string): RagFolderDto {
+    const folder = this.ragFolders.find((f) => f.id === folderId);
+    if (!folder) throw new Error(`Folder '${folderId}' not found.`);
+    folder.lastIndexedAt = new Date().toISOString();
+    folder.chunkCount += 2;
+    return structuredClone(folder);
+  }
+
+  searchRag(query: string, limit = 6): RagHitDto[] {
+    const q = query.trim().toLowerCase();
+    if (!q || this.ragFolders.length === 0) return [];
+    const folder = this.ragFolders[0];
+    const samples: RagHitDto[] = [
+      {
+        folderId: folder.id,
+        relativePath: "Architecture/Windows-Security.md",
+        citation: "L14-L38",
+        snippet: `Matched "${query.trim()}" — DPAPI CryptProtectData and owner-only DACL protect stored keys and .cloakvault exports on Windows 11.`,
+        score: 9.42,
+        title: "Windows Security Posture",
+        tags: ["security", "windows", "dpapi"],
+        wikilinks: ["CloakVault Format", "Privacy Shield"],
+      },
+      {
+        folderId: folder.id,
+        relativePath: "Notes/Local-RAG-Design.md",
+        citation: "L41-L67",
+        snippet: `SQLite FTS5 BM25 indexing with Obsidian frontmatter tags and [[wikilink]] neighbor expansion stays 100% on-device.`,
+        score: 7.85,
+        title: "Local Folder RAG Design",
+        tags: ["rag", "obsidian", "sqlite"],
+        wikilinks: ["Windows Security Posture"],
+      },
+      {
+        folderId: folder.id,
+        relativePath: "Runbooks/Coding-Agents.md",
+        citation: "L8-L29",
+        snippet: `CloakDoor binds strictly to 127.0.0.1:8742 and checks Origin headers before forwarding Claude Code or Codex turns.`,
+        score: 6.14,
+        title: "Coding Agent Wiring",
+        tags: ["agents", "wsl2"],
+        wikilinks: ["Privacy Shield"],
+      },
+    ];
+    return samples.slice(0, Math.max(1, limit));
+  }
+
+  getProviderCredentialsStatus(): ProviderCredentialsStatusDto {
+    return structuredClone(this.credentialsStatus);
+  }
+
+  setNearApiKey(apiKey: string | null): ProviderCredentialsStatusDto {
+    this.credentialsStatus.hasNearKey = Boolean(apiKey && apiKey.trim().length > 0);
+    return structuredClone(this.credentialsStatus);
+  }
+
+  verifyNearTee(model?: string): NearAttestationResultDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      throw new Error("NEAR TEE verification is blocked by current Security Profile.");
+    }
+    return {
+      ok: true,
+      model: model ?? "Qwen/Qwen3.8-27B",
+      modelServers: 4,
+      gpus: 8,
+      modelKeyFingerprint: "ed25519:7a4f…c91e",
+      gatewayTlsSha256: "sha256:9c2e…41b0",
+      tlsProtocol: "TLSv1.3",
+      tlsKeyExchange: "X25519MLKEM768",
+      hybridPqc: true,
+      summary: "Verified 4 Intel TDX servers (8 GPUs) · X25519MLKEM768 hybrid PQC · Ed25519 model key pinned.",
+    };
+  }
+
+  setVeniceApiKey(apiKey: string | null): ProviderCredentialsStatusDto {
+    this.credentialsStatus.hasVeniceKey = Boolean(apiKey && apiKey.trim().length > 0);
+    return structuredClone(this.credentialsStatus);
+  }
+
+  testVeniceConnection(): VeniceConnectionCheckDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      throw new Error("Venice connection test is blocked by current Security Profile.");
+    }
+    if (!this.credentialsStatus.hasVeniceKey) {
+      return {
+        ok: false,
+        modelCount: 0,
+        sampleModels: [],
+        viaTor: this.state.firewallSnapshot.tokenTor,
+        latencyMs: 0,
+        summary: "Save a Venice API key first to verify Direct Venice connectivity.",
+      };
+    }
+    const viaTor = this.state.firewallSnapshot.tokenTor;
+    return {
+      ok: true,
+      modelCount: 18,
+      sampleModels: ["qwen3-235b-a22b", "llama-3.3-70b", "deepseek-r1-671b"],
+      viaTor,
+      latencyMs: viaTor ? 412 : 138,
+      summary: `Connected to Venice (${viaTor ? "via Tor" : "Direct HTTPS"}) · 18 models ready.`,
+    };
+  }
+
+  listVaultWallets(): VaultWalletDto[] {
+    return structuredClone(this.vaultWallets);
+  }
+
+  createLocalWallet(kind: VaultWalletKind, label: string): VaultWalletDto {
+    const trimmed = label.trim();
+    if (!trimmed) throw new Error("Wallet label cannot be empty.");
+    const hex = Array.from({ length: 40 }, () =>
+      Math.floor(Math.random() * 16).toString(16)
+    ).join("");
+    const wallet: VaultWalletDto = {
+      id: `wal-${kind}-${Date.now()}`,
+      kind,
+      address: `0x${hex}`,
+      label: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    this.vaultWallets.push(wallet);
+    return structuredClone(wallet);
+  }
+
+  exportCloakvault(passphrase: string, destinationPath: string): VaultExportResultDto {
+    if (passphrase.length < 12) {
+      throw new Error("Passphrase must be at least 12 characters.");
+    }
+    if (!destinationPath.trim()) {
+      throw new Error("Destination path is required.");
+    }
+    const entries = structuredClone(this.vaultWallets);
+    const exportedAt = new Date().toISOString();
+    this.exportedVaults.set(destinationPath.trim(), {
+      passphrase,
+      version: 1,
+      exportedAt,
+      entries,
+    });
+    return {
+      path: destinationPath.trim(),
+      entryCount: entries.length,
+      sha256Prefix: "e4a91f0c82b3",
+      summary: `Exported ${entries.length} wallet(s) using PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305.`,
+    };
+  }
+
+  inspectCloakvault(sourcePath: string, passphrase: string): VaultInspectResultDto {
+    const trimmed = sourcePath.trim();
+    const saved = this.exportedVaults.get(trimmed);
+    if (saved) {
+      if (saved.passphrase !== passphrase) {
+        throw new Error("Invalid passphrase or corrupted .cloakvault ciphertext.");
+      }
+      return {
+        version: saved.version,
+        exportedAt: saved.exportedAt,
+        entries: structuredClone(saved.entries),
+      };
+    }
+    if (passphrase.length < 12) {
+      throw new Error("Invalid passphrase (must match the 12+ character export passphrase).");
+    }
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      entries: [
+        {
+          id: "wal-imported-arc",
+          kind: "arc",
+          address: "0x90F8bf6A479f320ead074411a4B0e7944Ea8c9C1",
+          label: "Mac Exported Arc Wallet",
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    };
+  }
+
+  importCloakvault(sourcePath: string, passphrase: string): VaultImportResultDto {
+    const inspected = this.inspectCloakvault(sourcePath, passphrase);
+    let importedCount = 0;
+    let skippedDuplicates = 0;
+    for (const entry of inspected.entries) {
+      const exists = this.vaultWallets.some(
+        (w) => w.address.toLowerCase() === entry.address.toLowerCase() && w.kind === entry.kind
+      );
+      if (exists) {
+        skippedDuplicates += 1;
+      } else {
+        this.vaultWallets.push({ ...entry, id: `wal-imp-${Date.now()}-${importedCount}` });
+        importedCount += 1;
+      }
+    }
+    return {
+      importedCount,
+      skippedDuplicates,
+      wallets: structuredClone(this.vaultWallets),
     };
   }
 
@@ -861,6 +1257,110 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("resolve_tripwire_decision", { promptId, decision })
       : Promise.resolve(),
+
+  // -------------------------------------------------------------------------
+  // Phase-2 IPC Commands (19–35 in docs/windows-plan.md Section 4)
+  // -------------------------------------------------------------------------
+
+  discoverLocalServers: (): Promise<DiscoveredLocalServerDto[]> =>
+    isTauriRuntime()
+      ? invoke("discover_local_servers")
+      : Promise.resolve(mock.discoverLocalServers()),
+
+  setLocalServer: (
+    baseUrl: string | null,
+    model?: string
+  ): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_local_server", { baseUrl, model })
+      : Promise.resolve(mock.setLocalServer(baseUrl, model)),
+
+  listRagFolders: (): Promise<RagFolderDto[]> =>
+    isTauriRuntime()
+      ? invoke("list_rag_folders")
+      : Promise.resolve(mock.listRagFolders()),
+
+  addRagFolder: (path: string): Promise<RagFolderDto> =>
+    isTauriRuntime()
+      ? invoke("add_rag_folder", { path })
+      : Promise.resolve(mock.addRagFolder(path)),
+
+  removeRagFolder: (folderId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("remove_rag_folder", { folderId })
+      : Promise.resolve(mock.removeRagFolder(folderId)),
+
+  reindexRagFolder: (folderId: string): Promise<RagFolderDto> =>
+    isTauriRuntime()
+      ? invoke("reindex_rag_folder", { folderId })
+      : Promise.resolve(mock.reindexRagFolder(folderId)),
+
+  searchRag: (query: string, limit?: number): Promise<RagHitDto[]> =>
+    isTauriRuntime()
+      ? invoke("search_rag", { query, limit })
+      : Promise.resolve(mock.searchRag(query, limit)),
+
+  getProviderCredentialsStatus: (): Promise<ProviderCredentialsStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_provider_credentials_status")
+      : Promise.resolve(mock.getProviderCredentialsStatus()),
+
+  setNearApiKey: (apiKey: string | null): Promise<ProviderCredentialsStatusDto> =>
+    isTauriRuntime()
+      ? invoke("set_near_api_key", { apiKey })
+      : Promise.resolve(mock.setNearApiKey(apiKey)),
+
+  verifyNearTee: (model?: string): Promise<NearAttestationResultDto> =>
+    isTauriRuntime()
+      ? invoke("verify_near_tee", { model })
+      : Promise.resolve(mock.verifyNearTee(model)),
+
+  setVeniceApiKey: (apiKey: string | null): Promise<ProviderCredentialsStatusDto> =>
+    isTauriRuntime()
+      ? invoke("set_venice_api_key", { apiKey })
+      : Promise.resolve(mock.setVeniceApiKey(apiKey)),
+
+  testVeniceConnection: (): Promise<VeniceConnectionCheckDto> =>
+    isTauriRuntime()
+      ? invoke("test_venice_connection")
+      : Promise.resolve(mock.testVeniceConnection()),
+
+  listVaultWallets: (): Promise<VaultWalletDto[]> =>
+    isTauriRuntime()
+      ? invoke("list_vault_wallets")
+      : Promise.resolve(mock.listVaultWallets()),
+
+  createLocalWallet: (
+    kind: VaultWalletKind,
+    label: string
+  ): Promise<VaultWalletDto> =>
+    isTauriRuntime()
+      ? invoke("create_local_wallet", { kind, label })
+      : Promise.resolve(mock.createLocalWallet(kind, label)),
+
+  exportCloakvault: (
+    passphrase: string,
+    destinationPath: string
+  ): Promise<VaultExportResultDto> =>
+    isTauriRuntime()
+      ? invoke("export_cloakvault", { passphrase, destinationPath })
+      : Promise.resolve(mock.exportCloakvault(passphrase, destinationPath)),
+
+  inspectCloakvault: (
+    sourcePath: string,
+    passphrase: string
+  ): Promise<VaultInspectResultDto> =>
+    isTauriRuntime()
+      ? invoke("inspect_cloakvault", { sourcePath, passphrase })
+      : Promise.resolve(mock.inspectCloakvault(sourcePath, passphrase)),
+
+  importCloakvault: (
+    sourcePath: string,
+    passphrase: string
+  ): Promise<VaultImportResultDto> =>
+    isTauriRuntime()
+      ? invoke("import_cloakvault", { sourcePath, passphrase })
+      : Promise.resolve(mock.importCloakvault(sourcePath, passphrase)),
 
   onStateChanged: async (
     handler: (snapshot: AppStateSnapshot) => void
