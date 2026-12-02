@@ -21,31 +21,16 @@ import {
   type DoorRoute,
   type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
-  type RagCitationDto,
   type RagFolderDto,
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
+import type { ChatHistory, ChatMessage } from "../lib/chatHistory";
 import { CloakTileLogo } from "../components/BrandMark";
 import { StatusPill } from "../components/Controls";
 
-interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  route: DoorRoute;
-  model: string;
-  blocked?: boolean;
-  secretKinds?: string[];
-  entitiesMasked?: number;
-  costMicroUsd?: number;
-  signatureStatus?: string | null;
-  attestationSummary?: string | null;
-  citations?: RagCitationDto[];
-  guarantees?: string[];
-}
-
 interface ChatViewProps {
+  history: ChatHistory;
   state: AppStateSnapshot;
   localServers: DiscoveredLocalServerDto[];
   ragFolders: RagFolderDto[];
@@ -110,6 +95,7 @@ interface ModelChoice {
 }
 
 export function ChatView({
+  history,
   state,
   localServers,
   ragFolders,
@@ -141,7 +127,8 @@ export function ChatView({
   const [useRag, setUseRag] = useState(true);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const { messages } = history;
+  const [confirmClear, setConfirmClear] = useState(false);
   const [sending, setSending] = useState(false);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -420,18 +407,19 @@ export function ChatView({
 
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const trimmed = prompt.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || history.busy) return;
+    const append = history.beginTurn();
     setSending(true);
     setError(null);
 
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: crypto.randomUUID(),
       role: "user",
       text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
       route,
       model: activeModel,
     };
-    setMessages((prev) => [...prev, userMsg]);
+    await append(userMsg);
     setPrompt("");
     setPreview(null);
 
@@ -444,24 +432,21 @@ export function ChatView({
         useRag: ragFolders.length > 0 ? useRag : false,
       });
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: resp.id,
-          role: "assistant",
-          text: resp.reply,
-          route: resp.route,
-          model: resp.model,
-          blocked: resp.blocked,
-          secretKinds: resp.secretKinds,
-          entitiesMasked: resp.entitiesMasked,
-          costMicroUsd: resp.costMicroUsd,
-          signatureStatus: resp.signatureStatus,
-          attestationSummary: resp.attestationSummary,
-          citations: resp.citations,
-          guarantees: resp.guarantees,
-        },
-      ]);
+      await append({
+        id: resp.id,
+        role: "assistant",
+        text: resp.reply,
+        route: resp.route,
+        model: resp.model,
+        blocked: resp.blocked,
+        secretKinds: resp.secretKinds,
+        entitiesMasked: resp.entitiesMasked,
+        costMicroUsd: resp.costMicroUsd,
+        signatureStatus: resp.signatureStatus,
+        attestationSummary: resp.attestationSummary,
+        citations: resp.citations,
+        guarantees: resp.guarantees,
+      });
       await onRefreshState();
       if (resp.blocked) {
         onAnnounce("Secret blocked before cloud dispatch");
@@ -551,8 +536,21 @@ export function ChatView({
               </option>
             ))}
           </select>
+          {(messages.length > 0 || history.saving) && !confirmClear && (
+            <button type="button" className="cloak-btn-secondary" disabled={history.busy} onClick={() => setConfirmClear(true)}>
+              Clear chat
+            </button>
+          )}
         </div>
       </header>
+      {confirmClear && <div role="group" aria-label="Clear chat" className="flex items-center gap-3">
+        <span>Delete this conversation from this PC?</span>
+        <button type="button" className="cloak-btn-danger" disabled={history.busy}
+          onClick={async () => { if (await history.change(null)) { setConfirmClear(false); onAnnounce("Chat cleared"); } }}>
+          Delete chat
+        </button>
+        <button type="button" className="cloak-btn-secondary" disabled={history.busy} onClick={() => setConfirmClear(false)}>Cancel</button>
+      </div>}
 
       {/* Main Split: Transcript + Active Guarantees Rail */}
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[1fr_256px]">
@@ -593,6 +591,7 @@ export function ChatView({
                 {messages.map((msg) => (
                   <article
                     key={msg.id}
+                    aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
                     className={`rounded-[9px] p-3.5 space-y-2 ${
                       msg.role === "user" ? "ml-10" : "mr-6"
                     }`}
@@ -893,7 +892,7 @@ export function ChatView({
                 {hasCloudSecrets && (
                   <button
                     type="button"
-                    disabled={sending}
+                    disabled={sending || history.busy}
                     onClick={() => void sendTurn(true)}
                     className="cloak-btn-secondary inline-flex items-center gap-1.5"
                   >
@@ -903,7 +902,7 @@ export function ChatView({
                 )}
                 <button
                   type="submit"
-                  disabled={sending || !prompt.trim()}
+                  disabled={sending || history.busy || !prompt.trim()}
                   className="cloak-btn-primary inline-flex items-center gap-1.5"
                 >
                   <Send aria-hidden="true" className="h-3.5 w-3.5" />

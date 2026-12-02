@@ -32,6 +32,7 @@ import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
 import { AppsFirewallView } from "./views/AppsFirewallView";
 import { ChatView } from "./views/ChatView";
+import { useChatHistory } from "./lib/chatHistory";
 import { LocalModelsView } from "./views/LocalModelsView";
 import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
@@ -84,7 +85,7 @@ function MainShell() {
     null
   );
   const [launchAtLogin, setLaunchAtLogin] = useState(true);
-  const [saveChatHistory, setSaveChatHistory] = useState(false);
+  const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
   const [statusMessage, setStatusMessage] = useState("");
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
@@ -416,18 +417,21 @@ function MainShell() {
         tabIndex={-1}
         className="min-w-0 flex-1 overflow-y-auto px-6 py-5"
       >
+        {(section === "general" || section === "chat") && history.error && (
+          <p role="alert" className="mb-3 text-sm">{history.error}</p>
+        )}
         {section === "general" && (
           <GeneralView
             state={state}
             launchAtLogin={launchAtLogin}
-            saveChatHistory={saveChatHistory}
+            saveChatHistory={history.saving}
+            historyBusy={history.busy || !isTauriRuntime()}
             onChangeLaunchAtLogin={(v) => {
               setLaunchAtLogin(v);
               announce(v ? "Launch at login enabled" : "Launch at login disabled");
             }}
-            onChangeSaveChatHistory={(v) => {
-              setSaveChatHistory(v);
-              announce(v ? "Chat history saving enabled" : "Chat history set to RAM only");
+            onChangeSaveChatHistory={async (v) => {
+              if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted");
             }}
             onSelectProfile={handleSelectProfile}
             onSelectPreset={handleApplyPreset}
@@ -462,6 +466,7 @@ function MainShell() {
 
         {section === "chat" && (
           <ChatView
+            history={history}
             state={state}
             localServers={localServers}
             ragFolders={ragFolders}

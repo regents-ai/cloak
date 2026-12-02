@@ -22,6 +22,7 @@ interface GeneralViewProps {
   state: AppStateSnapshot;
   launchAtLogin: boolean;
   saveChatHistory: boolean;
+  historyBusy: boolean;
   onChangeLaunchAtLogin: (v: boolean) => void;
   onChangeSaveChatHistory: (v: boolean) => void;
   onSelectProfile: (profile: SecurityProfile) => Promise<void>;
@@ -35,6 +36,7 @@ export function GeneralView({
   state,
   launchAtLogin,
   saveChatHistory,
+  historyBusy,
   onChangeLaunchAtLogin,
   onChangeSaveChatHistory,
   onSelectProfile,
@@ -327,11 +329,12 @@ export function GeneralView({
               Save chat history
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Off: new chats stay in RAM only and vanish when Cloak quits. Stored secrets use Windows DPAPI + owner-only DACL.
+              Save new chat messages on this PC, encrypted for your Windows account. Turning this off deletes your saved chat.
             </p>
           </div>
           <Switch
             id="save-history-switch"
+            disabled={historyBusy}
             label="Save chat history"
             checked={saveChatHistory}
             onChange={onChangeSaveChatHistory}
