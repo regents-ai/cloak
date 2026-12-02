@@ -24,4 +24,5 @@ host/.build/
 var/integration-review/
 
 __pycache__/
+web-tools/build/
 .DS_Store

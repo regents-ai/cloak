@@ -6,6 +6,10 @@ on:
       installer_run_id:
         description: Existing run whose installers should be tested again (leave empty for a new build)
         type: string
+      verify_websites:
+        description: Also check saved websites when retesting a recent installer
+        type: boolean
+        default: false
   push:
     branches: [windows/hyperv-boot]
 
@@ -87,6 +91,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: windows/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows/src-tauri -> target
@@ -131,6 +136,7 @@ jobs:
           sparse-checkout: |
             /windows/scripts/verify-clean-install.ps1
             /windows/scripts/verify-installed-guest.py
+            /windows/scripts/verify-installed-websites.py
       - uses: actions/download-artifact@v4
         with:
           name: cloak-windows-x64-${{ matrix.format }}
@@ -150,6 +156,12 @@ jobs:
           $installers = @(Get-ChildItem installer -File)
           if ($installers.Count -ne 1) { throw 'Expected exactly one installer.' }
           ./windows/scripts/verify-clean-install.ps1 -Installer $installers[0].FullName -KernelSha256 $env:KERNEL_SHA256 -InitrdSha256 $env:INITRD_SHA256 -ProofDirectory proof
+      - name: Import websites, capture an interactive page and read both offline
+        if: ${{ (!inputs.installer_run_id || inputs.verify_websites) && matrix.os == 'windows-2025' && matrix.format == 'setup' }}
+        shell: pwsh
+        run: |
+          $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
+          uv run windows/scripts/verify-installed-websites.py --exe $install.installedExecutable --proof proof/websites
       - name: Show Hyper-V errors from this runner
         if: failure() && steps.verify.outcome == 'failure'
         shell: pwsh

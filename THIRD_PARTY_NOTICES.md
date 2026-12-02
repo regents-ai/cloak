@@ -20,6 +20,10 @@ Regents Cloak integrates with and bundles the following upstream projects, open-
 
 ## Bundled Open-Source Software & Licenses
 
+### Offline website tools
+
+Cloak invokes the unmodified [Firecrawl Local 0.1.1](https://crates.io/crates/firecrawl-local/0.1.1) executable as a separate process. Its AGPL-3.0 license and pinned crate source archive ship alongside the executable in `web-tools`. Interactive capture includes the local browser launcher from [Browser Use 1.0.9](https://pypi.org/project/browser-use/1.0.9/) under MIT. The helper also includes Python, websockets and the PyInstaller bootloader. Their notices ship in the same directory.
+
 ### 1. llama.cpp (`b12858`)
 - **Source:** https://github.com/ggml-org/llama.cpp
 - **License:** MIT License

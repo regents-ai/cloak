@@ -5,7 +5,8 @@
   },
   "bundle": {
     "resources": {
-      "target/installer-guest": "guest"
+      "target/installer-guest": "guest",
+      "target/web-tools": "web-tools"
     }
   }
 }

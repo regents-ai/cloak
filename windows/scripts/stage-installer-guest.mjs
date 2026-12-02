@@ -1,4 +1,6 @@
 import { copyFile, mkdir } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const source = new URL("../../guest/build/amd64/", import.meta.url);
 const destination = new URL("../src-tauri/target/installer-guest/", import.meta.url);
@@ -7,3 +9,8 @@ await mkdir(destination, { recursive: true });
 for (const name of ["Image", "initrd.gz"]) {
   await copyFile(new URL(name, source), new URL(name, destination));
 }
+
+execFileSync("uv", ["run", "--python", "3.13",
+  fileURLToPath(new URL("../../web-tools/build.py", import.meta.url)),
+  fileURLToPath(new URL("../src-tauri/target/web-tools", import.meta.url)),
+], { stdio: "inherit" });

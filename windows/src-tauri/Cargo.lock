@@ -3506,6 +3506,7 @@ dependencies = [
  "chrono",
  "cloak-core",
  "cloak-door",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

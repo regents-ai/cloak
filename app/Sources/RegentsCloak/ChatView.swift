@@ -2804,7 +2804,10 @@ private struct LocalComposeControls: View {
                 .tip("Response effort: \(effort.detail)")
             }
 
-            Button(action: onAttachFiles) {
+            Menu {
+                Button("Attach files…", action: onAttachFiles)
+                Button("Import website…") { AppDelegate.current.showWebsiteImport() }
+            } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "paperclip")
                         .font(.caption.weight(.medium))
@@ -2815,11 +2818,12 @@ private struct LocalComposeControls: View {
                 .padding(.horizontal, 9)
                 .frame(minHeight: 26)
                 .contentShape(.capsule)
-            }
+            } primaryAction: { onAttachFiles() }
+            .menuStyle(.button)
             .buttonStyle(.plain)
             .hover(Capsule())
             .glassEffect(.regular.interactive(), in: .capsule)
-            .tip("Attach local PDFs, documents, photos, audio/video files, Markdown, text, or code — or drag & drop them into the message box.")
+            .tip("Attach files, or open the menu to import a website for offline reading.")
 
             Button(action: onOpenLocalAccess) {
                 HStack(spacing: 5) {

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Cloud,
   Cpu,
   MessageSquare,
@@ -36,7 +37,9 @@ import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 
-type NavSection = "chat" | "apps" | "local" | "cloud" | "general";
+type NavSection = "chat" | "apps" | "local" | "websites" | "cloud" | "general";
+
+const WebsitesView = lazy(() => import("./views/WebsitesView"));
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -46,6 +49,7 @@ const NAV_ITEMS: Array<{
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "apps", label: "Apps & Firewall", icon: Shield },
   { id: "local", label: "Local Models", icon: Cpu },
+  { id: "websites", label: "Websites", icon: BookOpen },
   { id: "cloud", label: "Private Cloud", icon: Cloud },
   { id: "general", label: "General", icon: Settings },
 ];
@@ -448,6 +452,12 @@ function MainShell() {
             onPreviewTripwire={handlePreviewTripwire}
             onAnnounce={announce}
           />
+        )}
+
+        {section === "websites" && (
+          <Suspense fallback={<p role="status">Opening Websites…</p>}>
+            <WebsitesView localModel={state.defaultModel} />
+          </Suspense>
         )}
 
         {section === "chat" && (

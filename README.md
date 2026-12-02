@@ -37,6 +37,14 @@ Requires Apple Silicon and macOS 26 or later (macOS 27+ for optional Darkbloom i
 
 **Windows test builds** include the x86-64 Linux guest. Install the setup executable or MSI on a PC with Hyper-V enabled. Using an account with permission to run Hyper-V VMs, open Cloak, choose **Private Cloud**, and click **Start Sealed VM**. [Windows build and verification guide](docs/windows-plan.md#verify-the-installed-windows-app)
 
+## Save a website for offline reading (test builds)
+
+On Windows, open **Websites** in the sidebar. On Mac, open **Settings → Local Models → Offline Data → Saved websites** or start from the attachment menu in Local AI chat.
+
+Paste an address and choose **This page** or **Linked pages** to preview text with Firecrawl Local. The linked-page option follows up to 25 pages in that part of the site. For pages that need a click or sign-in, choose **Interactive page**. Cloak opens a fresh Chrome, Chromium or Edge window using Browser Use. Reveal the content you want, return to Cloak and choose **Capture page**. Review the preview and choose **Save website**.
+
+Import contacts the source directly. Opening a saved copy reads local text, even after the site goes offline. Forms, video and live website actions still need the original site. Reading requires no account or model. Using a copy with Local AI is a separate choice.
+
 ## Cost & Payment Methods
 
 Regents Cloak is `$0` (MIT open source) for offline Local AI with no account or subscription; optional Private Cloud rails pay providers directly (see [regents.sh/pricing](https://regents.sh/pricing)):

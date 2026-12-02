@@ -111,6 +111,7 @@ struct SettingsView: View {
         var localTab: LocalSubTab = .models
         var cloudProvider: CloudProviderTab = .boundless
         var pendingInspectRequestID: UUID?
+        var importingWebsite = false
     }
 
     let settings: AppSettings
@@ -320,7 +321,7 @@ struct SettingsView: View {
                             case .projects:
                                 ProjectsPane(settings: settings)
                             case .offlineData:
-                                OfflineDataPane(settings: settings, manager: OfflineDataManager.shared)
+                                OfflineDataPane(settings: settings, manager: OfflineDataManager.shared, importingWebsite: $selection.importingWebsite)
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1822,12 +1823,15 @@ private struct FeedbackPane: View {
 private struct OfflineDataPane: View {
     @Bindable var settings: AppSettings
     @Bindable var manager: OfflineDataManager
+    @Binding var importingWebsite: Bool
 
     private static let pmcRegistryURL = URL(string: "https://registry.opendata.aws/ncbi-pmc/")!
     private static let pmcSyncCommand = "aws s3 ls s3://pmc-oa-opendata/ --no-sign-request"
 
     var body: some View {
         Form {
+            SavedWebsitesSection(settings: settings, projectID: settings.activeProjectProfile?.id, importing: $importingWebsite)
+                .id(settings.activeProjectProfile?.id)
             ForEach(OfflineDataset.all) { dataset in
                 OfflineDatasetSection(dataset: dataset, settings: settings, manager: manager)
             }

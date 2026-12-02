@@ -301,20 +301,16 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Watch for:** Snapshot filename/date rotations on Kiwix ZIMs and CourtListener S3 CSVs (which can 404 older dated URLs); DevDocs index format changes; ZIM local search integration for Local Mode RAG.
 - **Boundary:** Downloads are explicit user actions permitted under all Security Profiles including `Local Mac only`, never automatic background fetches, and indexed offline data stays strictly inside Local Mode.
 
-### Firecrawl Local
-- **ID:** `firecrawl-local`
-- **Status:** Planned
-- **User benefit:** Give Cloak's local/connected agents a clean, single-binary localhost web-reading and document-parsing tool (`Read websites`) without bundling a full server stack or leaking queries to a hosted scraper.
-- **Cloak baseline:** Not yet implemented. Candidate everyday local utility after `OpenCode`/`Goose` presets and `Tinfoil`.
-- **Primary sources:** [Firecrawl `llms.txt`](https://docs.firecrawl.dev/llms.txt), [Firecrawl sitemap](https://docs.firecrawl.dev/sitemap.xml), [Firecrawl Local quickstart](https://docs.firecrawl.dev/quickstarts/firecrawl-local).
-- **Watch for:** Single-binary macOS ARM64 releases, `FIRECRAWL_CLOUD=off` behavior, localhost MCP/HTTP API stability, and Tor SOCKS5 routing support.
-- **Boundary:** Must enforce `FIRECRAWL_CLOUD=off` (otherwise defaults permit cloud search and blocked-page fallback) and explicitly verify whether outbound fetches route through Tor before claiming network-level anonymity.
+### Firecrawl Local and Browser Use
+
+The Windows test branch includes two ways to save web pages on Mac and Windows. Firecrawl Local 0.1.1 reads a page or up to 25 linked pages with cloud fallback disabled. Browser Use 1.0.9 opens a fresh local browser for the user to navigate before explicitly capturing the current page. Both return text for preview and offline storage. Neither requires a scraping service account or an AI model. The website sees a direct network connection during import.
+
+Upstream sources are the [Firecrawl Local quickstart](https://docs.firecrawl.dev/quickstarts/firecrawl-local) and [Browser Use](https://github.com/browser-use/browser-use).
 
 ### Watchlist (prospective, no implementation commitment)
 - **ID:** `watchlist-external`
 - **Status:** Watch
 - **Scope & boundaries:**
-  - **Browser Use** ([`browser-use/browser-use`](https://github.com/browser-use/browser-use)): Valuable interactive browser automation *after* `Firecrawl Local` web reading works well; defaults currently point to Browser Use Cloud and include telemetry unless explicitly disabled — requires a dedicated isolated browser profile and verified local/Tor network paths.
   - **Routstr + Cashu** ([`docs.cashu.space`](https://docs.cashu.space/faq)): Research-only advanced privacy payment rail; introduces mint custody, token recovery, and Bitcoin/Lightning funding outside Cloak's four-network model (`Ethereum`, `Base`, `Tempo`, `Arc`). Cashu unlinks issuance from redemption but does not hide IP addresses, timing, or prompt contents; reusable Routstr balances can correlate requests.
   - **Other inference / memory candidates:** **Phala / RedPill**, **Chutes**, **Maple / OpenSecret** (watch attestation/SDK maturity vs. NEAR & Tinfoil); **Letta / Mem0** (Cloak already exports Letta Trajectory v1 traces locally; keep local markdown/Hermes memory as default).
   - **Dropped:** **Vibe Kanban** (shut down — do not evaluate or integrate).

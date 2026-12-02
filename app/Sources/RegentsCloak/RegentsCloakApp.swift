@@ -1575,6 +1575,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showLocalModelsSettings(.voiceNotes)
     }
 
+    func showWebsiteImport() {
+        settingsSelection.importingWebsite = true
+        showLocalModelsSettings(.offlineData)
+    }
+
     /// Settings, on General with a specific sub-tab selected.
     func showGeneralSettings(_ tab: SettingsView.GeneralSubTab) {
         settingsSelection.generalTab = tab

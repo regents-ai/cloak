@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
+
 - The Windows setup executable and MSI include the x86-64 Linux guest. Open **Private Cloud** and click **Start Sealed VM** to boot it on a Hyper-V-enabled PC.
 - Windows has an x86-64 Linux guest build target. Cloak waits for a reply from the guest before showing the VM as running. The boot check records the Windows version and the exact guest files tested.
 
@@ -227,6 +229,8 @@ All notable changes to Cloak are documented in this file.
 ---
 
 ## Unreleased
+
+- Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
 - **Local negotiated-crypto session log (zero telemetry)**: Capture actual negotiated TLS metadata (`tls_protocol`, `tls_cipher_suite`, `tls_key_exchange`) directly from `rustls::ClientConnection` in `guest/near` (`cloak-near`), emit on `ProofLine`, decode into `NearProof`, display hybrid PQ (`X25519MLKEM768`) vs. classical ECC transport live in NEAR Gateway Insights and chat proof tooltips, and support local-only inclusion in Redacted Diagnostic Reports.
 - **Hybrid post-quantum TLS (`X25519MLKEM768`) in `cloak-near` and ML-DSA-65 release verification**: Switched `guest/near` (`cloak-near`) from `ring` to `aws-lc-rs` with `X25519MLKEM768` promoted to first preference in TLS 1.3 key exchange while retaining classical fallback groups. Added native Apple `CryptoKit` FIPS 204 `ML-DSA-65` release co-signature verification (`CloakControl.PostQuantumReleaseSignature`), `cloak verify-release` CLI subcommand, Keychain-backed `app/pq-release-sign.swift` signing helper, `app/build.sh` / `app/release.sh` / `app/publish.sh` release pipeline hooks, and **Settings → Status** ML-DSA-65 key fingerprint display.

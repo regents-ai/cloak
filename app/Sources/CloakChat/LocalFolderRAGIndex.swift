@@ -512,6 +512,18 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         }
     }
 
+    /// Removes a revoked website's cached excerpts, including when it was the
+    /// last approved folder and no future search will refresh the index.
+    public func removeFiles(in folder: URL) {
+        let prefix = folder.standardizedFileURL.path + "/"
+        lock.withLock {
+            guard FileManager.default.fileExists(atPath: databaseURL.path), ensureOpenLocked() else { return }
+            for path in loadFileMetadataLocked().keys where path.hasPrefix(prefix) {
+                deleteFileLocked(path: path)
+            }
+        }
+    }
+
     /// Wipes the on-disk local RAG index completely.
     public func clear() {
         lock.withLock {

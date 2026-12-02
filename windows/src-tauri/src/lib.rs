@@ -1,4 +1,5 @@
 pub mod contract;
+mod websites;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -3702,6 +3703,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(runtime.clone())
+        .manage(websites::ActiveImport::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -3750,6 +3752,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            websites::start_website_import,
+            websites::control_website_import,
+            websites::list_websites,
+            websites::save_website,
+            websites::read_website,
+            websites::remove_website,
             get_app_state,
             set_security_profile,
             apply_firewall_preset,
