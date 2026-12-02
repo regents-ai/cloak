@@ -67,17 +67,19 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
       "Expected both messages to have Windows DPAPI's protected-data header.");
     const checkedFiles = (await fs.readdir(directory)).filter(name =>
       name === filename || name.startsWith(filename + "-"));
+    const plaintext = [ephemeral, saved, '"text":' + JSON.stringify(answer)];
+    if (answer.length >= 8) plaintext.push(answer);
     for (const name of checkedFiles) {
       const bytes = await fs.readFile(path.join(directory, name));
       for (const encoding of ["utf8", "utf16le"]) {
-        for (const text of [ephemeral, saved]) {
-          assert.ok(!bytes.includes(Buffer.from(text, encoding)), "Readable prompt in " + name);
+        for (const text of plaintext) {
+          assert.ok(!bytes.includes(Buffer.from(text, encoding)), "Readable chat in " + name);
         }
       }
     }
     proof.historyFilesExamined = checkedFiles;
     proof.dpapiProtectedMessages = blobs.length;
-    proof.checks.push("Both saved messages are protected by Windows. No readable prompt appears in the chat database or its side files.");
+    proof.checks.push("Both saved messages are protected by Windows. No readable prompt or serialized reply appears in the chat database or its side files.");
 
     await button("General").click();
     const profiles = getPage().getByRole("radiogroup", {name: "Where AI can run"});
