@@ -1,3 +1,4 @@
+import WindowsUpdates from "../components/WindowsUpdates";
 import {
   CheckCircle2,
   Command,
@@ -337,6 +338,7 @@ export function GeneralView({
           />
         </div>
       </section>
+      <WindowsUpdates />
     </div>
   );
 }

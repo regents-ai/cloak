@@ -115,6 +115,17 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+      - name: Build isolated signed-update test fixture
+        working-directory: windows
+        shell: pwsh
+        run: ./scripts/build-updater-fixture.ps1 -OutputDirectory "$env:RUNNER_TEMP/updates-qa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloak-windows-update-qa
+          path: ${{ runner.temp }}/updates-qa/
+          if-no-files-found: error
+          retention-days: 30
+
   installed:
     needs: [guest, package]
     if: >-

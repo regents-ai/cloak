@@ -177,3 +177,11 @@ To build the installers, fetch the pinned sources on a Linux Docker builder with
 The **Windows Hyper-V guest boot** workflow tests both installers on separate, clean Windows Server 2022 and 2025 machines. The test opens the installed app, clicks its controls, and records the guest’s reply and shutdown in screenshots and JSON. It compares the installed files to independent checksums from the Linux build. To repeat the test on the exact same installers, run the workflow with their original GitHub Actions run ID while the guest and installer artifacts are available.
 
 For host-side debugging, the standalone `verify_hyperv_boot` Cargo example in `windows/src-tauri` accepts a guest directory and a new receipt path. It exercises the desktop boot operation with temporary app data.
+
+### Windows beta updates
+
+In **General → Windows updates**, select **Check for updates**, then **Install and restart**. The Windows app checks its own beta feed only on request. Tauri verifies the downloaded installer and the version bound to its signature before handing it to Windows.
+
+For a release, Authenticode-sign and timestamp the final setup file first. On the release Mac, run `uv run windows/scripts/sign-update.py --tag <windows-release-tag> --output <staged-feed.json> <final-setup.exe>` on those exact bytes. The optional MSI can be passed alongside the setup. This writes detached signatures and the feed, including installer hashes. The Windows update signing identity is stored in the release Mac's login Keychain, service `sh.regents.cloak.windows.updates`, account `release`. Back up that identity through the release owner's secure backup process. Its public key is in the Tauri configuration.
+
+Upload the signed installer to the Windows draft release, verify that exact download on a clean Windows account, then publish the prerelease and its staged feed at `windows/beta-update.json` on main. The separate updater QA kit uses a disposable signing identity and a loopback feed. Only release installers go on the download page.

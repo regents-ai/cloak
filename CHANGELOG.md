@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows settings can check for beta updates and install a package after verifying its Windows update signature and version.
+
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
 - The Windows setup executable and MSI include the x86-64 Linux guest. Open **Private Cloud** and click **Start Sealed VM** to boot it on a Hyper-V-enabled PC.
