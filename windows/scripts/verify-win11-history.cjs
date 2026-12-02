@@ -79,6 +79,24 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     proof.dpapiProtectedMessages = blobs.length;
     proof.checks.push("Both saved messages are protected by Windows. No readable prompt appears in the chat database or its side files.");
 
+    await button("General").click();
+    const profiles = getPage().getByRole("radiogroup", {name: "Where AI can run"});
+    const previousProfile = await profiles.getByRole("radio", {checked: true}).innerText();
+    await profiles.getByRole("radio", {name: "Cloud allowed", exact: true}).click();
+    await profiles.getByRole("radio", {name: "Cloud allowed", checked: true}).waitFor();
+    await button("Chat").click();
+    await button("NEAR TEE").click();
+    const blocked = "Cloak QA placeholder: -----BEGIN TEST PRIVATE KEY-----";
+    await getPage().getByRole("textbox", {name: "Message prompt"}).fill(blocked);
+    await button("Test Block").click();
+    await replies().last().getByText("Blocked before send", {exact: true}).waitFor();
+    await button("Sending…").waitFor({state: "hidden"});
+    assert.deepEqual(stored().blobs, blobs, "A refused turn changed saved chat history.");
+    await button("General").click();
+    await profiles.getByRole("radio", {name: previousProfile, exact: true}).click();
+    await profiles.getByRole("radio", {name: previousProfile, checked: true}).waitFor();
+    proof.checks.push("With saving on, the firewall blocked a synthetic private-key header before dispatch and saved neither message.");
+
     await restart();
     await checkSwitch(true);
     await button("Chat").click();
