@@ -3,8 +3,11 @@
 pub mod anthropic;
 pub mod cloud;
 pub mod error;
+pub mod llama_runtime;
 pub mod local_server;
+pub mod sender;
 pub mod server;
+pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
 pub use cloud::{
@@ -14,11 +17,26 @@ pub use cloud::{
     parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
 };
 pub use error::DoorFailure;
+pub use llama_runtime::{
+    LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
+    build_llama_server_args, locate_llama_server,
+};
 pub use local_server::{
     DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, discover_loopback_servers,
     is_loopback_url,
 };
+pub use sender::{
+    ArcBalanceSnapshot, SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP,
+    SENDER_FRAME_KEPT, SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN,
+    SENDER_MAX_FRAME_BYTES, SenderSidecarClient, TempoWalletSnapshot, ValidatedBridgeExecution,
+    exchange_sender_frames, read_wire_frame, write_wire_frame,
+};
 pub use server::{
     BoxFuture, DoorServer, DoorState, LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES,
     MAX_REQUEST_BODY_BYTES, UpstreamAdapter, build_router, verify_door_connection,
+};
+pub use zkapi::{
+    PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,
+    PayAsk, PayCallPayload, PayEvent, PayFrameClient, PayHeldEvent, PayRequestPayload, PayStream,
+    PayStreamOpener, PayViewPayload, ZkApiClient, read_pay_frame, write_pay_frame,
 };

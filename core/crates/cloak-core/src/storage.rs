@@ -596,6 +596,127 @@ mod windows_impl {
         };
         Ok(out)
     }
+
+    pub struct WinJobHandle(pub HANDLE);
+
+    // SAFETY: Windows Job Object kernel handles are kernel-synchronized and may be moved or
+    // dropped on any thread; all operations are performed exclusively through Win32 syscalls.
+    unsafe impl Send for WinJobHandle {}
+    unsafe impl Sync for WinJobHandle {}
+
+    impl Drop for WinJobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = ptr::null_mut();
+            }
+        }
+    }
+
+    pub fn create_kill_on_close_job() -> io::Result<WinJobHandle> {
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let handle = WinJobHandle(job);
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle.0,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(handle)
+    }
+
+    pub fn assign_pid_to_job(job: &WinJobHandle, pid: u32) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+
+        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if proc_handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = unsafe { AssignProcessToJobObject(job.0, proc_handle) };
+        let err = io::Error::last_os_error();
+        unsafe {
+            CloseHandle(proc_handle);
+        }
+        if ok == 0 {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+/// Cross-platform child-process lifetime guard.
+///
+/// On Windows, wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+/// so managed daemons (`tor.exe`, `llama-server.exe`, `cloak-sender.exe`) are guaranteed to
+/// terminate immediately if the parent process exits or crashes. On Unix, acts as a zero-cost
+/// marker while child lifecycles are bounded by explicit kill-on-drop and stdin/controller signals.
+pub struct ProcessJobObject {
+    #[cfg(windows)]
+    inner: windows_impl::WinJobHandle,
+}
+
+impl std::fmt::Debug for ProcessJobObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessJobObject").finish()
+    }
+}
+
+impl ProcessJobObject {
+    /// Creates a new Job Object configured to kill assigned processes on close.
+    pub fn new_kill_on_close() -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                inner: windows_impl::create_kill_on_close_job()?,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self {})
+        }
+    }
+
+    /// Assigns an existing child process ID to this Job Object.
+    pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            windows_impl::assign_pid_to_job(&self.inner, pid)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            Ok(())
+        }
+    }
+
+    /// Creates a Job Object and immediately assigns `pid` to it.
+    pub fn attach_pid(pid: u32) -> io::Result<Self> {
+        let job = Self::new_kill_on_close()?;
+        job.assign_pid(pid)?;
+        Ok(job)
+    }
 }
 
 #[cfg(test)]

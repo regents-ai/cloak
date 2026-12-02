@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use cloak_core::{CloakConfig, DoorRoute, EncryptedCredentialStore};
+use cloak_core::{
+    CloakConfig, DoorRoute, EncryptedCredentialStore, WalletKind, write_owner_only_atomically,
+};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use reqwest::Client;
@@ -15,7 +17,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::error::DoorFailure;
+use crate::sender::SenderSidecarClient;
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
+use crate::zkapi::ZkApiClient;
 
 pub const DEFAULT_VENICE_BASE_URL: &str = "https://api.venice.ai/api/v1";
 pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
@@ -759,6 +763,9 @@ pub struct CompositeUpstreamAdapter {
     near_sidecar_override: Option<PathBuf>,
     venice_base_url_override: Option<String>,
     tor_socks_override: Option<SocketAddr>,
+    sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
+    tempo_deposit_path: Option<PathBuf>,
+    zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
 }
 
 impl CompositeUpstreamAdapter {
@@ -774,6 +781,9 @@ impl CompositeUpstreamAdapter {
             near_sidecar_override: None,
             venice_base_url_override: None,
             tor_socks_override: None,
+            sender_client: Mutex::new(None),
+            tempo_deposit_path: None,
+            zkapi_client: Mutex::new(None),
         }
     }
 
@@ -790,6 +800,37 @@ impl CompositeUpstreamAdapter {
     pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
         self.tor_socks_override = addr;
         self
+    }
+
+    pub fn with_sender_client(self, client: Option<Arc<SenderSidecarClient>>) -> Self {
+        if let Ok(mut guard) = self.sender_client.lock() {
+            *guard = client;
+        }
+        self
+    }
+
+    pub fn with_tempo_deposit_path(mut self, path: Option<PathBuf>) -> Self {
+        self.tempo_deposit_path = path;
+        self
+    }
+
+    pub fn with_zkapi_client(self, client: Option<Arc<ZkApiClient>>) -> Self {
+        if let Ok(mut guard) = self.zkapi_client.lock() {
+            *guard = client;
+        }
+        self
+    }
+
+    pub fn set_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
+        if let Ok(mut guard) = self.sender_client.lock() {
+            *guard = client;
+        }
+    }
+
+    pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) {
+        if let Ok(mut guard) = self.zkapi_client.lock() {
+            *guard = client;
+        }
     }
 
     pub fn sync_from_config(&self, cfg: &CloakConfig) {
@@ -834,6 +875,28 @@ impl CompositeUpstreamAdapter {
             .ok()
             .and_then(|c| c.venice_api_key().map(str::to_string))
     }
+
+    fn tempo_private_key(&self) -> Option<String> {
+        self.credentials
+            .lock()
+            .ok()
+            .and_then(|c| c.wallet_private_key_for_kind(WalletKind::Tempo).map(str::to_string))
+    }
+
+    fn current_sender_client(&self) -> Option<Arc<SenderSidecarClient>> {
+        self.sender_client.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
+        self.zkapi_client.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn load_tempo_deposit(&self) -> Option<Value> {
+        let path = self.tempo_deposit_path.as_ref()?;
+        let bytes = std::fs::read(path).ok()?;
+        let val: Value = serde_json::from_slice(&bytes).ok()?;
+        if val.is_null() { None } else { Some(val) }
+    }
 }
 
 impl UpstreamAdapter for CompositeUpstreamAdapter {
@@ -859,6 +922,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     Ok(client.fetch_models(&key).await?.models_json)
                 }
                 DoorRoute::Tempo => {
+                    if let Some(sender) = self.current_sender_client() {
+                        return sender.list_boundless_models().await;
+                    }
                     let sender_note = match locate_sender_sidecar() {
                         Some(p) => format!("cloak-sender located at {}", p.display()),
                         None => "cloak-sender sidecar not yet built or bundled".to_string(),
@@ -867,15 +933,20 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         StatusCode::PAYMENT_REQUIRED,
                         "tempo_wallet_required",
                         format!(
-                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
+                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet and active cloak-sender ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
                         ),
                     ))
                 }
-                DoorRoute::Zkapi => Err(DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "zkapi_requires_sealed_vm",
-                    "zkAPI Anon Inference requires the Phase-3 Hyper-V NIC-less Linux guest VM for unlinkable one-time ZK keys over Tor.",
-                )),
+                DoorRoute::Zkapi => {
+                    if let Some(zkapi) = self.current_zkapi_client() {
+                        return zkapi.list_models().await;
+                    }
+                    Err(DoorFailure::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "zkapi_requires_sealed_vm",
+                        "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux guest VM to be running. Check Hyper-V preflight and start the zkAPI VM.",
+                    ))
+                }
             }
         })
     }
@@ -929,23 +1000,53 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     client.chat_completions(&key, &openai_body).await
                 }
                 DoorRoute::Tempo => {
-                    let sender_note = match locate_sender_sidecar() {
-                        Some(p) => format!("cloak-sender located at {}", p.display()),
-                        None => "cloak-sender sidecar not yet built or bundled".to_string(),
+                    let Some(key) = self.tempo_private_key() else {
+                        return Err(DoorFailure::new(
+                            StatusCode::PAYMENT_REQUIRED,
+                            "tempo_wallet_required",
+                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet. Create or import a Tempo wallet in Funds → Vault.",
+                        ));
                     };
+                    let Some(sender) = self.current_sender_client() else {
+                        let sender_note = match locate_sender_sidecar() {
+                            Some(p) => format!("cloak-sender located at {}", p.display()),
+                            None => "cloak-sender sidecar not yet built or bundled".to_string(),
+                        };
+                        return Err(DoorFailure::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "sender_sidecar_unavailable",
+                            format!("cloak-sender sidecar is not running ({sender_note})."),
+                        ));
+                    };
+                    let deposit = self.load_tempo_deposit();
+                    let deposit_path = self.tempo_deposit_path.clone();
+                    sender
+                        .boundless_chat_completion(
+                            &key,
+                            deposit,
+                            &openai_body,
+                            None,
+                            false,
+                            move |new_state| {
+                                if let Some(path) = &deposit_path {
+                                    write_owner_only_atomically(path, new_state)
+                                        .map_err(|e| e.to_string())?;
+                                }
+                                Ok(())
+                            },
+                        )
+                        .await
+                }
+                DoorRoute::Zkapi => {
+                    if let Some(zkapi) = self.current_zkapi_client() {
+                        return zkapi.chat_completion(&openai_body, None).await;
+                    }
                     Err(DoorFailure::new(
-                        StatusCode::PAYMENT_REQUIRED,
-                        "tempo_wallet_required",
-                        format!(
-                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_note}). Create or import a Tempo wallet in Funds → Vault."
-                        ),
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "zkapi_requires_sealed_vm",
+                        "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux guest VM to be running. Check Hyper-V preflight and start the zkAPI VM.",
                     ))
                 }
-                DoorRoute::Zkapi => Err(DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "zkapi_requires_sealed_vm",
-                    "zkAPI Anon Inference requires the Phase-3 Hyper-V NIC-less Linux guest VM for unlinkable one-time ZK keys over Tor.",
-                )),
             }
         })
     }
@@ -1189,5 +1290,101 @@ esac
             .await
             .unwrap_err();
         assert_eq!(err.code, "tor_down");
+    }
+
+    #[tokio::test]
+    async fn composite_adapter_routes_live_tempo_and_zkapi_clients() {
+        use crate::sender::{
+            SENDER_FRAME_ANSWER, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, read_wire_frame,
+            write_wire_frame,
+        };
+        use crate::zkapi::{
+            PAY_FRAME_ANSWER, PayAnswerPayload, read_pay_frame, write_pay_frame,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SecretStore::new(dir.path());
+        let mut creds =
+            EncryptedCredentialStore::open(dir.path().join("creds.sealed"), store).unwrap();
+        creds.create_wallet(WalletKind::Tempo, "Tempo Main").unwrap();
+
+        // Spawn loopback mock cloak-sender server.
+        let sender_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sender_addr = sender_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in sender_listener.incoming().flatten() {
+                write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
+                let Some((SENDER_FRAME_REQUEST, payload)) = read_wire_frame(&mut stream).unwrap()
+                else {
+                    continue;
+                };
+                let req: Value = serde_json::from_slice(&payload).unwrap();
+                let reply = match req["op"].as_str().unwrap_or("") {
+                    "models" => json!({"ok": {"models": {"object": "list", "data": [{"id": "boundless-qwen"}]}}}),
+                    "send" => json!({"ok": {"completion": "{\"id\":\"mpp-1\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"tempo live\"}}]}"}}),
+                    _ => json!({"stop": {"code": "failed", "detail": "bad op"}}),
+                };
+                write_wire_frame(
+                    &mut stream,
+                    SENDER_FRAME_ANSWER,
+                    &serde_json::to_vec(&reply).unwrap(),
+                )
+                .unwrap();
+            }
+        });
+
+        // Spawn loopback mock cloak-pay server.
+        let pay_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let pay_addr = pay_listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in pay_listener.incoming().flatten() {
+                if let Ok(Some((kind, _))) = read_pay_frame(&mut stream) {
+                    let body = if kind == b'C' {
+                        r#"{"object":"list","data":[{"id":"zk-model"}]}"#.to_string()
+                    } else {
+                        r#"{"id":"zk-1","choices":[{"message":{"role":"assistant","content":"zkapi live"}}]}"#.to_string()
+                    };
+                    let ans = serde_json::to_vec(&PayAnswerPayload { status: 200, body }).unwrap();
+                    write_pay_frame(&mut stream, PAY_FRAME_ANSWER, &ans).unwrap();
+                }
+            }
+        });
+
+        let adapter = CompositeUpstreamAdapter::new(
+            Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
+            Arc::new(Mutex::new(creds)),
+            Arc::new(Mutex::new(CloudRouteSettings::default())),
+        )
+        .with_sender_client(Some(Arc::new(
+            SenderSidecarClient::connect_tcp(sender_addr).unwrap(),
+        )))
+        .with_tempo_deposit_path(Some(dir.path().join("tempo-deposit.json")))
+        .with_zkapi_client(Some(Arc::new(
+            ZkApiClient::connect_tcp(pay_addr).unwrap(),
+        )));
+
+        let tempo_models = adapter.list_models(DoorRoute::Tempo).await.unwrap();
+        assert!(String::from_utf8_lossy(&tempo_models).contains("boundless-qwen"));
+
+        let tempo_reply = adapter
+            .complete(
+                DoorRoute::Tempo,
+                br#"{"model":"boundless-qwen","messages":[]}"#.to_vec(),
+            )
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&tempo_reply).contains("tempo live"));
+
+        let zk_models = adapter.list_models(DoorRoute::Zkapi).await.unwrap();
+        assert!(String::from_utf8_lossy(&zk_models).contains("zk-model"));
+
+        let zk_reply = adapter
+            .complete(
+                DoorRoute::Zkapi,
+                br#"{"model":"zk-model","messages":[]}"#.to_vec(),
+            )
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&zk_reply).contains("zkapi live"));
     }
 }

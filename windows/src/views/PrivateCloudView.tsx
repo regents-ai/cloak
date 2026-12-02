@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   Cloud,
@@ -8,19 +10,24 @@ import {
   FolderOpen,
   KeyRound,
   Lock,
+  Play,
   Plus,
   RefreshCw,
   ShieldCheck,
   Slash,
+  Square,
   Upload,
   Wallet,
+  XCircle,
 } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META,
   formatRelativeTime,
   type AppStateSnapshot,
+  type ChainBalanceSummaryDto,
   type FirewallRulePatch,
   type NearAttestationResultDto,
+  type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
   type VaultExportResultDto,
   type VaultImportResultDto,
@@ -30,10 +37,20 @@ import {
   type VeniceConnectionCheckDto,
 } from "../types/cloak";
 import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
-import { Disclosure, Modal, StatusPill, Switch } from "../components/Controls";
+import {
+  CopySnippet,
+  Disclosure,
+  Modal,
+  StatusPill,
+  Switch,
+} from "../components/Controls";
+import { BridgeModal } from "../components/BridgeModal";
 
 interface PrivateCloudViewProps {
   state: AppStateSnapshot;
+  phase3Status: Phase3RuntimeStatusDto | null;
+  onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void;
+  onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onOpenGeneral: () => void;
   onAnnounce: (msg: string) => void;
@@ -47,6 +64,9 @@ const NEAR_ATTEST_MODELS = [
 
 export function PrivateCloudView({
   state,
+  phase3Status,
+  onPhase3StatusUpdated,
+  onCredentialsUpdated,
   onUpdateRule,
   onOpenGeneral,
   onAnnounce,
@@ -54,6 +74,14 @@ export function PrivateCloudView({
   const [openAdvanced, setOpenAdvanced] = useState<Record<string, boolean>>({});
   const [creds, setCreds] = useState<ProviderCredentialsStatusDto | null>(null);
   const [wallets, setWallets] = useState<VaultWalletDto[]>([]);
+  const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null);
+  const [refreshingBalances, setRefreshingBalances] = useState(false);
+  const [showBridgeModal, setShowBridgeModal] = useState(false);
+
+  // Phase 3 Tor + Hyper-V controls
+  const [torBusy, setTorBusy] = useState(false);
+  const [vmBusy, setVmBusy] = useState(false);
+  const [phase3Error, setPhase3Error] = useState<string | null>(null);
 
   // NEAR API Key & TEE Verification
   const [nearKeyDraft, setNearKeyDraft] = useState("");
@@ -99,21 +127,73 @@ export function PrivateCloudView({
   const fw = state.firewallSnapshot;
   const profile = state.securityProfile;
 
+  const refreshBalances = useCallback(async () => {
+    setRefreshingBalances(true);
+    try {
+      const next = await cloakIpc.getWalletBalances();
+      setBalances(next);
+    } catch {
+      // Fail gracefully if backend isn't ready yet
+    } finally {
+      setRefreshingBalances(false);
+    }
+  }, []);
+
   const refreshCloudState = useCallback(async () => {
-    const [status, list] = await Promise.all([
+    const [status, list, bal, p3] = await Promise.all([
       cloakIpc.getProviderCredentialsStatus(),
       cloakIpc.listVaultWallets(),
+      cloakIpc.getWalletBalances().catch(() => null),
+      cloakIpc.getPhase3RuntimeStatus().catch(() => null),
     ]);
     setCreds(status);
+    onCredentialsUpdated(status);
     setWallets(list);
-  }, []);
+    if (bal) setBalances(bal);
+    if (p3) onPhase3StatusUpdated(p3);
+  }, [onCredentialsUpdated, onPhase3StatusUpdated]);
 
   useEffect(() => {
     void refreshCloudState();
-  }, [refreshCloudState]);
+  }, [refreshCloudState, profile]);
 
   const toggleAdv = (id: string) =>
     setOpenAdvanced((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  // Phase-3 Tor & Sealed VM actions
+  const handleToggleTor = async () => {
+    setTorBusy(true);
+    setPhase3Error(null);
+    try {
+      const isRunning = phase3Status?.torState === "running";
+      const next = isRunning
+        ? await cloakIpc.stopTorDaemon()
+        : await cloakIpc.startTorDaemon();
+      onPhase3StatusUpdated(next);
+      onAnnounce(isRunning ? "Tor daemon stopped" : next.torSummary);
+    } catch (err) {
+      setPhase3Error(String(err));
+    } finally {
+      setTorBusy(false);
+    }
+  };
+
+  const handleToggleVm = async () => {
+    setVmBusy(true);
+    setPhase3Error(null);
+    try {
+      const isRunning = phase3Status?.vmState === "running";
+      const next = isRunning
+        ? await cloakIpc.stopZkapiVm()
+        : await cloakIpc.startZkapiVm();
+      onPhase3StatusUpdated(next);
+      onAnnounce(isRunning ? "Sealed zkAPI microVM stopped" : next.vmSummary);
+    } catch (err) {
+      setPhase3Error(String(err));
+    } finally {
+      setVmBusy(false);
+    }
+  };
 
   // NEAR actions
   const handleSaveNearKey = async (e: React.FormEvent) => {
@@ -125,6 +205,7 @@ export function PrivateCloudView({
     try {
       const updated = await cloakIpc.setNearApiKey(trimmed);
       setCreds(updated);
+      onCredentialsUpdated(updated);
       setNearKeyDraft("");
       onAnnounce("Saved NEAR AI key encrypted at rest");
     } catch (err) {
@@ -140,6 +221,7 @@ export function PrivateCloudView({
     try {
       const updated = await cloakIpc.setNearApiKey(null);
       setCreds(updated);
+      onCredentialsUpdated(updated);
       setNearProof(null);
       onAnnounce("Cleared NEAR AI key");
     } catch (err) {
@@ -173,6 +255,7 @@ export function PrivateCloudView({
     try {
       const updated = await cloakIpc.setVeniceApiKey(trimmed);
       setCreds(updated);
+      onCredentialsUpdated(updated);
       setVeniceKeyDraft("");
       onAnnounce("Saved Venice API key encrypted at rest");
     } catch (err) {
@@ -188,6 +271,7 @@ export function PrivateCloudView({
     try {
       const updated = await cloakIpc.setVeniceApiKey(null);
       setCreds(updated);
+      onCredentialsUpdated(updated);
       setVeniceCheck(null);
       onAnnounce("Cleared Venice API key");
     } catch (err) {
@@ -322,6 +406,7 @@ export function PrivateCloudView({
       setImportResult(res);
       setWallets(res.wallets);
       setImportPass("");
+      await refreshBalances();
       onAnnounce(
         `Imported ${res.importedCount} wallet(s) (${res.skippedDuplicates} duplicate(s) skipped)`
       );
@@ -332,12 +417,69 @@ export function PrivateCloudView({
     }
   };
 
+  // Headline formatting matching macOS v0.6.4 UnifiedBalanceCard 1:1
+  const totalHeadline = balances
+    ? balances.isEthOnly
+      ? `Total: ${balances.totalEthText ?? "0.0000 ETH"}`
+      : `Total: ${balances.totalFormattedUsd}`
+    : "Total: $0.00";
+
+  const secondaryEthText =
+    balances && !balances.isEthOnly && balances.totalEthText
+      ? balances.totalEthText
+      : null;
+
+  const preflight = phase3Status?.hypervPreflight ?? null;
+  const preflightChecklist = preflight
+    ? preflight.checks && preflight.checks.length > 0
+      ? preflight.checks
+      : [
+          {
+            id: "os",
+            label: "Windows 11 / 10 Pro+ OS",
+            ok: preflight.osSupported,
+            detail: preflight.osVersion,
+          },
+          {
+            id: "vmcompute",
+            label: "Virtual Machine Platform (vmcompute)",
+            ok: preflight.vmComputeAvailable && preflight.computeCoreDllFound,
+            detail: preflight.vmComputeAvailable
+              ? "HCS computecore.dll & vmcompute ready"
+              : "Enable VirtualMachinePlatform / Hyper-V",
+          },
+          {
+            id: "guest",
+            label: "x86_64 Sealed Linux Image + initrd.gz",
+            ok: preflight.guestKernelFound && preflight.guestInitrdFound,
+            detail:
+              preflight.guestKernelFound && preflight.guestInitrdFound
+                ? "Kernel & initramfs present"
+                : "Stage x86_64 guest Image & initrd.gz",
+          },
+          {
+            id: "disk",
+            label: "LUKS2 payment-disk.vhdx",
+            ok: preflight.paymentDiskFound,
+            detail: preflight.paymentDiskFound
+              ? "Encrypted SCSI payment disk ready"
+              : "Will initialize on first boot",
+          },
+          {
+            id: "nicless",
+            label: "Zero Virtual NICs (AF_HYPERV only)",
+            ok: preflight.niclessGuaranteed,
+            detail: "Zero NetworkAdapters · all egress proxied over Tor vsock",
+          },
+        ]
+    : [];
+
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">Private Cloud</h1>
         <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          Configure encrypted API credentials, verify NEAR hardware TEE proofs, test Direct Venice, and manage portable <code className="font-mono-cloak">.cloakvault</code> wallets.
+          Per-chain balances, cross-rail bridging, encrypted credentials, NEAR TEE attestation, and Phase 3 Tor / Hyper-V sealed <code className="font-mono-cloak">zkAPI</code> controls.
         </p>
       </header>
 
@@ -372,6 +514,129 @@ export function PrivateCloudView({
           >
             Open General…
           </button>
+        </section>
+      )}
+
+      {/* ================================================================
+          0. macOS v0.6.4 1:1 Per-Chain Wallet Balances Card
+         ================================================================ */}
+      {profile !== "localOnly" && (
+        <section aria-label="Wallet balances by chain" className="cloak-card p-5 space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-3">
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-[22px] font-semibold tracking-tight tabular-nums">
+                {totalHeadline}
+              </span>
+              {secondaryEthText && (
+                <span
+                  className="text-[13.5px] font-medium tabular-nums"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  + {secondaryEthText}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {profile === "privateCloud" && (
+                <button
+                  type="button"
+                  onClick={() => setShowBridgeModal(true)}
+                  className="cloak-btn-primary inline-flex items-center gap-1.5"
+                >
+                  <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  Bridge to other chains…
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={refreshingBalances}
+                onClick={() => void refreshBalances()}
+                aria-label="Refresh wallet balances"
+                title="Refresh balances"
+                className="cloak-btn-secondary inline-flex h-[31px] w-[31px] items-center justify-center p-0"
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={`h-3.5 w-3.5 ${refreshingBalances ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {balances && balances.chains.length > 0 && (
+            <div
+              className="divide-y"
+              style={{
+                borderTop: "1px solid var(--border-hairline)",
+                borderColor: "var(--border-hairline)",
+              }}
+            >
+              {balances.chains.map((chain, idx) => (
+                <div
+                  key={chain.id}
+                  className="flex items-center justify-between gap-3 py-2.5"
+                  style={
+                    idx > 0
+                      ? { borderTop: "1px solid var(--border-hairline)" }
+                      : undefined
+                  }
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-[13.5px] font-medium">{chain.name}</span>
+                      <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        {chain.assetLabel}
+                      </span>
+                    </div>
+                    {chain.detailText && (
+                      <p
+                        className="mt-0.5 text-[11.5px] tabular-nums"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        {chain.detailText}
+                      </p>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 text-[13.5px] tabular-nums ${
+                      chain.hasBalance ? "font-semibold" : "font-normal"
+                    }`}
+                    style={{
+                      color: chain.hasBalance
+                        ? "var(--text-primary)"
+                        : "var(--text-muted)",
+                    }}
+                  >
+                    {chain.amountText}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {balances?.isLowBalance && (
+            <p
+              className="flex items-center gap-1.5 text-[12px]"
+              style={{ color: "var(--status-amber)" }}
+            >
+              <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Running low — consider topping up $5–$20 on your preferred chain.
+              </span>
+            </p>
+          )}
+          {!balances?.isLowBalance && balances?.exceedsBetaGuidance && (
+            <p
+              className="flex items-center gap-1.5 text-[12px]"
+              style={{ color: "var(--status-amber)" }}
+            >
+              <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                Beta reminder: keep cloud wallet balances small ($5–$20) and keep an encrypted .cloakvault backup.
+              </span>
+            </p>
+          )}
         </section>
       )}
 
@@ -707,7 +972,286 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
-          3. Encrypted .cloakvault Wallets & Portable Backup
+          3. zkAPI · Anonymous Inference (Phase 3 Tor + Hyper-V Control Panel)
+         ================================================================ */}
+      <ProviderCard
+        title="zkAPI · Anonymous Inference"
+        rail="Ethereum ETH deposit · Fresh 1-time ZK keys over Tor · Windows HCS / Hyper-V NIC-less MicroVM"
+        summary="Boots a sealed x86_64 Linux guest with zero virtual NICs over AF_HYPERV vsock (8012/8020/8021/9050) and LUKS2 payment-disk isolation."
+        status={
+          phase3Status?.zkapiReady ? (
+            <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>
+              zkAPI Ready
+            </StatusPill>
+          ) : (
+            <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>
+              {phase3Status?.vmState === "running"
+                ? "Waiting for Tor"
+                : "Sealed VM Stopped"}
+            </StatusPill>
+          )
+        }
+        advancedOpen={Boolean(openAdvanced.zkapi)}
+        onToggleAdvanced={() => toggleAdv("zkapi")}
+        advancedContent={
+          <div className="space-y-3">
+            {phase3Status?.torBinaryPath && (
+              <p className="font-mono-cloak text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
+                Tor binary: {phase3Status.torBinaryPath}
+              </p>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[12.5px] font-medium">Cover traffic over Tor</p>
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Always locked ON for zkAPI routes ({phase3Status?.coverTargetCount ?? 0} targets loaded from <code className="font-mono-cloak">reference/cover.json</code>).
+                </p>
+              </div>
+              <Switch
+                label="Cover traffic over Tor"
+                disabled={profile !== "privateCloud"}
+                checked={fw.cover}
+                onChange={(cover) => void onUpdateRule({ cover })}
+              />
+            </div>
+          </div>
+        }
+      >
+        {/* Tor Expert Bundle Control */}
+        <div
+          className="rounded-[8px] p-3.5 space-y-2.5"
+          style={{
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold">Tor Daemon (`tor.exe`)</span>
+              <StatusPill
+                tone={
+                  phase3Status?.torState === "running"
+                    ? "green"
+                    : phase3Status?.torState === "error"
+                      ? "red"
+                      : "neutral"
+                }
+              >
+                {phase3Status?.torState === "running"
+                  ? `Bootstrapped ${phase3Status.torBootstrapPercent}%`
+                  : phase3Status?.torState === "bootstrapping"
+                    ? `Bootstrapping ${phase3Status.torBootstrapPercent}%`
+                    : "Stopped"}
+              </StatusPill>
+              {phase3Status?.torSocksAddr && (
+                <code
+                  className="font-mono-cloak tabular-nums text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  SOCKS5 {phase3Status.torSocksAddr}
+                </code>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={torBusy || profile === "localOnly"}
+              onClick={() => void handleToggleTor()}
+              className={
+                phase3Status?.torState === "running"
+                  ? "cloak-btn-secondary inline-flex items-center gap-1.5"
+                  : "cloak-btn-primary inline-flex items-center gap-1.5"
+              }
+            >
+              {phase3Status?.torState === "running" ? (
+                <>
+                  <Square aria-hidden="true" className="h-3 w-3" />
+                  {torBusy ? "Stopping…" : "Stop Tor"}
+                </>
+              ) : (
+                <>
+                  <Play aria-hidden="true" className="h-3 w-3" />
+                  {torBusy ? "Starting…" : "Start Tor"}
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Bootstrap Progress Bar */}
+          <div className="space-y-1">
+            <div
+              className="h-[5px] w-full overflow-hidden rounded-full"
+              style={{ background: "var(--bg-hover)" }}
+              role="progressbar"
+              aria-label="Tor bootstrap progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={phase3Status?.torBootstrapPercent ?? 0}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-200 ease-out"
+                style={{
+                  width: `${Math.min(100, Math.max(0, phase3Status?.torBootstrapPercent ?? 0))}%`,
+                  background: "var(--status-green)",
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+              <span style={{ color: "var(--text-secondary)" }}>
+                {phase3Status?.torSummary ?? "Checking Tor status…"}
+              </span>
+              <span className="inline-flex items-center gap-1 font-medium" style={{ color: "var(--status-green)" }}>
+                <Lock aria-hidden="true" className="h-3 w-3" />
+                Cover Traffic Locked ON ({phase3Status?.coverTargetCount ?? 0} targets)
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Windows HCS / Hyper-V Sealed MicroVM Preflight & Controls */}
+        <div
+          className="rounded-[8px] p-3.5 space-y-3"
+          style={{
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[13px] font-semibold">
+                Windows HCS / Hyper-V Sealed MicroVM
+              </p>
+              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                {phase3Status?.vmSummary ?? "Probing Windows Hyper-V preflight…"}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={
+                vmBusy ||
+                profile === "localOnly" ||
+                (phase3Status?.vmState !== "running" && !preflight?.ready)
+              }
+              onClick={() => void handleToggleVm()}
+              className={
+                phase3Status?.vmState === "running"
+                  ? "cloak-btn-secondary inline-flex items-center gap-1.5"
+                  : "cloak-btn-primary inline-flex items-center gap-1.5"
+              }
+            >
+              {phase3Status?.vmState === "running" ? (
+                <>
+                  <Square aria-hidden="true" className="h-3 w-3" />
+                  {vmBusy ? "Stopping…" : "Stop VM"}
+                </>
+              ) : (
+                <>
+                  <Play aria-hidden="true" className="h-3 w-3" />
+                  {vmBusy ? "Starting…" : "Start Sealed VM"}
+                </>
+              )}
+            </button>
+          </div>
+
+          {preflightChecklist.length > 0 && (
+            <ul className="grid gap-1.5 sm:grid-cols-2">
+              {preflightChecklist.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-start gap-2 rounded-[6px] px-2.5 py-2 text-[11.5px]"
+                  style={{
+                    background: "var(--bg-card)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  {item.ok ? (
+                    <CheckCircle2
+                      aria-hidden="true"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      style={{ color: "var(--status-green)" }}
+                    />
+                  ) : (
+                    <XCircle
+                      aria-hidden="true"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      style={{ color: "var(--status-amber)" }}
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-medium leading-tight">{item.label}</p>
+                    <p className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {item.detail}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {preflight && !preflight.ready && preflight.remediationPowershell && (
+            <div className="space-y-1.5">
+              <p className="text-[11.5px] font-medium" style={{ color: "var(--status-amber)" }}>
+                Run in Administrator PowerShell to enable Windows Hyper-V / Virtual Machine Platform:
+              </p>
+              <CopySnippet
+                value={preflight.remediationPowershell}
+                label="Hyper-V PowerShell command"
+                onCopied={onAnnounce}
+              />
+            </div>
+          )}
+
+          {phase3Error && (
+            <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+              {phase3Error}
+            </p>
+          )}
+        </div>
+      </ProviderCard>
+
+      {/* ================================================================
+          4. Boundless Tempo
+         ================================================================ */}
+      <ProviderCard
+        title="Boundless · Tempo Rail"
+        rail="Tempo USDC.e · MPP pay-per-prompt · Cross-rail Relay.link bridge"
+        summary="Locally ABI-encoded TIP-20 payments paying gas in USDC.e with zero arbitrary calldata signing via `cloak-sender`."
+        status={
+          creds?.senderSidecarAvailable ? (
+            <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>
+              cloak-sender ready
+            </StatusPill>
+          ) : (
+            <StatusPill tone="neutral">Sidecar optional</StatusPill>
+          )
+        }
+        advancedOpen={Boolean(openAdvanced.boundless)}
+        onToggleAdvanced={() => toggleAdv("boundless")}
+        advancedContent={
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-[12.5px] font-medium">
+                Opt-in Boundless attribution (<code className="font-mono-cloak">User-Agent: Cloak</code>)
+              </p>
+              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Strictly off by default and hard-blocked under Local PC only and zkAPI only.
+              </p>
+            </div>
+            <Switch
+              label="Send User-Agent Cloak to Boundless"
+              disabled={profile !== "privateCloud"}
+              checked={fw.boundlessAttribution}
+              onChange={(boundlessAttribution) =>
+                void onUpdateRule({ boundlessAttribution })
+              }
+            />
+          </div>
+        }
+      />
+
+      {/* ================================================================
+          5. Encrypted .cloakvault Wallets & Portable Backup
          ================================================================ */}
       <section aria-labelledby="vault-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -849,77 +1393,17 @@ export function PrivateCloudView({
       </section>
 
       {/* ================================================================
-          4. Boundless Tempo & zkAPI (Phase 3)
+          Modals: Bridge to other chains, Create Wallet, Export/Import Vault
          ================================================================ */}
-      <ProviderCard
-        title="Boundless · Tempo Rail"
-        rail="Tempo USDC.e · MPP pay-per-prompt · Bridge to other chains (Relay.link)"
-        summary="Locally ABI-encoded TIP-20 payments paying gas in USDC.e with zero arbitrary calldata signing via `cloak-sender`."
-        status={
-          creds?.senderSidecarAvailable ? (
-            <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>
-              cloak-sender ready
-            </StatusPill>
-          ) : (
-            <StatusPill tone="neutral">Sidecar optional</StatusPill>
-          )
-        }
-        advancedOpen={Boolean(openAdvanced.boundless)}
-        onToggleAdvanced={() => toggleAdv("boundless")}
-        advancedContent={
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[12.5px] font-medium">
-                Opt-in Boundless attribution (<code className="font-mono-cloak">User-Agent: Cloak</code>)
-              </p>
-              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Strictly off by default and hard-blocked under Local PC only and zkAPI only.
-              </p>
-            </div>
-            <Switch
-              label="Send User-Agent Cloak to Boundless"
-              disabled={profile !== "privateCloud"}
-              checked={fw.boundlessAttribution}
-              onChange={(boundlessAttribution) =>
-                void onUpdateRule({ boundlessAttribution })
-              }
-            />
-          </div>
-        }
+      <BridgeModal
+        open={showBridgeModal}
+        securityProfile={profile}
+        balances={balances}
+        onClose={() => setShowBridgeModal(false)}
+        onBalancesChanged={refreshBalances}
+        onAnnounce={onAnnounce}
       />
 
-      <ProviderCard
-        title="zkAPI · Anonymous Inference"
-        rail="Ethereum ETH deposit · Fresh 1-time ZK keys over Tor · Cover traffic locked ON"
-        summary="Runs inside a sealed NIC-less Linux guest VM booted over Windows HCS / Hyper-V (`AF_HYPERV`) with LUKS2 payment disk isolation (Phase 3)."
-        status={
-          <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>
-            Phase 3 · Hyper-V MicroVM
-          </StatusPill>
-        }
-        advancedOpen={Boolean(openAdvanced.zkapi)}
-        onToggleAdvanced={() => toggleAdv("zkapi")}
-        advancedContent={
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[12.5px] font-medium">Cover traffic over Tor</p>
-              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Locked ON whenever Where AI can run is set to zkAPI only.
-              </p>
-            </div>
-            <Switch
-              label="Cover traffic over Tor"
-              disabled={profile !== "privateCloud"}
-              checked={fw.cover}
-              onChange={(cover) => void onUpdateRule({ cover })}
-            />
-          </div>
-        }
-      />
-
-      {/* ================================================================
-          Modals: Create Wallet, Export .cloakvault, Import .cloakvault
-         ================================================================ */}
       <Modal
         open={showCreateWallet}
         title="Create self-custodial wallet"

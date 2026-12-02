@@ -1,11 +1,3 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
-  "bundle": {
-    "externalBin": [
-      "binaries/cloak-near",
-      "binaries/cloak-sender",
-      "binaries/cloak-rewriter-llama",
-      "binaries/tor"
-    ]
-  }
+  "$schema": "https://schema.tauri.app/config/2"
 }

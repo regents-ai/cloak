@@ -176,3 +176,76 @@ fn binary_rag_index_search_and_vault_export_inspect_work_end_to_end() {
     assert_eq!(inspect_json["version"], 1);
     assert_eq!(inspect_json["entries"][0]["address"], wallet.address);
 }
+
+#[test]
+fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `cloak models list --json`
+    let models_out = Command::new(bin)
+        .args([
+            "models",
+            "list",
+            "--models-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(models_out.status.success());
+    let models_json: serde_json::Value = serde_json::from_slice(&models_out.stdout).unwrap();
+    assert_eq!(models_json["models"].as_array().unwrap().len(), 6);
+
+    // 2. `cloak bridge quote --json`
+    let bridge_out = Command::new(bin)
+        .args([
+            "bridge",
+            "quote",
+            "--origin",
+            "arcUSDC",
+            "--destination",
+            "baseUSDC",
+            "--amount",
+            "$5.25",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(bridge_out.status.success());
+    let bridge_json: serde_json::Value = serde_json::from_slice(&bridge_out.stdout).unwrap();
+    assert_eq!(bridge_json["origin"], "arcUSDC");
+    assert_eq!(bridge_json["destination"], "baseUSDC");
+    assert_eq!(bridge_json["amountAtomic"], "5250000000000000000");
+
+    // 3. `cloak tor status --json`
+    let tor_out = Command::new(bin)
+        .args([
+            "tor",
+            "status",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(tor_out.status.success());
+    let tor_json: serde_json::Value = serde_json::from_slice(&tor_out.stdout).unwrap();
+    assert_eq!(tor_json["coverTrafficLockedOnForZkapi"], true);
+    assert!(tor_json["coverTargetCount"].as_u64().unwrap() >= 50);
+
+    // 4. `cloak hyperv check --json`
+    let hv_out = Command::new(bin)
+        .args([
+            "hyperv",
+            "check",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(hv_out.status.success());
+    let hv_json: serde_json::Value = serde_json::from_slice(&hv_out.stdout).unwrap();
+    assert_eq!(hv_json["readyToBoot"], false);
+}

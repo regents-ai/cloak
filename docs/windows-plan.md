@@ -129,3 +129,39 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 ### Updated ChatTurnRequest / ChatTurnResponse Fields (Additive, Backwards-Compatible)
 - `ChatTurnRequest`: adds optional `useRag?: boolean` (defaults to `true` when RAG folders are attached).
 - `ChatTurnResponse`: adds optional `citations?: RagCitationDto[]` (`relativePath`, `citation`, `snippet`) and `attestationSummary?: string | null` (populated on live NEAR TEE turns).
+
+---
+
+## 5. Phase-2 Completion & Phase-3 Contract (`v0.6.4` Parity, Live Bridge, GGUF Runtime, Tor & Windows HCS / Hyper-V `zkAPI`)
+
+### New Shared Rust Modules (`core/`)
+1. **`cloak-core::bridge`** — 1:1 Rust port of `v0.6.4` `BridgeAsset` (`arcUSDC`, `baseUSDC`, `tempoUSDCe`, `ethereumETH`), `CrossRailBridgePolicy` fail-closed guardrails (`\$25` hard fee cap, `15%` standard / `40%` micro fee ratio, `SecurityProfile::PrivateCloud`, `SpendPolicy.allowed_networks`, EIP-3009 permit integrity), `BridgeTransferJournal` (owner-only JSON persistence), and `ChainBalanceSummary` (`Total: $X.XX` + per-chain `Arc`, `Base`, `Tempo`, `Ethereum` rows).
+2. **`cloak-core::models`** — Manifest parser for Cloak's shared `reference/models.json` (`Inkling 2 Mini 2.6/2.4 bpw`, `Inkling 2 Mini Cyber IQ4_NL & Q6_K + mmproj-F16`, `Qwen 3.5 4B`, `Qwen 3.8 27B`), local disk installation scanner, hardware GPU/RAM detector (`CUDA` / `Vulkan` / `AVX2 CPU`), and streaming SHA-256-verified Hugging Face downloader (atomic `.part` → fail-closed SHA-256 check → rename).
+3. **`cloak-core::tor`** — Managed Tor Expert Bundle (`tor.exe` / `tor`) lifecycle supervisor mirroring `CloakHost/Tor.swift` (`--defaults-torrc <absent>`, loopback SOCKS5 + `IsolateSOCKSAuth`, `--__OwningControllerProcess`, live `[notice] Bootstrapped N%` parser, 90s timeout, Windows Job Object `KILL_ON_JOB_CLOSE`) plus `CoverTrafficPolicy` (always-locked-ON invariant for `zkAPI` using `reference/cover.json`).
+4. **`cloak-core::hyperv_guest`** — Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM supervisor:
+   - Exact `vsock` port table matching `CloakHost` (`8012` relay, `8020` sender, `8021` pay, `8030` runner, `8742` door, `9050` tor) and Hyper-V `HV_GUID_VSOCK_TEMPLATE` (`00000000-facb-11e6-bd58-64006a7986d3`) port-to-GUID mapping.
+   - HCS v2 ComputeSystem JSON generator (`SchemaVersion 2.1`, `LinuxKernelDirect` `Image` + `initrd.gz`, SCSI sealed LUKS2 `payment-disk.vhdx`, `HvSocket` allowlisted `ServiceTable`, **zero `NetworkAdapters`**).
+   - Real Windows preflight checker (`check_hyperv_preflight()`) reporting OS version, Virtual Machine Platform / `vmcompute` readiness, `computecore.dll` probe, `x86_64` guest artifacts, LUKS2 payment disk, Tor binary, and copyable PowerShell remediation.
+   - Dynamic `computecore.dll` HCS launcher + `AF_HYPERV` (`34`) socket connector + `TorRelay` (rejects non-SOCKS5 greeting `!= 0x05`) under `#[cfg(windows)]`.
+5. **`cloak-door::sender`** — Framed wire client (`Y`/`R`/`S`/`K`/`L`/`P`/`A`) for `cloak-sender` (`--tcp 127.0.0.1:0` on Windows, `--unix` on Unix), powering live `DoorRoute::Tempo` (Boundless MPP), live per-chain RPC balance queries, and live Relay.link `"Bridge to other chains"` quotes/execution/status.
+6. **`cloak-door::llama_runtime`** — Managed loopback `llama-server` / `cloak-rewriter-llama` process supervisor (Windows Job Object `KILL_ON_JOB_CLOSE`, `--host 127.0.0.1`, `--mmproj` vision pairing, `/health` probe).
+7. **`cloak-door::zkapi`** — Framed `cloak-pay` wire client (`vsock 8021`: `R`/`C`/`V` requests, `H` holds, `A` answer, 16 MiB frame cap) wired into `CompositeUpstreamAdapter` for `DoorRoute::ZkApi`.
+8. **`cloak-cli`** — Adds `cloak models list`, `cloak bridge quote`, `cloak tor status`, and `cloak hyperv check`.
+
+### Phase-2/3 Tauri v2 IPC Commands (`camelCase` JSON)
+36. `get_wallet_balances() -> ChainBalanceSummaryDto` (`totalFormattedUsd`, `totalEthText`, `isEthOnly`, `isLowBalance`, `exceedsBetaGuidance`, `chains: ChainBalanceRowDto[]`)
+37. `quote_chain_bridge(request: BridgeQuoteRequestDto) -> BridgeQuoteDto` (`origin`, `destination`, `amountText`, `customRecipient?` → `requestId`, `origin`, `destination`, `amountInFormatted`, `amountInSymbol`, `amountOutFormatted`, `amountOutSymbol`, `feeUsd`, `etaSeconds`, `gaslessPermit`, `depositAddress`, `privacyNotice`, `circleNote`)
+38. `execute_chain_bridge(request: BridgeExecuteRequestDto) -> BridgeTransferRecordDto`
+39. `list_bridge_transfers() -> BridgeTransferRecordDto[]`
+40. `refresh_bridge_transfer_status(requestId: string) -> BridgeTransferRecordDto`
+41. `list_gguf_catalog() -> GgufCatalogSnapshotDto` (`gpuBackend`, `modelsDir`, `llamaServerAvailable`, `llamaServerPath`, `models: GgufModelStatusDto[]`)
+42. `download_gguf_model(modelId: string) -> GgufModelStatusDto` (emits `cloak://model-download-progress` events)
+43. `delete_gguf_model(modelId: string) -> boolean`
+44. `get_managed_llama_status() -> ManagedLlamaStatusDto` (`running`, `modelId`, `modelName`, `baseUrl`, `gpuBackend`, `hasVisionMmproj`, `summary`)
+45. `start_managed_llama(modelId: string) -> ManagedLlamaStatusDto`
+46. `stop_managed_llama() -> ManagedLlamaStatusDto`
+47. `get_phase3_runtime_status() -> Phase3RuntimeStatusDto` (`torState`, `torBootstrapPercent`, `torSummary`, `torSocksAddr`, `torBinaryPath`, `coverTrafficLockedOn`, `coverTargetCount`, `hypervPreflight: HyperVPreflightDto`, `vmState`, `vmSummary`, `zkapiReady`)
+48. `start_tor_daemon() -> Phase3RuntimeStatusDto`
+49. `stop_tor_daemon() -> Phase3RuntimeStatusDto`
+50. `start_zkapi_vm() -> Phase3RuntimeStatusDto`
+51. `stop_zkapi_vm() -> Phase3RuntimeStatusDto`

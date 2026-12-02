@@ -2,23 +2,30 @@ pub mod contract;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use cloak_core::{
-    AgentAutoWirer, CloakConfig, ConnectedAppRecord, EncryptedCredentialStore, LocalFolderRagIndex,
-    LocalToolDetector, PlatformKind, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy,
-    RagWatcher, RedactionMap, ScrubEngine, SecretStore, SpendLedger,
-    SpendPolicyPatch as CoreSpendPatch, generate_app_api_key, storage,
+    AgentAutoWirer, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
+    ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppRecord, CoverTrafficPolicy,
+    CrossRailBridgePolicy, CrossRailBridgeViolation, EncryptedCredentialStore,
+    HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
+    PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
+    ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, TorManager,
+    WalletKind, default_models_dir, delete_model_files, detect_gpu_backend, download_model_files,
+    find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
+    is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
-    LocalLoopbackClient, LoopbackUpstreamAdapter, NearSidecarClient, VeniceClient,
-    discover_loopback_servers, is_loopback_url, locate_near_sidecar, locate_sender_sidecar,
-    probe_local_tor_socks, verify_door_connection,
+    LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
+    NearSidecarClient, SenderSidecarClient, ValidatedBridgeExecution, VeniceClient, ZkApiClient,
+    discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
+    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -31,20 +38,25 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::contract::{
-    ActivityEntryDto, AppStateSnapshot, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto,
-    CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
-    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
-    NearAttestationResultDto, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto,
-    RagHitDto, ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch,
-    SpendSnapshot, TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
-    VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
-    VeniceConnectionCheckDto, WireOutcome, parse_network_id,
+    ActivityEntryDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
+    BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
+    ChatTurnRequest, ChatTurnResponse, ConnectedAppDto, CreatedAppResponse, DetectedCodingTool,
+    DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel, FirewallPreset,
+    FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto,
+    ManagedLlamaStatusDto, ModelDownloadProgressEvent, NearAttestationResultDto,
+    Phase3RuntimeStatusDto, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto,
+    ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
+    TripwireDecision, TripwirePromptEvent, VaultExportResultDto, VaultImportResultDto,
+    VaultInspectResultDto, VaultWalletDto, VaultWalletKind, VeniceConnectionCheckDto, WireOutcome,
+    normalize_bridge_status, parse_network_id,
 };
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
 const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
 /// Event emitted to the non-activating Tripwire HUD window with prompt metadata.
 const EVENT_TRIPWIRE_PROMPT: &str = "cloak://tripwire-prompt";
+/// Event emitted during GGUF model download & SHA-256 verification.
+const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -68,6 +80,12 @@ pub enum AppError {
     Rag(String),
     #[error("Vault / credential error: {0}")]
     Vault(String),
+    #[error("Cross-rail bridge error: {0}")]
+    Bridge(String),
+    #[error("Local model error: {0}")]
+    Model(String),
+    #[error("Runtime error: {0}")]
+    Runtime(String),
     #[error("Window operation failed: {0}")]
     Window(String),
 }
@@ -86,6 +104,17 @@ struct TrayControls {
     pause_item: MenuItem<tauri::Wry>,
 }
 
+/// Cached validated Relay.link bridge quote bound to its exact recipient and amount until executed.
+#[derive(Debug, Clone)]
+struct CachedBridgeQuote {
+    origin: BridgeAsset,
+    destination: BridgeAsset,
+    recipient: String,
+    quote: RelayBridgeQuote,
+    fee_usd: String,
+    amount_micros: Option<u64>,
+}
+
 /// Shared desktop runtime backed directly by `cloak-core` and a live `cloak-door` server.
 pub struct CloakRuntime {
     data_dir: PathBuf,
@@ -96,6 +125,14 @@ pub struct CloakRuntime {
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     rag_index: Arc<Mutex<LocalFolderRagIndex>>,
     rag_watcher: Mutex<Option<RagWatcher>>,
+    bridge_journal: Mutex<BridgeTransferJournal>,
+    cached_bridge_quotes: Mutex<HashMap<String, CachedBridgeQuote>>,
+    bridge_fee_cache: Mutex<HashMap<String, String>>,
+    managed_llama: Arc<ManagedLlamaRuntime>,
+    tor_manager: Arc<TorManager>,
+    hyperv_supervisor: Arc<HyperVGuestSupervisor>,
+    sender_client: tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>,
+    zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
     door_running: AtomicBool,
     bound_port: AtomicU16,
     door_server: tokio::sync::Mutex<Option<DoorServer>>,
@@ -147,12 +184,16 @@ impl CloakRuntime {
             });
         let credentials = Arc::new(Mutex::new(credentials_store));
 
+        let tempo_deposit_path = data_dir.join("wallet").join("tempo-deposit.json");
         let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
-        let composite_upstream = Arc::new(CompositeUpstreamAdapter::new(
-            Arc::clone(&local_upstream),
-            Arc::clone(&credentials),
-            Arc::clone(&cloud_settings),
-        ));
+        let composite_upstream = Arc::new(
+            CompositeUpstreamAdapter::new(
+                Arc::clone(&local_upstream),
+                Arc::clone(&credentials),
+                Arc::clone(&cloud_settings),
+            )
+            .with_tempo_deposit_path(Some(tempo_deposit_path)),
+        );
 
         let spend_ledger = SpendLedger::open(Some(ledger_path), 200);
         let door_state = DoorState::new(config, spend_ledger, composite_upstream.clone());
@@ -209,6 +250,11 @@ impl CloakRuntime {
             }
         };
 
+        let bridge_journal = BridgeTransferJournal::in_data_dir(&data_dir);
+        let managed_llama = Arc::new(ManagedLlamaRuntime::new());
+        let tor_manager = Arc::new(TorManager::new(&data_dir));
+        let hyperv_supervisor = Arc::new(HyperVGuestSupervisor::new(&data_dir));
+
         Self {
             data_dir,
             home_dir,
@@ -218,6 +264,14 @@ impl CloakRuntime {
             credentials,
             rag_index,
             rag_watcher: Mutex::new(rag_watcher),
+            bridge_journal: Mutex::new(bridge_journal),
+            cached_bridge_quotes: Mutex::new(HashMap::new()),
+            bridge_fee_cache: Mutex::new(HashMap::new()),
+            managed_llama,
+            tor_manager,
+            hyperv_supervisor,
+            sender_client: tokio::sync::Mutex::new(None),
+            zkapi_client: Mutex::new(None),
             door_running: AtomicBool::new(false),
             bound_port: AtomicU16::new(initial_port),
             door_server: tokio::sync::Mutex::new(None),
@@ -238,6 +292,79 @@ impl CloakRuntime {
 
     fn backups_dir(&self) -> PathBuf {
         self.data_dir.join("agent-backups")
+    }
+
+    fn tempo_deposit_path(&self) -> PathBuf {
+        self.data_dir.join("wallet").join("tempo-deposit.json")
+    }
+
+    fn load_tempo_deposit(&self) -> Option<Value> {
+        let bytes = fs::read(self.tempo_deposit_path()).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn active_tor_socks(&self) -> Option<SocketAddr> {
+        self.tor_manager
+            .socks_addr()
+            .or_else(|| probe_local_tor_socks(Duration::from_millis(200)))
+    }
+
+    fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
+        self.zkapi_client.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) {
+        self.composite_upstream.set_zkapi_client(client.clone());
+        if let Ok(mut guard) = self.zkapi_client.lock() {
+            *guard = client;
+        }
+    }
+
+    async fn invalidate_sender_client(&self) {
+        self.composite_upstream.set_sender_client(None);
+        let mut guard = self.sender_client.lock().await;
+        *guard = None;
+    }
+
+    async fn ensure_sender_client(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
+        let mut guard = self.sender_client.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+
+        let sidecar_path = locate_sender_sidecar().ok_or_else(|| {
+            AppError::Runtime(
+                "cloak-sender sidecar binary is not bundled or installed on this PC yet."
+                    .to_string(),
+            )
+        })?;
+        let use_tor = self.door_state.config().firewall_snapshot.token_tor;
+        let tor_socks = if use_tor {
+            self.active_tor_socks()
+        } else {
+            None
+        };
+        let data_dir = self.data_dir.clone();
+
+        let spawned = tokio::task::spawn_blocking(move || {
+            SenderSidecarClient::spawn(&sidecar_path, tor_socks, &data_dir)
+        })
+        .await
+        .map_err(|e| AppError::Runtime(format!("cloak-sender launch worker failed: {e}")))?
+        .map_err(|e| AppError::Runtime(e.message))?;
+
+        let arc = Arc::new(spawned);
+        self.composite_upstream
+            .set_sender_client(Some(Arc::clone(&arc)));
+        *guard = Some(Arc::clone(&arc));
+        Ok(arc)
+    }
+
+    fn shutdown_subprocesses(&self) {
+        let _ = self.managed_llama.stop();
+        self.set_zkapi_client(None);
+        let _ = self.hyperv_supervisor.stop();
+        let _ = self.tor_manager.stop();
     }
 
     pub fn door_port(&self) -> u16 {
@@ -375,8 +502,11 @@ impl CloakRuntime {
         };
         let near_path = locate_near_sidecar();
         let sender_path = locate_sender_sidecar();
-        let tor_addr = probe_local_tor_socks(Duration::from_millis(200));
-        let active_local = self.door_state.config().local_server_url;
+        let tor_addr = self.active_tor_socks();
+        let active_local = self
+            .managed_llama
+            .base_url()
+            .or_else(|| self.door_state.config().local_server_url);
 
         Ok(ProviderCredentialsStatusDto {
             has_near_key,
@@ -687,6 +817,693 @@ impl CloakRuntime {
         let app_removed = self.remove_apps_matching_tool(spec.id, spec.name)?;
         Ok(config_restored || app_removed)
     }
+
+    // -----------------------------------------------------------------------
+    // Phase-2 Completion & Phase-3 Runtime Methods
+    // -----------------------------------------------------------------------
+
+    pub async fn compute_wallet_balances(&self) -> Result<ChainBalanceSummaryDto, AppError> {
+        let cfg = self.door_state.config();
+        let profile = cfg.security_profile();
+
+        let (mut addresses, has_near_key, has_venice_key) = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            (
+                ChainWalletAddresses {
+                    arc: guard
+                        .wallet_address_for_kind(WalletKind::Arc)
+                        .map(str::to_string),
+                    base: guard
+                        .wallet_address_for_kind(WalletKind::Venice)
+                        .map(str::to_string),
+                    tempo: guard
+                        .wallet_address_for_kind(WalletKind::Tempo)
+                        .map(str::to_string),
+                    ethereum: None,
+                },
+                guard.has_near_key(),
+                guard.has_venice_key(),
+            )
+        };
+
+        let mut inputs = ChainBalanceInputs {
+            profile,
+            venice_key_saved: has_venice_key,
+            venice_uses_key: has_venice_key,
+            near_key_saved: has_near_key,
+            ..Default::default()
+        };
+
+        // Fail-closed SecurityProfile gate: Local PC only NEVER issues cloud wallet RPCs.
+        if profile == cloak_core::SecurityProfile::LocalOnly {
+            let summary = ChainBalanceSummary::compute(&inputs);
+            return Ok(ChainBalanceSummaryDto::from_core(summary, &addresses));
+        }
+
+        // Token-inference chains (Arc, Base, Tempo) via supervised `cloak-sender` sidecar.
+        let has_any_evm_wallet =
+            addresses.arc.is_some() || addresses.base.is_some() || addresses.tempo.is_some();
+        if profile.allows_token_inference()
+            && has_any_evm_wallet
+            && let Ok(sender) = self.ensure_sender_client().await
+        {
+            if let Some(ref tempo_addr) = addresses.tempo {
+                let deposit = self.load_tempo_deposit();
+                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit).await {
+                    inputs.boundless_wallet_micro_usd = snap.balance_micro_usd;
+                    inputs.boundless_deposit_micro_usd = snap.deposit_remaining_micro_usd;
+                }
+            }
+            if let Some(ref base_addr) = addresses.base
+                && let Ok(base_micros) = sender.read_venice_base_balance(base_addr).await
+            {
+                inputs.venice_wallet_micro_usd = base_micros;
+            }
+            if let Some(ref arc_addr) = addresses.arc
+                && let Ok(arc_snap) = sender.read_arc_balance(arc_addr).await
+            {
+                inputs.arc_bridge_micro_usd = arc_snap.erc20_micro_usd;
+            }
+        }
+
+        // Sealed zkAPI Ethereum balance over AF_HYPERV when the MicroVM is running.
+        if profile.allows_zkapi()
+            && let Some(zkapi) = self.current_zkapi_client()
+            && let Ok(view) = zkapi.view_deposit(true).await
+        {
+            inputs.zkapi_private_gwei = extract_json_u64(
+                &view,
+                &["privateGwei", "private_gwei", "privateBalanceGwei"],
+            );
+            inputs.zkapi_funding_wei = extract_json_u128(
+                &view,
+                &["fundingWei", "funding_wei", "walletWei", "balanceWei"],
+            );
+            if let Some(eth_addr) = view
+                .get("address")
+                .or_else(|| view.get("fundingAddress"))
+                .and_then(Value::as_str)
+                .filter(|a| is_valid_evm_address(a))
+            {
+                addresses.ethereum = Some(eth_addr.to_string());
+            }
+        }
+
+        let summary = ChainBalanceSummary::compute(&inputs);
+        Ok(ChainBalanceSummaryDto::from_core(summary, &addresses))
+    }
+
+    pub async fn quote_chain_bridge_internal(
+        &self,
+        request: BridgeQuoteRequestDto,
+    ) -> Result<BridgeQuoteDto, AppError> {
+        let cfg = self.door_state.config();
+        let profile = cfg.security_profile();
+
+        if profile != cloak_core::SecurityProfile::PrivateCloud {
+            return Err(AppError::SecurityProfileBlocked(
+                CrossRailBridgeViolation::ProfileBlocked(profile).to_string(),
+            ));
+        }
+        if request.origin == request.destination {
+            return Err(AppError::InvalidInput(
+                CrossRailBridgeViolation::SameChain(request.origin).to_string(),
+            ));
+        }
+        if cfg.spend_policy.enabled {
+            if !cfg
+                .spend_policy
+                .allowed_networks
+                .contains(&request.origin.network_id())
+            {
+                return Err(AppError::SecurityProfileBlocked(
+                    CrossRailBridgeViolation::NetworkBlocked(request.origin.network_id())
+                        .to_string(),
+                ));
+            }
+            if !cfg
+                .spend_policy
+                .allowed_networks
+                .contains(&request.destination.network_id())
+            {
+                return Err(AppError::SecurityProfileBlocked(
+                    CrossRailBridgeViolation::NetworkBlocked(request.destination.network_id())
+                        .to_string(),
+                ));
+            }
+        }
+
+        let amount_atomic = request
+            .origin
+            .parse_atomic_amount(&request.amount_text)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "Enter a valid positive {} amount.",
+                    request.origin.symbol()
+                ))
+            })?;
+
+        let custom_recipient = request
+            .custom_recipient
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(ref custom) = custom_recipient
+            && !is_valid_evm_address(custom)
+        {
+            return Err(AppError::InvalidInput(
+                CrossRailBridgeViolation::InvalidRecipient.to_string(),
+            ));
+        }
+
+        let (origin_addr_opt, dest_wallet_addr_opt) = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            let origin_addr = wallet_kind_for_asset(request.origin)
+                .and_then(|k| guard.wallet_address_for_kind(k))
+                .map(str::to_string);
+            let dest_addr = wallet_kind_for_asset(request.destination)
+                .and_then(|k| guard.wallet_address_for_kind(k))
+                .map(str::to_string);
+            (origin_addr, dest_addr)
+        };
+
+        let zkapi_eth_addr = if request.origin == BridgeAsset::EthereumEth
+            || (request.destination == BridgeAsset::EthereumEth && custom_recipient.is_none())
+        {
+            if let Some(zkapi) = self.current_zkapi_client() {
+                zkapi
+                    .view_deposit(false)
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v.get("address")
+                            .or_else(|| v.get("fundingAddress"))
+                            .and_then(Value::as_str)
+                            .filter(|a| is_valid_evm_address(a))
+                            .map(str::to_string)
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let origin_addr = match request.origin {
+            BridgeAsset::EthereumEth => zkapi_eth_addr.clone().ok_or_else(|| {
+                AppError::Bridge(
+                    "Ethereum ETH bridging requires the sealed zkAPI Hyper-V VM funding wallet to be running."
+                        .to_string(),
+                )
+            })?,
+            _ => origin_addr_opt.ok_or_else(|| {
+                AppError::Bridge(format!(
+                    "No {} wallet exists yet. Create or import one in Private Cloud → Encrypted Wallets.",
+                    request.origin.short_label()
+                ))
+            })?,
+        };
+
+        let recipient = if let Some(custom) = custom_recipient {
+            custom
+        } else if request.destination == BridgeAsset::EthereumEth {
+            zkapi_eth_addr.ok_or_else(|| {
+                AppError::Bridge(
+                    "Start the sealed zkAPI VM or supply a custom 0x Ethereum recipient address."
+                        .to_string(),
+                )
+            })?
+        } else {
+            dest_wallet_addr_opt.ok_or_else(|| {
+                AppError::Bridge(format!(
+                    "No {} destination wallet found. Create one in Encrypted Wallets or enter a custom 0x recipient address.",
+                    request.destination.short_label()
+                ))
+            })?
+        };
+
+        let sender = self.ensure_sender_client().await?;
+        let quote = sender
+            .relay_quote(
+                request.origin,
+                request.destination,
+                &origin_addr,
+                &recipient,
+                &amount_atomic,
+            )
+            .await
+            .map_err(|e| AppError::Bridge(e.message))?;
+
+        CrossRailBridgePolicy::validate(
+            profile,
+            &cfg.spend_policy,
+            request.origin,
+            request.destination,
+            &recipient,
+            &quote,
+        )
+        .map_err(|v| AppError::Bridge(v.to_string()))?;
+
+        let dto = BridgeQuoteDto::from_core(request.origin, request.destination, &quote);
+        let cached = CachedBridgeQuote {
+            origin: request.origin,
+            destination: request.destination,
+            recipient,
+            quote,
+            fee_usd: dto.fee_usd.clone(),
+            amount_micros: request.origin.parse_stablecoin_micros(&request.amount_text),
+        };
+
+        {
+            let mut cache = self
+                .cached_bridge_quotes
+                .lock()
+                .map_err(|_| AppError::StateLock)?;
+            if cache.len() >= 32 {
+                cache.clear();
+            }
+            cache.insert(dto.request_id.clone(), cached);
+        }
+
+        Ok(dto)
+    }
+
+    pub async fn execute_chain_bridge_internal(
+        &self,
+        request: BridgeExecuteRequestDto,
+    ) -> Result<BridgeTransferRecordDto, AppError> {
+        let trimmed_id = request.request_id.trim();
+        if !is_valid_relay_request_id(trimmed_id) {
+            return Err(AppError::InvalidInput(
+                "Invalid Relay bridge quote requestId.".to_string(),
+            ));
+        }
+
+        let cached = {
+            let cache = self
+                .cached_bridge_quotes
+                .lock()
+                .map_err(|_| AppError::StateLock)?;
+            cache.get(trimmed_id).cloned().ok_or_else(|| {
+                AppError::Bridge(
+                    "Bridge quote expired or was not validated on this PC. Fetch a fresh quote first."
+                        .to_string(),
+                )
+            })?
+        };
+
+        if cached.origin != request.origin || cached.destination != request.destination {
+            return Err(AppError::Bridge(
+                "Bridge route changed after quoting. Fetch a fresh quote before confirming."
+                    .to_string(),
+            ));
+        }
+        if let Some(custom) = request
+            .custom_recipient
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !custom.eq_ignore_ascii_case(&cached.recipient)
+        {
+            return Err(AppError::Bridge(
+                "Recipient changed after quoting. Fetch a fresh quote before confirming."
+                    .to_string(),
+            ));
+        }
+
+        let cfg = self.door_state.config();
+        let profile = cfg.security_profile();
+
+        // Defense-in-depth: re-validate full CrossRailBridgePolicy BEFORE reading any private key.
+        CrossRailBridgePolicy::validate(
+            profile,
+            &cfg.spend_policy,
+            cached.origin,
+            cached.destination,
+            &cached.recipient,
+            &cached.quote,
+        )
+        .map_err(|v| AppError::SecurityProfileBlocked(v.to_string()))?;
+
+        let origin_wallet_kind = wallet_kind_for_asset(cached.origin).ok_or_else(|| {
+            AppError::Bridge(
+                "Ethereum ETH origin deposits execute from the sealed zkAPI Hyper-V funding wallet rather than host cloak-sender."
+                    .to_string(),
+            )
+        })?;
+
+        let amount_micros = cached
+            .amount_micros
+            .or_else(|| cached.origin.parse_stablecoin_micros(&request.amount_text))
+            .ok_or_else(|| {
+                AppError::InvalidInput("Bridge amount must be a positive stablecoin value.".to_string())
+            })?;
+
+        let mut private_key_hex = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            guard
+                .wallet_private_key_for_kind(origin_wallet_kind)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    AppError::Bridge(format!(
+                        "No local {} signing wallet found in encrypted credentials.",
+                        cached.origin.short_label()
+                    ))
+                })?
+        };
+
+        let sender = match self.ensure_sender_client().await {
+            Ok(s) => s,
+            Err(err) => {
+                wipe_secret_string(&mut private_key_hex);
+                return Err(err);
+            }
+        };
+
+        let exec_result = sender
+            .execute_validated_bridge(
+                profile,
+                &cfg.spend_policy,
+                cached.origin,
+                cached.destination,
+                &cached.recipient,
+                &cached.quote,
+                &private_key_hex,
+                amount_micros,
+            )
+            .await;
+        // Wipe private key bytes from heap immediately regardless of outcome.
+        wipe_secret_string(&mut private_key_hex);
+
+        let execution = exec_result.map_err(|e| AppError::Bridge(e.message))?;
+
+        // Single-use quote consumption after confirmed submission.
+        if let Ok(mut cache) = self.cached_bridge_quotes.lock() {
+            cache.remove(trimmed_id);
+        }
+
+        let now = Utc::now();
+        let (origin_tx_hash, initial_status) = match execution {
+            ValidatedBridgeExecution::Deposit(receipt) => (Some(receipt.tx_hash), "pending".to_string()),
+            ValidatedBridgeExecution::Permit(receipt) => (None, normalize_bridge_status(&receipt.status)),
+        };
+
+        let record = BridgeTransferRecord {
+            request_id: cached.quote.request_id.clone(),
+            origin: cached.origin,
+            destination: cached.destination,
+            amount_in_formatted: cached.quote.amount_in_formatted.clone(),
+            amount_in_symbol: cached.quote.amount_in_symbol.clone(),
+            amount_out_formatted: cached.quote.amount_out_formatted.clone(),
+            amount_out_symbol: cached.quote.amount_out_symbol.clone(),
+            recipient: cached.recipient.clone(),
+            deposit_address: cached.quote.deposit_address.clone(),
+            origin_tx_hash,
+            destination_tx_hash: None,
+            status: initial_status,
+            created_at: now,
+            updated_at: now,
+            gasless_permit: matches!(
+                cached.quote.execution_kind,
+                BridgeExecutionKind::BaseEip3009Permit
+            ),
+        };
+
+        {
+            let mut journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+            journal
+                .record(record.clone())
+                .map_err(|e| AppError::Storage(format!("Could not persist bridge journal: {e}")))?;
+        }
+        if let Ok(mut fees) = self.bridge_fee_cache.lock() {
+            fees.insert(record.request_id.clone(), cached.fee_usd.clone());
+        }
+
+        let dto = BridgeTransferRecordDto::from_core(&record, Some(cached.fee_usd));
+        self.record_ui_activity(ActivityEntryDto {
+            id: Uuid::new_v4().to_string(),
+            timestamp: now.to_rfc3339(),
+            app_name: "Cross-Rail Bridge".to_string(),
+            route: DoorRoute::Tempo,
+            model: "Relay.link".to_string(),
+            status: "allowed".to_string(),
+            secrets_blocked: 0,
+            entities_masked: 0,
+            secret_kinds: Vec::new(),
+            cost_micro_usd: 0,
+            summary: dto.summary.clone(),
+            destination_host: "api.relay.link".to_string(),
+            privacy_mode: if record.gasless_permit {
+                "Gasless EIP-3009 permit".to_string()
+            } else {
+                "Validated Relay deposit".to_string()
+            },
+            signature_status: None,
+            redacted_wire_preview: format!(
+                "Bridge intent {} submitted (signing key remained strictly local).",
+                record.request_id
+            ),
+        });
+
+        Ok(dto)
+    }
+
+    pub fn list_bridge_transfers_internal(&self) -> Result<Vec<BridgeTransferRecordDto>, AppError> {
+        let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+        let fees = self.bridge_fee_cache.lock().map_err(|_| AppError::StateLock)?;
+        Ok(journal
+            .records()
+            .iter()
+            .map(|rec| {
+                BridgeTransferRecordDto::from_core(rec, fees.get(&rec.request_id).cloned())
+            })
+            .collect())
+    }
+
+    pub async fn refresh_bridge_transfer_status_internal(
+        &self,
+        request_id: &str,
+    ) -> Result<BridgeTransferRecordDto, AppError> {
+        let trimmed = request_id.trim();
+        if !is_valid_relay_request_id(trimmed) {
+            return Err(AppError::InvalidInput("Invalid Relay requestId.".to_string()));
+        }
+        {
+            let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+            if journal.get(trimmed).is_none() {
+                return Err(AppError::NotFound(format!(
+                    "Bridge transfer '{trimmed}' was not found in the local journal."
+                )));
+            }
+        }
+
+        let sender = self.ensure_sender_client().await?;
+        let status = sender
+            .relay_status(trimmed)
+            .await
+            .map_err(|e| AppError::Bridge(e.message))?;
+
+        let normalized = normalize_bridge_status(&status.status);
+        let updated = {
+            let mut journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+            journal
+                .update_status(
+                    trimmed,
+                    &normalized,
+                    status.in_tx_hashes.first().cloned(),
+                    status.tx_hashes.first().cloned(),
+                )
+                .map_err(|e| AppError::Storage(format!("Could not update bridge journal: {e}")))?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Bridge transfer '{trimmed}' not found."))
+                })?
+        };
+
+        let cached_fee = self
+            .bridge_fee_cache
+            .lock()
+            .ok()
+            .and_then(|m| m.get(trimmed).cloned());
+        Ok(BridgeTransferRecordDto::from_core(&updated, cached_fee))
+    }
+
+    pub fn list_gguf_catalog_internal(&self) -> Result<GgufCatalogSnapshotDto, AppError> {
+        let models_dir = default_models_dir(&self.data_dir);
+        let installed =
+            scan_installed_models(&models_dir, None).map_err(|e| AppError::Model(e.to_string()))?;
+        let gpu_backend = detect_gpu_backend();
+        let llama_path = locate_llama_server();
+
+        Ok(GgufCatalogSnapshotDto {
+            gpu_backend: gpu_backend.label().to_string(),
+            models_dir: models_dir.to_string_lossy().into_owned(),
+            llama_server_available: llama_path.is_some(),
+            llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
+            models: installed.iter().map(GgufModelStatusDto::from).collect(),
+        })
+    }
+
+    pub fn delete_gguf_model_internal(&self, model_id: &str) -> Result<bool, AppError> {
+        let trimmed = model_id.trim();
+        if !is_safe_model_id(trimmed) {
+            return Err(AppError::InvalidInput(format!(
+                "Unsafe model identifier '{trimmed}'."
+            )));
+        }
+
+        // Stop managed llama-server first if it is currently serving this model.
+        let running_st = self.managed_llama.status();
+        if running_st.running && running_st.model_id.as_deref() == Some(trimmed) {
+            let prev_url = running_st.base_url.clone();
+            let _ = self.managed_llama.stop();
+            if let Some(url) = prev_url
+                && self.door_state.config().local_server_url.as_deref() == Some(url.as_str())
+            {
+                let _ = self.set_local_server_internal(None, None);
+            }
+        }
+
+        let models_dir = default_models_dir(&self.data_dir);
+        delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))
+    }
+
+    pub fn managed_llama_status_dto(&self) -> ManagedLlamaStatusDto {
+        ManagedLlamaStatusDto::from(self.managed_llama.status())
+    }
+
+    pub fn phase3_runtime_status(&self) -> Phase3RuntimeStatusDto {
+        let tor = self.tor_manager.status();
+        let cover = CoverTrafficPolicy::embedded();
+        let preflight = self.hyperv_supervisor.preflight();
+        let vm = self.hyperv_supervisor.status();
+        Phase3RuntimeStatusDto::from_core(
+            tor,
+            cover.locked_on_for_zkapi(),
+            cover.target_count(),
+            preflight,
+            vm,
+        )
+    }
+
+    pub fn start_tor_daemon_internal(&self) -> Result<Phase3RuntimeStatusDto, AppError> {
+        let profile = self.door_state.config().security_profile();
+        if profile == cloak_core::SecurityProfile::LocalOnly {
+            return Err(AppError::SecurityProfileBlocked(
+                "Tor daemon is disabled under 'Local PC only'. Switch to 'zkAPI only' or 'Cloud allowed' in General."
+                    .to_string(),
+            ));
+        }
+        self.tor_manager
+            .start()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+        Ok(self.phase3_runtime_status())
+    }
+
+    pub fn stop_tor_daemon_internal(&self) -> Phase3RuntimeStatusDto {
+        let _ = self.tor_manager.stop();
+        self.phase3_runtime_status()
+    }
+
+    pub fn start_zkapi_vm_internal(&self) -> Result<Phase3RuntimeStatusDto, AppError> {
+        let profile = self.door_state.config().security_profile();
+        if !profile.allows_zkapi() {
+            return Err(AppError::SecurityProfileBlocked(
+                "zkAPI sealed MicroVM is disabled under 'Local PC only'. Switch to 'zkAPI only' or 'Cloud allowed' in General."
+                    .to_string(),
+            ));
+        }
+
+        self.hyperv_supervisor
+            .start()
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+
+        #[cfg(windows)]
+        {
+            let supervisor = Arc::clone(&self.hyperv_supervisor);
+            let opener: cloak_door::PayStreamOpener = Arc::new(move || {
+                let stream = supervisor
+                    .connect_vsock_port(cloak_core::VSOCK_PORT_PAY)
+                    .map_err(|e| {
+                        cloak_door::DoorFailure::new(
+                            cloak_door::DoorFailure::connected_apps_paused().status,
+                            "zkapi_vsock_error",
+                            format!("AF_HYPERV connect(port 8021) failed: {e}"),
+                        )
+                    })?;
+                Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+            });
+            self.set_zkapi_client(Some(Arc::new(ZkApiClient::with_opener(opener))));
+        }
+
+        Ok(self.phase3_runtime_status())
+    }
+
+    pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
+        self.set_zkapi_client(None);
+        let _ = self.hyperv_supervisor.stop();
+        self.phase3_runtime_status()
+    }
+}
+
+fn wallet_kind_for_asset(asset: BridgeAsset) -> Option<WalletKind> {
+    match asset {
+        BridgeAsset::ArcUsdc => Some(WalletKind::Arc),
+        BridgeAsset::BaseUsdc => Some(WalletKind::Venice),
+        BridgeAsset::TempoUsdce => Some(WalletKind::Tempo),
+        BridgeAsset::EthereumEth => None,
+    }
+}
+
+/// Explicitly overwrites a temporary heap secret buffer before freeing it.
+fn wipe_secret_string(secret: &mut String) {
+    // SAFETY: Writing zero bytes over an existing valid UTF-8 `Vec<u8>` buffer
+    // before `clear()` preserves length/capacity invariants and prevents dead-store elimination.
+    unsafe {
+        let bytes = secret.as_bytes_mut();
+        for b in bytes.iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    secret.clear();
+}
+
+fn extract_json_u64(val: &Value, keys: &[&str]) -> u64 {
+    for k in keys {
+        match val.get(*k) {
+            Some(Value::Number(n)) => {
+                if let Some(v) = n.as_u64() {
+                    return v;
+                }
+            }
+            Some(Value::String(s)) => {
+                if let Ok(v) = s.trim().parse::<u64>() {
+                    return v;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
+}
+
+fn extract_json_u128(val: &Value, keys: &[&str]) -> u128 {
+    for k in keys {
+        match val.get(*k) {
+            Some(Value::Number(n)) => {
+                if let Some(v) = n.as_u64() {
+                    return u128::from(v);
+                }
+            }
+            Some(Value::String(s)) => {
+                if let Ok(v) = s.trim().parse::<u128>() {
+                    return v;
+                }
+            }
+            _ => {}
+        }
+    }
+    0
 }
 
 /// Deterministic privacy-safe key fingerprint derived exclusively from the stored SHA-256 hash.
@@ -1113,13 +1930,6 @@ async fn send_chat_turn(
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
 
-    if request.route == DoorRoute::Zkapi {
-        return Err(AppError::InvalidInput(
-            "zkAPI sealed microVM arrives in Phase 3 (Hyper-V / AF_HYPERV). Use Local AI, NEAR TEE, or Direct Venice today."
-                .to_string(),
-        ));
-    }
-
     // 2. Fail-closed SpendLedger corruption gate on paid cloud rails.
     let spend_snap = runtime.door_state.spend_snapshot();
     if core_route.uses_spend_ledger() && spend_snap.corruption.is_some() {
@@ -1350,7 +2160,8 @@ async fn send_chat_turn(
                 other => AppError::InvalidInput(other.to_string()),
             })?;
 
-    // 7. Live cloud rail dispatch (NEAR TEE via `cloak-near` / Direct Venice via `VeniceClient`).
+    // 7. Live cloud rail dispatch (NEAR TEE, Direct Venice, Boundless Tempo MPP, zkAPI MicroVM).
+    let managed_tor_socks = runtime.tor_manager.socks_addr();
     let (reply_text, sig_status, attestation_summary, guarantees, summary_line) = match request
         .route
     {
@@ -1377,6 +2188,7 @@ async fn send_chat_turn(
 
             match (near_key, NearSidecarClient::discover()) {
                 (Some(key), Ok(client)) => {
+                    let client = client.with_tor_socks_override(managed_tor_socks);
                     match client
                         .ask(
                             &requested_model,
@@ -1475,7 +2287,8 @@ async fn send_chat_turn(
 
             match venice_key {
                 Some(key) => {
-                    let client = VeniceClient::new(fw.token_tor);
+                    let client = VeniceClient::new(fw.token_tor)
+                        .with_tor_socks_override(managed_tor_socks);
                     match client.chat_completions(&key, &protected.data).await {
                         Ok(raw_reply) => {
                             let (restored_bytes, restored_count) = if shield_policy.mask_entities {
@@ -1522,29 +2335,190 @@ async fn send_chat_turn(
             }
         }
         DoorRoute::Tempo => {
-            let sender_status = match locate_sender_sidecar() {
-                Some(p) => format!("`cloak-sender` detected at {}", p.display()),
-                None => "`cloak-sender` sidecar not bundled yet".to_string(),
-            };
-            let g = vec![
+            let mut tempo_key = runtime
+                .credentials
+                .lock()
+                .map_err(|_| AppError::StateLock)?
+                .wallet_private_key_for_kind(WalletKind::Tempo)
+                .map(str::to_string);
+
+            let mut g = vec![
                 if fw.token_tor {
-                    "Tor routing enabled".to_string()
+                    "Tor routing enforced".to_string()
                 } else {
                     "Direct HTTPS".to_string()
                 },
                 "Tempo USDC.e MPP rail".to_string(),
             ];
-            (
-                format!(
-                    "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_status}).\n\nCreate or import a Tempo wallet via `.cloakvault` in **Private Cloud → Encrypted Wallets**."
+            if protected.masked_count > 0 {
+                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            }
+            if let Some(ref cites) = citations {
+                g.push(format!("{} local citation(s)", cites.len()));
+            }
+
+            let out = match tempo_key.as_deref() {
+                None => {
+                    let sender_status = match locate_sender_sidecar() {
+                        Some(p) => format!("`cloak-sender` detected at {}", p.display()),
+                        None => "`cloak-sender` sidecar not bundled yet".to_string(),
+                    };
+                    (
+                        format!(
+                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_status}).\n\nCreate or import a Tempo wallet via `.cloakvault` in **Private Cloud → Encrypted Wallets**."
+                        ),
+                        None,
+                        None,
+                        g,
+                        "Boundless Tempo wallet required".to_string(),
+                    )
+                }
+                Some(_) if fw.token_tor && runtime.active_tor_socks().is_none() => (
+                    "Tor routing is required for Boundless Tempo MPP, but no local Tor SOCKS5 daemon is running yet.\n\nStart Tor in **Private Cloud → zkAPI · Tor Daemon** or adjust Tor rules in **Apps & Firewall → Customize rules**."
+                        .to_string(),
+                    None,
+                    None,
+                    g,
+                    "Tor required for Boundless Tempo".to_string(),
                 ),
-                None,
-                None,
-                g,
-                "Boundless Tempo wallet required".to_string(),
-            )
+                Some(key) => match runtime.ensure_sender_client().await {
+                    Ok(sender) => {
+                        let deposit = runtime.load_tempo_deposit();
+                        let deposit_path = runtime.tempo_deposit_path();
+                        let attribute = fw.boundless_attribution
+                            && profile.allows_boundless_attribution();
+                        match sender
+                            .boundless_chat_completion(
+                                key,
+                                deposit,
+                                &protected.data,
+                                None,
+                                attribute,
+                                move |new_state| {
+                                    storage::write_owner_only_atomically(&deposit_path, new_state)
+                                        .map_err(|e| e.to_string())?;
+                                    Ok(())
+                                },
+                            )
+                            .await
+                        {
+                            Ok(raw_reply) => {
+                                let (restored_bytes, restored_count) =
+                                    if shield_policy.mask_entities {
+                                        PrivacyShield::restore_completion_json(
+                                            &raw_reply,
+                                            &redaction_map,
+                                        )
+                                    } else {
+                                        (raw_reply, 0)
+                                    };
+                                let answer = extract_assistant_text(&restored_bytes)
+                                    .unwrap_or_else(|| {
+                                        "Boundless Tempo returned an empty completion payload."
+                                            .to_string()
+                                    });
+                                if restored_count > 0 {
+                                    g.push(format!("{restored_count} alias(es) restored locally"));
+                                }
+                                (
+                                    answer,
+                                    None,
+                                    None,
+                                    g,
+                                    format!("Answered live via Boundless Tempo ({requested_model})"),
+                                )
+                            }
+                            Err(err) => (
+                                format!(
+                                    "Boundless Tempo request failed: {}\n\nCheck your Tempo USDC.e balance or Tor daemon in Private Cloud.",
+                                    err.message
+                                ),
+                                None,
+                                None,
+                                g,
+                                format!("Boundless Tempo error ({})", err.code),
+                            ),
+                        }
+                    }
+                    Err(err) => (
+                        format!(
+                            "Boundless Tempo sidecar unavailable: {}\n\nStage `cloak-sender.exe` (`windows/scripts/stage-sidecars.ps1`) to enable live Tempo MPP chats.",
+                            err
+                        ),
+                        None,
+                        None,
+                        g,
+                        "cloak-sender sidecar unavailable".to_string(),
+                    ),
+                },
+            };
+            if let Some(ref mut k) = tempo_key {
+                wipe_secret_string(k);
+            }
+            out
         }
-        DoorRoute::Local | DoorRoute::Zkapi => unreachable!(),
+        DoorRoute::Zkapi => {
+            let mut g = vec![
+                "Sealed NIC-less Hyper-V MicroVM (AF_HYPERV)".to_string(),
+                "Tor + Cover Traffic locked ON".to_string(),
+                "Zero linkable account or wallet".to_string(),
+            ];
+            if protected.masked_count > 0 {
+                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            }
+            if let Some(ref cites) = citations {
+                g.push(format!("{} local citation(s)", cites.len()));
+            }
+
+            match runtime.current_zkapi_client() {
+                Some(zkapi) => match zkapi.chat_completion(&protected.data, None).await {
+                    Ok(raw_reply) => {
+                        let (restored_bytes, restored_count) = if shield_policy.mask_entities {
+                            PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
+                        } else {
+                            (raw_reply, 0)
+                        };
+                        let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(|| {
+                            "zkAPI sealed MicroVM returned an empty completion payload.".to_string()
+                        });
+                        if restored_count > 0 {
+                            g.push(format!("{restored_count} alias(es) restored locally"));
+                        }
+                        (
+                            answer,
+                            None,
+                            None,
+                            g,
+                            format!("Answered live via zkAPI sealed VM ({requested_model})"),
+                        )
+                    }
+                    Err(err) => (
+                        format!(
+                            "zkAPI sealed MicroVM request failed: {}\n\nVerify Tor is bootstrapped (100%) and your sealed Ethereum zkAPI deposit is funded in **Private Cloud**.",
+                            err.message
+                        ),
+                        None,
+                        None,
+                        g,
+                        format!("zkAPI error ({})", err.code),
+                    ),
+                },
+                None => {
+                    let p3 = runtime.phase3_runtime_status();
+                    (
+                        format!(
+                            "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux MicroVM to be running.\n\nCurrent status: {}.\n\nOpen **Private Cloud → zkAPI · Phase 3 Runtime** to check Hyper-V preflight, start Tor, and boot the sealed VM.",
+                            p3.vm_summary
+                        ),
+                        None,
+                        None,
+                        g,
+                        "zkAPI sealed VM stopped".to_string(),
+                    )
+                }
+            }
+        }
+        DoorRoute::Local => unreachable!(),
     };
 
     let status = if scrub.secret_count > 0 || protected.masked_count > 0 {
@@ -1612,17 +2586,29 @@ async fn dispatch_local_loopback(
     rag_context: Option<&str>,
     local_secret_count: u32,
 ) -> (String, String, Vec<String>) {
-    let mut target: Option<(String, String, String)> = cfg
-        .local_server_url
-        .as_deref()
-        .filter(|u| is_loopback_url(u))
-        .map(|u| {
-            (
-                "Local server".to_string(),
-                u.to_string(),
-                requested_model.to_string(),
-            )
-        });
+    let managed = runtime.managed_llama.status();
+    let mut target: Option<(String, String, String)> = if managed.running
+        && let Some(ref url) = managed.base_url
+    {
+        Some((
+            format!("Managed llama-server ({})", managed.gpu_backend.label()),
+            url.clone(),
+            managed
+                .model_name
+                .unwrap_or_else(|| requested_model.to_string()),
+        ))
+    } else {
+        cfg.local_server_url
+            .as_deref()
+            .filter(|u| is_loopback_url(u))
+            .map(|u| {
+                (
+                    "Local server".to_string(),
+                    u.to_string(),
+                    requested_model.to_string(),
+                )
+            })
+    };
 
     if target.is_none() {
         let discovered = discover_loopback_servers(Duration::from_millis(600)).await;
@@ -1841,7 +2827,7 @@ async fn verify_near_tee(
         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
 
     let client = match NearSidecarClient::discover() {
-        Ok(c) => c,
+        Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
         Err(err) => {
             return Ok(NearAttestationResultDto {
                 ok: false,
@@ -1940,7 +2926,7 @@ async fn test_venice_connection(
         });
     };
 
-    let client = VeniceClient::new(use_tor);
+    let client = VeniceClient::new(use_tor).with_tor_socks_override(runtime.tor_manager.socks_addr());
     match client.fetch_models(&api_key).await {
         Ok(res) => {
             let count = res.model_ids.len();
@@ -2066,6 +3052,337 @@ async fn import_cloakvault(
     })
     .await
     .map_err(|e| AppError::Vault(format!("Vault import worker failed: {e}")))?
+}
+
+// ---------------------------------------------------------------------------
+// Phase-2 Completion & Phase-3 Tauri v2 IPC Commands (36–51 in Section 5)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn get_wallet_balances(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ChainBalanceSummaryDto, AppError> {
+    runtime.compute_wallet_balances().await
+}
+
+#[tauri::command]
+async fn quote_chain_bridge(
+    request: BridgeQuoteRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<BridgeQuoteDto, AppError> {
+    runtime.quote_chain_bridge_internal(request).await
+}
+
+#[tauri::command]
+async fn execute_chain_bridge(
+    request: BridgeExecuteRequestDto,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<BridgeTransferRecordDto, AppError> {
+    let record = runtime.execute_chain_bridge_internal(request).await?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(record)
+}
+
+#[tauri::command]
+async fn list_bridge_transfers(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<BridgeTransferRecordDto>, AppError> {
+    runtime.list_bridge_transfers_internal()
+}
+
+#[tauri::command]
+async fn refresh_bridge_transfer_status(
+    request_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<BridgeTransferRecordDto, AppError> {
+    runtime
+        .refresh_bridge_transfer_status_internal(&request_id)
+        .await
+}
+
+#[tauri::command]
+async fn list_gguf_catalog(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<GgufCatalogSnapshotDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.list_gguf_catalog_internal())
+        .await
+        .map_err(|e| AppError::Model(format!("Catalog scan worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn download_gguf_model(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<GgufModelStatusDto, AppError> {
+    let trimmed = model_id.trim().to_string();
+    let spec =
+        find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let initial_file = spec
+        .files
+        .iter()
+        .find(|f| f.is_weights_gguf())
+        .or_else(|| spec.files.first())
+        .map(|f| f.path.clone())
+        .unwrap_or_else(|| trimmed.clone());
+
+    let _ = app.emit(
+        EVENT_MODEL_DOWNLOAD_PROGRESS,
+        ModelDownloadProgressEvent {
+            model_id: spec.id.clone(),
+            file_name: initial_file.clone(),
+            downloaded_bytes: 0,
+            total_bytes: spec.total_bytes,
+            percent: 0.0,
+            phase: "downloading".to_string(),
+            message: format!("Starting download of {}…", spec.display_name),
+        },
+    );
+
+    let app_for_progress = app.clone();
+    let model_name_for_progress = spec.display_name.clone();
+    let throttle_state = Arc::new(Mutex::new((
+        Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now),
+        -1.0_f64,
+        usize::MAX,
+    )));
+
+    let result = download_model_files(&models_dir, &spec, move |prog| {
+        let total = prog.overall_total_bytes.max(1);
+        let pct = ((prog.overall_bytes_downloaded as f64) / (total as f64) * 100.0).clamp(0.0, 99.9);
+        let should_emit = if let Ok(mut st) = throttle_state.lock() {
+            let now = Instant::now();
+            let file_changed = st.2 != prog.file_index;
+            let pct_jumped = (pct - st.1).abs() >= 1.0;
+            let interval_elapsed = now.duration_since(st.0) >= Duration::from_millis(180);
+            let done_file = prog.file_bytes_downloaded >= prog.file_total_bytes;
+            if file_changed || pct_jumped || interval_elapsed || done_file {
+                *st = (now, pct, prog.file_index);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if should_emit {
+            let phase = if prog.file_bytes_downloaded >= prog.file_total_bytes {
+                "verifying"
+            } else {
+                "downloading"
+            };
+            let message = if phase == "verifying" {
+                format!(
+                    "Verifying SHA-256 for {} ({}/{})…",
+                    prog.file_path,
+                    prog.file_index + 1,
+                    prog.total_files
+                )
+            } else {
+                format!(
+                    "Downloading {} · file {}/{} ({})",
+                    model_name_for_progress,
+                    prog.file_index + 1,
+                    prog.total_files,
+                    prog.file_path
+                )
+            };
+            let _ = app_for_progress.emit(
+                EVENT_MODEL_DOWNLOAD_PROGRESS,
+                ModelDownloadProgressEvent {
+                    model_id: prog.model_id,
+                    file_name: prog.file_path,
+                    downloaded_bytes: prog.overall_bytes_downloaded,
+                    total_bytes: prog.overall_total_bytes,
+                    percent: pct,
+                    phase: phase.to_string(),
+                    message,
+                },
+            );
+        }
+    })
+    .await;
+
+    match result {
+        Ok(installed) => {
+            let dto = GgufModelStatusDto::from(&installed);
+            let _ = app.emit(
+                EVENT_MODEL_DOWNLOAD_PROGRESS,
+                ModelDownloadProgressEvent {
+                    model_id: spec.id.clone(),
+                    file_name: dto.filename.clone(),
+                    downloaded_bytes: spec.total_bytes,
+                    total_bytes: spec.total_bytes,
+                    percent: 100.0,
+                    phase: "complete".to_string(),
+                    message: format!("SHA-256 verified · {} ready to run locally", spec.display_name),
+                },
+            );
+            Ok(dto)
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let _ = app.emit(
+                EVENT_MODEL_DOWNLOAD_PROGRESS,
+                ModelDownloadProgressEvent {
+                    model_id: spec.id.clone(),
+                    file_name: initial_file,
+                    downloaded_bytes: 0,
+                    total_bytes: spec.total_bytes,
+                    percent: 0.0,
+                    phase: "failed".to_string(),
+                    message: msg.clone(),
+                },
+            );
+            Err(AppError::Model(msg))
+        }
+    }
+}
+
+#[tauri::command]
+async fn delete_gguf_model(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    let rt = Arc::clone(&runtime);
+    let deleted = tokio::task::spawn_blocking(move || rt.delete_gguf_model_internal(&model_id))
+        .await
+        .map_err(|e| AppError::Model(format!("Delete model worker failed: {e}")))??;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(deleted)
+}
+
+#[tauri::command]
+async fn get_managed_llama_status(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ManagedLlamaStatusDto, AppError> {
+    Ok(runtime.managed_llama_status_dto())
+}
+
+#[tauri::command]
+async fn start_managed_llama(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ManagedLlamaStatusDto, AppError> {
+    let trimmed = model_id.trim().to_string();
+    let spec =
+        find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let inspected = inspect_model_on_disk(&models_dir, spec.clone());
+
+    let weights_path = match (inspected.installed, inspected.weights_path) {
+        (true, Some(path)) => path,
+        _ => {
+            return Err(AppError::Model(format!(
+                "{} is not downloaded yet. Click Download first to fetch and verify its SHA-256 weights.",
+                spec.display_name
+            )));
+        }
+    };
+
+    let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
+    cfg.mmproj_path = inspected.mmproj_path;
+    cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
+
+    let status = runtime
+        .managed_llama
+        .start(cfg)
+        .await
+        .map_err(|e| AppError::Model(e.to_string()))?;
+
+    if let Some(ref url) = status.base_url {
+        let snap =
+            runtime.set_local_server_internal(Some(url.clone()), Some(spec.display_name.clone()))?;
+        sync_tray_and_emit(&app, &snap);
+    }
+
+    Ok(ManagedLlamaStatusDto::from(status))
+}
+
+#[tauri::command]
+async fn stop_managed_llama(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ManagedLlamaStatusDto, AppError> {
+    let prev_url = runtime.managed_llama.base_url();
+    let rt = Arc::clone(&runtime);
+    let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop())
+        .await
+        .map_err(|e| AppError::Model(format!("Stop llama worker failed: {e}")))?;
+
+    if let Some(url) = prev_url
+        && runtime.door_state.config().local_server_url.as_deref() == Some(url.as_str())
+    {
+        let snap = runtime.set_local_server_internal(None, None)?;
+        sync_tray_and_emit(&app, &snap);
+    }
+
+    Ok(ManagedLlamaStatusDto::from(status))
+}
+
+#[tauri::command]
+async fn get_phase3_runtime_status(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || Ok(rt.phase3_runtime_status()))
+        .await
+        .map_err(|e| AppError::Runtime(format!("Phase 3 status worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn start_tor_daemon(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    let status = tokio::task::spawn_blocking(move || rt.start_tor_daemon_internal())
+        .await
+        .map_err(|e| AppError::Runtime(format!("Tor bootstrap worker failed: {e}")))??;
+    // Reset cached sender sidecar so next launch binds to the fresh Tor SOCKS5 port.
+    runtime.invalidate_sender_client().await;
+    Ok(status)
+}
+
+#[tauri::command]
+async fn stop_tor_daemon(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    let status = tokio::task::spawn_blocking(move || rt.stop_tor_daemon_internal())
+        .await
+        .map_err(|e| AppError::Runtime(format!("Tor stop worker failed: {e}")))?;
+    runtime.invalidate_sender_client().await;
+    Ok(status)
+}
+
+#[tauri::command]
+async fn start_zkapi_vm(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.start_zkapi_vm_internal())
+        .await
+        .map_err(|e| AppError::Runtime(format!("Hyper-V VM start worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn stop_zkapi_vm(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.stop_zkapi_vm_internal())
+        .await
+        .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -2344,7 +3661,12 @@ fn setup_tray(app: &tauri::App, initial: &AppStateSnapshot) -> tauri::Result<()>
                     sync_tray_and_emit(app, &snap);
                 }
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>() {
+                    runtime.shutdown_subprocesses();
+                }
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -2454,6 +3776,22 @@ pub fn run() {
             export_cloakvault,
             inspect_cloakvault,
             import_cloakvault,
+            get_wallet_balances,
+            quote_chain_bridge,
+            execute_chain_bridge,
+            list_bridge_transfers,
+            refresh_bridge_transfer_status,
+            list_gguf_catalog,
+            download_gguf_model,
+            delete_gguf_model,
+            get_managed_llama_status,
+            start_managed_llama,
+            stop_managed_llama,
+            get_phase3_runtime_status,
+            start_tor_daemon,
+            stop_tor_daemon,
+            start_zkapi_vm,
+            stop_zkapi_vm,
             toggle_quick_bar,
             preview_tripwire_hud,
             resolve_tripwire_decision,
@@ -2832,5 +4170,204 @@ mod tests {
         let status_json = serde_json::to_value(rt.provider_credentials_status().unwrap()).unwrap();
         assert_eq!(status_json["hasNearKey"], false);
         assert_eq!(status_json["hasVeniceKey"], false);
+    }
+
+    #[tokio::test]
+    async fn phase3_wallet_balances_respect_security_profile_and_attach_addresses() {
+        let tmp = TempDirGuard::new("balances");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        let (arc_addr, base_addr, tempo_addr) = {
+            let mut creds = rt.credentials.lock().unwrap();
+            let arc = creds.create_wallet(WalletKind::Arc, "Arc Wallet").unwrap();
+            let base = creds
+                .create_wallet(WalletKind::Venice, "Base Wallet")
+                .unwrap();
+            let tempo = creds
+                .create_wallet(WalletKind::Tempo, "Tempo Wallet")
+                .unwrap();
+            (arc.address, base.address, tempo.address)
+        };
+
+        // 1. PrivateCloud shows all 4 chains with public EIP-55 addresses and zero private keys.
+        let pc = rt.compute_wallet_balances().await.expect("privateCloud balances");
+        assert!(!pc.is_eth_only);
+        assert_eq!(pc.total_formatted_usd, "$0.00");
+        assert_eq!(pc.chains.len(), 4);
+        assert_eq!(pc.chains[0].id, "arc");
+        assert_eq!(pc.chains[0].address.as_deref(), Some(arc_addr.as_str()));
+        assert_eq!(pc.chains[1].id, "base");
+        assert_eq!(pc.chains[1].address.as_deref(), Some(base_addr.as_str()));
+        assert_eq!(pc.chains[2].id, "tempo");
+        assert_eq!(pc.chains[2].address.as_deref(), Some(tempo_addr.as_str()));
+        assert_eq!(pc.chains[3].id, "ethereum");
+
+        let pc_json = serde_json::to_value(&pc).expect("serialize ChainBalanceSummaryDto");
+        assert_eq!(pc_json["totalFormattedUsd"], "$0.00");
+        assert_eq!(pc_json["isEthOnly"], false);
+        assert_eq!(pc_json["isLowBalance"], false);
+        assert_eq!(pc_json["exceedsBetaGuidance"], false);
+        assert_eq!(pc_json["chains"][0]["assetLabel"], "USDC");
+
+        // 2. AnonCloud (zkAPI only) shows Ethereum ETH only (`isEthOnly: true`).
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
+        });
+        let anon = rt.compute_wallet_balances().await.expect("anonCloud balances");
+        assert!(anon.is_eth_only);
+        assert_eq!(anon.chains.len(), 1);
+        assert_eq!(anon.chains[0].id, "ethereum");
+
+        // 3. LocalOnly hides all cloud chains and emits zero RPCs.
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::LocalOnly);
+        });
+        let local = rt.compute_wallet_balances().await.expect("localOnly balances");
+        assert!(local.chains.is_empty());
+        assert_eq!(local.total_formatted_usd, "$0.00");
+    }
+
+    #[tokio::test]
+    async fn phase3_bridge_enforces_fail_closed_policy_and_never_leaks_keys() {
+        let tmp = TempDirGuard::new("bridge-policy");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        // Non-PrivateCloud fails closed on quote.
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
+        });
+        let blocked = rt
+            .quote_chain_bridge_internal(BridgeQuoteRequestDto {
+                origin: BridgeAsset::ArcUsdc,
+                destination: BridgeAsset::BaseUsdc,
+                amount_text: "5".to_string(),
+                custom_recipient: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(blocked, AppError::SecurityProfileBlocked(_)));
+
+        // Switch back to PrivateCloud and verify same-chain + invalid recipient + invalid amount.
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::PrivateCloud);
+        });
+        let same = rt
+            .quote_chain_bridge_internal(BridgeQuoteRequestDto {
+                origin: BridgeAsset::BaseUsdc,
+                destination: BridgeAsset::BaseUsdc,
+                amount_text: "5".to_string(),
+                custom_recipient: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(same, AppError::InvalidInput(_)));
+
+        let bad_recipient = rt
+            .quote_chain_bridge_internal(BridgeQuoteRequestDto {
+                origin: BridgeAsset::ArcUsdc,
+                destination: BridgeAsset::BaseUsdc,
+                amount_text: "5".to_string(),
+                custom_recipient: Some("not-an-evm-address".to_string()),
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_recipient, AppError::InvalidInput(_)));
+
+        // Unquoted execute fails closed before ever reading keys.
+        let unquoted = rt
+            .execute_chain_bridge_internal(BridgeExecuteRequestDto {
+                request_id: "0x11223344556677889900aabbccddeeff".to_string(),
+                origin: BridgeAsset::ArcUsdc,
+                destination: BridgeAsset::BaseUsdc,
+                amount_text: "5".to_string(),
+                custom_recipient: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(unquoted, AppError::Bridge(_)));
+        assert!(rt.list_bridge_transfers_internal().unwrap().is_empty());
+    }
+
+    #[test]
+    fn phase3_gguf_catalog_and_managed_llama_status_serialize_canonical_contract() {
+        let tmp = TempDirGuard::new("gguf");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        let catalog = rt.list_gguf_catalog_internal().expect("scan catalog");
+        assert_eq!(catalog.models.len(), 6);
+
+        let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"inkling-2-mini-2.6"));
+        assert!(ids.contains(&"inkling-mini-cyber-iq4"));
+        assert!(ids.contains(&"inkling-mini-cyber-q6k"));
+
+        let primary_count = catalog
+            .models
+            .iter()
+            .filter(|m| m.role != "specialist")
+            .count();
+        let specialist_count = catalog
+            .models
+            .iter()
+            .filter(|m| m.role == "specialist")
+            .count();
+        assert_eq!(primary_count, 4);
+        assert_eq!(specialist_count, 2);
+
+        let cat_json = serde_json::to_value(&catalog).expect("serialize GgufCatalogSnapshotDto");
+        assert!(cat_json["gpuBackend"].is_string());
+        assert!(cat_json["modelsDir"].is_string());
+        assert!(cat_json["llamaServerAvailable"].is_boolean());
+        assert_eq!(cat_json["models"][0]["recommended"], true);
+        assert_eq!(cat_json["models"][0]["hasVisionMmproj"], true);
+        assert!(cat_json["models"][0]["sha256Prefix"].is_string());
+
+        let llama_st = rt.managed_llama_status_dto();
+        assert!(!llama_st.running);
+        let llama_json = serde_json::to_value(&llama_st).expect("serialize ManagedLlamaStatusDto");
+        assert_eq!(llama_json["running"], false);
+        assert!(llama_json["gpuBackend"].is_string());
+        assert!(llama_json["summary"].is_string());
+
+        // Unsafe path-traversal delete must fail closed.
+        let bad_del = rt.delete_gguf_model_internal("../escape");
+        assert!(bad_del.is_err());
+    }
+
+    #[test]
+    fn phase3_runtime_status_and_hyperv_vm_enforce_invariants_and_fail_closed() {
+        let tmp = TempDirGuard::new("phase3");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        let status = rt.phase3_runtime_status();
+        assert!(status.cover_traffic_locked_on);
+        assert!(status.cover_target_count >= 50);
+        assert!(status.hyperv_preflight.nicless_guaranteed);
+        assert!(!status.zkapi_ready);
+
+        let status_json = serde_json::to_value(&status).expect("serialize Phase3RuntimeStatusDto");
+        assert_eq!(status_json["coverTrafficLockedOn"], true);
+        assert_eq!(status_json["zkapiReady"], false);
+        assert_eq!(status_json["hypervPreflight"]["niclessGuaranteed"], true);
+        assert!(status_json["hypervPreflight"]["checks"].is_array());
+
+        // LocalOnly blocks Tor & zkAPI VM startup fail-closed.
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::LocalOnly);
+        });
+        assert!(matches!(
+            rt.start_tor_daemon_internal(),
+            Err(AppError::SecurityProfileBlocked(_))
+        ));
+        assert!(matches!(
+            rt.start_zkapi_vm_internal(),
+            Err(AppError::SecurityProfileBlocked(_))
+        ));
+
+        // Even under PrivateCloud, starting Hyper-V VM fails closed when preflight is unready / non-Windows.
+        rt.door_state.update_config(|cfg| {
+            cfg.set_security_profile(cloak_core::SecurityProfile::PrivateCloud);
+        });
+        assert!(rt.start_zkapi_vm_internal().is_err());
     }
 }

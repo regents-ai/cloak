@@ -332,7 +332,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cloak-cli"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "chrono",
  "clap",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -359,6 +359,7 @@ dependencies = [
  "pbkdf2",
  "rand 0.8.8",
  "regex",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -366,6 +367,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tiny-keccak",
+ "tokio",
  "uuid",
  "windows-sys 0.59.0",
  "zeroize",
@@ -373,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-door"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "axum",
  "bytes",

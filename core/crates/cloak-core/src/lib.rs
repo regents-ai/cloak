@@ -1,7 +1,7 @@
 //! Regents Cloak shared cross-platform Rust core.
 //!
 //! Provides 1:1 security, policy, wire-format, and privacy parity with Regents Cloak
-//! `v0.6.3` across Windows, macOS, and Linux:
+//! `v0.6.4` across Windows, macOS, and Linux:
 //! - [`security_profile`]: `SecurityProfile` (`localOnly`, `anonCloud`, `privateCloud`) and `DoorRoute`
 //! - [`firewall`]: `FirewallPreset`, `FirewallLevel`, `FirewallSettingsSnapshot`, monotonicity invariants
 //! - [`privacy_shield`]: Deterministic secret tripwire, zero-width smuggling stripper, reversible `RedactionMap`
@@ -9,16 +9,23 @@
 //! - [`scrub_engine`]: File/stdin/staged-diff secret scanner, scrubber, and Git pre-commit hook helper
 //! - [`spend_guard`]: Exact micro-USD `SpendPolicy`, `SpendLedger`, and fail-closed corrupt-ledger quarantine
 //! - [`vault`]: Portable `.cloakvault` (PBKDF2-HMAC-SHA512 600k + ChaCha20-Poly1305 + versioned AAD)
-//! - [`storage`]: Cross-platform owner-only atomic writes (`0700`/`0600` on Unix, DPAPI + DACL on Windows)
+//! - [`storage`]: Cross-platform owner-only atomic writes (`0700`/`0600` on Unix, DPAPI + DACL on Windows) & Job Objects
 //! - [`agents`]: 12-tool `LocalToolDetector` (+ WSL2 probe) and reversible `AgentAutoWirer`
 //! - [`state`]: Persisted `CloakConfig` and shared `camelCase` IPC DTOs
 //! - [`rag`]: SQLite FTS5 local folder RAG index, Obsidian metadata parser, and live folder watcher
 //! - [`credentials`]: Encrypted at-rest provider credentials & secp256k1 wallet store with `.cloakvault` export/import
+//! - [`bridge`]: Cross-rail Relay.link bridge policy, journal, and per-chain `ChainBalanceSummary`
+//! - [`models`]: Shared `reference/models.json` catalog, GPU detection, and SHA-256 verified GGUF downloader
+//! - [`tor`]: Managed Tor Expert Bundle supervisor and locked-on `CoverTrafficPolicy`
+//! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
 
 pub mod agents;
+pub mod bridge;
 pub mod credentials;
 pub mod firewall;
+pub mod hyperv_guest;
 pub mod mcp_firewall;
+pub mod models;
 pub mod privacy_shield;
 pub mod rag;
 pub mod scrub_engine;
@@ -26,11 +33,18 @@ pub mod security_profile;
 pub mod spend_guard;
 pub mod state;
 pub mod storage;
+pub mod tor;
 pub mod vault;
 
 pub use agents::{
     AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
     WireOutcome, WiringMode,
+};
+pub use bridge::{
+    BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
+    ChainBalanceInputs, ChainBalanceRow, ChainBalanceSummary, ChainId, CrossRailBridgePolicy,
+    CrossRailBridgeViolation, RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt,
+    RelayIntentStatus, RelayPermitReceipt, is_valid_relay_request_id,
 };
 pub use credentials::{
     CredentialError, EncryptedCredentialStore, StoredWallet, VaultExportSummary,
@@ -40,8 +54,22 @@ pub use credentials::{
 pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
+pub use hyperv_guest::{
+    AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
+    HyperVGuestConfig, HyperVGuestSupervisor, HyperVPreflightReport, SockAddrHv, VSOCK_PORT_DOOR,
+    VSOCK_PORT_PAY, VSOCK_PORT_RELAY, VSOCK_PORT_RUNNER, VSOCK_PORT_SENDER, VSOCK_PORT_TOR,
+    VmState, VmStatus, WinGuid, build_hcs_compute_system_json, check_hyperv_preflight,
+    validate_socks5_greeting, vsock_port_to_hv_guid,
+};
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
+};
+pub use models::{
+    CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend, InstalledModelStatus,
+    ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole, default_models_dir,
+    delete_model_files, detect_gpu_backend, detect_system_memory_gib, download_model_files,
+    download_model_files_from_base, find_curated_model, inspect_model_on_disk, is_safe_model_id,
+    load_curated_catalog, parse_curated_catalog_json, scan_installed_models,
 };
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,
@@ -65,8 +93,13 @@ pub use state::{
     SpendPolicyPatch, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 pub use storage::{
-    SecretStore, StorageError, append_owner_only_line, default_data_dir, make_owner_only_dir,
-    set_owner_only_file_permissions, user_home_dir, write_owner_only_atomically,
+    ProcessJobObject, SecretStore, StorageError, append_owner_only_line, default_data_dir,
+    make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
+    write_owner_only_atomically,
+};
+pub use tor::{
+    CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,
+    TorManager, TorState, TorStatus, build_tor_args, locate_tor_binary, parse_tor_bootstrap_line,
 };
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,

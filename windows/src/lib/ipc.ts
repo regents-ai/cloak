@@ -4,6 +4,11 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ActivityEntryDto,
   AppStateSnapshot,
+  BridgeExecuteRequestDto,
+  BridgeQuoteDto,
+  BridgeQuoteRequestDto,
+  BridgeTransferRecordDto,
+  ChainBalanceSummaryDto,
   ChatTurnRequest,
   ChatTurnResponse,
   ConnectedAppDto,
@@ -16,7 +21,12 @@ import type {
   FirewallPreset,
   FirewallRulePatch,
   FirewallSettingsSnapshot,
+  GgufCatalogSnapshotDto,
+  GgufModelStatusDto,
+  ManagedLlamaStatusDto,
+  ModelDownloadProgressEvent,
   NearAttestationResultDto,
+  Phase3RuntimeStatusDto,
   ProviderCredentialsStatusDto,
   RagCitationDto,
   RagFolderDto,
@@ -37,6 +47,7 @@ import type {
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
+export const EVENT_MODEL_DOWNLOAD_PROGRESS = "cloak://model-download-progress";
 
 declare global {
   interface Window {
@@ -261,8 +272,13 @@ class BrowserMockBackend {
     string,
     { passphrase: string; version: number; exportedAt: string; entries: VaultWalletDto[] }
   >();
+  private bridgeTransfers: BridgeTransferRecordDto[];
+  private ggufCatalog: GgufCatalogSnapshotDto;
+  private managedLlama: ManagedLlamaStatusDto;
+  private phase3Status: Phase3RuntimeStatusDto;
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
+  private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
 
   constructor() {
     const now = Date.now();
@@ -489,6 +505,173 @@ class BrowserMockBackend {
         createdAt: new Date(now - 48 * 3600_000).toISOString(),
       },
     ];
+
+    this.bridgeTransfers = [
+      {
+        requestId: "rel_0x9a4f8b21",
+        origin: "arcUSDC",
+        destination: "baseUSDC",
+        amountInFormatted: "10.00",
+        amountInSymbol: "USDC",
+        amountOutFormatted: "9.94",
+        amountOutSymbol: "USDC",
+        feeUsd: "$0.06",
+        status: "completed",
+        txHash: "0x4f91e7b8c2a1d0f9446e0b3a81e2c52f",
+        summary: "Bridged $10.00 Arc USDC → $9.94 Base USDC in 3s via Relay.link",
+        createdAt: new Date(now - 95 * 60_000).toISOString(),
+        updatedAt: new Date(now - 94 * 60_000).toISOString(),
+      },
+    ];
+
+    this.ggufCatalog = {
+      gpuBackend: "CUDA (NVIDIA RTX)",
+      modelsDir: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models",
+      llamaServerAvailable: true,
+      llamaServerPath: "C:\\Program Files\\Regents Cloak\\binaries\\llama-server.exe",
+      models: [
+        {
+          id: "inkling-2-mini-2.6bpw",
+          name: "Inkling 2 Mini (2.6 bpw GGUF)",
+          role: "everyday",
+          quant: "Ora 2.6 bpw · 26B MoE · 97.9% retention",
+          repo: "oracomputing/Inkling-2-Mini-GGUF",
+          filename: "Inkling-2-Mini-2.6bpw.gguf",
+          downloadGb: 8.4,
+          workingMemoryGb: 10.2,
+          testedContext: "32k",
+          capabilities: ["Photos", "Coding tools"],
+          hasVisionMmproj: true,
+          recommended: true,
+          installed: true,
+          localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Inkling-2-Mini-2.6bpw.gguf",
+          sha256Prefix: "7e41c9a0b8f2",
+        },
+        {
+          id: "qwen35-4b-q4km",
+          name: "Qwen 3.5 4B (Fast + Vision GGUF)",
+          role: "fastSmall",
+          quant: "Q4_K_M · Apache-2.0 · 8–16 GB PCs",
+          repo: "Qwen/Qwen3.5-4B-GGUF",
+          filename: "Qwen3.5-4B-Q4_K_M.gguf",
+          downloadGb: 3.1,
+          workingMemoryGb: 4.6,
+          testedContext: "32k",
+          capabilities: ["Photos", "Coding tools"],
+          hasVisionMmproj: true,
+          recommended: false,
+          installed: true,
+          localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Qwen3.5-4B-Q4_K_M.gguf",
+          sha256Prefix: "a19d83f5e412",
+        },
+        {
+          id: "qwen38-27b-q4km",
+          name: "Qwen 3.8 27B (Coding + Vision GGUF)",
+          role: "codingTools",
+          quant: "Q4_K_M · 24 GB+ VRAM / 32 GB+ RAM",
+          repo: "Qwen/Qwen3.8-27B-GGUF",
+          filename: "Qwen3.8-27B-Q4_K_M.gguf",
+          downloadGb: 16.1,
+          workingMemoryGb: 19.8,
+          testedContext: "64k",
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
+          hasVisionMmproj: true,
+          recommended: false,
+          installed: false,
+          localPath: null,
+          sha256Prefix: "9c3f14d802a7",
+        },
+        {
+          id: "inkling-2-mini-2.4bpw",
+          name: "Inkling 2 Mini (2.4 bpw GGUF)",
+          role: "specialist",
+          quant: "Ora 2.4 bpw · compact 12 GB VRAM fit",
+          repo: "oracomputing/Inkling-2-Mini-GGUF",
+          filename: "Inkling-2-Mini-2.4bpw.gguf",
+          downloadGb: 7.8,
+          workingMemoryGb: 9.4,
+          testedContext: "32k",
+          capabilities: ["Photos", "Coding tools"],
+          hasVisionMmproj: true,
+          recommended: false,
+          installed: false,
+          localPath: null,
+          sha256Prefix: "3b72f0a19e4c",
+        },
+        {
+          id: "inkling-2-mini-cyber-iq4nl",
+          name: "Inkling 2 Mini Cyber (IQ4_NL + mmproj-F16)",
+          role: "specialist",
+          quant: "IQ4_NL · security & reverse-engineering specialist",
+          repo: "oracomputing/Inkling-2-Mini-Cyber-GGUF",
+          filename: "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
+          downloadGb: 13.6,
+          workingMemoryGb: 16.0,
+          testedContext: "32k",
+          capabilities: ["Photos", "Coding tools"],
+          hasVisionMmproj: true,
+          recommended: false,
+          installed: false,
+          localPath: null,
+          sha256Prefix: "5f18e2b60c91",
+        },
+        {
+          id: "inkling-2-mini-cyber-q6k",
+          name: "Inkling 2 Mini Cyber (Q6_K + mmproj-F16)",
+          role: "specialist",
+          quant: "Q6_K · high-precision 24 GB+ VRAM specialist",
+          repo: "oracomputing/Inkling-2-Mini-Cyber-GGUF",
+          filename: "Inkling-2-Mini-Cyber-Q6_K.gguf",
+          downloadGb: 20.4,
+          workingMemoryGb: 23.6,
+          testedContext: "32k",
+          capabilities: ["Photos", "Coding tools"],
+          hasVisionMmproj: true,
+          recommended: false,
+          installed: false,
+          localPath: null,
+          sha256Prefix: "8d24c7e13b05",
+        },
+      ],
+    };
+
+    this.managedLlama = {
+      running: false,
+      modelId: null,
+      modelName: null,
+      baseUrl: null,
+      gpuBackend: "CUDA (NVIDIA RTX)",
+      hasVisionMmproj: false,
+      summary: "Managed llama-server stopped (loads on demand on 127.0.0.1).",
+    };
+
+    this.phase3Status = {
+      torState: "stopped",
+      torBootstrapPercent: 0,
+      torSummary: "Tor Expert Bundle (tor.exe) stopped — starts on demand for Tor & zkAPI routes.",
+      torSocksAddr: null,
+      torBinaryPath: "C:\\Program Files\\Regents Cloak\\binaries\\tor.exe",
+      coverTrafficLockedOn: true,
+      coverTargetCount: 18,
+      hypervPreflight: {
+        ready: true,
+        osSupported: true,
+        osVersion: "Windows 11 Pro 24H2 (Build 26100)",
+        vmComputeAvailable: true,
+        computeCoreDllFound: true,
+        guestKernelFound: true,
+        guestInitrdFound: true,
+        paymentDiskFound: true,
+        torBinaryFound: true,
+        niclessGuaranteed: true,
+        remediationPowershell:
+          "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform,Microsoft-Hyper-V -All -NoRestart",
+        summary: "Windows HCS / Hyper-V sealed NIC-less microVM ready (AF_HYPERV + LUKS2).",
+      },
+      vmState: "stopped",
+      vmSummary: "Sealed NIC-less Linux microVM stopped (zero virtual NICs).",
+      zkapiReady: false,
+    };
   }
 
   private recompute(): AppStateSnapshot {
@@ -521,6 +704,11 @@ class BrowserMockBackend {
   subscribeTripwire(cb: (p: TripwirePromptEvent) => void): UnlistenFn {
     this.tripwireListeners.add(cb);
     return () => this.tripwireListeners.delete(cb);
+  }
+
+  subscribeModelDownload(cb: (ev: ModelDownloadProgressEvent) => void): UnlistenFn {
+    this.downloadListeners.add(cb);
+    return () => this.downloadListeners.delete(cb);
   }
 
   getAppState(): AppStateSnapshot {
@@ -809,12 +997,22 @@ class BrowserMockBackend {
     }
 
     const isLocal = request.route === "local";
-    const cost = isLocal ? 0 : 12_000;
+    const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
     const guarantees = isLocal
       ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
       : request.route === "near"
         ? ["NEAR E2EE v3 per-field AEAD", "Model TEE signed (Ed25519)"]
-        : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
+        : request.route === "zkapi"
+          ? [
+              "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",
+              "Fresh 1-time ZK key over Tor + Cover Traffic",
+            ]
+          : request.route === "tempo"
+            ? [
+                "Boundless Tempo USDC.e (MPP pay-per-prompt)",
+                fw.tokenTor ? "Routed over Tor" : "Direct HTTPS",
+              ]
+            : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
 
     if (cost > 0) {
       this.state.spendSnapshot.spentTodayMicroUsd += cost;
@@ -1134,6 +1332,327 @@ class BrowserMockBackend {
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Phase-2 Completion & Phase-3 Mock Methods (#36–#51)
+  // -------------------------------------------------------------------------
+
+  getWalletBalances(): ChainBalanceSummaryDto {
+    const profile = this.state.securityProfile;
+    const addrOf = (kind: VaultWalletKind): string | null =>
+      this.vaultWallets.find((w) => w.kind === kind)?.address ?? null;
+
+    if (profile === "localOnly") {
+      return {
+        totalFormattedUsd: "$0.00",
+        totalEthText: null,
+        isEthOnly: false,
+        isLowBalance: false,
+        exceedsBetaGuidance: false,
+        chains: [],
+      };
+    }
+
+    if (profile === "anonCloud") {
+      return {
+        totalFormattedUsd: "$0.00",
+        totalEthText: "0.0085 ETH",
+        isEthOnly: true,
+        isLowBalance: false,
+        exceedsBetaGuidance: false,
+        chains: [
+          {
+            id: "ethereum",
+            name: "Ethereum",
+            assetLabel: "ETH · zkAPI",
+            amountText: "0.0085 ETH",
+            detailText: "0.0050 ETH private · 0.0035 ETH funding",
+            hasBalance: true,
+            address: addrOf("zkapi"),
+          },
+        ],
+      };
+    }
+
+    return {
+      totalFormattedUsd: "$18.40",
+      totalEthText: "0.0085 ETH",
+      isEthOnly: false,
+      isLowBalance: false,
+      exceedsBetaGuidance: false,
+      chains: [
+        {
+          id: "arc",
+          name: "Arc",
+          assetLabel: "USDC",
+          amountText: "$5.00",
+          detailText: null,
+          hasBalance: true,
+          address: addrOf("arc"),
+        },
+        {
+          id: "base",
+          name: "Base",
+          assetLabel: "USDC · Venice",
+          amountText: "$8.40",
+          detailText: "$3.40 wallet · $5.00 credit",
+          hasBalance: true,
+          address: addrOf("venice"),
+        },
+        {
+          id: "tempo",
+          name: "Tempo",
+          assetLabel: "USDC.e · Boundless",
+          amountText: "$5.00",
+          detailText: "$3.00 wallet · $2.00 deposit",
+          hasBalance: true,
+          address: addrOf("tempo"),
+        },
+        {
+          id: "ethereum",
+          name: "Ethereum",
+          assetLabel: "ETH · zkAPI",
+          amountText: "0.0085 ETH",
+          detailText: "0.0050 ETH private · 0.0035 ETH funding",
+          hasBalance: true,
+          address: addrOf("zkapi"),
+        },
+      ],
+    };
+  }
+
+  quoteChainBridge(request: BridgeQuoteRequestDto): BridgeQuoteDto {
+    if (this.state.securityProfile !== "privateCloud") {
+      throw new Error(
+        "Cross-rail bridging is disabled unless Where AI can run is set to Cloud allowed."
+      );
+    }
+    if (request.origin === request.destination) {
+      throw new Error("Origin and destination chains must differ.");
+    }
+    const amt = Number(request.amountText.trim());
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error("Enter a valid positive amount.");
+    }
+    if (request.customRecipient) {
+      const r = request.customRecipient.trim();
+      if (!/^0x[a-fA-F0-9]{40}$/.test(r)) {
+        throw new Error("Custom recipient must be a valid 42-character 0x EVM address.");
+      }
+    }
+
+    const isEthIn = request.origin === "ethereumETH";
+    const isEthOut = request.destination === "ethereumETH";
+    const inSym =
+      request.origin === "tempoUSDCe"
+        ? "USDC.e"
+        : isEthIn
+          ? "ETH"
+          : "USDC";
+    const outSym =
+      request.destination === "tempoUSDCe"
+        ? "USDC.e"
+        : isEthOut
+          ? "ETH"
+          : "USDC";
+
+    const usdIn = isEthIn ? amt * 2800 : amt;
+    const feeVal = Math.min(24.99, Math.max(0.05, usdIn * 0.006));
+    const usdOut = Math.max(0, usdIn - feeVal);
+    const outFormatted = isEthOut ? (usdOut / 2800).toFixed(5) : usdOut.toFixed(2);
+    const inFormatted = isEthIn ? amt.toFixed(5) : amt.toFixed(2);
+
+    const isArcBasePair =
+      (request.origin === "arcUSDC" && request.destination === "baseUSDC") ||
+      (request.origin === "baseUSDC" && request.destination === "arcUSDC");
+
+    return {
+      requestId: `rel_${Math.random().toString(16).slice(2, 10)}`,
+      origin: request.origin,
+      destination: request.destination,
+      amountInFormatted: inFormatted,
+      amountInSymbol: inSym,
+      amountOutFormatted: outFormatted,
+      amountOutSymbol: outSym,
+      feeUsd: `$${feeVal.toFixed(2)}`,
+      etaSeconds: 3,
+      gaslessPermit: request.origin === "baseUSDC",
+      depositAddress: "0xa5f565650890fba1824ee0f21ebbbf660a179934",
+      privacyNotice:
+        "Public on-chain settlement via Relay.link solver. Origin and destination addresses may be linkable on public explorers; use zkAPI for unlinkable inference.",
+      circleNote: isArcBasePair
+        ? "Alternative: Circle CCTP V2 / Gateway also bridges Arc ↔ Base USDC with zero solver fee (takes ~15s)."
+        : null,
+    };
+  }
+
+  executeChainBridge(request: BridgeExecuteRequestDto): BridgeTransferRecordDto {
+    const quote = this.quoteChainBridge(request);
+    const now = new Date().toISOString();
+    const record: BridgeTransferRecordDto = {
+      requestId: request.requestId || quote.requestId,
+      origin: request.origin,
+      destination: request.destination,
+      amountInFormatted: quote.amountInFormatted,
+      amountInSymbol: quote.amountInSymbol,
+      amountOutFormatted: quote.amountOutFormatted,
+      amountOutSymbol: quote.amountOutSymbol,
+      feeUsd: quote.feeUsd,
+      status: "submitted",
+      txHash: `0x${Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("")}`,
+      summary: `Submitted ${quote.amountInFormatted} ${quote.amountInSymbol} → ${quote.amountOutFormatted} ${quote.amountOutSymbol} via Relay.link`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.bridgeTransfers.unshift(record);
+    return structuredClone(record);
+  }
+
+  listBridgeTransfers(): BridgeTransferRecordDto[] {
+    return structuredClone(this.bridgeTransfers);
+  }
+
+  refreshBridgeTransferStatus(requestId: string): BridgeTransferRecordDto {
+    const rec = this.bridgeTransfers.find((r) => r.requestId === requestId);
+    if (!rec) throw new Error(`Bridge transfer '${requestId}' not found.`);
+    rec.status = "completed";
+    rec.updatedAt = new Date().toISOString();
+    rec.summary = `Completed ${rec.amountInFormatted} ${rec.amountInSymbol} → ${rec.amountOutFormatted} ${rec.amountOutSymbol}`;
+    return structuredClone(rec);
+  }
+
+  listGgufCatalog(): GgufCatalogSnapshotDto {
+    return structuredClone(this.ggufCatalog);
+  }
+
+  async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
+    const target = this.ggufCatalog.models.find((m) => m.id === modelId);
+    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    const totalBytes = Math.round(target.downloadGb * 1024 * 1024 * 1024);
+    const steps = [20, 52, 86, 100];
+    for (const pct of steps) {
+      const ev: ModelDownloadProgressEvent = {
+        modelId,
+        fileName: target.filename,
+        downloadedBytes: Math.round((totalBytes * pct) / 100),
+        totalBytes,
+        percent: pct,
+        phase: pct < 100 ? "downloading" : "verifying",
+        message:
+          pct < 100
+            ? `Downloading ${target.filename} (${pct}%)…`
+            : `Verifying SHA-256 checksum for ${target.filename}…`,
+      };
+      this.downloadListeners.forEach((cb) => cb(ev));
+      await new Promise((r) => window.setTimeout(r, 180));
+    }
+    target.installed = true;
+    target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
+    this.downloadListeners.forEach((cb) =>
+      cb({
+        modelId,
+        fileName: target.filename,
+        downloadedBytes: totalBytes,
+        totalBytes,
+        percent: 100,
+        phase: "complete",
+        message: `Verified SHA-256 and installed ${target.name}.`,
+      })
+    );
+    return structuredClone(target);
+  }
+
+  deleteGgufModel(modelId: string): boolean {
+    const target = this.ggufCatalog.models.find((m) => m.id === modelId);
+    if (!target) return false;
+    target.installed = false;
+    target.localPath = null;
+    if (this.managedLlama.running && this.managedLlama.modelId === modelId) {
+      this.stopManagedLlama();
+    }
+    return true;
+  }
+
+  getManagedLlamaStatus(): ManagedLlamaStatusDto {
+    return structuredClone(this.managedLlama);
+  }
+
+  startManagedLlama(modelId: string): ManagedLlamaStatusDto {
+    const target = this.ggufCatalog.models.find((m) => m.id === modelId);
+    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    if (!target.installed) {
+      throw new Error(`Download ${target.name} before starting llama-server.`);
+    }
+    this.managedLlama = {
+      running: true,
+      modelId: target.id,
+      modelName: target.name,
+      baseUrl: "http://127.0.0.1:8080",
+      gpuBackend: this.ggufCatalog.gpuBackend,
+      hasVisionMmproj: target.hasVisionMmproj,
+      summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
+    };
+    this.state.defaultModel = target.name;
+    this.state.defaultRoute = "local";
+    this.recompute();
+    return structuredClone(this.managedLlama);
+  }
+
+  stopManagedLlama(): ManagedLlamaStatusDto {
+    this.managedLlama = {
+      running: false,
+      modelId: null,
+      modelName: null,
+      baseUrl: null,
+      gpuBackend: this.ggufCatalog.gpuBackend,
+      hasVisionMmproj: false,
+      summary: "Managed llama-server stopped.",
+    };
+    return structuredClone(this.managedLlama);
+  }
+
+  getPhase3RuntimeStatus(): Phase3RuntimeStatusDto {
+    return structuredClone(this.phase3Status);
+  }
+
+  startTorDaemon(): Phase3RuntimeStatusDto {
+    this.phase3Status.torState = "running";
+    this.phase3Status.torBootstrapPercent = 100;
+    this.phase3Status.torSocksAddr = "127.0.0.1:9050";
+    this.phase3Status.torSummary =
+      "Bootstrapped 100% · IsolateSOCKSAuth active on 127.0.0.1:9050 (Job Object managed).";
+    this.phase3Status.zkapiReady =
+      this.phase3Status.torState === "running" &&
+      this.phase3Status.vmState === "running";
+    return structuredClone(this.phase3Status);
+  }
+
+  stopTorDaemon(): Phase3RuntimeStatusDto {
+    this.phase3Status.torState = "stopped";
+    this.phase3Status.torBootstrapPercent = 0;
+    this.phase3Status.torSocksAddr = null;
+    this.phase3Status.torSummary = "Tor Expert Bundle (tor.exe) stopped.";
+    this.phase3Status.zkapiReady = false;
+    return structuredClone(this.phase3Status);
+  }
+
+  startZkapiVm(): Phase3RuntimeStatusDto {
+    if (this.phase3Status.torState !== "running") {
+      this.startTorDaemon();
+    }
+    this.phase3Status.vmState = "running";
+    this.phase3Status.vmSummary =
+      "Sealed NIC-less x86_64 Linux microVM running over AF_HYPERV (vsock 8012/8020/8021/9050, LUKS2 mounted).";
+    this.phase3Status.zkapiReady = true;
+    return structuredClone(this.phase3Status);
+  }
+
+  stopZkapiVm(): Phase3RuntimeStatusDto {
+    this.phase3Status.vmState = "stopped";
+    this.phase3Status.vmSummary = "Sealed NIC-less Linux microVM stopped.";
+    this.phase3Status.zkapiReady = false;
+    return structuredClone(this.phase3Status);
+  }
+
   emitPreviewTripwire() {
     const prompt: TripwirePromptEvent = {
       id: `tw-${Date.now()}`,
@@ -1361,6 +1880,106 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("import_cloakvault", { sourcePath, passphrase })
       : Promise.resolve(mock.importCloakvault(sourcePath, passphrase)),
+
+  // -------------------------------------------------------------------------
+  // Phase-2 Completion & Phase-3 IPC Commands (36–51 in docs/windows-plan.md)
+  // -------------------------------------------------------------------------
+
+  getWalletBalances: (): Promise<ChainBalanceSummaryDto> =>
+    isTauriRuntime()
+      ? invoke("get_wallet_balances")
+      : Promise.resolve(mock.getWalletBalances()),
+
+  quoteChainBridge: (request: BridgeQuoteRequestDto): Promise<BridgeQuoteDto> =>
+    isTauriRuntime()
+      ? invoke("quote_chain_bridge", { request })
+      : Promise.resolve(mock.quoteChainBridge(request)),
+
+  executeChainBridge: (
+    request: BridgeExecuteRequestDto
+  ): Promise<BridgeTransferRecordDto> =>
+    isTauriRuntime()
+      ? invoke("execute_chain_bridge", { request })
+      : Promise.resolve(mock.executeChainBridge(request)),
+
+  listBridgeTransfers: (): Promise<BridgeTransferRecordDto[]> =>
+    isTauriRuntime()
+      ? invoke("list_bridge_transfers")
+      : Promise.resolve(mock.listBridgeTransfers()),
+
+  refreshBridgeTransferStatus: (
+    requestId: string
+  ): Promise<BridgeTransferRecordDto> =>
+    isTauriRuntime()
+      ? invoke("refresh_bridge_transfer_status", { requestId })
+      : Promise.resolve(mock.refreshBridgeTransferStatus(requestId)),
+
+  listGgufCatalog: (): Promise<GgufCatalogSnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("list_gguf_catalog")
+      : Promise.resolve(mock.listGgufCatalog()),
+
+  downloadGgufModel: (modelId: string): Promise<GgufModelStatusDto> =>
+    isTauriRuntime()
+      ? invoke("download_gguf_model", { modelId })
+      : mock.downloadGgufModel(modelId),
+
+  deleteGgufModel: (modelId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("delete_gguf_model", { modelId })
+      : Promise.resolve(mock.deleteGgufModel(modelId)),
+
+  getManagedLlamaStatus: (): Promise<ManagedLlamaStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_managed_llama_status")
+      : Promise.resolve(mock.getManagedLlamaStatus()),
+
+  startManagedLlama: (modelId: string): Promise<ManagedLlamaStatusDto> =>
+    isTauriRuntime()
+      ? invoke("start_managed_llama", { modelId })
+      : Promise.resolve(mock.startManagedLlama(modelId)),
+
+  stopManagedLlama: (): Promise<ManagedLlamaStatusDto> =>
+    isTauriRuntime()
+      ? invoke("stop_managed_llama")
+      : Promise.resolve(mock.stopManagedLlama()),
+
+  getPhase3RuntimeStatus: (): Promise<Phase3RuntimeStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_phase3_runtime_status")
+      : Promise.resolve(mock.getPhase3RuntimeStatus()),
+
+  startTorDaemon: (): Promise<Phase3RuntimeStatusDto> =>
+    isTauriRuntime()
+      ? invoke("start_tor_daemon")
+      : Promise.resolve(mock.startTorDaemon()),
+
+  stopTorDaemon: (): Promise<Phase3RuntimeStatusDto> =>
+    isTauriRuntime()
+      ? invoke("stop_tor_daemon")
+      : Promise.resolve(mock.stopTorDaemon()),
+
+  startZkapiVm: (): Promise<Phase3RuntimeStatusDto> =>
+    isTauriRuntime()
+      ? invoke("start_zkapi_vm")
+      : Promise.resolve(mock.startZkapiVm()),
+
+  stopZkapiVm: (): Promise<Phase3RuntimeStatusDto> =>
+    isTauriRuntime()
+      ? invoke("stop_zkapi_vm")
+      : Promise.resolve(mock.stopZkapiVm()),
+
+  onModelDownloadProgress: async (
+    handler: (event: ModelDownloadProgressEvent) => void
+  ): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<ModelDownloadProgressEvent>(
+        EVENT_MODEL_DOWNLOAD_PROGRESS,
+        (event) => handler(event.payload)
+      );
+    }
+    return mock.subscribeModelDownload(handler);
+  },
 
   onStateChanged: async (
     handler: (snapshot: AppStateSnapshot) => void

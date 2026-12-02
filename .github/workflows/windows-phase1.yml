@@ -1,4 +1,4 @@
-name: Windows Phase 1 CI
+name: Windows CI
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
       - "windows/**"
       - "guest/near/**"
       - "guest/sender/**"
+      - "reference/**"
       - ".github/workflows/windows-phase1.yml"
   workflow_dispatch:
 
@@ -29,7 +30,7 @@ jobs:
         with:
           components: clippy
 
-      - name: Cache Rust builds (core)
+      - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -44,11 +45,15 @@ jobs:
       - name: Clippy check shared Rust core workspace
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
 
-      - name: Check guest/near on Windows
-        run: cargo check --manifest-path guest/near/Cargo.toml
+      - name: Test guest/near on Windows
+        working-directory: guest/near
+        run: cargo test
 
-      - name: Check guest/sender on Windows
-        run: cargo check --manifest-path guest/sender/Cargo.toml
+      - name: Check and unit-test guest/sender on Windows
+        working-directory: guest/sender
+        run: |
+          cargo check
+          cargo test --lib
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

@@ -8,15 +8,18 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
-    AgentAutoWirer, CloakConfig, DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute,
-    EncryptedCredentialStore, FirewallLevel, LocalFolderRagIndex, LocalToolDetector,
-    MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PlatformKind,
-    PrivacyShieldPolicy, ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger,
-    format_micro_usd, generate_app_api_key, storage,
+    AgentAutoWirer, BridgeAsset, CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy,
+    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
+    GpuBackend, InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
+    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PlatformKind, PrivacyShieldPolicy,
+    ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy,
+    check_hyperv_preflight, default_models_dir, detect_gpu_backend, format_micro_usd,
+    generate_app_api_key, is_valid_evm_address, locate_tor_binary, scan_installed_models, storage,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
-    UpstreamAdapter, discover_loopback_servers, verify_door_connection,
+    SenderSidecarClient, UpstreamAdapter, discover_loopback_servers, locate_llama_server,
+    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
 };
 use serde::Serialize;
 
@@ -49,6 +52,14 @@ enum Commands {
     Rag(RagArgs),
     /// Export or inspect portable password-encrypted `.cloakvault` wallet backups.
     Vault(VaultArgs),
+    /// Inspect curated local GGUF models, disk installation status, and detected GPU backend.
+    Models(ModelsArgs),
+    /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
+    Bridge(BridgeArgs),
+    /// Inspect managed Tor Expert Bundle discovery, loopback SOCKS5 reachability, and cover traffic policy.
+    Tor(TorArgs),
+    /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
+    Hyperv(HypervArgs),
 }
 
 #[derive(Debug, Args)]
@@ -242,6 +253,93 @@ enum VaultAction {
     },
 }
 
+#[derive(Debug, Args)]
+struct ModelsArgs {
+    #[command(subcommand)]
+    action: ModelsAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsAction {
+    /// List curated local models from `reference/models.json` and check on-disk install status.
+    List {
+        /// Optional custom local models directory (defaults to `<data_dir>/models`).
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct BridgeArgs {
+    #[command(subcommand)]
+    action: BridgeAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum BridgeAction {
+    /// Validate a cross-chain bridge route and optionally query a live Relay.link quote via `cloak-sender`.
+    Quote {
+        /// Origin asset (`arcUSDC`, `baseUSDC`, `tempoUSDCe`, `ethereumETH`).
+        #[arg(long)]
+        origin: String,
+        /// Destination asset (`arcUSDC`, `baseUSDC`, `tempoUSDCe`, `ethereumETH`).
+        #[arg(long)]
+        destination: String,
+        /// Human-readable transfer amount (e.g. `5`, `$10.50`, `0.01`).
+        #[arg(long)]
+        amount: String,
+        /// Origin 0x EVM address (required when fetching a live quote).
+        #[arg(long)]
+        user: Option<String>,
+        /// Destination 0x EVM address (defaults to `--user`).
+        #[arg(long)]
+        recipient: Option<String>,
+        /// Optional loopback TCP address of a running `cloak-sender` (`127.0.0.1:<port>`).
+        #[arg(long)]
+        sender_tcp: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct TorArgs {
+    #[command(subcommand)]
+    action: TorAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum TorAction {
+    /// Inspect Tor Expert Bundle binary discovery, active SOCKS5 proxy, and zkAPI cover traffic lock.
+    Status {
+        /// Optional custom Cloak data directory.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct HypervArgs {
+    #[command(subcommand)]
+    action: HypervAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum HypervAction {
+    /// Run Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less MicroVM preflight checks.
+    Check {
+        /// Optional custom Cloak data directory holding `guest/Image`, `guest/initrd.gz`, and `guest/payment-disk.vhdx`.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -252,6 +350,10 @@ fn main() -> ExitCode {
         Commands::Agents(args) => run_agents(args),
         Commands::Rag(args) => run_rag(args),
         Commands::Vault(args) => run_vault(args),
+        Commands::Models(args) => run_models(args),
+        Commands::Bridge(args) => run_bridge(args),
+        Commands::Tor(args) => run_tor(args),
+        Commands::Hyperv(args) => run_hyperv(args),
     }
 }
 
@@ -1109,6 +1211,342 @@ fn run_vault(args: VaultArgs) -> ExitCode {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelsListDocument {
+    gpu_backend: GpuBackend,
+    models_dir: String,
+    llama_server_available: bool,
+    llama_server_path: Option<String>,
+    models: Vec<InstalledModelStatus>,
+}
+
+fn run_models(args: ModelsArgs) -> ExitCode {
+    match args.action {
+        ModelsAction::List { models_dir, json } => {
+            let dir = models_dir
+                .unwrap_or_else(|| default_models_dir(&storage::default_data_dir()));
+            let models = match scan_installed_models(&dir, None) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!("cloak models list: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let gpu_backend = detect_gpu_backend();
+            let llama_path = locate_llama_server();
+            let doc = ModelsListDocument {
+                gpu_backend,
+                models_dir: dir.to_string_lossy().into_owned(),
+                llama_server_available: llama_path.is_some(),
+                llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
+                models,
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("GPU Backend:  {}", doc.gpu_backend.label());
+                println!("Models Dir:   {}", doc.models_dir);
+                println!(
+                    "llama-server: {}",
+                    doc.llama_server_path
+                        .as_deref()
+                        .unwrap_or("not found (install llama.cpp or connect external server)")
+                );
+                for item in &doc.models {
+                    let gb = (item.spec.total_bytes as f64) / 1_000_000_000.0;
+                    let status = if item.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    };
+                    let vision = if item.spec.has_mmproj { " + vision" } else { "" };
+                    println!(
+                        "  [{}] {} ({:.2} GB{vision}, {}, {})",
+                        item.spec.role_title, item.spec.id, gb, item.spec.engine, status
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeQuoteCliDocument {
+    origin: BridgeAsset,
+    destination: BridgeAsset,
+    amount_atomic: String,
+    gasless_origin: bool,
+    gas_summary: &'static str,
+    privacy_notice: String,
+    circle_note: Option<String>,
+    sender_available: bool,
+    live_quote: Option<cloak_core::RelayBridgeQuote>,
+    policy_valid: Option<bool>,
+    policy_error: Option<String>,
+}
+
+fn run_bridge(args: BridgeArgs) -> ExitCode {
+    match args.action {
+        BridgeAction::Quote {
+            origin,
+            destination,
+            amount,
+            user,
+            recipient,
+            sender_tcp,
+            json,
+        } => {
+            let Some(origin_asset) = BridgeAsset::from_id(&origin) else {
+                eprintln!(
+                    "cloak bridge quote: unknown origin '{origin}' (expected arcUSDC, baseUSDC, tempoUSDCe, ethereumETH)"
+                );
+                return ExitCode::from(2);
+            };
+            let Some(dest_asset) = BridgeAsset::from_id(&destination) else {
+                eprintln!(
+                    "cloak bridge quote: unknown destination '{destination}' (expected arcUSDC, baseUSDC, tempoUSDCe, ethereumETH)"
+                );
+                return ExitCode::from(2);
+            };
+            if origin_asset == dest_asset {
+                eprintln!("cloak bridge quote: origin and destination chains must be different");
+                return ExitCode::from(2);
+            }
+            let Some(amount_atomic) = origin_asset.parse_atomic_amount(&amount) else {
+                eprintln!(
+                    "cloak bridge quote: invalid amount '{amount}' for {}",
+                    origin_asset.short_label()
+                );
+                return ExitCode::from(2);
+            };
+
+            let privacy_notice = CrossRailBridgePolicy::privacy_notice(origin_asset, dest_asset);
+            let circle_note =
+                CrossRailBridgePolicy::circle_alternative_note(origin_asset, dest_asset);
+            let sender_path = locate_sender_sidecar();
+
+            let mut live_quote = None;
+            let mut policy_valid = None;
+            let mut policy_error = None;
+
+            if let Some(user_addr) = user.as_deref() {
+                let recip_addr = recipient.as_deref().unwrap_or(user_addr);
+                if !is_valid_evm_address(user_addr) || !is_valid_evm_address(recip_addr) {
+                    eprintln!("cloak bridge quote: --user and --recipient must be valid 0x EVM addresses");
+                    return ExitCode::from(2);
+                }
+
+                let client_res = if let Some(tcp_raw) = sender_tcp.as_deref() {
+                    match tcp_raw.parse::<std::net::SocketAddr>() {
+                        Ok(addr) => SenderSidecarClient::connect_tcp(addr),
+                        Err(e) => {
+                            eprintln!("cloak bridge quote: invalid --sender-tcp address: {e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                } else if let Some(bin) = sender_path.as_deref() {
+                    let tor = probe_local_tor_socks(Duration::from_millis(200));
+                    SenderSidecarClient::spawn(bin, tor, &storage::default_data_dir())
+                } else {
+                    Err(cloak_door::DoorFailure::invalid(
+                        "cloak-sender binary not found; provide --sender-tcp or build guest/sender",
+                    ))
+                };
+
+                if let Ok(client) = client_res {
+                    let rt = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            eprintln!("cloak bridge quote: runtime error: {err}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    match rt.block_on(client.relay_quote(
+                        origin_asset,
+                        dest_asset,
+                        user_addr,
+                        recip_addr,
+                        &amount_atomic,
+                    )) {
+                        Ok(q) => {
+                            let cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
+                            match CrossRailBridgePolicy::validate(
+                                cfg.security_profile(),
+                                &SpendPolicy::default(),
+                                origin_asset,
+                                dest_asset,
+                                recip_addr,
+                                &q,
+                            ) {
+                                Ok(()) => policy_valid = Some(true),
+                                Err(v) => {
+                                    policy_valid = Some(false);
+                                    policy_error = Some(v.to_string());
+                                }
+                            }
+                            live_quote = Some(q);
+                        }
+                        Err(err) => {
+                            eprintln!("cloak bridge quote: {}", err.message);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+            }
+
+            let doc = BridgeQuoteCliDocument {
+                origin: origin_asset,
+                destination: dest_asset,
+                amount_atomic,
+                gasless_origin: origin_asset.is_gasless_origin(),
+                gas_summary: origin_asset.gas_summary(),
+                privacy_notice,
+                circle_note,
+                sender_available: sender_path.is_some() || sender_tcp.is_some(),
+                live_quote,
+                policy_valid,
+                policy_error,
+            };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "Route:        {} → {}",
+                    doc.origin.short_label(),
+                    doc.destination.short_label()
+                );
+                println!("Atomic Input: {}", doc.amount_atomic);
+                println!("Gas:          {}", doc.gas_summary);
+                println!("Privacy:      {}", doc.privacy_notice);
+                if let Some(note) = &doc.circle_note {
+                    println!("Note:         {note}");
+                }
+                if let Some(q) = &doc.live_quote {
+                    println!(
+                        "Live Quote:   {} {} → {} {} (fee ~${:.2}, ETA ~{}s)",
+                        q.amount_in_formatted,
+                        q.amount_in_symbol,
+                        q.amount_out_formatted,
+                        q.amount_out_symbol,
+                        q.total_fee_usd(),
+                        q.time_estimate_seconds
+                    );
+                    if let Some(err) = &doc.policy_error {
+                        println!("Policy:       BLOCKED ({err})");
+                    } else {
+                        println!("Policy:       OK");
+                    }
+                } else {
+                    println!(
+                        "Live Quote:   Pass --user 0x... (with cloak-sender available) to fetch live Relay pricing."
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TorStatusCliDocument {
+    binary_found: bool,
+    binary_path: Option<String>,
+    active_socks_addr: Option<String>,
+    cover_traffic_locked_on_for_zkapi: bool,
+    cover_target_count: usize,
+    data_dir: String,
+}
+
+fn run_tor(args: TorArgs) -> ExitCode {
+    match args.action {
+        TorAction::Status { data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let binary = locate_tor_binary();
+            let active_socks = probe_local_tor_socks(Duration::from_millis(250));
+            let cover = CoverTrafficPolicy::embedded();
+            let doc = TorStatusCliDocument {
+                binary_found: binary.is_some(),
+                binary_path: binary.map(|p| p.to_string_lossy().into_owned()),
+                active_socks_addr: active_socks.map(|a| a.to_string()),
+                cover_traffic_locked_on_for_zkapi: cover.locked_on_for_zkapi(),
+                cover_target_count: cover.target_count(),
+                data_dir: dir.join("tor").to_string_lossy().into_owned(),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "Tor Binary:    {}",
+                    doc.binary_path.as_deref().unwrap_or("not found")
+                );
+                println!(
+                    "Active SOCKS5: {}",
+                    doc.active_socks_addr
+                        .as_deref()
+                        .unwrap_or("not listening on 127.0.0.1")
+                );
+                println!(
+                    "Cover Traffic: {} ({} targets from reference/cover.json)",
+                    if doc.cover_traffic_locked_on_for_zkapi {
+                        "LOCKED ON for zkAPI"
+                    } else {
+                        "unlocked"
+                    },
+                    doc.cover_target_count
+                );
+                println!("Data Dir:      {}", doc.data_dir);
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run_hyperv(args: HypervArgs) -> ExitCode {
+    match args.action {
+        HypervAction::Check { data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let report = check_hyperv_preflight(&dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("Platform:      {:?} ({})", report.platform, report.os_version);
+                println!("Ready to Boot: {}", report.ready_to_boot);
+                println!("HCS API:       {}", report.computecore_available);
+                println!("VM Platform:   {}", report.vm_platform_enabled);
+                println!("Guest Kernel:  {}", report.kernel_image_present);
+                println!("Guest Initrd:  {}", report.initrd_present);
+                println!("Payment Disk:  {}", report.payment_disk_present);
+                println!("Tor Binary:    {}", report.tor_binary_present);
+                println!("Summary:       {}", report.summary);
+                for cmd in &report.remediation_commands {
+                    println!("  Remediation: {cmd}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
     out.clear();
     let mut limited = reader.take((max_bytes + 2) as u64);
@@ -1240,5 +1678,21 @@ mod tests {
             "--json",
         ])
         .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "models", "list", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "bridge",
+            "quote",
+            "--origin",
+            "arcUSDC",
+            "--destination",
+            "tempoUSDCe",
+            "--amount",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "tor", "status", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "hyperv", "check", "--json"]).unwrap();
     }
 }

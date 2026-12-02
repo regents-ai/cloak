@@ -271,6 +271,25 @@ impl EncryptedCredentialStore {
             .collect()
     }
 
+    /// Returns the first stored wallet's EIP-55 address for `kind`, if present.
+    pub fn wallet_address_for_kind(&self, kind: WalletKind) -> Option<&str> {
+        self.payload
+            .wallets
+            .iter()
+            .find(|w| w.kind == kind)
+            .map(|w| w.address.as_str())
+    }
+
+    /// Returns the first stored wallet's private key hex for `kind` solely for in-memory
+    /// signing operations. Never log, serialize, or expose this value across IPC read DTOs.
+    pub fn wallet_private_key_for_kind(&self, kind: WalletKind) -> Option<&str> {
+        self.payload
+            .wallets
+            .iter()
+            .find(|w| w.kind == kind)
+            .map(|w| w.private_key_hex.as_str())
+    }
+
     /// Exports stored wallets into a portable, password-encrypted `.cloakvault` file
     /// using the standard OWASP 600,000 PBKDF2-HMAC-SHA512 rounds and atomic owner-only write.
     pub fn export_cloakvault(

@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -649,12 +649,14 @@ dependencies = [
  "pbkdf2",
  "rand 0.8.8",
  "regex",
+ "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tiny-keccak",
+ "tokio",
  "uuid",
  "windows-sys 0.59.0",
  "zeroize",
@@ -662,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "cloak-door"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "axum",
  "bytes",
@@ -3490,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "regents-cloak"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "chrono",
  "cloak-core",

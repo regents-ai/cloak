@@ -1,14 +1,19 @@
-//! Shared Phase-1 IPC DTOs matching `docs/windows-plan.md` Section 3 and
+//! Shared IPC DTOs matching `docs/windows-plan.md` Sections 3–5 and
 //! `windows/src/types/cloak.ts` verbatim (`camelCase` JSON).
 //!
-//! All security, firewall, spend-guard, privacy-shield, and coding-agent domain
-//! logic is delegated directly to `cloak_core` — this module is strictly the
-//! typed wire-contract adapter layer for the Tauri v2 frontend.
+//! All security, firewall, spend-guard, privacy-shield, bridge, model-catalog,
+//! Tor, Hyper-V, and coding-agent domain logic is delegated directly to
+//! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
+//! adapter layer for the Tauri v2 frontend.
 
+pub use cloak_core::BridgeAsset;
 use cloak_core::{
-    AppSpendSummary, ConnectedAppDto as CoreConnectedAppDto, DoorConnectionCheck as CoreDoorCheck,
-    PaymentNetworkId, SpendPolicy, SpendReceipt, SpendReceiptStatus,
-    SpendSnapshot as CoreSpendSnapshot, WireOutcome as CoreWireOutcome, WiringMode,
+    AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
+    ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
+    DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
+    PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
+    SpendSnapshot as CoreSpendSnapshot, TorState, TorStatus, VmState, VmStatus,
+    WireOutcome as CoreWireOutcome, WiringMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1009,6 +1014,508 @@ impl From<cloak_core::VaultImportSummary> for VaultImportResultDto {
             imported_count: s.imported_count,
             skipped_duplicates: s.skipped_duplicates,
             wallets: s.wallets.into_iter().map(VaultWalletDto::from).collect(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase-2 Completion & Phase-3 DTOs (docs/windows-plan.md Section 5 verbatim)
+// ---------------------------------------------------------------------------
+
+/// Single non-custodial chain balance row matching macOS `v0.6.4` `UnifiedBalanceSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainBalanceRowDto {
+    pub id: String,
+    pub name: String,
+    pub asset_label: String,
+    pub amount_text: String,
+    pub detail_text: Option<String>,
+    pub has_balance: bool,
+    pub address: Option<String>,
+}
+
+/// Aggregated honest per-chain wallet balance summary across Arc, Base, Tempo, and Ethereum.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainBalanceSummaryDto {
+    pub total_formatted_usd: String,
+    pub total_eth_text: Option<String>,
+    pub is_eth_only: bool,
+    pub is_low_balance: bool,
+    pub exceeds_beta_guidance: bool,
+    pub chains: Vec<ChainBalanceRowDto>,
+}
+
+/// Optional stored wallet addresses attached to per-chain balance rows (public EIP-55 only).
+#[derive(Debug, Clone, Default)]
+pub struct ChainWalletAddresses {
+    pub arc: Option<String>,
+    pub base: Option<String>,
+    pub tempo: Option<String>,
+    pub ethereum: Option<String>,
+}
+
+impl ChainBalanceSummaryDto {
+    pub fn from_core(summary: ChainBalanceSummary, addresses: &ChainWalletAddresses) -> Self {
+        let chains = summary
+            .chains
+            .into_iter()
+            .map(|row| {
+                let (id_str, address) = match row.id {
+                    ChainId::Arc => ("arc", addresses.arc.clone()),
+                    ChainId::Base => ("base", addresses.base.clone()),
+                    ChainId::Tempo => ("tempo", addresses.tempo.clone()),
+                    ChainId::Ethereum => ("ethereum", addresses.ethereum.clone()),
+                };
+                ChainBalanceRowDto {
+                    id: id_str.to_string(),
+                    name: row.name,
+                    asset_label: row.asset_label,
+                    amount_text: row.amount_text,
+                    detail_text: row.detail_text,
+                    has_balance: row.has_balance,
+                    address,
+                }
+            })
+            .collect();
+
+        Self {
+            total_formatted_usd: summary.total_formatted_usd,
+            total_eth_text: summary.total_eth_text,
+            is_eth_only: summary.is_eth_only,
+            is_low_balance: summary.is_low_balance,
+            exceeds_beta_guidance: summary.exceeds_beta_guidance,
+            chains,
+        }
+    }
+}
+
+/// Request payload for `quote_chain_bridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeQuoteRequestDto {
+    pub origin: BridgeAsset,
+    pub destination: BridgeAsset,
+    pub amount_text: String,
+    #[serde(default)]
+    pub custom_recipient: Option<String>,
+}
+
+/// Validated Relay.link cross-rail bridge quote presented for explicit user review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeQuoteDto {
+    pub request_id: String,
+    pub origin: BridgeAsset,
+    pub destination: BridgeAsset,
+    pub amount_in_formatted: String,
+    pub amount_in_symbol: String,
+    pub amount_out_formatted: String,
+    pub amount_out_symbol: String,
+    pub fee_usd: String,
+    pub eta_seconds: u64,
+    pub gasless_permit: bool,
+    pub deposit_address: String,
+    pub privacy_notice: String,
+    pub circle_note: Option<String>,
+}
+
+impl BridgeQuoteDto {
+    pub fn from_core(
+        origin: BridgeAsset,
+        destination: BridgeAsset,
+        quote: &RelayBridgeQuote,
+    ) -> Self {
+        let deposit_address = quote
+            .deposit_address
+            .clone()
+            .or_else(|| quote.base_permit.as_ref().map(|p| p.to.clone()))
+            .unwrap_or_default();
+        Self {
+            request_id: quote.request_id.clone(),
+            origin,
+            destination,
+            amount_in_formatted: quote.amount_in_formatted.clone(),
+            amount_in_symbol: quote.amount_in_symbol.clone(),
+            amount_out_formatted: quote.amount_out_formatted.clone(),
+            amount_out_symbol: quote.amount_out_symbol.clone(),
+            fee_usd: format!("${:.2}", quote.total_fee_usd()),
+            eta_seconds: quote.time_estimate_seconds,
+            gasless_permit: matches!(quote.execution_kind, BridgeExecutionKind::BaseEip3009Permit),
+            deposit_address,
+            privacy_notice: CrossRailBridgePolicy::privacy_notice(origin, destination),
+            circle_note: CrossRailBridgePolicy::circle_alternative_note(origin, destination),
+        }
+    }
+}
+
+/// Request payload for `execute_chain_bridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeExecuteRequestDto {
+    pub request_id: String,
+    pub origin: BridgeAsset,
+    pub destination: BridgeAsset,
+    pub amount_text: String,
+    #[serde(default)]
+    pub custom_recipient: Option<String>,
+}
+
+/// Persistent cross-rail bridge transfer journal item shown in `BridgeModal`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeTransferRecordDto {
+    pub request_id: String,
+    pub origin: BridgeAsset,
+    pub destination: BridgeAsset,
+    pub amount_in_formatted: String,
+    pub amount_in_symbol: String,
+    pub amount_out_formatted: String,
+    pub amount_out_symbol: String,
+    pub fee_usd: String,
+    pub status: String,
+    pub tx_hash: Option<String>,
+    pub summary: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Normalizes Relay.link settlement statuses to the UI's canonical status badges.
+pub fn normalize_bridge_status(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "success" | "completed" | "settled" => "completed".to_string(),
+        "failure" | "failed" | "refund" | "refunded" => "failed".to_string(),
+        "submitted" | "waiting" | "pending" | "depositing" | "" => "pending".to_string(),
+        other => other.to_string(),
+    }
+}
+
+impl BridgeTransferRecordDto {
+    pub fn from_core(record: &BridgeTransferRecord, cached_fee_usd: Option<String>) -> Self {
+        let normalized_status = normalize_bridge_status(&record.status);
+        let tx_hash = record
+            .destination_tx_hash
+            .clone()
+            .or_else(|| record.origin_tx_hash.clone());
+        let mode_note = if record.gasless_permit {
+            "gasless EIP-3009 permit"
+        } else {
+            "Relay deposit"
+        };
+        let summary = format!(
+            "{} {} ({}) → {} {} ({}) via {mode_note} · {normalized_status}",
+            record.amount_in_formatted,
+            record.amount_in_symbol,
+            record.origin.chain_name(),
+            record.amount_out_formatted,
+            record.amount_out_symbol,
+            record.destination.chain_name(),
+        );
+        Self {
+            request_id: record.request_id.clone(),
+            origin: record.origin,
+            destination: record.destination,
+            amount_in_formatted: record.amount_in_formatted.clone(),
+            amount_in_symbol: record.amount_in_symbol.clone(),
+            amount_out_formatted: record.amount_out_formatted.clone(),
+            amount_out_symbol: record.amount_out_symbol.clone(),
+            fee_usd: cached_fee_usd.unwrap_or_else(|| "—".to_string()),
+            status: normalized_status,
+            tx_hash,
+            summary,
+            created_at: record.created_at.to_rfc3339(),
+            updated_at: record.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Curated GGUF model catalog row with SHA-256 provenance and disk install state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GgufModelStatusDto {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub quant: String,
+    pub repo: String,
+    pub filename: String,
+    pub download_gb: f64,
+    pub working_memory_gb: f64,
+    pub tested_context: String,
+    pub capabilities: Vec<String>,
+    pub has_vision_mmproj: bool,
+    pub recommended: bool,
+    pub installed: bool,
+    pub local_path: Option<String>,
+    pub sha256_prefix: Option<String>,
+}
+
+impl From<&InstalledModelStatus> for GgufModelStatusDto {
+    fn from(status: &InstalledModelStatus) -> Self {
+        let spec = &status.spec;
+        let role = match spec.role {
+            ModelRole::Everyday => "everyday",
+            ModelRole::FastSmall => "fastSmall",
+            ModelRole::CodingTools => "codingTools",
+            ModelRole::MoreModels => "specialist",
+        };
+        let primary_file = spec
+            .files
+            .iter()
+            .find(|f| f.is_weights_gguf())
+            .or_else(|| spec.files.first());
+        let filename = primary_file.map(|f| f.path.clone()).unwrap_or_default();
+        let sha256_prefix = primary_file
+            .filter(|f| !f.sha256.trim().is_empty())
+            .map(|f| f.sha256.chars().take(12).collect());
+        let download_gb = ((spec.total_bytes as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let tested_context = format!("{}k", (spec.context_tokens / 1024).max(1));
+
+        let mut capabilities = Vec::new();
+        if spec.has_mmproj {
+            capabilities.push("Photos".to_string());
+        }
+        capabilities.push("Coding tools".to_string());
+        if spec.role == ModelRole::MoreModels {
+            capabilities.push("Cybersecurity".to_string());
+        }
+
+        Self {
+            id: spec.id.clone(),
+            name: spec.display_name.clone(),
+            role: role.to_string(),
+            quant: spec.summary.clone(),
+            repo: spec.repo.clone(),
+            filename,
+            download_gb,
+            working_memory_gb: spec.memory_gib,
+            tested_context,
+            capabilities,
+            has_vision_mmproj: spec.has_mmproj,
+            recommended: spec.id == "inkling-2-mini-2.6",
+            installed: status.installed,
+            local_path: status
+                .weights_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            sha256_prefix,
+        }
+    }
+}
+
+/// Snapshot of the curated local GGUF catalog, detected GPU backend, and `llama-server` presence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GgufCatalogSnapshotDto {
+    pub gpu_backend: String,
+    pub models_dir: String,
+    pub llama_server_available: bool,
+    pub llama_server_path: Option<String>,
+    pub models: Vec<GgufModelStatusDto>,
+}
+
+/// Streaming GGUF download + SHA-256 verification progress event (`cloak://model-download-progress`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadProgressEvent {
+    pub model_id: String,
+    pub file_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub phase: String,
+    pub message: String,
+}
+
+/// Supervised loopback `llama-server` runtime status DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedLlamaStatusDto {
+    pub running: bool,
+    pub model_id: Option<String>,
+    pub model_name: Option<String>,
+    pub base_url: Option<String>,
+    pub gpu_backend: String,
+    pub has_vision_mmproj: bool,
+    pub summary: String,
+}
+
+impl From<cloak_door::ManagedLlamaStatus> for ManagedLlamaStatusDto {
+    fn from(s: cloak_door::ManagedLlamaStatus) -> Self {
+        Self {
+            running: s.running,
+            model_id: s.model_id,
+            model_name: s.model_name,
+            base_url: s.base_url,
+            gpu_backend: s.gpu_backend.label().to_string(),
+            has_vision_mmproj: s.has_vision_mmproj,
+            summary: s.summary,
+        }
+    }
+}
+
+/// Single Hyper-V / HCS preflight check row displayed in `PrivateCloudView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HyperVPreflightCheckItemDto {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// Host preflight report for Cloak's sealed NIC-less Windows HCS / Hyper-V Linux MicroVM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HyperVPreflightDto {
+    pub ready: bool,
+    pub os_supported: bool,
+    pub os_version: String,
+    pub vm_compute_available: bool,
+    pub compute_core_dll_found: bool,
+    pub guest_kernel_found: bool,
+    pub guest_initrd_found: bool,
+    pub payment_disk_found: bool,
+    pub tor_binary_found: bool,
+    pub nicless_guaranteed: bool,
+    pub remediation_powershell: Option<String>,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<HyperVPreflightCheckItemDto>>,
+}
+
+impl From<HyperVPreflightReport> for HyperVPreflightDto {
+    fn from(r: HyperVPreflightReport) -> Self {
+        let remediation_powershell = if r.remediation_commands.is_empty() {
+            None
+        } else {
+            Some(r.remediation_commands.join("; "))
+        };
+
+        let checks = vec![
+            HyperVPreflightCheckItemDto {
+                id: "os".to_string(),
+                label: "Windows 11 / 10 (19041+) OS".to_string(),
+                ok: r.supported_os,
+                detail: r.os_version.clone(),
+            },
+            HyperVPreflightCheckItemDto {
+                id: "vmcompute".to_string(),
+                label: "Virtual Machine Platform (HCS)".to_string(),
+                ok: r.vm_platform_enabled && r.computecore_available,
+                detail: if r.vm_platform_enabled && r.computecore_available {
+                    "computecore.dll & vmcompute ready".to_string()
+                } else {
+                    "Enable VirtualMachinePlatform / Hyper-V".to_string()
+                },
+            },
+            HyperVPreflightCheckItemDto {
+                id: "guest".to_string(),
+                label: "Sealed Linux Image + initrd.gz".to_string(),
+                ok: r.kernel_image_present && r.initrd_present,
+                detail: if r.kernel_image_present && r.initrd_present {
+                    "Kernel & initramfs present".to_string()
+                } else {
+                    "Stage x86_64 guest Image & initrd.gz".to_string()
+                },
+            },
+            HyperVPreflightCheckItemDto {
+                id: "tor".to_string(),
+                label: "Bundled Tor Expert Binary".to_string(),
+                ok: r.tor_binary_present,
+                detail: if r.tor_binary_present {
+                    "tor binary located on host".to_string()
+                } else {
+                    "Install or stage tor.exe / tor".to_string()
+                },
+            },
+            HyperVPreflightCheckItemDto {
+                id: "disk".to_string(),
+                label: "LUKS2 payment-disk.vhdx".to_string(),
+                ok: r.payment_disk_present,
+                detail: if r.payment_disk_present {
+                    "Encrypted SCSI payment disk present".to_string()
+                } else {
+                    "Will initialize on first sealed boot".to_string()
+                },
+            },
+            HyperVPreflightCheckItemDto {
+                id: "nicless".to_string(),
+                label: "Zero Virtual NICs (AF_HYPERV only)".to_string(),
+                ok: true,
+                detail: "Zero NetworkAdapters · all egress proxied over Tor vsock".to_string(),
+            },
+        ];
+
+        Self {
+            ready: r.ready_to_boot,
+            os_supported: r.supported_os,
+            os_version: r.os_version,
+            vm_compute_available: r.vm_platform_enabled,
+            compute_core_dll_found: r.computecore_available,
+            guest_kernel_found: r.kernel_image_present,
+            guest_initrd_found: r.initrd_present,
+            payment_disk_found: r.payment_disk_present,
+            tor_binary_found: r.tor_binary_present,
+            nicless_guaranteed: true,
+            remediation_powershell,
+            summary: r.summary,
+            checks: Some(checks),
+        }
+    }
+}
+
+/// Phase-3 runtime snapshot covering managed Tor, locked-on Cover Traffic, and the Hyper-V MicroVM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Phase3RuntimeStatusDto {
+    pub tor_state: String,
+    pub tor_bootstrap_percent: u8,
+    pub tor_summary: String,
+    pub tor_socks_addr: Option<String>,
+    pub tor_binary_path: Option<String>,
+    pub cover_traffic_locked_on: bool,
+    pub cover_target_count: usize,
+    pub hyperv_preflight: HyperVPreflightDto,
+    pub vm_state: String,
+    pub vm_summary: String,
+    pub zkapi_ready: bool,
+}
+
+impl Phase3RuntimeStatusDto {
+    pub fn from_core(
+        tor: TorStatus,
+        cover_locked: bool,
+        cover_targets: usize,
+        preflight: HyperVPreflightReport,
+        vm: VmStatus,
+    ) -> Self {
+        let tor_state = match tor.state {
+            TorState::Bootstrapped => "running",
+            TorState::Starting => "bootstrapping",
+            TorState::Failed => "error",
+            TorState::Stopped | TorState::Unavailable => "stopped",
+        };
+        let vm_state = match vm.state {
+            VmState::Running => "running",
+            VmState::Starting => "starting",
+            VmState::Stopped => "stopped",
+            VmState::Unavailable => "unavailable",
+        };
+        let zkapi_ready = tor.state == TorState::Bootstrapped && vm.state == VmState::Running;
+        Self {
+            tor_state: tor_state.to_string(),
+            tor_bootstrap_percent: tor.bootstrap_percent,
+            tor_summary: tor.summary,
+            tor_socks_addr: tor.socks_addr,
+            tor_binary_path: tor.binary_path,
+            cover_traffic_locked_on: cover_locked,
+            cover_target_count: cover_targets,
+            hyperv_preflight: HyperVPreflightDto::from(preflight),
+            vm_state: vm_state.to_string(),
+            vm_summary: vm.summary,
+            zkapi_ready,
         }
     }
 }

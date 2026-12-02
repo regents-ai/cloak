@@ -19,6 +19,8 @@ import {
   type ChatTurnResponse,
   type DiscoveredLocalServerDto,
   type DoorRoute,
+  type Phase3RuntimeStatusDto,
+  type ProviderCredentialsStatusDto,
   type RagCitationDto,
   type RagFolderDto,
   type ScrubPreviewResult,
@@ -47,28 +49,18 @@ interface ChatViewProps {
   state: AppStateSnapshot;
   localServers: DiscoveredLocalServerDto[];
   ragFolders: RagFolderDto[];
+  credentialsStatus: ProviderCredentialsStatusDto | null;
+  phase3Status: Phase3RuntimeStatusDto | null;
   onRefreshState: () => Promise<void>;
   onOpenGeneral: () => void;
+  onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
 }
-
-const CHAT_MODES: Array<{
-  route: DoorRoute;
-  label: string;
-  phase3?: boolean;
-}> = [
-  { route: "local", label: "Local AI" },
-  { route: "near", label: "NEAR TEE" },
-  { route: "venice", label: "Direct Venice" },
-  { route: "zkapi", label: "zkAPI", phase3: true },
-];
 
 const BUILTIN_LOCAL_MODELS = [
   "Inkling 2 Mini (2.6 bpw GGUF)",
   "Qwen 3.5 4B (Fast + Vision GGUF)",
   "Qwen 3.8 27B (Coding + Vision GGUF)",
-  "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
-  "Inkling 2 Mini Cyber (High Precision · Q6_K)",
 ];
 
 const NEAR_MODELS = [
@@ -82,6 +74,17 @@ const VENICE_MODELS = [
   "qwen3-235b-a22b",
   "llama-3.3-70b",
   "deepseek-r1-671b",
+];
+
+const TEMPO_MODELS = [
+  "qwen3-235b-a22b",
+  "llama-3.3-70b",
+  "deepseek-r1-671b",
+];
+
+const ZKAPI_MODELS = [
+  "zkapi-default",
+  "Qwen/Qwen3.8-27B",
 ];
 
 const STARTER_PROMPTS = [
@@ -110,21 +113,30 @@ export function ChatView({
   state,
   localServers,
   ragFolders,
+  credentialsStatus,
+  phase3Status,
   onRefreshState,
   onOpenGeneral,
+  onOpenPrivateCloud,
   onAnnounce,
 }: ChatViewProps) {
-  const [route, setRoute] = useState<DoorRoute>(() =>
-    routeAllowedInProfile(state.defaultRoute, state.securityProfile) &&
-    state.defaultRoute !== "zkapi" &&
-    state.defaultRoute !== "tempo"
-      ? state.defaultRoute
-      : "local"
-  );
+  const zkapiReady = Boolean(phase3Status?.zkapiReady);
+  const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
+
+  const [route, setRoute] = useState<DoorRoute>(() => {
+    const def = state.defaultRoute;
+    if (!routeAllowedInProfile(def, state.securityProfile)) return "local";
+    if (def === "zkapi" && !zkapiReady) return "local";
+    if (def === "tempo" && !tempoAvailable) return "local";
+    return def;
+  });
+
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>({
     local: state.defaultModel,
     near: NEAR_MODELS[0],
     venice: VENICE_MODELS[0],
+    tempo: TEMPO_MODELS[0],
+    zkapi: ZKAPI_MODELS[0],
   });
   const [useRag, setUseRag] = useState(true);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
@@ -135,7 +147,6 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  // Sync local model when user selects a discovered model in Local Models view
   useEffect(() => {
     setSelectedModels((prev) => ({
       ...prev,
@@ -143,20 +154,86 @@ export function ChatView({
     }));
   }, [state.defaultModel]);
 
-  // Enforce SecurityProfile boundary automatically if user switches to Local PC only
   useEffect(() => {
     if (!routeAllowedInProfile(route, state.securityProfile)) {
       setRoute("local");
+    } else if (route === "zkapi" && !zkapiReady) {
+      setRoute("local");
     }
-  }, [route, state.securityProfile]);
+  }, [route, state.securityProfile, zkapiReady]);
 
-  // Build route-aware model list (including live discovered local servers)
+  const chatModes = useMemo(() => {
+    const modes: Array<{
+      route: DoorRoute;
+      label: string;
+      enabled: boolean;
+      badge?: string;
+      tooltip?: string;
+    }> = [
+      {
+        route: "local",
+        label: "Local AI",
+        enabled: true,
+        tooltip: "100% on-device llama.cpp / loopback local server ($0)",
+      },
+      {
+        route: "near",
+        label: "NEAR TEE",
+        enabled: routeAllowedInProfile("near", state.securityProfile),
+        tooltip: routeAllowedInProfile("near", state.securityProfile)
+          ? "Confidential Intel TDX + GPU enclave (E2EE v3)"
+          : "Disabled by current Security Profile",
+      },
+      {
+        route: "venice",
+        label: "Direct Venice",
+        enabled: routeAllowedInProfile("venice", state.securityProfile),
+        tooltip: routeAllowedInProfile("venice", state.securityProfile)
+          ? "Zero-retention Venice inference"
+          : "Disabled by current Security Profile",
+      },
+    ];
+
+    if (tempoAvailable) {
+      const tempoAllowed = routeAllowedInProfile("tempo", state.securityProfile);
+      modes.push({
+        route: "tempo",
+        label: "Boundless",
+        enabled: tempoAllowed,
+        tooltip: tempoAllowed
+          ? "Boundless Tempo USDC.e (MPP pay-per-prompt via cloak-sender)"
+          : "Disabled by current Security Profile",
+      });
+    }
+
+    const zkAllowed = routeAllowedInProfile("zkapi", state.securityProfile);
+    modes.push({
+      route: "zkapi",
+      label: "zkAPI",
+      enabled: zkAllowed && zkapiReady,
+      badge: zkapiReady ? "Live" : "VM stopped",
+      tooltip: !zkAllowed
+        ? "Disabled by Local PC only profile"
+        : zkapiReady
+          ? "Anonymous inference via Tor + Sealed Hyper-V MicroVM"
+          : "Start Tor + Sealed Hyper-V MicroVM in Private Cloud to unlock zkAPI",
+    });
+
+    return modes;
+  }, [state.securityProfile, tempoAvailable, zkapiReady]);
+
   const modelChoices = useMemo<ModelChoice[]>(() => {
     if (route === "near") {
       return NEAR_MODELS.map((m) => ({ key: `near::${m}`, label: m, model: m }));
     }
     if (route === "venice") {
       return VENICE_MODELS.map((m) => ({ key: `venice::${m}`, label: m, model: m }));
+    }
+    if (route === "tempo") {
+      return TEMPO_MODELS.map((m) => ({ key: `tempo::${m}`, label: m, model: m }));
+    }
+    if (route === "zkapi") {
+      return ZKAPI_MODELS.map((m) => ({ key: `zkapi::${m}`, label: m, model: m }));
     }
     const list: ModelChoice[] = [];
     for (const srv of localServers) {
@@ -212,7 +289,6 @@ export function ChatView({
     }
   };
 
-  // Debounced live pre-send secret & entity scrub preview
   useEffect(() => {
     const trimmed = prompt.trim();
     if (!trimmed) {
@@ -258,6 +334,14 @@ export function ChatView({
         { label: "Cost", value: "$0.00 (offline)", ok: true },
       ];
     }
+    if (route === "zkapi") {
+      return [
+        { label: "Guest isolation", value: "NIC-less Hyper-V microVM (AF_HYPERV)", ok: true },
+        { label: "Anonymity", value: "Fresh 1-time ZK key · Tor + Cover Traffic locked ON", ok: true },
+        { label: "Prompt rewriting", value: "Local on-device rewriter locked ON", ok: true },
+        { label: "Payment ledger", value: "Sealed LUKS2 payment-disk.vhdx", ok: true },
+      ];
+    }
     if (route === "near") {
       return [
         { label: "Encryption", value: "NEAR E2EE v3 per-field AEAD", ok: true },
@@ -292,7 +376,14 @@ export function ChatView({
       ];
     }
     return [
-      { label: "Provider", value: "Venice zero-retention inference", ok: true },
+      {
+        label: "Provider",
+        value:
+          route === "tempo"
+            ? "Boundless Tempo USDC.e (MPP pay-per-prompt)"
+            : "Venice zero-retention inference",
+        ok: true,
+      },
       {
         label: "Transport",
         value: fw.tokenTor ? "Routed through Tor (IP hidden)" : "Direct HTTPS",
@@ -395,16 +486,16 @@ export function ChatView({
         style={{ borderBottom: "1px solid var(--border-hairline)" }}
       >
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
-          {CHAT_MODES.map((m) => {
-            const allowed = !m.phase3 && routeAllowedInProfile(m.route, state.securityProfile);
+          {chatModes.map((m) => {
             const selected = route === m.route;
             return (
               <button
                 key={m.route}
                 type="button"
-                disabled={!allowed}
+                disabled={!m.enabled}
                 aria-pressed={selected}
-                onClick={() => allowed && setRoute(m.route)}
+                title={m.tooltip}
+                onClick={() => m.enabled && setRoute(m.route)}
                 className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
                 style={
                   selected
@@ -420,15 +511,22 @@ export function ChatView({
                 }
               >
                 <span>{m.label}</span>
-                {m.phase3 && (
+                {m.badge && (
                   <span
                     className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                    style={{
-                      background: "var(--bg-hover)",
-                      color: "var(--text-muted)",
-                    }}
+                    style={
+                      m.badge === "Live"
+                        ? {
+                            background: "var(--status-green-bg)",
+                            color: "var(--status-green)",
+                          }
+                        : {
+                            background: "var(--bg-hover)",
+                            color: "var(--text-muted)",
+                          }
+                    }
                   >
-                    Phase 3 · Hyper-V
+                    {m.badge}
                   </span>
                 )}
               </button>
@@ -552,7 +650,6 @@ export function ChatView({
                       {msg.text}
                     </p>
 
-                    {/* Attestation Summary Badge (NEAR TEE) */}
                     {msg.attestationSummary && (
                       <div
                         className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[11.5px]"
@@ -567,7 +664,6 @@ export function ChatView({
                       </div>
                     )}
 
-                    {/* Local RAG Citations (Expandable Snippet Chips) */}
                     {msg.citations && msg.citations.length > 0 && (
                       <div className="space-y-1.5 pt-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -666,7 +762,6 @@ export function ChatView({
             )}
           </div>
 
-          {/* Live Pre-Send Secret Scrub Preview Banner */}
           {preview && (preview.secretCount > 0 || preview.entityCount > 0) && (
             <div
               role="status"
@@ -734,7 +829,6 @@ export function ChatView({
             </p>
           )}
 
-          {/* Composer */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -859,7 +953,7 @@ export function ChatView({
             </ul>
           </div>
 
-          {state.securityProfile === "localOnly" && (
+          {state.securityProfile === "localOnly" ? (
             <div
               className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
               style={{
@@ -878,6 +972,27 @@ export function ChatView({
                 Change in General
               </button>
             </div>
+          ) : (
+            !zkapiReady && (
+              <div
+                className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
+                style={{
+                  background: "var(--bg-card-subtle)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                <p style={{ color: "var(--text-secondary)" }}>
+                  Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenPrivateCloud}
+                  className="cloak-btn-secondary w-full"
+                >
+                  Open Private Cloud
+                </button>
+              </div>
+            )
           )}
         </aside>
       </div>

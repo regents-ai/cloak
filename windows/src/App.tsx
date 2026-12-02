@@ -19,6 +19,8 @@ import {
   type DoorRoute,
   type FirewallPreset,
   type FirewallRulePatch,
+  type Phase3RuntimeStatusDto,
+  type ProviderCredentialsStatusDto,
   type RagFolderDto,
   type SecurityProfile,
   type SpendPolicyPatch,
@@ -72,6 +74,11 @@ function MainShell() {
   const [activity, setActivity] = useState<ActivityEntryDto[]>([]);
   const [localServers, setLocalServers] = useState<DiscoveredLocalServerDto[]>([]);
   const [ragFolders, setRagFolders] = useState<RagFolderDto[]>([]);
+  const [credentialsStatus, setCredentialsStatus] =
+    useState<ProviderCredentialsStatusDto | null>(null);
+  const [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(
+    null
+  );
   const [launchAtLogin, setLaunchAtLogin] = useState(true);
   const [saveChatHistory, setSaveChatHistory] = useState(false);
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
@@ -116,20 +123,25 @@ function MainShell() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [snap, detected, connected, recent, servers, folders] = await Promise.all([
-      cloakIpc.getAppState(),
-      cloakIpc.detectCodingTools(),
-      cloakIpc.listConnectedApps(),
-      cloakIpc.listRecentActivity(),
-      cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
-      cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
-    ]);
+    const [snap, detected, connected, recent, servers, folders, creds, p3] =
+      await Promise.all([
+        cloakIpc.getAppState(),
+        cloakIpc.detectCodingTools(),
+        cloakIpc.listConnectedApps(),
+        cloakIpc.listRecentActivity(),
+        cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
+        cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
+        cloakIpc.getProviderCredentialsStatus().catch(() => null),
+        cloakIpc.getPhase3RuntimeStatus().catch(() => null),
+      ]);
     setState(snap);
     setTools(detected);
     setApps(connected);
     setActivity(recent);
     setLocalServers(servers);
     setRagFolders(folders);
+    if (creds) setCredentialsStatus(creds);
+    if (p3) setPhase3Status(p3);
   }, []);
 
   useEffect(() => {
@@ -268,7 +280,7 @@ function MainShell() {
                   Regents&nbsp;Cloak
                 </p>
                 <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v0.6.3 · Windows
+                  v0.6.4 · Windows
                 </p>
               </div>
             </div>
@@ -443,8 +455,11 @@ function MainShell() {
             state={state}
             localServers={localServers}
             ragFolders={ragFolders}
+            credentialsStatus={credentialsStatus}
+            phase3Status={phase3Status}
             onRefreshState={refreshAll}
             onOpenGeneral={() => setSection("general")}
+            onOpenPrivateCloud={() => setSection("cloud")}
             onAnnounce={announce}
           />
         )}
@@ -464,6 +479,9 @@ function MainShell() {
         {section === "cloud" && (
           <PrivateCloudView
             state={state}
+            phase3Status={phase3Status}
+            onPhase3StatusUpdated={setPhase3Status}
+            onCredentialsUpdated={setCredentialsStatus}
             onUpdateRule={handleUpdateRule}
             onOpenGeneral={() => setSection("general")}
             onAnnounce={announce}

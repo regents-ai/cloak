@@ -1,21 +1,28 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
   Cpu,
+  Download,
   FolderPlus,
   HardDrive,
   Hash,
   Link2,
+  Play,
   RefreshCw,
   Search,
   Server,
+  Square,
   Trash2,
 } from "lucide-react";
 import {
   formatRelativeTime,
   type AppStateSnapshot,
   type DiscoveredLocalServerDto,
+  type GgufCatalogSnapshotDto,
+  type GgufModelStatusDto,
+  type ManagedLlamaStatusDto,
+  type ModelDownloadProgressEvent,
   type RagFolderDto,
   type RagHitDto,
 } from "../types/cloak";
@@ -31,92 +38,6 @@ interface LocalModelsViewProps {
   onStateUpdated: (next: AppStateSnapshot) => void;
   onAnnounce: (msg: string) => void;
 }
-
-interface CatalogModel {
-  id: string;
-  role: "Everyday" | "Fast & small" | "Coding & tools" | "More models";
-  name: string;
-  quant: string;
-  backend: string;
-  downloadGb: string;
-  workingVramGb: string;
-  testedContext: string;
-  capabilities: string[];
-  recommended?: boolean;
-  installed?: boolean;
-}
-
-const WINDOWS_GGUF_CATALOG: CatalogModel[] = [
-  {
-    id: "inkling-2-mini-2.6",
-    role: "Everyday",
-    name: "Inkling 2 Mini (2.6 bpw GGUF)",
-    quant: "Ora 2.6 bpw · 26B MoE · 97.9% retention",
-    backend: "CUDA / Vulkan / AVX2 CPU · llama.cpp b12858 + libmtmd",
-    downloadGb: "8.4 GB",
-    workingVramGb: "10.2 GB",
-    testedContext: "32k",
-    capabilities: ["Photos", "Coding tools"],
-    recommended: true,
-    installed: true,
-  },
-  {
-    id: "qwen35-4b-gguf",
-    role: "Fast & small",
-    name: "Qwen 3.5 4B (Fast + Vision GGUF)",
-    quant: "Q4_K_M · Apache-2.0 · 8–16 GB PCs",
-    backend: "CUDA / Vulkan / CPU · libmtmd vision",
-    downloadGb: "3.1 GB",
-    workingVramGb: "4.6 GB",
-    testedContext: "32k",
-    capabilities: ["Photos", "Coding tools"],
-    installed: true,
-  },
-  {
-    id: "qwen38-27b-gguf",
-    role: "Coding & tools",
-    name: "Qwen 3.8 27B (Coding + Vision GGUF)",
-    quant: "Q4_K_M · 24 GB+ VRAM / 32 GB+ RAM",
-    backend: "CUDA FlashAttn / Vulkan · native tool calling",
-    downloadGb: "16.1 GB",
-    workingVramGb: "19.8 GB",
-    testedContext: "64k",
-    capabilities: ["Photos", "Coding tools", "Thinking depth"],
-  },
-  {
-    id: "inkling-2-mini-2.4",
-    role: "More models",
-    name: "Inkling 2 Mini (2.4 bpw GGUF)",
-    quant: "Ora 2.4 bpw · compact 12 GB VRAM fit",
-    backend: "CUDA / Vulkan · llama.cpp b12858",
-    downloadGb: "7.8 GB",
-    workingVramGb: "9.4 GB",
-    testedContext: "32k",
-    capabilities: ["Photos", "Coding tools"],
-  },
-  {
-    id: "inkling-mini-cyber-iq4",
-    role: "More models",
-    name: "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
-    quant: "IQ4_NL · Apache-2.0 · 24 GB VRAM · 92.8% CyberMetric-500 · 66.0% CTIBench CVE→CWE",
-    backend: "CUDA / Vulkan / CPU · llama.cpp b12858 + mmproj-F16",
-    downloadGb: "18.3 GB",
-    workingVramGb: "20.2 GB",
-    testedContext: "32k",
-    capabilities: ["Photos", "Thinking depth", "Cybersecurity & CTI"],
-  },
-  {
-    id: "inkling-mini-cyber-q6k",
-    role: "More models",
-    name: "Inkling 2 Mini Cyber (High Precision · Q6_K)",
-    quant: "Q6_K · Apache-2.0 · 32 GB VRAM · zero-hook 20-tensor security splice",
-    backend: "CUDA / Vulkan / CPU · llama.cpp b12858 + mmproj-F16",
-    downloadGb: "25.3 GB",
-    workingVramGb: "27.5 GB",
-    testedContext: "32k",
-    capabilities: ["Photos", "Thinking depth", "Cybersecurity & CTI"],
-  },
-];
 
 const STANDARD_LOOPBACK_PORTS = [
   { name: "Ollama", endpoint: "127.0.0.1:11434" },
@@ -135,6 +56,27 @@ function extractHostPort(baseUrl: string): string {
   }
 }
 
+function roleLabel(role: string): string {
+  switch (role) {
+    case "everyday":
+      return "Everyday";
+    case "fastSmall":
+      return "Fast & small";
+    case "codingTools":
+      return "Coding & tools";
+    case "specialist":
+      return "Specialist";
+    default:
+      return role;
+  }
+}
+
+function formatBytesProgress(downloaded: number, total: number): string {
+  const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(2);
+  if (total <= 0) return "";
+  return `${toGb(downloaded)} / ${toGb(total)} GB`;
+}
+
 export function LocalModelsView({
   state,
   localServers,
@@ -150,6 +92,18 @@ export function LocalModelsView({
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [showMoreModels, setShowMoreModels] = useState(false);
 
+  // Live GGUF catalog + Managed llama-server state
+  const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [managedLlama, setManagedLlama] = useState<ManagedLlamaStatusDto | null>(null);
+  const [llamaBusy, setLlamaBusy] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<
+    Record<string, ModelDownloadProgressEvent>
+  >({});
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
   // RAG folder state
   const [addingFolder, setAddingFolder] = useState(false);
   const [showManualFolderModal, setShowManualFolderModal] = useState(false);
@@ -162,19 +116,50 @@ export function LocalModelsView({
   const [searching, setSearching] = useState(false);
   const [searchHits, setSearchHits] = useState<RagHitDto[] | null>(null);
 
+  const refreshCatalogAndRuntime = useCallback(async () => {
+    try {
+      const [cat, llama] = await Promise.all([
+        cloakIpc.listGgufCatalog(),
+        cloakIpc.getManagedLlamaStatus(),
+      ]);
+      setCatalog(cat);
+      setManagedLlama(llama);
+      setCatalogError(null);
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([onRefreshServers(), onRefreshRag()]);
+        await Promise.all([
+          onRefreshServers(),
+          onRefreshRag(),
+          refreshCatalogAndRuntime(),
+        ]);
         setLastScannedAt(new Date().toLocaleTimeString());
       } catch (err) {
         setServerError(String(err));
       }
     })();
-  }, [onRefreshServers, onRefreshRag]);
 
-  const primaryModels = WINDOWS_GGUF_CATALOG.filter((m) => m.role !== "More models");
-  const extraModels = WINDOWS_GGUF_CATALOG.filter((m) => m.role === "More models");
+    let unlisten: (() => void) | undefined;
+    void cloakIpc
+      .onModelDownloadProgress((ev) => {
+        setDownloadProgress((prev) => ({ ...prev, [ev.modelId]: ev }));
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten?.();
+  }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
+
+  const allModels = catalog?.models ?? [];
+  const primaryModels = allModels.filter((m) => m.role !== "specialist");
+  const specialistModels = allModels.filter((m) => m.role === "specialist");
   const activeExternalServer = localServers.find((s) => s.active) ?? null;
 
   const handleRescan = async () => {
@@ -223,6 +208,71 @@ export function LocalModelsView({
       setServerError(String(err));
     } finally {
       setSelectingKey(null);
+    }
+  };
+
+  const handleDownloadModel = async (model: GgufModelStatusDto) => {
+    setDownloadingId(model.id);
+    setCatalogError(null);
+    try {
+      await cloakIpc.downloadGgufModel(model.id);
+      await refreshCatalogAndRuntime();
+      onAnnounce(`Downloaded and verified SHA-256 for ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDeleteModel = async (model: GgufModelStatusDto) => {
+    setDeletingId(model.id);
+    setCatalogError(null);
+    try {
+      await cloakIpc.deleteGgufModel(model.id);
+      setDownloadProgress((prev) => {
+        const next = { ...prev };
+        delete next[model.id];
+        return next;
+      });
+      await refreshCatalogAndRuntime();
+      onAnnounce(`Deleted local weights for ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleStartLlama = async (model: GgufModelStatusDto) => {
+    setLlamaBusy(true);
+    setCatalogError(null);
+    try {
+      const status = await cloakIpc.startManagedLlama(model.id);
+      setManagedLlama(status);
+      const nextState = await cloakIpc.getAppState();
+      onStateUpdated(nextState);
+      await onRefreshServers();
+      onAnnounce(status.summary);
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setLlamaBusy(false);
+    }
+  };
+
+  const handleStopLlama = async () => {
+    setLlamaBusy(true);
+    setCatalogError(null);
+    try {
+      const status = await cloakIpc.stopManagedLlama();
+      setManagedLlama(status);
+      await onRefreshServers();
+      onAnnounce("Stopped managed llama-server");
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setLlamaBusy(false);
     }
   };
 
@@ -304,17 +354,311 @@ export function LocalModelsView({
     }
   };
 
+  const renderModelCard = (model: GgufModelStatusDto) => {
+    const isRunningHere =
+      managedLlama?.running && managedLlama.modelId === model.id;
+    const isSelected = !activeExternalServer && state.defaultModel === model.name;
+    const isDownloading = downloadingId === model.id;
+    const isDeleting = deletingId === model.id;
+    const prog = downloadProgress[model.id];
+
+    return (
+      <div
+        key={model.id}
+        className="rounded-[8px] p-3.5 space-y-2.5"
+        style={{
+          background: isRunningHere || isSelected ? "var(--bg-card-subtle)" : "var(--bg-card)",
+          border:
+            isRunningHere || isSelected
+              ? "1px solid var(--border-strong)"
+              : "1px solid var(--border-hairline)",
+        }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="text-[11px] font-semibold uppercase tracking-[0.05em]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {roleLabel(model.role)}
+              </span>
+              <span className="text-[13.5px] font-semibold">{model.name}</span>
+              {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
+              {isRunningHere && (
+                <StatusPill
+                  tone="green"
+                  icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}
+                >
+                  Serving
+                </StatusPill>
+              )}
+              {!isRunningHere && model.installed && (
+                <StatusPill tone="neutral">Installed</StatusPill>
+              )}
+            </div>
+            <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {model.quant}
+              {model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {model.installed ? (
+              <>
+                {isRunningHere ? (
+                  <button
+                    type="button"
+                    disabled={llamaBusy}
+                    onClick={() => void handleStopLlama()}
+                    className="cloak-btn-secondary inline-flex items-center gap-1"
+                  >
+                    <Square aria-hidden="true" className="h-3 w-3" />
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={llamaBusy || !catalog?.llamaServerAvailable}
+                    title={
+                      catalog?.llamaServerAvailable
+                        ? "Launch managed loopback llama-server for this GGUF"
+                        : "llama-server.exe not detected yet"
+                    }
+                    onClick={() => void handleStartLlama(model)}
+                    className="cloak-btn-primary inline-flex items-center gap-1"
+                  >
+                    <Play aria-hidden="true" className="h-3 w-3" />
+                    Start llama-server
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isDeleting || isRunningHere}
+                  aria-label={`Delete ${model.name}`}
+                  title={isRunningHere ? "Stop llama-server before deleting" : "Delete local GGUF file"}
+                  onClick={() => void handleDeleteModel(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  {isDeleting ? "Deleting…" : "Delete"}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={isDownloading || downloadingId !== null}
+                onClick={() => void handleDownloadModel(model)}
+                className="cloak-btn-primary inline-flex items-center gap-1.5"
+              >
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                {isDownloading ? "Downloading…" : "Download"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Live SHA-256 Streaming Download Progress */}
+        {isDownloading && prog && (
+          <div className="space-y-1">
+            <div
+              className="h-[5px] w-full overflow-hidden rounded-full"
+              style={{ background: "var(--bg-hover)" }}
+              role="progressbar"
+              aria-label={`Downloading ${model.name}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(prog.percent)}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-150 ease-out"
+                style={{
+                  width: `${Math.min(100, Math.max(0, prog.percent))}%`,
+                  background: "var(--status-green)",
+                }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] tabular-nums">
+              <span style={{ color: "var(--text-secondary)" }}>{prog.message}</span>
+              <span style={{ color: "var(--text-muted)" }}>
+                {formatBytesProgress(prog.downloadedBytes, prog.totalBytes)} ({Math.round(prog.percent)}%)
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+          <div
+            className="flex flex-wrap items-center gap-4 tabular-nums"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
+              Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
+            </span>
+            <span>
+              Working RAM/VRAM: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
+            </span>
+            <span>
+              Tested context: <strong>{model.testedContext}</strong>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {model.hasVisionMmproj && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  background: "var(--status-green-bg)",
+                  color: "var(--status-green)",
+                }}
+              >
+                mmproj Vision
+              </span>
+            )}
+            {model.capabilities.map((cap) => (
+              <span
+                key={cap}
+                className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  background: "var(--bg-hover)",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {cap}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">Local Models</h1>
         <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          Loopback AI server discovery, offline Obsidian/folder RAG, and hardware-tiered GGUF models (<code className="font-mono-cloak">llama.cpp b12858</code> + <code className="font-mono-cloak">libmtmd</code>).
+          SHA-256-pinned GGUF runtime (<code className="font-mono-cloak">llama.cpp b12858</code> + <code className="font-mono-cloak">libmtmd</code>), loopback server auto-discovery, and offline Obsidian/folder RAG.
         </p>
       </header>
 
       {/* ================================================================
-          1. Live Loopback Local Server Auto-Discovery
+          1. Built-in GGUF Catalog & Managed llama-server Runtime
+         ================================================================ */}
+      <section aria-labelledby="gguf-catalog-heading" className="cloak-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p
+              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Managed Loopback Runtime · SHA-256 Verified Downloads
+            </p>
+            <h2 id="gguf-catalog-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
+              Built-in GGUF Models
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill
+              tone="green"
+              icon={<Cpu aria-hidden="true" className="h-3 w-3" />}
+            >
+              {catalog?.gpuBackend ?? "Detecting GPU…"}
+            </StatusPill>
+            <StatusPill
+              tone={catalog?.llamaServerAvailable ? "green" : "amber"}
+            >
+              {catalog?.llamaServerAvailable ? "llama-server ready" : "llama-server not staged"}
+            </StatusPill>
+          </div>
+        </div>
+
+        {/* Managed llama-server Live Bar */}
+        {managedLlama && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] px-3.5 py-2.5 text-[12.5px]"
+            style={{
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  background: managedLlama.running
+                    ? "var(--status-green)"
+                    : "var(--text-muted)",
+                }}
+              />
+              <span className="truncate">{managedLlama.summary}</span>
+            </div>
+            {managedLlama.running && (
+              <button
+                type="button"
+                disabled={llamaBusy}
+                onClick={() => void handleStopLlama()}
+                className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"
+              >
+                <Square aria-hidden="true" className="h-3 w-3" />
+                Stop llama-server
+              </button>
+            )}
+          </div>
+        )}
+
+        {catalogError && (
+          <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>
+            {catalogError}
+          </p>
+        )}
+
+        {catalogLoading ? (
+          <div className="space-y-2.5" aria-busy="true">
+            {[1, 2, 3].map((k) => (
+              <div
+                key={k}
+                className="h-[88px] rounded-[8px]"
+                style={{
+                  background: "var(--bg-card-subtle)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <>
+            <div className="space-y-2.5">
+              {primaryModels.map(renderModelCard)}
+            </div>
+
+            {specialistModels.length > 0 && (
+              <Disclosure
+                title="More models & specialist variants"
+                subtitle={`${specialistModels.length} GGUF packages (incl. Inkling 2 Mini Cyber IQ4_NL & Q6_K)`}
+                open={showMoreModels}
+                onToggle={() => setShowMoreModels((v) => !v)}
+              >
+                <div className="space-y-2.5">
+                  {specialistModels.map(renderModelCard)}
+                </div>
+              </Disclosure>
+            )}
+          </>
+        )}
+
+        {catalog?.modelsDir && (
+          <p className="font-mono-cloak text-[11px] truncate" style={{ color: "var(--text-muted)" }}>
+            Models folder: {catalog.modelsDir}
+          </p>
+        )}
+      </section>
+
+      {/* ================================================================
+          2. Live Loopback Local Server Auto-Discovery
          ================================================================ */}
       <section aria-labelledby="loopback-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -498,7 +842,7 @@ export function LocalModelsView({
       </section>
 
       {/* ================================================================
-          2. Local Folders & Obsidian Notes (SQLite FTS5 RAG)
+          3. Local Folders & Obsidian Notes (SQLite FTS5 RAG)
          ================================================================ */}
       <section aria-labelledby="rag-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -772,151 +1116,6 @@ export function LocalModelsView({
             </div>
           )}
         </div>
-      </section>
-
-      {/* ================================================================
-          3. Built-in GGUF Catalog (Choose by Task)
-         ================================================================ */}
-      <section aria-labelledby="gguf-catalog-heading" className="cloak-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Built-in GGUF Runtime · CUDA / Vulkan / AVX2 CPU
-            </p>
-            <h2 id="gguf-catalog-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Choose by Task
-            </h2>
-          </div>
-          <div className="flex items-center gap-2">
-            <Cpu aria-hidden="true" className="h-3.5 w-3.5" style={{ color: "var(--text-muted)" }} />
-            <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Active: <strong>{state.defaultModel}</strong>
-            </span>
-          </div>
-        </div>
-
-        <div className="space-y-2.5">
-          {primaryModels.map((model) => {
-            const isSelected = !activeExternalServer && state.defaultModel === model.name;
-            return (
-              <div
-                key={model.id}
-                className="rounded-[8px] p-3.5 space-y-2"
-                style={{
-                  background: isSelected ? "var(--bg-card-subtle)" : "var(--bg-card)",
-                  border: isSelected
-                    ? "1px solid var(--border-strong)"
-                    : "1px solid var(--border-hairline)",
-                }}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className="text-[11px] font-semibold uppercase tracking-[0.05em]"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        {model.role}
-                      </span>
-                      <span className="text-[13.5px] font-semibold">{model.name}</span>
-                      {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
-                      {isSelected && <StatusPill tone="neutral">Active</StatusPill>}
-                    </div>
-                    <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                      {model.quant} · {model.backend}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isSelected}
-                    onClick={() => void handleUseBuiltInModel(model.name)}
-                    className={isSelected ? "cloak-btn-secondary" : "cloak-btn-primary"}
-                  >
-                    {isSelected ? "Selected" : model.installed ? "Use model" : "Stage GGUF"}
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px]">
-                  <div
-                    className="flex flex-wrap items-center gap-4 tabular-nums"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
-                      Download: <strong>{model.downloadGb}</strong>
-                    </span>
-                    <span>
-                      Working RAM/VRAM: <strong>{model.workingVramGb}</strong>
-                    </span>
-                    <span>
-                      Tested context: <strong>{model.testedContext}</strong>
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {model.capabilities.map((cap) => (
-                      <span
-                        key={cap}
-                        className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={{
-                          background: "var(--bg-hover)",
-                          color: "var(--text-secondary)",
-                        }}
-                      >
-                        {cap}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        <Disclosure
-          title="More models & specialist variants"
-          subtitle={`${extraModels.length} additional GGUF ${extraModels.length === 1 ? "package" : "packages"}`}
-          open={showMoreModels}
-          onToggle={() => setShowMoreModels((v) => !v)}
-        >
-          {extraModels.map((model) => {
-            const isSelected = !activeExternalServer && state.defaultModel === model.name;
-            return (
-              <div
-                key={model.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-[7px] p-3"
-                style={{
-                  background: isSelected ? "var(--bg-card-subtle)" : "var(--bg-card)",
-                  border: isSelected
-                    ? "1px solid var(--border-strong)"
-                    : "1px solid var(--border-hairline)",
-                }}
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-[13px] font-semibold">{model.name}</p>
-                    {isSelected && <StatusPill tone="neutral">Active</StatusPill>}
-                  </div>
-                  <p className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                    {model.quant} · Download {model.downloadGb} · Working {model.workingVramGb}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={isSelected}
-                  onClick={() => void handleUseBuiltInModel(model.name)}
-                  className={isSelected ? "cloak-btn-secondary" : "cloak-btn-primary"}
-                >
-                  {isSelected ? "Selected" : "Use model"}
-                </button>
-              </div>
-            );
-          })}
-        </Disclosure>
       </section>
 
       {/* Manual Folder Path Modal (Fallback + Power-User Entry) */}

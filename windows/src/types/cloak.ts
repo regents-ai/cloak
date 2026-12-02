@@ -300,6 +300,206 @@ export const VAULT_WALLET_KIND_META: Record<
   zkapi: { label: "zkAPI", rail: "Ethereum Mainnet ETH (ZK)" },
 };
 
+// ---------------------------------------------------------------------------
+// Phase-2 Completion & Phase-3 DTOs (docs/windows-plan.md Section 5 verbatim)
+// ---------------------------------------------------------------------------
+
+export type BridgeAsset = "arcUSDC" | "baseUSDC" | "tempoUSDCe" | "ethereumETH";
+
+export const BRIDGE_ASSET_META: Record<
+  BridgeAsset,
+  {
+    displayName: string;
+    shortLabel: string;
+    symbol: string;
+    isUsdStablecoin: boolean;
+    gasSummary: string;
+    presets: string[];
+  }
+> = {
+  arcUSDC: {
+    displayName: "Arc · USDC",
+    shortLabel: "Arc",
+    symbol: "USDC",
+    isUsdStablecoin: true,
+    gasSummary: "Native USDC gas on Arc Mainnet (chain 5042)",
+    presets: ["5", "10", "25"],
+  },
+  baseUSDC: {
+    displayName: "Base · USDC (Venice)",
+    shortLabel: "Base",
+    symbol: "USDC",
+    isUsdStablecoin: true,
+    gasSummary: "Gasless EIP-3009 permit — $0 Base ETH required",
+    presets: ["5", "10", "25"],
+  },
+  tempoUSDCe: {
+    displayName: "Tempo · USDC.e (Boundless)",
+    shortLabel: "Tempo",
+    symbol: "USDC.e",
+    isUsdStablecoin: true,
+    gasSummary: "Native USDC.e gas on Tempo (chain 4217)",
+    presets: ["5", "10", "25"],
+  },
+  ethereumETH: {
+    displayName: "Ethereum · ETH (zkAPI)",
+    shortLabel: "Ethereum",
+    symbol: "ETH",
+    isUsdStablecoin: false,
+    gasSummary: "Tor-isolated deposit handoff on Ethereum Mainnet (chain 1)",
+    presets: ["0.005", "0.01", "0.025"],
+  },
+};
+
+export interface ChainBalanceRowDto {
+  id: string;
+  name: string;
+  assetLabel: string;
+  amountText: string;
+  detailText: string | null;
+  hasBalance: boolean;
+  address: string | null;
+}
+
+export interface ChainBalanceSummaryDto {
+  totalFormattedUsd: string;
+  totalEthText: string | null;
+  isEthOnly: boolean;
+  isLowBalance: boolean;
+  exceedsBetaGuidance: boolean;
+  chains: ChainBalanceRowDto[];
+}
+
+export interface BridgeQuoteRequestDto {
+  origin: BridgeAsset;
+  destination: BridgeAsset;
+  amountText: string;
+  customRecipient?: string | null;
+}
+
+export interface BridgeQuoteDto {
+  requestId: string;
+  origin: BridgeAsset;
+  destination: BridgeAsset;
+  amountInFormatted: string;
+  amountInSymbol: string;
+  amountOutFormatted: string;
+  amountOutSymbol: string;
+  feeUsd: string;
+  etaSeconds: number;
+  gaslessPermit: boolean;
+  depositAddress: string;
+  privacyNotice: string;
+  circleNote: string | null;
+}
+
+export interface BridgeExecuteRequestDto {
+  requestId: string;
+  origin: BridgeAsset;
+  destination: BridgeAsset;
+  amountText: string;
+  customRecipient?: string | null;
+}
+
+export interface BridgeTransferRecordDto {
+  requestId: string;
+  origin: BridgeAsset;
+  destination: BridgeAsset;
+  amountInFormatted: string;
+  amountInSymbol: string;
+  amountOutFormatted: string;
+  amountOutSymbol: string;
+  feeUsd: string;
+  status: string;
+  txHash: string | null;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GgufModelStatusDto {
+  id: string;
+  name: string;
+  role: string;
+  quant: string;
+  repo: string;
+  filename: string;
+  downloadGb: number;
+  workingMemoryGb: number;
+  testedContext: string;
+  capabilities: string[];
+  hasVisionMmproj: boolean;
+  recommended: boolean;
+  installed: boolean;
+  localPath: string | null;
+  sha256Prefix: string | null;
+}
+
+export interface GgufCatalogSnapshotDto {
+  gpuBackend: string;
+  modelsDir: string;
+  llamaServerAvailable: boolean;
+  llamaServerPath: string | null;
+  models: GgufModelStatusDto[];
+}
+
+export interface ModelDownloadProgressEvent {
+  modelId: string;
+  fileName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  phase: string;
+  message: string;
+}
+
+export interface ManagedLlamaStatusDto {
+  running: boolean;
+  modelId: string | null;
+  modelName: string | null;
+  baseUrl: string | null;
+  gpuBackend: string;
+  hasVisionMmproj: boolean;
+  summary: string;
+}
+
+export interface HyperVPreflightCheckItemDto {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface HyperVPreflightDto {
+  ready: boolean;
+  osSupported: boolean;
+  osVersion: string;
+  vmComputeAvailable: boolean;
+  computeCoreDllFound: boolean;
+  guestKernelFound: boolean;
+  guestInitrdFound: boolean;
+  paymentDiskFound: boolean;
+  torBinaryFound: boolean;
+  niclessGuaranteed: boolean;
+  remediationPowershell: string | null;
+  summary: string;
+  checks?: HyperVPreflightCheckItemDto[];
+}
+
+export interface Phase3RuntimeStatusDto {
+  torState: string;
+  torBootstrapPercent: number;
+  torSummary: string;
+  torSocksAddr: string | null;
+  torBinaryPath: string | null;
+  coverTrafficLockedOn: boolean;
+  coverTargetCount: number;
+  hypervPreflight: HyperVPreflightDto;
+  vmState: string;
+  vmSummary: string;
+  zkapiReady: boolean;
+}
+
 export interface TripwirePromptEvent {
   id: string;
   appName: string;
