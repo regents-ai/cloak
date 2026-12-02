@@ -166,16 +166,12 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 50. `start_zkapi_vm() -> Phase3RuntimeStatusDto`
 51. `stop_zkapi_vm() -> Phase3RuntimeStatusDto`
 
-### Verify a Windows guest boot
+### Verify the installed Windows app
 
-On a Linux Docker builder, fetch the pinned sources with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Copy `Image`, `initrd.gz`, and `guest-manifest.txt` from `guest/build/amd64` to the Windows test machine.
+Install the x64 setup executable or MSI on a Windows machine with Hyper-V enabled. Open Cloak, select **Private Cloud**, and click **Start Sealed VM**. The app reports the guest’s reply from port 8020 when Linux is ready. Click **Stop VM** to shut it down. The guest ships under `guest` in the application’s install directory.
 
-For the desktop app, put `Image` and `initrd.gz` under `%LOCALAPPDATA%\Regents\Cloak\guest`. In a profile that permits zkAPI, open **Private Cloud** and choose **Start Sealed VM**. The verifier below uses its own temporary directory so it can exercise the same boot operation independently of your app data.
+To build the installers, fetch the pinned sources on a Linux Docker builder with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Supply the resulting `Image` and `initrd.gz` to the Windows **builder** in `guest/build/amd64`. From `windows`, run `pnpm install --frozen-lockfile` followed by `pnpm tauri build --bundles nsis,msi -- --locked`. The existing release configuration also includes separately staged sidecars.
 
-From the repo root on x86-64 Windows with Hyper-V running, build the interface with `pnpm --dir windows install --frozen-lockfile` and `pnpm --dir windows build`. In an elevated terminal, run the verifier with a guest directory and a new receipt path.
+The **Windows Hyper-V guest boot** workflow hands each installer to a fresh Windows runner. The test opens the installed app, clicks its controls, and records the guest’s reply and shutdown in screenshots and JSON. It also compares the installed files to independent checksums from the Linux build.
 
-```powershell
-cargo run --locked --manifest-path windows/src-tauri/Cargo.toml --example verify_hyperv_boot -- C:\CloakTest\guest C:\CloakTest\boot-receipt.json
-```
-
-The verifier calls the same desktop operations as **Start Sealed VM** and **Stop VM** using temporary app data and no payment disk. Boot succeeds when the Linux sender returns its five-byte greeting over Hyper-V socket port 8020. The JSON receipt records the Windows version, guest file hashes, boot summary, and final app state. The **Windows Hyper-V guest boot** workflow runs this check on Windows Server and matches the receipt hashes to the Linux build.
+For host-side debugging, the standalone `verify_hyperv_boot` Cargo example in `windows/src-tauri` accepts a guest directory and a new receipt path. It exercises the desktop boot operation with temporary app data.

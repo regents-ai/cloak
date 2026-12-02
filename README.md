@@ -35,6 +35,8 @@ spctl --assess --type execute -vv "/Applications/Cloak.app"
 
 Requires Apple Silicon and macOS 26 or later (macOS 27+ for optional Darkbloom inference serving).
 
+**Windows test builds:** Install the x64 setup executable or MSI on a Hyper-V-enabled Windows machine. Open Cloak, choose **Private Cloud**, and click **Start Sealed VM**. The installer includes the Linux guest. [Windows build and verification guide](docs/windows-plan.md#verify-the-installed-windows-app)
+
 ## Cost & Payment Methods
 
 Regents Cloak is `$0` (MIT open source) for offline Local AI with no account or subscription; optional Private Cloud rails pay providers directly (see [regents.sh/pricing](https://regents.sh/pricing)):

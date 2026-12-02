@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The Windows setup executable and MSI include the x86-64 Linux guest. Open **Private Cloud** and click **Start Sealed VM** to boot it on a Hyper-V-enabled PC.
 - Windows has an x86-64 Linux guest build target. Cloak waits for a reply from the guest before showing the VM as running. The boot check records the Windows version and the exact guest files tested.
 
 ## v0.6.3 (Beta) — 2026-12-01

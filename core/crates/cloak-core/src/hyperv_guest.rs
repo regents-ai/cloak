@@ -262,19 +262,15 @@ pub struct HyperVPreflightReport {
 }
 
 fn resolve_guest_artifacts_dir(data_dir: &Path) -> PathBuf {
-    let data_guest = data_dir.join("guest");
-    if data_guest.join("Image").is_file() || data_guest.join("initrd.gz").is_file() {
-        return data_guest;
-    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
         let sibling_guest = parent.join("guest");
-        if sibling_guest.join("Image").is_file() || sibling_guest.join("initrd.gz").is_file() {
+        if sibling_guest.join("Image").is_file() && sibling_guest.join("initrd.gz").is_file() {
             return sibling_guest;
         }
     }
-    data_guest
+    data_dir.join("guest")
 }
 
 /// Runs an honest host preflight check for Cloak's sealed NIC-less Hyper-V Linux MicroVM.
