@@ -519,6 +519,43 @@ public enum LocalModelCatalog {
 
         // MARK: More models… (specialists, community variants, experimental acceleration)
         TestedModelRecord(
+            id: "inkling-mini-cyber-iq4",
+            builtInModelName: "inkling-mini-cyber-iq4",
+            name: "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
+            role: .specialist,
+            usedFor: "Authorized cybersecurity research, vulnerability analysis, CVE→CWE triage, detection engineering, and Photos Q&A on ≥32 GB Macs",
+            repo: "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
+            revision: "927509d8d084d9fd5db8fea347e66c67635c8ce5",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12858 + libmtmd)",
+            status: .verifiedAlternative,
+            downloadGB: 18.27,
+            workingMemoryGB: 20.2,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 32,
+            capabilities: LocalModelCapabilities(images: true, tools: false, streaming: true, reasoningEffort: true),
+            highlightBadge: "Cybersecurity & CTI",
+            evidence: "Opt-in authorized cybersecurity specialist (17.63 GB IQ4_NL + 639 MB F16 mmproj, 0.0065% surgical 20-tensor Q8_0 LoRA splice with zero runtime hooks). Benchmarked at 92.8% CyberMetric-500, 74.0% CTIBench MCQ, 66.0% CTIBench CVE→CWE, 0/104 harmless over-refusal, and 5/5 Pi Agentic Bench; thinking mode (medium) recommended."
+        ),
+        TestedModelRecord(
+            id: "inkling-mini-cyber-q6k",
+            builtInModelName: "inkling-mini-cyber-q6k",
+            name: "Inkling 2 Mini Cyber (36 GB+ · Q6_K)",
+            role: .specialist,
+            usedFor: "Higher-precision authorized cybersecurity research, CTI analysis, and Photos Q&A on ≥36 GB Macs",
+            repo: "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
+            revision: "927509d8d084d9fd5db8fea347e66c67635c8ce5",
+            license: "Apache-2.0",
+            engine: "llama.cpp (b12858 + libmtmd)",
+            status: .verifiedAlternative,
+            downloadGB: 25.34,
+            workingMemoryGB: 27.5,
+            testedContextTokens: 19_456,
+            minMacRAMGiB: 36,
+            capabilities: LocalModelCapabilities(images: true, tools: false, streaming: true, reasoningEffort: true),
+            evidence: "Higher-precision Q6_K tier (24.70 GB Q6_K + 639 MB F16 mmproj) sharing the exact same 20 spliced Q8_0 attention matrices as IQ4_NL with higher-precision MoE experts on Cloak's bundled sandboxed llama.cpp b12858 + libmtmd worker."
+        ),
+        TestedModelRecord(
             id: "inkling-mini-unbound",
             builtInModelName: nil,
             name: "Inkling 2 Mini Unbound",

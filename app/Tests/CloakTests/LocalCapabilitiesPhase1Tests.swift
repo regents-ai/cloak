@@ -238,6 +238,8 @@ struct LocalCapabilitiesPhase1Tests {
             "inkling-mini-ora-2.4bpw",
             "inkling-mini-ud-q3-gguf",
             "inkling-mini-nvfp4-gguf",
+            "inkling-mini-cyber-iq4",
+            "inkling-mini-cyber-q6k",
             "qwen38-27b-vmlx",
             "qwen38-flash-next-jang2l",
             "qwen38-flash-next-jang4m",
@@ -310,6 +312,21 @@ struct LocalCapabilitiesPhase1Tests {
 
         let inklingGGUF = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-nvfp4-gguf"))
         #expect(!inklingGGUF.capabilities.images && !inklingGGUF.capabilities.tools)
+
+        let inklingCyberIQ4 = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-cyber-iq4"))
+        #expect(inklingCyberIQ4.role == .specialist)
+        #expect(inklingCyberIQ4.capabilities.images && inklingCyberIQ4.capabilities.reasoningEffort)
+        #expect(!inklingCyberIQ4.capabilities.tools)
+        #expect(inklingCyberIQ4.capabilities.badges.contains("Photos"))
+        #expect(inklingCyberIQ4.capabilities.badges.contains("Thinking depth"))
+        #expect(inklingCyberIQ4.highlightBadge == "Cybersecurity & CTI")
+        #expect(inklingCyberIQ4.minMacRAMGiB == 32)
+        #expect(inklingCyberIQ4.license == "Apache-2.0")
+
+        let inklingCyberQ6K = try #require(LocalModelCatalog.builtInRecord(for: "inkling-mini-cyber-q6k"))
+        #expect(inklingCyberQ6K.role == .specialist)
+        #expect(inklingCyberQ6K.capabilities.images && inklingCyberQ6K.capabilities.reasoningEffort)
+        #expect(inklingCyberQ6K.minMacRAMGiB == 36)
 
         // External loopback vision servers accurately report Photos + Coding tools, while text-only models do not.
         let splashInkling = LocalModelCatalog.externalCapabilities(server: .splash, modelID: "Inkling-2-Mini-IQ4_NL")
