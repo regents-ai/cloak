@@ -38,7 +38,9 @@ public static class FriendProfile {
     $profileResult = [FriendProfile]::CreateProfile($friend.SID.Value, $friend.Name, $profilePath, 260)
     if ($profileResult -ne 0) { throw ('Could not initialize the regular user profile. HRESULT {0:X}' -f $profileResult) }
     $creds = [pscredential]::new("$env:COMPUTERNAME\$($friend.Name)", (ConvertTo-SecureString $password -AsPlainText -Force))
-    $argsForFriend = '/d /c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1'
+    $shell = (Get-Command pwsh.exe).Source
+    ('@"{0}" -NoProfile -NonInteractive -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1' -f $shell) | Set-Content "$work\run.cmd" -Encoding ascii
+    $argsForFriend = '/d /c C:\CloakBetaTest\run.cmd'
     $process = Start-Process "$env:SystemRoot\System32\cmd.exe" -Credential $creds -LoadUserProfile -WorkingDirectory $work -ArgumentList $argsForFriend -PassThru
     if (!$process.WaitForExit(660000)) { throw 'The standard-account check did not finish.' }
     if (Test-Path "$proof\account.log") { Get-Content "$proof\account.log" -Tail 20 }
@@ -47,6 +49,7 @@ public static class FriendProfile {
     return
 }
 
+$env:PSModulePath = "$PSHOME\Modules;$env:ProgramFiles\PowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)"
 $env:USERPROFILE = (Get-ItemProperty $profileKey).ProfileImagePath
