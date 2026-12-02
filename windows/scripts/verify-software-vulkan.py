@@ -43,7 +43,7 @@ def main(runtime, proof, mesa):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    args = [server, "--offline", "--no-webui", "--host", "127.0.0.1", "--port", str(port),
+    args = [server, "--verbose", "--offline", "--no-webui", "--host", "127.0.0.1", "--port", str(port),
             "--model", str(weights), "--alias", "qa-vulkan", "--ctx-size", "512", "--parallel", "1",
             "--device", device[1], "--n-gpu-layers", "2", "--fit", "off", "--no-warmup"]
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -71,6 +71,7 @@ def main(runtime, proof, mesa):
                                              headers={"Content-Type": "application/json"})
             with http.open(request, timeout=180) as response:
                 reply = json.load(response)
+                (proof / "vulkan-completion.json").write_text(json.dumps(reply, indent=2), encoding="utf-8")
         finally:
             proc.kill()
             proc.wait()
