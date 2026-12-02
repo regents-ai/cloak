@@ -337,6 +337,9 @@ impl SecretStore {
 }
 
 #[cfg(windows)]
+pub(crate) use windows_impl::current_user_sid_string;
+
+#[cfg(windows)]
 mod windows_impl {
     use std::ffi::OsStr;
     use std::io;
@@ -348,8 +351,8 @@ mod windows_impl {
         CloseHandle, ERROR_SUCCESS, GENERIC_ALL, HANDLE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-        SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+        ConvertSidToStringSidA, EXPLICIT_ACCESS_W, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, SET_ACCESS,
+        SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -393,7 +396,16 @@ mod windows_impl {
         set_private_dacl(path, is_dir, false)
     }
 
-    pub(super) fn set_private_dacl(path: &Path, is_dir: bool, hyperv_boot: bool) -> io::Result<()> {
+    // TokenUser returns a pointer into its caller-owned, pointer-aligned buffer.
+    struct ProcessUser(Vec<usize>);
+
+    impl ProcessUser {
+        fn sid(&self) -> windows_sys::Win32::Security::PSID {
+            unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        }
+    }
+
+    fn process_user() -> io::Result<ProcessUser> {
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
@@ -416,7 +428,7 @@ mod windows_impl {
             if needed == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let mut buf = vec![0u8; needed as usize];
+            let mut buf = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
             if GetTokenInformation(
                 token,
                 TokenUser,
@@ -427,9 +439,30 @@ mod windows_impl {
             {
                 return Err(io::Error::last_os_error());
             }
-            let token_user = &*(buf.as_ptr().cast::<TOKEN_USER>());
-            let user_sid = token_user.User.Sid;
+            Ok(ProcessUser(buf))
+        }
+    }
 
+    pub(crate) fn current_user_sid_string() -> io::Result<String> {
+        let user = process_user()?;
+        unsafe {
+            let mut text = ptr::null_mut();
+            if ConvertSidToStringSidA(user.sid(), &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // Windows returns an allocated, NUL-terminated ASCII SID.
+            let sid = std::ffi::CStr::from_ptr(text.cast())
+                .to_string_lossy()
+                .into_owned();
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    pub(super) fn set_private_dacl(path: &Path, is_dir: bool, hyperv_boot: bool) -> io::Result<()> {
+        let user = process_user()?;
+        let user_sid = user.sid();
+        unsafe {
             let ea = EXPLICIT_ACCESS_W {
                 grfAccessPermissions: GENERIC_ALL,
                 grfAccessMode: SET_ACCESS,

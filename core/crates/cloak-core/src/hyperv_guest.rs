@@ -172,6 +172,14 @@ impl HyperVGuestConfig {
 /// - Optional SCSI attachment for the LUKS2-encrypted `payment-disk.vhdx`
 /// - **STRUCTURALLY ZERO `NetworkAdapters`** so the guest has no direct internet access.
 pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
+    const ADMIN_ACCESS: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+    #[cfg(not(windows))]
+    let connect_access = ADMIN_ACCESS;
+    // Grant the launching account access to this VM's listed services only.
+    #[cfg(windows)]
+    let connect_access = crate::storage::current_user_sid_string()
+        .map(|sid| format!("{ADMIN_ACCESS}(A;;FA;;;{sid})"))
+        .unwrap_or_else(|_| ADMIN_ACCESS.to_owned());
     let mut service_table = Map::new();
     for port in &config.allowlisted_ports {
         if !ALLOWLISTED_VSOCK_PORTS.contains(port) {
@@ -182,7 +190,8 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
             guid,
             json!({
                 "AllowWildcardBinds": false,
-                "BindSecurityDescriptor": "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+                "BindSecurityDescriptor": ADMIN_ACCESS,
+                "ConnectSecurityDescriptor": connect_access
             }),
         );
     }
@@ -192,7 +201,7 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
         "HvSocket".to_string(),
         json!({
             "HvSocketConfig": {
-                "DefaultBindSecurityDescriptor": "D:P(A;;FA;;;SY)(A;;FA;;;BA)",
+                "DefaultBindSecurityDescriptor": ADMIN_ACCESS,
                 "ServiceTable": Value::Object(service_table)
             }
         }),
