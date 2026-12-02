@@ -33,8 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.desktop_features && '["desktop","native-x64","update"]' || '["desktop"]') }}
-    runs-on: ${{ matrix.scenario == 'native-x64' && 'windows-2025' || 'windows-11-arm' }}
+        scenario: ${{ fromJSON(inputs.desktop_features && '["desktop","native-x64","hyperv-group","update"]' || '["desktop"]') }}
+    runs-on: ${{ contains(fromJSON('["native-x64","hyperv-group"]'), matrix.scenario) && 'windows-2025' || 'windows-11-arm' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +76,7 @@ jobs:
       - name: Install and use Cloak from a new standard account
         shell: pwsh
         env:
-          DESKTOP_FEATURES: ${{ inputs.desktop_features && matrix.scenario != 'update' }}
+          DESKTOP_FEATURES: ${{ inputs.desktop_features && contains(fromJSON('["desktop","native-x64"]'), matrix.scenario) }}
           TEST_SCENARIO: ${{ matrix.scenario }}
           REQUIRE_SIGNED: ${{ inputs.draft_release_id != '' }}
           INSTALLER_SHA256: ${{ inputs.sha256 || '47894d5e3430ab9a4575293f467bd2c105dae92ec3287a6afcba32d5fab92377' }}
@@ -87,6 +87,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.scenario == 'update' && 'windows11-standard-user-update-proof' || matrix.scenario == 'native-x64' && 'windows-server-x64-standard-user-proof' || 'windows11-standard-user-proof' }}
+          name: ${{ matrix.scenario == 'update' && 'windows11-standard-user-update-proof' || matrix.scenario == 'native-x64' && 'windows-server-x64-standard-user-proof' || matrix.scenario == 'hyperv-group' && 'windows-server-x64-hyperv-group-proof' || 'windows11-standard-user-proof' }}
           path: C:/CloakBetaTest/proof
           if-no-files-found: warn

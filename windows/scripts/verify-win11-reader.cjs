@@ -72,7 +72,23 @@ async function run(exe, proof) {
     await vm.getByRole('listitem').first().waitFor();
     const summary = page.getByText(vmTitle, {exact:true}).locator('..').locator('p').nth(1);
     const before = await summary.innerText();
-    if (await start.isEnabled()) {
+    if (process.env.CLOAK_QA_TEST_HYPERV_GROUP === '1') {
+      await start.click();
+      const guestReply = /^Linux guest running \(Hyper-V runtime ID ([\da-f-]{36})\): cloak-sender returned TURN on port 8020\.$/i;
+      const reply = vm.getByText(guestReply);
+      const error = vm.getByRole('alert').first();
+      await reply.or(error).first().waitFor({timeout:240000});
+      if (await error.isVisible()) throw new Error('Hyper-V Administrators account could not boot the guest: ' + await error.innerText());
+      const message = await reply.innerText();
+      await page.screenshot({path:path.join(proof,'guest-running.png')});
+      await vm.getByRole('button', {name:'Stop VM', exact:true}).click();
+      const stopped = vm.getByText('Hyper-V MicroVM stopped (ready to start)', {exact:true});
+      await stopped.waitFor({timeout:60000});
+      await start.waitFor();
+      await fs.writeFile(path.join(proof,'guest-boot.json'), JSON.stringify({
+        runningSummary:message, runtimeId:guestReply.exec(message)[1], stopSummary:await stopped.innerText()
+      },null,2));
+    } else if (await start.isEnabled()) {
       await start.click();
       await Promise.race([
         vm.getByRole('alert').first().waitFor(),

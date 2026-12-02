@@ -1,4 +1,4 @@
-param([string]$Installer, [string]$Sha256, [switch]$AsFriend, [switch]$RequireSigned, [switch]$DesktopFeatures, [ValidateSet('desktop','native-x64','update')][string]$Scenario = 'desktop')
+param([string]$Installer, [string]$Sha256, [switch]$AsFriend, [switch]$RequireSigned, [switch]$DesktopFeatures, [ValidateSet('desktop','native-x64','hyperv-group','update')][string]$Scenario = 'desktop')
 
 # This QA harness runs on a fresh disposable runner and leaves that account’s files intact for inspection.
 $ErrorActionPreference = 'Stop'
@@ -8,8 +8,9 @@ $proof = Join-Path $work 'proof'
 if (!$AsFriend) {
     if ((Get-FileHash $Installer).Hash -ne $Sha256) { throw 'Installer checksum differs from the requested candidate.' }
     $os = Get-CimInstance Win32_OperatingSystem
-    if ($Scenario -ne 'native-x64' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) { throw "Expected Windows 11 desktop. Found $($os.Caption)." }
-    if ($Scenario -eq 'native-x64' -and ($os.ProductType -eq 1 -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64')) { throw "Expected x64 Windows Server. Found $($os.Caption)." }
+    $serverScenario = $Scenario -in 'native-x64','hyperv-group'
+    if (!$serverScenario -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) { throw "Expected Windows 11 desktop. Found $($os.Caption)." }
+    if ($serverScenario -and ($os.ProductType -eq 1 -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64')) { throw "Expected x64 Windows Server. Found $($os.Caption)." }
     New-Item -ItemType Directory $proof -Force | Out-Null
     if ($RequireSigned) {
         $signature = Get-AuthenticodeSignature $Installer
@@ -33,6 +34,7 @@ if (!$AsFriend) {
     $friend = New-LocalUser CloakFriend -Password (ConvertTo-SecureString $password -AsPlainText -Force)
     $users = Get-LocalGroup -SID S-1-5-32-545
     if ($friend.SID -notin (Get-LocalGroupMember $users).SID) { Add-LocalGroupMember $users $friend }
+    if ($Scenario -eq 'hyperv-group') { Add-LocalGroupMember -SID S-1-5-32-578 -Member $friend }
     icacls $work /grant "$($friend.Name):(OI)(CI)RX" | Out-Null
     icacls $proof /grant "$($friend.Name):(OI)(CI)M" | Out-Null
     # A secondary logon on a fresh runner needs a real first-time Windows user profile.
@@ -83,7 +85,7 @@ $r = [ordered]@{
     installerSha256 = (Get-FileHash "$work\setup.exe").Hash.ToLowerInvariant()
 }
 try {
-    if ($env:USERNAME -ne 'CloakFriend' -or $r.administratorGroupPresent -or $r.hypervAdministratorsGroupPresent) { throw 'Expected a fresh standard account.' }
+    if ($env:USERNAME -ne 'CloakFriend' -or $r.administratorGroupPresent -or $r.hypervAdministratorsGroupPresent -ne ($Scenario -eq 'hyperv-group')) { throw 'The account group memberships differ from this scenario.' }
     $uninst = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
     if (Get-ItemProperty $uninst -ErrorAction SilentlyContinue | Where-Object DisplayName -eq 'Regents Cloak') { throw 'Cloak already installed' }
     $firstInstall = if ($Scenario -eq 'update') { "$work\update-kit\bootstrap.exe" } else { "$work\setup.exe" }
@@ -95,6 +97,7 @@ try {
     if (!$exe.StartsWith($env:LOCALAPPDATA + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected location for a per-user installation.' }
     $r.installedPath = $exe
     $env:CLOAK_QA_DESKTOP_FEATURES = if ($DesktopFeatures) { '1' } else { '0' }
+    $env:CLOAK_QA_TEST_HYPERV_GROUP = if ($Scenario -eq 'hyperv-group') { '1' } else { '0' }
     if ($Scenario -eq 'update') {
         & "$work\node.exe" "$work\verify-win11-update.cjs" $exe "$work\setup.exe" "$work\update-kit" $proof *> "$proof\update.log"
     } else {
