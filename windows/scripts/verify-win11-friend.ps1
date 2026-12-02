@@ -21,38 +21,28 @@ if (!$AsFriend) {
     if ($friend.SID -notin (Get-LocalGroupMember $users).SID) { Add-LocalGroupMember $users $friend }
     icacls $work /grant "$($friend.Name):(OI)(CI)RX" | Out-Null
     icacls $proof /grant "$($friend.Name):(OI)(CI)M" | Out-Null
-    $task = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/d /c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1'  -WorkingDirectory $work
-    Register-ScheduledTask -TaskName CloakFriendTest -User $friend.Name -Password $password -RunLevel Limited -Action $task | Out-Null
-    wevtutil sl Microsoft-Windows-TaskScheduler/Operational /e:true
-    $started = Get-Date
-    Start-ScheduledTask CloakFriendTest
-    $until = (Get-Date).AddMinutes(12)
-    do {
-        Start-Sleep 2
-        $state = (Get-ScheduledTask CloakFriendTest).State
-        $taskResult = (Get-ScheduledTaskInfo CloakFriendTest).LastTaskResult
-        if ($taskResult -eq 0x41303 -and (Get-Date) -gt $started.AddSeconds(55)) {
-            Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational'; StartTime=$started} -ErrorAction SilentlyContinue |
-                Where-Object Message -Like '*CloakFriendTest*' | Select-Object Id,Message | Format-List
-            throw 'Task Scheduler did not launch the standard account.'
-        }
-    } while (($state -in 'Running','Queued' -or $taskResult -eq 0x41303) -and (Get-Date) -lt $until)
+    $creds = [pscredential]::new("$env:COMPUTERNAME\$($friend.Name)", (ConvertTo-SecureString $password -AsPlainText -Force))
+    $argsForFriend = '/d /c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1'
+    $process = Start-Process "$env:SystemRoot\System32\cmd.exe" -Credential $creds -LoadUserProfile -WorkingDirectory $work -ArgumentList $argsForFriend -PassThru
+    if (!$process.WaitForExit(660000)) { throw 'The standard-account check did not finish.' }
+    if (Test-Path "$proof\account.log") { Get-Content "$proof\account.log" -Tail 20 }
     if (Test-Path "$proof\result.json") { Get-Content -Raw "$proof\result.json" }
-    if ($state -eq 'Running') { Stop-ScheduledTask CloakFriendTest; throw 'The standard account did not finish in time.' }
-    $taskInfo = Get-ScheduledTaskInfo CloakFriendTest
-    "Scheduled task exit {0:X}" -f $taskInfo.LastTaskResult
-    if (Test-Path "$proof\account.log") { Get-Content "$proof\account.log" -Tail 16 }
-    if ($taskInfo.LastTaskResult -ne 0 -or !(Test-Path "$proof\result.json")) { throw 'The standard-account check failed.' }
+    if ($process.ExitCode -ne 0 -or !(Test-Path "$proof\result.json")) { throw "The standard-account check exited $($process.ExitCode)." }
     return
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+$env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+$env:USERNAME = $identity.Name.Split('\')[-1]
 $adminGroup = 'S-1-5-32-544'
 $os = Get-CimInstance Win32_OperatingSystem
 $sig = Get-AuthenticodeSignature "$work\setup.exe"
 $r = [ordered]@{
     result = 'failed'; windows = $os.Caption; build = $os.BuildNumber
-    nativeArchitecture = $env:PROCESSOR_ARCHITECTURE; account = $env:USERNAME
+    nativeArchitecture = [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture; account = $env:USERNAME
     administratorGroupPresent = ($adminGroup -in $identity.Groups.Value)
     hypervAdministratorsGroupPresent = ('S-1-5-32-578' -in $identity.Groups.Value)
     signature = [string]$sig.Status; publisher = $sig.SignerCertificate.Subject
