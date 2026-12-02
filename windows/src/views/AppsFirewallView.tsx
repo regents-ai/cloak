@@ -74,6 +74,7 @@ const MODEL_OPTIONS = [
   "Inkling 2 Mini (2.6 bpw GGUF)",
   "Qwen 3.5 4B (Fast + Vision GGUF)",
   "Qwen 3.8 27B (Coding + Vision GGUF)",
+  "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
   "Qwen/Qwen3.8-27B (NEAR TEE)",
   "qwen3-235b-a22b (Venice)",
 ];

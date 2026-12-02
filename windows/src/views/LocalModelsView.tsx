@@ -94,6 +94,28 @@ const WINDOWS_GGUF_CATALOG: CatalogModel[] = [
     testedContext: "32k",
     capabilities: ["Photos", "Coding tools"],
   },
+  {
+    id: "inkling-mini-cyber-iq4",
+    role: "More models",
+    name: "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
+    quant: "IQ4_NL · Apache-2.0 · 24 GB VRAM · 92.8% CyberMetric-500 · 66.0% CTIBench CVE→CWE",
+    backend: "CUDA / Vulkan / CPU · llama.cpp b12858 + mmproj-F16",
+    downloadGb: "18.3 GB",
+    workingVramGb: "20.2 GB",
+    testedContext: "32k",
+    capabilities: ["Photos", "Thinking depth", "Cybersecurity & CTI"],
+  },
+  {
+    id: "inkling-mini-cyber-q6k",
+    role: "More models",
+    name: "Inkling 2 Mini Cyber (High Precision · Q6_K)",
+    quant: "Q6_K · Apache-2.0 · 32 GB VRAM · zero-hook 20-tensor security splice",
+    backend: "CUDA / Vulkan / CPU · llama.cpp b12858 + mmproj-F16",
+    downloadGb: "25.3 GB",
+    workingVramGb: "27.5 GB",
+    testedContext: "32k",
+    capabilities: ["Photos", "Thinking depth", "Cybersecurity & CTI"],
+  },
 ];
 
 const STANDARD_LOOPBACK_PORTS = [
@@ -856,35 +878,44 @@ export function LocalModelsView({
         </div>
 
         <Disclosure
-          title="More models & compact VRAM variants"
-          subtitle={`${extraModels.length} additional GGUF package`}
+          title="More models & specialist variants"
+          subtitle={`${extraModels.length} additional GGUF ${extraModels.length === 1 ? "package" : "packages"}`}
           open={showMoreModels}
           onToggle={() => setShowMoreModels((v) => !v)}
         >
-          {extraModels.map((model) => (
-            <div
-              key={model.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[7px] p-3"
-              style={{
-                background: "var(--bg-card)",
-                border: "1px solid var(--border-hairline)",
-              }}
-            >
-              <div>
-                <p className="text-[13px] font-semibold">{model.name}</p>
-                <p className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  {model.quant} · Download {model.downloadGb} · Working {model.workingVramGb}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleUseBuiltInModel(model.name)}
-                className="cloak-btn-secondary"
+          {extraModels.map((model) => {
+            const isSelected = !activeExternalServer && state.defaultModel === model.name;
+            return (
+              <div
+                key={model.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[7px] p-3"
+                style={{
+                  background: isSelected ? "var(--bg-card-subtle)" : "var(--bg-card)",
+                  border: isSelected
+                    ? "1px solid var(--border-strong)"
+                    : "1px solid var(--border-hairline)",
+                }}
               >
-                Use model
-              </button>
-            </div>
-          ))}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-[13px] font-semibold">{model.name}</p>
+                    {isSelected && <StatusPill tone="neutral">Active</StatusPill>}
+                  </div>
+                  <p className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                    {model.quant} · Download {model.downloadGb} · Working {model.workingVramGb}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSelected}
+                  onClick={() => void handleUseBuiltInModel(model.name)}
+                  className={isSelected ? "cloak-btn-secondary" : "cloak-btn-primary"}
+                >
+                  {isSelected ? "Selected" : "Use model"}
+                </button>
+              </div>
+            );
+          })}
         </Disclosure>
       </section>
 

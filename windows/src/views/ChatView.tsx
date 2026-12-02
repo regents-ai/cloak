@@ -67,6 +67,8 @@ const BUILTIN_LOCAL_MODELS = [
   "Inkling 2 Mini (2.6 bpw GGUF)",
   "Qwen 3.5 4B (Fast + Vision GGUF)",
   "Qwen 3.8 27B (Coding + Vision GGUF)",
+  "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
+  "Inkling 2 Mini Cyber (High Precision · Q6_K)",
 ];
 
 const NEAR_MODELS = [
