@@ -59,7 +59,7 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: mingw-w64-ucrt-x86_64-mesa mingw-w64-ucrt-x86_64-vulkan-tools
+          install: mingw-w64-ucrt-x86_64-mesa
       - name: Verify the packaged Vulkan plugin computes model layers
         shell: pwsh
         env:

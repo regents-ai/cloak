@@ -29,9 +29,6 @@ def main(runtime, proof, mesa):
         winreg.SetValueEx(drivers, str(registered), 0, winreg.REG_DWORD, 0)
     # Supply the matching loader for this software driver when no Windows graphics driver ships one.
     shutil.copyfile(mesa / "bin/vulkan-1.dll", runtime / "vulkan-1.dll")
-    inspect = subprocess.run([str(mesa / "bin/vulkaninfo.exe"), "--summary"], env=env,
-                             capture_output=True, text=True, errors="replace", timeout=60)
-    (proof / "vulkan-driver.txt").write_text(inspect.stdout + inspect.stderr, encoding="utf-8")
     env["GGML_BACKEND_PATH"] = str(runtime / "vulkan/ggml-vulkan.dll")
     env["GGML_VK_VISIBLE_DEVICES"] = "0"  # Force the normally excluded software device only in this child.
     server = str(runtime / "llama-server.exe")
