@@ -19,8 +19,9 @@ if (!$AsFriend) {
     $friend = New-LocalUser CloakFriend -Password (ConvertTo-SecureString $password -AsPlainText -Force)
     $users = Get-LocalGroup -SID S-1-5-32-545
     if ($friend.SID -notin (Get-LocalGroupMember $users).SID) { Add-LocalGroupMember $users $friend }
+    icacls $work /grant "$($friend.Name):(OI)(CI)RX" | Out-Null
     icacls $proof /grant "$($friend.Name):(OI)(CI)M" | Out-Null
-    $task = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend' -WorkingDirectory $work
+    $task = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument '/d /c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1'  -WorkingDirectory $work
     Register-ScheduledTask -TaskName CloakFriendTest -User $friend.Name -Password $password -RunLevel Limited -Action $task | Out-Null
     Start-ScheduledTask CloakFriendTest
     $until = (Get-Date).AddMinutes(12)
@@ -30,7 +31,10 @@ if (!$AsFriend) {
     } while ($state -eq 'Running' -and (Get-Date) -lt $until)
     if (Test-Path "$proof\result.json") { Get-Content -Raw "$proof\result.json" }
     if ($state -eq 'Running') { Stop-ScheduledTask CloakFriendTest; throw 'The standard account did not finish in time.' }
-    if ((Get-ScheduledTaskInfo CloakFriendTest).LastTaskResult -ne 0 -or !(Test-Path "$proof\result.json")) { throw 'The standard-account check failed.' }
+    $taskInfo = Get-ScheduledTaskInfo CloakFriendTest
+    "Scheduled task exit {0:X}" -f $taskInfo.LastTaskResult
+    if (Test-Path "$proof\account.log") { Get-Content "$proof\account.log" -Tail 16 }
+    if ($taskInfo.LastTaskResult -ne 0 -or !(Test-Path "$proof\result.json")) { throw 'The standard-account check failed.' }
     return
 }
 
