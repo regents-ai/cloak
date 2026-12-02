@@ -71,13 +71,17 @@ def serve_site(token, requests):
 
 
 def control(window, kind, name):
-    target = window.child_window(control_type=kind, title=name, visible_only=False)
+    # WebView2 exposes accessible names on descendants that have no Win32 window title.
+    target = window.child_window(control_type=kind, visible_only=False,
+                                 predicate_func=lambda element: element.name == name)
     target.wait("exists enabled", timeout=60, retry_interval=0.5)
     return target.wrapper_object()
 
 
 def saved_entry(window, title_pattern):
-    return window.child_window(control_type="Button", title_re=title_pattern, visible_only=False)
+    matches = re.compile(title_pattern).match
+    return window.child_window(control_type="Button", visible_only=False,
+                               predicate_func=lambda element: matches(element.name))
 
 
 def verify(executable, output):
