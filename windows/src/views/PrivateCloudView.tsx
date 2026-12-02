@@ -853,7 +853,7 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="Boundless · Tempo Rail"
-        rail="Tempo USDC.e · MPP pay-per-prompt · Cross-rail Relay.link bridge"
+        rail="Tempo USDC.e · MPP pay-per-prompt · Bridge to other chains (Relay.link)"
         summary="Locally ABI-encoded TIP-20 payments paying gas in USDC.e with zero arbitrary calldata signing via `cloak-sender`."
         status={
           creds?.senderSidecarAvailable ? (
