@@ -168,7 +168,9 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 
 ### Verify the installed Windows app
 
-Install the x64 setup executable or MSI on a Windows machine with Hyper-V enabled. Open Cloak, select **Private Cloud**, and click **Start Sealed VM**. The app reports the guest’s reply from port 8020 when Linux is ready. Click **Stop VM** to shut it down. The guest ships under `guest` in the application’s install directory.
+On a Windows machine with Hyper-V enabled, install the x64 setup executable or MSI. Windows requires administrator or Hyper-V Administrators access to manage VMs. [Microsoft’s Hyper-V access requirements](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcshresult)
+
+Open Cloak, select **Private Cloud**, and click **Start Sealed VM**. The app reports the guest’s reply from port 8020 when Linux is ready. Click **Stop VM** to shut it down. The guest ships under `guest` in the application’s install directory.
 
 To build the installers, fetch the pinned sources on a Linux Docker builder with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Supply the resulting `Image` and `initrd.gz` to the Windows **builder** in `guest/build/amd64`. From `windows`, run `pnpm install --frozen-lockfile` followed by `pnpm tauri build --bundles nsis,msi -- --locked`. The existing release configuration also includes separately staged sidecars.
 
