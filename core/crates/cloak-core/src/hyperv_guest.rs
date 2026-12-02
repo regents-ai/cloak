@@ -124,6 +124,8 @@ pub enum HyperVError {
     PortNotAllowed(u32),
     #[error("sealed guest VM is not running")]
     NotRunning,
+    #[error("Your Windows account needs permission to manage sealed VMs. Ask an administrator to add your account to Hyper-V Administrators, then sign out and back in.")]
+    ManagementPermission,
     #[error("HCS API error: {0}")]
     Hcs(String),
     #[error("guest boot files: {0}")]
@@ -628,7 +630,8 @@ pub mod windows_hcs {
     use socket2::{Domain, Protocol, SockAddr, SockAddrStorage, Socket, Type};
     use uuid::Uuid;
     use windows_sys::Win32::Foundation::{
-        FreeLibrary, HCS_E_SYSTEM_ALREADY_STOPPED, HCS_E_SYSTEM_NOT_FOUND, HMODULE, LocalFree,
+        FreeLibrary, HCS_E_ACCESS_DENIED, HCS_E_SYSTEM_ALREADY_STOPPED, HCS_E_SYSTEM_NOT_FOUND,
+        HMODULE, LocalFree,
     };
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
@@ -803,6 +806,9 @@ pub mod windows_hcs {
                     text
                 }
             };
+            if hr == HCS_E_ACCESS_DENIED {
+                return Err(HyperVError::ManagementPermission);
+            }
             if matches!(hr, HCS_E_SYSTEM_ALREADY_STOPPED | HCS_E_SYSTEM_NOT_FOUND) {
                 return Err(HyperVError::NotRunning);
             }
