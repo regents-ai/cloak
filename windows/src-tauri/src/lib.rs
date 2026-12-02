@@ -3838,9 +3838,26 @@ mod tests {
             .write_all(raw_request.as_bytes())
             .await
             .expect("write HTTP request");
-        stream.shutdown().await.expect("shutdown write half");
+        stream.flush().await.expect("flush HTTP request");
         let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).await.expect("read response");
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(err)
+                    if !buf.is_empty()
+                        && matches!(
+                            err.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                {
+                    break;
+                }
+                Err(err) => panic!("read response: {err}"),
+            }
+        }
         let text = String::from_utf8_lossy(&buf).into_owned();
         let status = text
             .lines()
