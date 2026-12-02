@@ -1506,6 +1506,112 @@
       ]
     },
     {
+      "name": "inkling-mini-cyber-iq4",
+      "role": "Opt-in cybersecurity & red-team specialist Local Llama answer model for >=32 GB Apple silicon Macs (24 GB+ VRAM PCs): standalone zero-hook IQ4_NL GGUF + F16 mmproj vision projector of sergiogmn/Inkling-2-Mini-Cyber-GGUF (Apache-2.0, surgical 20-tensor LoRA splice on thinkingmachines/Inkling-2-Mini, 92.8% CyberMetric-500, 66.0% CTIBench CVE->CWE, 0/104 harmless over-refusals, 5/5 Pi Agentic Bench).",
+      "repo": "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
+      "revision": "927509d8d084d9fd5db8fea347e66c67635c8ce5",
+      "only": [
+        "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
+        "mmproj-F16.gguf"
+      ],
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
+        "memory_gib": 19.0,
+        "context_tokens": 19456
+      },
+      "last_modified": "2026-11-29T12:29:47.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Mini"
+      ],
+      "library": null,
+      "architectures": [
+        "inkling2_loop"
+      ],
+      "quantization": "IQ4_NL",
+      "total_bytes": 18267295796,
+      "files": [
+        {
+          "path": "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
+          "size": 17627940768,
+          "sha256": "cecf2592f6f6b78be470ca1cb39fa81642e7047fef7a8d50ce70336fab41b8d9"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 639348160,
+          "sha256": "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
+      "name": "inkling-mini-cyber-q6k",
+      "role": "High-precision opt-in cybersecurity & red-team specialist Local Llama answer model for >=36 GB Apple silicon Macs (32 GB+ VRAM PCs): standalone zero-hook Q6_K GGUF + F16 mmproj vision projector of sergiogmn/Inkling-2-Mini-Cyber-GGUF (Apache-2.0, same 20 spliced Q8_0 attention matrices with higher-precision MoE experts).",
+      "repo": "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
+      "revision": "927509d8d084d9fd5db8fea347e66c67635c8ce5",
+      "only": [
+        "Inkling-2-Mini-Cyber-Q6_K.gguf",
+        "mmproj-F16.gguf"
+      ],
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Inkling 2 Mini Cyber (36 GB+ · Q6_K)",
+        "memory_gib": 26.0,
+        "context_tokens": 19456
+      },
+      "last_modified": "2026-11-29T12:29:47.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Mini"
+      ],
+      "library": null,
+      "architectures": [
+        "inkling2_loop"
+      ],
+      "quantization": "Q6_K",
+      "total_bytes": 25338428628,
+      "files": [
+        {
+          "path": "Inkling-2-Mini-Cyber-Q6_K.gguf",
+          "size": 24699073600,
+          "sha256": "d72b15d2f8944bf6a335fd609e0efaa52afaa9161d2ad9e5d7f3657b216f1154"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 639348160,
+          "sha256": "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
       "name": "inkling-mini-jangh2",
       "role": "Recommended fast Local Llama answer model for all Apple silicon Macs (16 GB+): OsaurusAI's JANGH2 Hadamard-32 quantization of thinkingmachines/Inkling-2-Mini (10.2 GB, 91.3% top-1 overall / 93.7-96.3% code & reasoning), run natively in pure Swift via cloak-worker-vmlx (osaurus-ai/vmlx-swift, MIT) at 57-64 tok/s and 10.33 GiB peak RAM.",
       "repo": "OsaurusAI/Inkling-2-Mini-JANGH2",
