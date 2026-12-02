@@ -79,15 +79,30 @@ async function run(exe, proof) {
         vm.getByRole('button', {name:'Stop VM',exact:true}).waitFor(),
         page.waitForFunction(({title,previous}) => {
           const label = Array.from(document.querySelectorAll('p')).find(p=>p.textContent.trim()===title);
-          return label?.nextElementSibling?.textContent.trim() !== previous;
+          const summary = label?.nextElementSibling?.textContent.trim();
+          return Boolean(summary && summary !== previous);
         },{title:vmTitle,previous:before})
       ]);
+      if (process.env.CLOAK_QA_DESKTOP_FEATURES === '1') {
+        await vm.getByRole('alert').filter({hasText:'add your account to Hyper-V Administrators, then sign out and back in.'}).waitFor();
+      }
     } else {
       await fs.writeFile(path.join(proof,'vm-control.txt'),'Start Sealed VM disabled after preflight.');
     }
     await fs.writeFile(path.join(proof,'vm-screen.txt'), await page.locator('main').innerText());
     await page.screenshot({path:path.join(proof,'vm-screen.png')});
     await fs.writeFile(path.join(proof,'offline-read.json'),JSON.stringify({marker, sourceStopped:true, coldLaunch:true, readFromInstalledApp:true},null,2));
+    if (process.env.CLOAK_QA_DESKTOP_FEATURES === '1') {
+      const context = {
+        getPage: () => page,
+        restart: async () => { await closeApp(); await launch(); return page; },
+        proofDir: proof, exe
+      };
+      const {verifyEngine} = require('./verify-win11-engine.cjs');
+      const {verifyHistory} = require('./verify-win11-history.cjs');
+      const ensureLocalModel = await verifyEngine(context);
+      await verifyHistory({...context, ensureLocalModel});
+    }
   } catch (err) {
     if (page) await fs.writeFile(path.join(proof,'failure-screen.txt'),await page.locator('body').innerText().catch(()=>''));
     throw err;

@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Run containing the setup artifact (leave empty to test a draft release)
+        description: Build run providing the setup and the matching updater QA kit
         required: false
         type: string
       draft_release_id:
@@ -17,6 +17,10 @@ on:
         default: cloak-windows-x64-setup
         required: true
         type: string
+      desktop_features:
+        description: Also verify local inference, encrypted history and a separate signed-update fixture
+        type: boolean
+        default: true
       sha256:
         description: SHA-256 of the exact installer to test
         required: true
@@ -26,12 +30,19 @@ permissions:
   contents: read
 jobs:
   regular-user:
-    runs-on: windows-11-arm
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.desktop_features && '["desktop","native-x64","update"]' || '["desktop"]') }}
+    runs-on: ${{ matrix.scenario == 'native-x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: actions/download-artifact@v4
         if: ${{ !inputs.draft_release_id }}
         with:
@@ -54,18 +65,28 @@ jobs:
           New-Item -ItemType Directory installer | Out-Null
           gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$($setups[0].id)" --header 'Accept: application/octet-stream' > installer/candidate.exe
           if ($LASTEXITCODE) { throw 'Could not retrieve the draft installer.' }
+      - name: Download the matching signed-update QA kit
+        if: matrix.scenario == 'update'
+        uses: actions/download-artifact@v4
+        with:
+          name: cloak-windows-update-qa
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: update-kit
       - name: Install and use Cloak from a new standard account
         shell: pwsh
         env:
+          DESKTOP_FEATURES: ${{ inputs.desktop_features && matrix.scenario != 'update' }}
+          TEST_SCENARIO: ${{ matrix.scenario }}
           REQUIRE_SIGNED: ${{ inputs.draft_release_id != '' }}
           INSTALLER_SHA256: ${{ inputs.sha256 || '47894d5e3430ab9a4575293f467bd2c105dae92ec3287a6afcba32d5fab92377' }}
         run: |
           $files = @(Get-ChildItem installer -Filter *.exe -File -Recurse)
           if ($files.Count -ne 1) { throw 'Expected exactly one setup executable' }
-          ./windows/scripts/verify-win11-friend.ps1 -Installer $files[0].FullName -Sha256 $env:INSTALLER_SHA256 -RequireSigned:($env:REQUIRE_SIGNED -eq 'true')
+          ./windows/scripts/verify-win11-friend.ps1 -Installer $files[0].FullName -Sha256 $env:INSTALLER_SHA256 -RequireSigned:($env:REQUIRE_SIGNED -eq 'true') -DesktopFeatures:($env:DESKTOP_FEATURES -eq 'true') -Scenario $env:TEST_SCENARIO
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows11-standard-user-proof
+          name: ${{ matrix.scenario == 'update' && 'windows11-standard-user-update-proof' || matrix.scenario == 'native-x64' && 'windows-server-x64-standard-user-proof' || 'windows11-standard-user-proof' }}
           path: C:/CloakBetaTest/proof
           if-no-files-found: warn
