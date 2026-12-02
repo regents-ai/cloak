@@ -157,7 +157,7 @@ export function LocalModelsView({
     return () => unlisten?.();
   }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
 
-  const allModels = catalog?.models ?? [];
+  const allModels = (catalog?.models ?? []).filter((model) => model.installed || model.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
   const specialistModels = allModels.filter((m) => m.role === "specialist");
   const activeExternalServer = localServers.find((s) => s.active) ?? null;
@@ -419,7 +419,8 @@ export function LocalModelsView({
                 ) : (
                   <button
                     type="button"
-                    disabled={llamaBusy || !catalog?.llamaServerAvailable}
+                    aria-label={`Start ${model.name}`}
+                    disabled={llamaBusy || !catalog?.llamaServerAvailable || !model.filename.toLowerCase().endsWith(".gguf")}
                     title={
                       catalog?.llamaServerAvailable
                         ? "Launch managed loopback llama-server for this GGUF"
@@ -429,7 +430,7 @@ export function LocalModelsView({
                     className="cloak-btn-primary inline-flex items-center gap-1"
                   >
                     <Play aria-hidden="true" className="h-3 w-3" />
-                    Start llama-server
+                    Start model
                   </button>
                 )}
                 <button
@@ -447,6 +448,7 @@ export function LocalModelsView({
             ) : (
               <button
                 type="button"
+                aria-label={`Download ${model.name}`}
                 disabled={isDownloading || downloadingId !== null}
                 onClick={() => void handleDownloadModel(model)}
                 className="cloak-btn-primary inline-flex items-center gap-1.5"
@@ -570,7 +572,7 @@ export function LocalModelsView({
             <StatusPill
               tone={catalog?.llamaServerAvailable ? "green" : "amber"}
             >
-              {catalog?.llamaServerAvailable ? "llama-server ready" : "llama-server not staged"}
+              {catalog?.llamaServerAvailable ? "Engine ready" : "Engine unavailable"}
             </StatusPill>
           </div>
         </div>

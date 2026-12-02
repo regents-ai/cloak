@@ -12,7 +12,9 @@ const DEFAULT_LLAMA_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum LlamaRuntimeError {
-    #[error("llama-server binary was not found. Bundle llama-server / cloak-rewriter-llama or set CLOAK_LLAMA_SERVER_BIN.")]
+    #[error(
+        "llama-server binary was not found. Bundle llama-server / cloak-rewriter-llama or set CLOAK_LLAMA_SERVER_BIN."
+    )]
     BinaryNotFound,
     #[error("model weights file does not exist: {0}")]
     MissingWeights(PathBuf),
@@ -24,6 +26,8 @@ pub enum LlamaRuntimeError {
     SpawnFailed(String),
     #[error("llama-server exited before becoming healthy ({0})")]
     ExitedEarly(String),
+    #[error("Model startup was stopped.")]
+    Cancelled,
     #[error("llama-server did not answer /health within {0}s")]
     HealthTimeout(u64),
 }
@@ -47,7 +51,11 @@ pub fn locate_llama_server() -> Option<PathBuf> {
         && let Some(parent) = exe.parent()
     {
         for name in names {
-            for candidate in [parent.join(name), parent.join("binaries").join(name)] {
+            for candidate in [
+                parent.join("llama-runtime").join(name),
+                parent.join(name),
+                parent.join("binaries").join(name),
+            ] {
                 if candidate.is_file() {
                     return Some(candidate);
                 }
@@ -126,6 +134,8 @@ pub fn build_llama_server_args(
         port.to_string(),
         "--model".to_string(),
         cfg.weights_path.to_string_lossy().into_owned(),
+        "--alias".to_string(),
+        cfg.model_name.clone(),
         "--ctx-size".to_string(),
         cfg.ctx_size.max(512).to_string(),
     ];
@@ -147,7 +157,65 @@ pub fn build_llama_server_args(
     args
 }
 
+fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
+    let mut cmd = Command::new(binary);
+    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        cmd.current_dir(parent);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd.env_remove("GGML_BACKEND_PATH");
+    if let Some(plugin) = vulkan_plugin {
+        cmd.env("GGML_BACKEND_PATH", plugin);
+    }
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+/// Only select a device actually enumerated by the packaged Vulkan backend.
+/// Exclude software Vulkan implementations so the optimized CPU backend handles those PCs.
+async fn vulkan_device(binary: &Path, plugin: &Path) -> Option<String> {
+    if !plugin.is_file() {
+        return None;
+    }
+    let mut probe = tokio::process::Command::from(engine_command(binary, Some(plugin)));
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        probe.arg("--list-devices").kill_on_drop(true).output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !result.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&result.stdout)
+        .lines()
+        .find_map(|line| {
+            let (name, description) = line.trim().split_once(':')?;
+            let index = name.strip_prefix("Vulkan")?;
+            let software = [
+                "llvmpipe",
+                "lavapipe",
+                "swiftshader",
+                "basic render",
+                "software rasterizer",
+            ];
+            (!index.is_empty()
+                && index.bytes().all(|b| b.is_ascii_digit())
+                && !software
+                    .iter()
+                    .any(|s| description.to_ascii_lowercase().contains(s)))
+            .then(|| name.to_owned())
+        })
+}
+
 struct ActiveLlamaInner {
+    generation: u64,
+    ready: bool,
     child: Option<Child>,
     #[allow(dead_code)]
     job: Option<ProcessJobObject>,
@@ -157,6 +225,21 @@ struct ActiveLlamaInner {
     has_vision_mmproj: bool,
     binary_path: Option<PathBuf>,
     gpu_backend: GpuBackend,
+}
+
+impl ActiveLlamaInner {
+    fn clear(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.ready = false;
+        self.job = None;
+        self.model_id = None;
+        self.model_name = None;
+        self.base_url = None;
+        self.has_vision_mmproj = false;
+    }
 }
 
 /// Supervised loopback-only (`127.0.0.1`) `llama-server` runtime manager.
@@ -177,6 +260,8 @@ impl ManagedLlamaRuntime {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(ActiveLlamaInner {
+                generation: 0,
+                ready: false,
                 child: None,
                 job: None,
                 model_id: None,
@@ -184,7 +269,7 @@ impl ManagedLlamaRuntime {
                 base_url: None,
                 has_vision_mmproj: false,
                 binary_path: locate_llama_server(),
-                gpu_backend: detect_gpu_backend(),
+                gpu_backend: GpuBackend::CpuAvx2,
             }),
         }
     }
@@ -210,94 +295,139 @@ impl ManagedLlamaRuntime {
             .or_else(locate_llama_server)
             .ok_or(LlamaRuntimeError::BinaryNotFound)?;
 
-        // Stop any existing model process cleanly so two models never contend for VRAM.
-        let _ = self.stop();
+        let generation = {
+            let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            state.generation = state.generation.wrapping_add(1);
+            state.clear();
+            state.generation
+        };
+        let bundle = binary.parent().filter(|p| p.ends_with("llama-runtime"));
+        if let Some(dir) = bundle {
+            let plugin = dir.join("vulkan").join("ggml-vulkan.dll");
+            if let Some(device) = vulkan_device(&binary, &plugin).await {
+                match self
+                    .launch(
+                        &cfg,
+                        &binary,
+                        generation,
+                        GpuBackend::Vulkan,
+                        Some(&device),
+                        Some(&plugin),
+                    )
+                    .await
+                {
+                    Ok(status) => return Ok(status),
+                    Err(LlamaRuntimeError::Cancelled) => return Err(LlamaRuntimeError::Cancelled),
+                    Err(_) => {} // A driver can enumerate but fail to load this model. Retry locally on CPU.
+                }
+            }
+            self.launch(
+                &cfg,
+                &binary,
+                generation,
+                GpuBackend::CpuAvx2,
+                Some("none"),
+                None,
+            )
+            .await
+        } else {
+            self.launch(&cfg, &binary, generation, detect_gpu_backend(), None, None)
+                .await
+        }
+    }
 
+    async fn launch(
+        &self,
+        cfg: &ManagedLlamaConfig,
+        binary: &Path,
+        generation: u64,
+        backend: GpuBackend,
+        device: Option<&str>,
+        plugin: Option<&Path>,
+    ) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
         let port = allocate_loopback_port()?;
-        let gpu_backend = detect_gpu_backend();
-        let args = build_llama_server_args(&cfg, port, gpu_backend);
-
-        let mut cmd = Command::new(&binary);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let child = cmd
-            .spawn()
-            .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
-
         let base_url = format!("http://127.0.0.1:{port}");
         let health_url = format!("{base_url}/health");
-
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.child = Some(child);
-            guard.job = job;
-            guard.model_id = Some(cfg.model_id.clone());
-            guard.model_name = Some(cfg.model_name.clone());
-            guard.base_url = Some(base_url.clone());
-            guard.has_vision_mmproj = cfg.mmproj_path.is_some();
-            guard.binary_path = Some(binary);
-            guard.gpu_backend = gpu_backend;
-        }
-
         let client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_millis(500))
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
-
+        {
+            let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if state.generation != generation {
+                return Err(LlamaRuntimeError::Cancelled);
+            }
+            let mut cmd = engine_command(binary, plugin);
+            cmd.args(build_llama_server_args(cfg, port, backend));
+            if let Some(device) = device {
+                cmd.args([
+                    "--device",
+                    device,
+                    "--offline",
+                    "--no-webui",
+                    "--parallel",
+                    "1",
+                ]);
+                if backend == GpuBackend::CpuAvx2 {
+                    cmd.args(["--n-gpu-layers", "0"]);
+                }
+            }
+            let child = cmd
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
+            state.job = ProcessJobObject::attach_pid(child.id()).ok();
+            state.child = Some(child);
+            state.model_id = Some(cfg.model_id.clone());
+            state.model_name = Some(cfg.model_name.clone());
+            state.base_url = Some(base_url);
+            state.has_vision_mmproj = cfg.mmproj_path.is_some();
+            state.binary_path = Some(binary.to_path_buf());
+            state.gpu_backend = backend;
+        }
         let deadline = Instant::now() + cfg.startup_timeout;
         loop {
-            // Check whether child crashed before polling HTTP.
-            if let Some(exit_desc) = self.check_exited() {
-                let _ = self.stop();
-                return Err(LlamaRuntimeError::ExitedEarly(exit_desc));
-            }
-            if let Ok(resp) = client.get(&health_url).send().await
-                && resp.status().is_success()
+            let healthy = client
+                .get(&health_url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
             {
-                return Ok(self.status());
-            }
-            if Instant::now() >= deadline {
-                let _ = self.stop();
-                return Err(LlamaRuntimeError::HealthTimeout(
-                    cfg.startup_timeout.as_secs(),
-                ));
+                let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if state.generation != generation {
+                    return Err(LlamaRuntimeError::Cancelled);
+                }
+                if let Some(child) = state.child.as_mut() {
+                    if let Ok(Some(exit)) = child.try_wait() {
+                        state.clear();
+                        return Err(LlamaRuntimeError::ExitedEarly(exit.to_string()));
+                    }
+                } else {
+                    return Err(LlamaRuntimeError::ExitedEarly("process stopped".to_owned()));
+                }
+                if healthy {
+                    state.ready = true;
+                    return Ok(state.status());
+                }
+                if Instant::now() >= deadline {
+                    state.clear();
+                    return Err(LlamaRuntimeError::HealthTimeout(
+                        cfg.startup_timeout.as_secs(),
+                    ));
+                }
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
-    fn check_exited(&self) -> Option<String> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(child) = guard.child.as_mut()
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            return Some(status.to_string());
-        }
-        None
-    }
-
-    /// Stops any active managed `llama-server` process cleanly.
     pub fn stop(&self) -> ManagedLlamaStatus {
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut child) = guard.child.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            guard.job = None;
-            guard.model_id = None;
-            guard.model_name = None;
-            guard.base_url = None;
-            guard.has_vision_mmproj = false;
-            guard.binary_path = locate_llama_server();
-        }
-        self.status()
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        state.clear();
+        state.status()
     }
 
     /// Returns the active loopback `http://127.0.0.1:<port>` base URL when running.
@@ -309,35 +439,34 @@ impl ManagedLlamaRuntime {
     /// Returns current process health and metadata snapshot.
     pub fn status(&self) -> ManagedLlamaStatus {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(child) = guard.child.as_mut()
-            && let Ok(Some(_)) = child.try_wait()
+        if guard
+            .child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
         {
-            guard.child = None;
-            guard.job = None;
-            guard.model_id = None;
-            guard.model_name = None;
-            guard.base_url = None;
-            guard.has_vision_mmproj = false;
+            guard.clear();
         }
+        guard.status()
+    }
+}
 
-        let running = guard.child.is_some();
+impl ActiveLlamaInner {
+    fn status(&self) -> ManagedLlamaStatus {
+        let running = self.ready;
         let summary = if running {
             format!(
                 "Running {} on {} ({}{})",
-                guard.model_name.as_deref().unwrap_or("local model"),
-                guard.base_url.as_deref().unwrap_or("127.0.0.1"),
-                guard.gpu_backend.label(),
-                if guard.has_vision_mmproj {
+                self.model_name.as_deref().unwrap_or("local model"),
+                self.base_url.as_deref().unwrap_or("127.0.0.1"),
+                self.gpu_backend.label(),
+                if self.has_vision_mmproj {
                     " + Vision"
                 } else {
                     ""
                 }
             )
-        } else if guard.binary_path.is_some() {
-            format!(
-                "Managed llama-server stopped ({} ready)",
-                guard.gpu_backend.label()
-            )
+        } else if self.binary_path.is_some() {
+            "Local engine ready. Start a downloaded model to chat offline.".to_owned()
         } else {
             "llama-server binary not found (install llama.cpp or connect an external local server)"
                 .to_string()
@@ -345,12 +474,12 @@ impl ManagedLlamaRuntime {
 
         ManagedLlamaStatus {
             running,
-            model_id: guard.model_id.clone(),
-            model_name: guard.model_name.clone(),
-            base_url: guard.base_url.clone(),
-            gpu_backend: guard.gpu_backend,
-            has_vision_mmproj: guard.has_vision_mmproj,
-            binary_path: guard
+            model_id: self.model_id.clone(),
+            model_name: self.model_name.clone(),
+            base_url: self.base_url.clone(),
+            gpu_backend: self.gpu_backend,
+            has_vision_mmproj: self.has_vision_mmproj,
+            binary_path: self
                 .binary_path
                 .as_ref()
                 .map(|p| Path::new(p).to_string_lossy().into_owned()),
@@ -380,11 +509,8 @@ mod tests {
 
     #[test]
     fn builds_strict_loopback_llama_server_args_with_mmproj() {
-        let mut cfg = ManagedLlamaConfig::new(
-            "inkling-2-mini-2.6",
-            "Inkling 2 Mini",
-            "/tmp/weights.gguf",
-        );
+        let mut cfg =
+            ManagedLlamaConfig::new("inkling-2-mini-2.6", "Inkling 2 Mini", "/tmp/weights.gguf");
         cfg.mmproj_path = Some(PathBuf::from("/tmp/mmproj.gguf"));
         cfg.ctx_size = 19_456;
 

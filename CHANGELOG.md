@@ -6,6 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 - Windows settings can check for beta updates and install a package after verifying its Windows update signature and version.
 - Windows chat stays in memory by default. Turn on **General → Save chat history** to reopen new messages after restarting. Saved messages are encrypted for your Windows account. **Clear chat** and turning history off remove saved messages.
+- Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
