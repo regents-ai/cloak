@@ -1437,7 +1437,7 @@ impl From<HyperVPreflightReport> for HyperVPreflightDto {
                 detail: if r.payment_disk_present {
                     "Encrypted SCSI payment disk present".to_string()
                 } else {
-                    "Will initialize on first sealed boot".to_string()
+                    "Optional for boot; needed by the payment service".to_string()
                 },
             },
             HyperVPreflightCheckItemDto {
@@ -1503,7 +1503,7 @@ impl Phase3RuntimeStatusDto {
             VmState::Stopped => "stopped",
             VmState::Unavailable => "unavailable",
         };
-        let zkapi_ready = tor.state == TorState::Bootstrapped && vm.state == VmState::Running;
+        let zkapi_ready = tor.state == TorState::Bootstrapped && vm.zkapi_ready;
         Self {
             tor_state: tor_state.to_string(),
             tor_bootstrap_percent: tor.bootstrap_percent,

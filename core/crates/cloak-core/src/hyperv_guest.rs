@@ -126,6 +126,8 @@ pub enum HyperVError {
     NotRunning,
     #[error("HCS API error: {0}")]
     Hcs(String),
+    #[error("guest boot files: {0}")]
+    BootFiles(#[from] std::io::Error),
     #[error("AF_HYPERV socket error: {0}")]
     Socket(String),
 }
@@ -150,10 +152,11 @@ impl HyperVGuestConfig {
         Self {
             vm_id: Uuid::new_v4().to_string(),
             cpu_count: 2,
-            memory_mib: 1024,
+            // /init temporarily holds both the expanded initramfs and its tmpfs copy.
+            memory_mib: 2048,
             kernel_path: guest_dir.join("Image"),
             initrd_path: guest_dir.join("initrd.gz"),
-            kernel_cmdline: "console=hvc0 quiet".to_string(),
+            kernel_cmdline: "panic=-1 quiet".to_string(),
             payment_disk_vhdx: disk_path.is_file().then_some(disk_path),
             allowlisted_ports: ALLOWLISTED_VSOCK_PORTS.to_vec(),
         }
@@ -324,16 +327,11 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
             guest_dir.join("initrd.gz").display()
         ));
     }
-    if !tor_binary_present {
-        missing_items.push("Bundled Tor Expert Bundle binary (tor.exe / tor) not found".to_string());
-    }
-
     let ready_to_boot = supported_os
         && computecore_available
         && vm_platform_enabled
         && kernel_image_present
-        && initrd_present
-        && tor_binary_present;
+        && initrd_present;
 
     let summary = if ready_to_boot {
         "Hyper-V HCS sealed NIC-less Linux MicroVM is ready to boot.".to_string()
@@ -407,6 +405,7 @@ pub struct VmStatus {
 struct SupervisorInner {
     state: VmState,
     vm_id: Option<String>,
+    pay_listening: bool,
     last_error: Option<String>,
     #[cfg(windows)]
     hcs_handle: Option<windows_hcs::ActiveHcsVm>,
@@ -416,6 +415,8 @@ struct SupervisorInner {
 pub struct HyperVGuestSupervisor {
     data_dir: PathBuf,
     inner: Mutex<SupervisorInner>,
+    #[cfg(windows)]
+    lifecycle: Mutex<()>,
 }
 
 impl HyperVGuestSupervisor {
@@ -429,9 +430,12 @@ impl HyperVGuestSupervisor {
         };
         Self {
             data_dir,
+            #[cfg(windows)]
+            lifecycle: Mutex::new(()),
             inner: Mutex::new(SupervisorInner {
                 state: initial_state,
                 vm_id: None,
+                pay_listening: false,
                 last_error: None,
                 #[cfg(windows)]
                 hcs_handle: None,
@@ -453,7 +457,7 @@ impl HyperVGuestSupervisor {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let summary = match guard.state {
             VmState::Running => format!(
-                "Sealed NIC-less Hyper-V MicroVM running (ID {})",
+                "Linux guest running (Hyper-V runtime ID {}): cloak-sender returned TURN on port 8020.",
                 guard.vm_id.as_deref().unwrap_or("unknown")
             ),
             VmState::Starting => "Booting sealed NIC-less Hyper-V MicroVM…".to_string(),
@@ -467,7 +471,7 @@ impl HyperVGuestSupervisor {
             state: guard.state,
             vm_id: guard.vm_id.clone(),
             summary,
-            zkapi_ready: guard.state == VmState::Running,
+            zkapi_ready: guard.state == VmState::Running && guard.pay_listening,
             last_error: guard.last_error.clone(),
         }
     }
@@ -475,6 +479,12 @@ impl HyperVGuestSupervisor {
     /// Boots the sealed NIC-less Hyper-V MicroVM after running full preflight checks.
     /// Fails closed on unsupported platforms or missing HCS/guest artifacts.
     pub fn start(&self) -> Result<VmStatus, HyperVError> {
+        #[cfg(windows)]
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).state == VmState::Running {
+            return Ok(self.status());
+        }
         let preflight = self.preflight();
         #[cfg(not(windows))]
         {
@@ -500,21 +510,17 @@ impl HyperVGuestSupervisor {
 
             {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.state == VmState::Running {
-                    drop(guard);
-                    return Ok(self.status());
-                }
                 guard.state = VmState::Starting;
                 guard.last_error = None;
             }
 
             let config = HyperVGuestConfig::for_data_dir(&self.data_dir);
-            let spec_json = build_hcs_compute_system_json(&config).to_string();
-            match windows_hcs::launch_compute_system(&config.vm_id, &spec_json) {
-                Ok(active) => {
+            match windows_hcs::boot_guest(config) {
+                Ok((active, runtime_id, pay_listening)) => {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.state = VmState::Running;
-                    guard.vm_id = Some(config.vm_id);
+                    guard.vm_id = Some(runtime_id.to_string());
+                    guard.pay_listening = pay_listening;
                     guard.hcs_handle = Some(active);
                     guard.last_error = None;
                     drop(guard);
@@ -533,15 +539,16 @@ impl HyperVGuestSupervisor {
 
     /// Terminates the running Hyper-V MicroVM cleanly (if active) and resets state.
     pub fn stop(&self) -> VmStatus {
+        #[cfg(windows)]
+        let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             #[cfg(windows)]
             {
-                if let Some(active) = guard.hcs_handle.take() {
-                    active.terminate_and_close();
-                }
+                drop(guard.hcs_handle.take());
             }
             guard.vm_id = None;
+            guard.pay_listening = false;
             guard.last_error = None;
             guard.state = if self.preflight().ready_to_boot {
                 VmState::Stopped
@@ -555,7 +562,7 @@ impl HyperVGuestSupervisor {
     /// Connects a raw `AF_HYPERV` stream socket to one of the 6 allowlisted `vsock` ports
     /// inside the running MicroVM (Windows only).
     #[cfg(windows)]
-    pub fn connect_vsock_port(&self, port: u32) -> Result<windows_hcs::HvSocketStream, HyperVError> {
+    pub fn connect_vsock_port(&self, port: u32) -> Result<socket2::Socket, HyperVError> {
         if !ALLOWLISTED_VSOCK_PORTS.contains(&port) {
             return Err(HyperVError::PortNotAllowed(port));
         }
@@ -568,39 +575,30 @@ impl HyperVGuestSupervisor {
         };
         let vm_guid = WinGuid::from_uuid_str(&vm_id)
             .ok_or_else(|| HyperVError::Socket("invalid VM GUID".to_string()))?;
-        windows_hcs::HvSocketStream::connect(vm_guid, port)
-    }
-}
-
-impl Drop for HyperVGuestSupervisor {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            if let Ok(mut guard) = self.inner.lock()
-                && let Some(active) = guard.hcs_handle.take()
-            {
-                active.terminate_and_close();
-            }
-        }
+        windows_hcs::connect_vsock(vm_guid, port, std::time::Duration::from_secs(30))
+            .map_err(|e| HyperVError::Socket(format!("connect port {port}: {e}")))
     }
 }
 
 #[cfg(windows)]
 pub mod windows_hcs {
     use std::ffi::{CStr, OsStr, c_void};
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
-    use std::sync::Once;
+    use std::time::{Duration, Instant};
 
+    use socket2::{Domain, Protocol, SockAddr, SockAddrStorage, Socket, Type};
+    use uuid::Uuid;
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, LocalFree};
-    use windows_sys::Win32::Networking::WinSock::{
-        INVALID_SOCKET, SD_BOTH, SOCK_STREAM, SOCKADDR, SOCKET, SOCKET_ERROR, WSADATA, WSAStartup,
-        closesocket, connect, recv, send, shutdown, socket,
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    use super::{AF_HYPERV, HV_PROTOCOL_RAW, HyperVError, SockAddrHv, WinGuid};
+    use super::{
+        AF_HYPERV, HV_PROTOCOL_RAW, HyperVError, HyperVGuestConfig, SockAddrHv, VSOCK_PORT_PAY,
+        VSOCK_PORT_SENDER, WinGuid, build_hcs_compute_system_json,
+    };
 
     type HcsOperation = *mut c_void;
     type HcsSystem = *mut c_void;
@@ -621,6 +619,7 @@ pub mod windows_hcs {
     type HcsCloseComputeSystemFn = unsafe extern "system" fn(HcsSystem);
     type HcsWaitForOperationResultFn =
         unsafe extern "system" fn(HcsOperation, u32, *mut *mut u16) -> i32;
+    type HcsGrantVmAccessFn = unsafe extern "system" fn(*const u16, *const u16) -> i32;
 
     #[repr(C)]
     struct RtlOsVersionInfoW {
@@ -635,7 +634,10 @@ pub mod windows_hcs {
     type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
 
     fn to_wide_null(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     unsafe fn load_symbol<T: Copy>(module: HMODULE, name: &CStr) -> Option<T> {
@@ -693,8 +695,27 @@ pub mod windows_hcs {
         (supported_os, os_version, has_create, has_create && supported_os)
     }
 
+    struct HcsLibrary(HMODULE);
+
+    impl Drop for HcsLibrary {
+        fn drop(&mut self) {
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+
+    impl HcsLibrary {
+        unsafe fn require<T: Copy>(&self, name: &CStr) -> Result<T, HyperVError> {
+            unsafe { load_symbol(self.0, name) }.ok_or_else(|| {
+                HyperVError::Hcs(format!(
+                    "computecore.dll is missing {}",
+                    name.to_string_lossy()
+                ))
+            })
+        }
+    }
+
     pub struct ActiveHcsVm {
-        module: HMODULE,
+        library: HcsLibrary,
         system: HcsSystem,
         create_op: HcsCreateOperationFn,
         close_op: HcsCloseOperationFn,
@@ -703,241 +724,189 @@ pub mod windows_hcs {
         wait_op: HcsWaitForOperationResultFn,
     }
 
-    // SAFETY: HCS system handles are OS-synchronized kernel references released on terminate_and_close.
+    // The supervisor serializes access to this Windows handle and owns its lifetime.
     unsafe impl Send for ActiveHcsVm {}
-    unsafe impl Sync for ActiveHcsVm {}
 
     impl ActiveHcsVm {
-        pub fn terminate_and_close(self) {
-            unsafe {
-                let op = (self.create_op)(ptr::null(), ptr::null());
-                if !op.is_null() {
-                    let _ = (self.terminate)(self.system, op, ptr::null());
-                    let mut result_doc: *mut u16 = ptr::null_mut();
-                    let _ = (self.wait_op)(op, 10_000, &mut result_doc);
-                    if !result_doc.is_null() {
-                        LocalFree(result_doc.cast());
+        fn operation(
+            &self,
+            name: &str,
+            timeout_ms: u32,
+            issue: impl FnOnce(HcsOperation) -> i32,
+        ) -> Result<String, HyperVError> {
+            let op = unsafe { (self.create_op)(ptr::null(), ptr::null()) };
+            if op.is_null() {
+                return Err(HyperVError::Hcs(format!(
+                    "{name}: could not allocate an HCS operation"
+                )));
+            }
+            let mut document = ptr::null_mut();
+            let mut hr = issue(op);
+            if hr >= 0 {
+                hr = unsafe { (self.wait_op)(op, timeout_ms, &mut document) };
+            }
+            unsafe { (self.close_op)(op) };
+            let message = if document.is_null() {
+                String::new()
+            } else {
+                // HCS returns a LocalAlloc-owned, NUL-terminated UTF-16 document.
+                unsafe {
+                    let mut len = 0;
+                    while *document.add(len) != 0 {
+                        len += 1;
                     }
-                    (self.close_op)(op);
+                    let text = String::from_utf16_lossy(std::slice::from_raw_parts(document, len));
+                    LocalFree(document.cast());
+                    text
                 }
-                (self.close_system)(self.system);
-                FreeLibrary(self.module);
+            };
+            if hr < 0 {
+                return Err(HyperVError::Hcs(format!(
+                    "{name}: HRESULT 0x{:08x} {message}",
+                    hr as u32
+                )));
+            }
+            Ok(message)
+        }
+    }
+
+    impl Drop for ActiveHcsVm {
+        fn drop(&mut self) {
+            if !self.system.is_null() {
+                let _ = self.operation("terminate", 10_000, |op| unsafe {
+                    (self.terminate)(self.system, op, ptr::null())
+                });
+                // ShouldTerminateOnLastHandleClosed also covers a pending start or timeout.
+                unsafe { (self.close_system)(self.system) };
             }
         }
     }
 
-    pub fn launch_compute_system(vm_id: &str, config_json: &str) -> Result<ActiveHcsVm, HyperVError> {
-        let dll_w = to_wide_null("computecore.dll");
-        let module = unsafe { LoadLibraryW(dll_w.as_ptr()) };
+    pub(super) fn boot_guest(
+        mut config: HyperVGuestConfig,
+    ) -> Result<(ActiveHcsVm, Uuid, bool), HyperVError> {
+        let boot_dir = crate::hyperv_boot_files::prepare(&mut config)?;
+        let dll = to_wide_null("computecore.dll");
+        let module =
+            unsafe { LoadLibraryExW(dll.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
             return Err(HyperVError::Hcs(
-                "computecore.dll could not be loaded; enable Virtual Machine Platform.".to_string(),
+                "could not load Windows Host Compute Service".into(),
             ));
         }
-
-        let load_res = unsafe {
-            let create_op = load_symbol::<HcsCreateOperationFn>(module, c"HcsCreateOperation");
-            let close_op = load_symbol::<HcsCloseOperationFn>(module, c"HcsCloseOperation");
-            let create_system =
-                load_symbol::<HcsCreateComputeSystemFn>(module, c"HcsCreateComputeSystem");
-            let start_system =
-                load_symbol::<HcsStartComputeSystemFn>(module, c"HcsStartComputeSystem");
-            let terminate =
-                load_symbol::<HcsTerminateComputeSystemFn>(module, c"HcsTerminateComputeSystem");
-            let close_system =
-                load_symbol::<HcsCloseComputeSystemFn>(module, c"HcsCloseComputeSystem");
-            let wait_op =
-                load_symbol::<HcsWaitForOperationResultFn>(module, c"HcsWaitForOperationResult");
-            match (
-                create_op,
-                close_op,
-                create_system,
-                start_system,
-                terminate,
-                close_system,
-                wait_op,
-            ) {
-                (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f), Some(g)) => {
-                    Ok((a, b, c, d, e, f, g))
-                }
-                _ => Err(HyperVError::Hcs(
-                    "computecore.dll is missing required HCS v2 exports.".to_string(),
-                )),
+        let library = HcsLibrary(module);
+        // Function types follow ComputeCore.h. The library stays loaded until the system closes.
+        let mut vm = unsafe {
+            ActiveHcsVm {
+                system: ptr::null_mut(),
+                create_op: library.require(c"HcsCreateOperation")?,
+                close_op: library.require(c"HcsCloseOperation")?,
+                terminate: library.require(c"HcsTerminateComputeSystem")?,
+                close_system: library.require(c"HcsCloseComputeSystem")?,
+                wait_op: library.require(c"HcsWaitForOperationResult")?,
+                library,
             }
         };
-
-        let (create_op, close_op, create_system, start_system, terminate, close_system, wait_op) =
-            match load_res {
-                Ok(syms) => syms,
-                Err(err) => {
-                    unsafe { FreeLibrary(module) };
-                    return Err(err);
-                }
-            };
-
-        let id_w = to_wide_null(vm_id);
-        let cfg_w = to_wide_null(config_json);
-        let mut system: HcsSystem = ptr::null_mut();
-
-        let op1 = unsafe { create_op(ptr::null(), ptr::null()) };
-        if op1.is_null() {
-            unsafe { FreeLibrary(module) };
-            return Err(HyperVError::Hcs("HcsCreateOperation failed.".to_string()));
-        }
-        let hr1 = unsafe { create_system(id_w.as_ptr(), cfg_w.as_ptr(), op1, ptr::null(), &mut system) };
-        let mut doc1: *mut u16 = ptr::null_mut();
-        let wait_hr1 = if hr1 >= 0 {
-            unsafe { wait_op(op1, 30_000, &mut doc1) }
-        } else {
-            hr1
-        };
-        unsafe {
-            if !doc1.is_null() {
-                LocalFree(doc1.cast());
+        let grant: HcsGrantVmAccessFn = unsafe { vm.library.require(c"HcsGrantVmAccess")? };
+        let create: HcsCreateComputeSystemFn =
+            unsafe { vm.library.require(c"HcsCreateComputeSystem")? };
+        let start: HcsStartComputeSystemFn =
+            unsafe { vm.library.require(c"HcsStartComputeSystem")? };
+        let properties: HcsStartComputeSystemFn =
+            unsafe { vm.library.require(c"HcsGetComputeSystemProperties")? };
+        let id = to_wide_null(&config.vm_id);
+        for path in [&config.kernel_path, &config.initrd_path] {
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            let hr = unsafe { grant(id.as_ptr(), wide.as_ptr()) };
+            if hr < 0 {
+                return Err(HyperVError::Hcs(format!(
+                    "grant VM access to {}: HRESULT 0x{:08x}",
+                    path.display(),
+                    hr as u32
+                )));
             }
-            close_op(op1);
         }
 
-        if hr1 < 0 || wait_hr1 < 0 || system.is_null() {
-            if !system.is_null() {
-                unsafe { close_system(system) };
-            }
-            unsafe { FreeLibrary(module) };
-            return Err(HyperVError::Hcs(format!(
-                "HcsCreateComputeSystem failed (HRESULT 0x{:08x} / wait 0x{:08x})",
-                hr1 as u32, wait_hr1 as u32
-            )));
-        }
-
-        let op2 = unsafe { create_op(ptr::null(), ptr::null()) };
-        if op2.is_null() {
-            unsafe {
-                close_system(system);
-                FreeLibrary(module);
-            }
-            return Err(HyperVError::Hcs("HcsCreateOperation (start) failed.".to_string()));
-        }
-        let hr2 = unsafe { start_system(system, op2, ptr::null()) };
-        let mut doc2: *mut u16 = ptr::null_mut();
-        let wait_hr2 = if hr2 >= 0 {
-            unsafe { wait_op(op2, 30_000, &mut doc2) }
-        } else {
-            hr2
-        };
-        unsafe {
-            if !doc2.is_null() {
-                LocalFree(doc2.cast());
-            }
-            close_op(op2);
-        }
-
-        if hr2 < 0 || wait_hr2 < 0 {
-            let active = ActiveHcsVm {
-                module,
-                system,
-                create_op,
-                close_op,
-                terminate,
-                close_system,
-                wait_op,
-            };
-            active.terminate_and_close();
-            return Err(HyperVError::Hcs(format!(
-                "HcsStartComputeSystem failed (HRESULT 0x{:08x} / wait 0x{:08x})",
-                hr2 as u32, wait_hr2 as u32
-            )));
-        }
-
-        Ok(ActiveHcsVm {
-            module,
-            system,
-            create_op,
-            close_op,
-            terminate,
-            close_system,
-            wait_op,
-        })
-    }
-
-    static WSA_INIT: Once = Once::new();
-
-    fn ensure_winsock_started() {
-        WSA_INIT.call_once(|| {
-            let mut wsa: WSADATA = unsafe { std::mem::zeroed() };
-            let _ = unsafe { WSAStartup(0x0202, &mut wsa) };
+        let spec = to_wide_null(&build_hcs_compute_system_json(&config).to_string());
+        let mut system = ptr::null_mut();
+        let created = vm.operation("create VM", 60_000, |op| unsafe {
+            create(id.as_ptr(), spec.as_ptr(), op, ptr::null(), &mut system)
         });
+        vm.system = system;
+        created?;
+        if system.is_null() {
+            return Err(HyperVError::Hcs("HCS returned no VM handle".into()));
+        }
+
+        let json = vm.operation("read VM runtime ID", 30_000, |op| unsafe {
+            properties(system, op, ptr::null())
+        })?;
+        #[derive(serde::Deserialize)]
+        struct Properties {
+            #[serde(rename = "RuntimeId")]
+            runtime_id: Uuid,
+        }
+        let properties: Properties = serde_json::from_str(&json)
+            .map_err(|e| HyperVError::Hcs(format!("invalid HCS runtime ID: {e}")))?;
+        vm.operation("start VM", 60_000, |op| unsafe {
+            start(system, op, ptr::null())
+        })?;
+        // The socket VMID is the Hyper-V RuntimeId, distinct from the HCS compute-system name.
+        let (data1, data2, data3, data4) = properties.runtime_id.as_fields();
+        let guid = WinGuid {
+            data1,
+            data2,
+            data3,
+            data4: *data4,
+        };
+        wait_for_sender(guid)?;
+        boot_dir.close()?;
+        let pay_listening = config.payment_disk_vhdx.is_some()
+            && connect_vsock(guid, VSOCK_PORT_PAY, Duration::from_secs(2)).is_ok();
+        Ok((vm, properties.runtime_id, pay_listening))
     }
 
-    /// Blocking `AF_HYPERV` stream socket (`Read + Write`) connected to an allowlisted
-    /// Linux guest `vsock` port.
-    pub struct HvSocketStream {
-        sock: SOCKET,
+    pub(super) fn connect_vsock(vm: WinGuid, port: u32, timeout: Duration) -> io::Result<Socket> {
+        let mut storage = SockAddrStorage::zeroed();
+        // SOCKADDR_HV has the Windows SDK layout, size and address family.
+        let addr = unsafe {
+            *storage.view_as::<SockAddrHv>() = SockAddrHv::new(vm, port);
+            SockAddr::new(storage, size_of::<SockAddrHv>() as _)
+        };
+        let socket = Socket::new(
+            Domain::from(AF_HYPERV),
+            Type::STREAM,
+            Some(Protocol::from(HV_PROTOCOL_RAW)),
+        )?;
+        socket.connect_timeout(&addr, timeout)?;
+        Ok(socket)
     }
 
-    impl HvSocketStream {
-        pub fn connect(vm_guid: WinGuid, vsock_port: u32) -> Result<Self, HyperVError> {
-            ensure_winsock_started();
-            let sock = unsafe { socket(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW) };
-            if sock == INVALID_SOCKET {
-                return Err(HyperVError::Socket(format!(
-                    "socket(AF_HYPERV) failed: {}",
-                    io::Error::last_os_error()
-                )));
-            }
-            let addr = SockAddrHv::new(vm_guid, vsock_port);
-            let rc = unsafe {
-                connect(
-                    sock,
-                    (&addr as *const SockAddrHv).cast::<SOCKADDR>(),
-                    std::mem::size_of::<SockAddrHv>() as i32,
-                )
-            };
-            if rc == SOCKET_ERROR {
-                let err = io::Error::last_os_error();
-                unsafe {
-                    closesocket(sock);
+    fn wait_for_sender(vm: WinGuid) -> Result<(), HyperVError> {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let attempt =
+                (deadline.saturating_duration_since(Instant::now())).min(Duration::from_secs(2));
+            let result = connect_vsock(vm, VSOCK_PORT_SENDER, attempt).and_then(|mut socket| {
+                socket.set_read_timeout(Some(attempt))?;
+                let mut turn = [0u8; 5];
+                socket.read_exact(&mut turn)?;
+                if turn != [b'Y', 0, 0, 0, 0] {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid cloak-sender TURN greeting",
+                    ));
                 }
-                return Err(HyperVError::Socket(format!(
-                    "connect(AF_HYPERV port {vsock_port}) failed: {err}"
-                )));
-            }
-            Ok(Self { sock })
-        }
-    }
-
-    impl Read for HvSocketStream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let max_len = buf.len().min(i32::MAX as usize) as i32;
-            let n = unsafe { recv(self.sock, buf.as_mut_ptr(), max_len, 0) };
-            if n == SOCKET_ERROR {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
-            }
-        }
-    }
-
-    impl Write for HvSocketStream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let max_len = buf.len().min(i32::MAX as usize) as i32;
-            let n = unsafe { send(self.sock, buf.as_ptr(), max_len, 0) };
-            if n == SOCKET_ERROR {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
-            }
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Drop for HvSocketStream {
-        fn drop(&mut self) {
-            unsafe {
-                shutdown(self.sock, SD_BOTH);
-                closesocket(self.sock);
+                Ok(())
+            });
+            match result {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData || Instant::now() >= deadline => {
+                    return Err(HyperVError::Socket(format!(
+                        "guest readiness on port {VSOCK_PORT_SENDER}: {e}"
+                    )));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(250)),
             }
         }
     }

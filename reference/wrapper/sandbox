@@ -20,6 +20,9 @@ mkdir -p "$agent_home"
 # copied into the mutable home, so the agent cannot tamper with provider pass,
 # enable cloud sub-calls in SoL-Pi, or disable admission-time redaction.
 extra_binds=()
+if [ -d /usr/lib64 ]; then
+  extra_binds+=(--symlink usr/lib64 /lib64)
+fi
 if [ -f "$here/sol-pi.json" ]; then
   extra_binds+=(--ro-bind "$here/sol-pi.json" /home/agent/.pi/agent/sol-pi.json)
 fi

@@ -986,7 +986,7 @@ export function PrivateCloudView({
           ) : (
             <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>
               {phase3Status?.vmState === "running"
-                ? "Waiting for Tor"
+                ? "VM running · zkAPI unavailable"
                 : "Sealed VM Stopped"}
             </StatusPill>
           )

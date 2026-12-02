@@ -24,6 +24,8 @@ pub mod bridge;
 pub mod credentials;
 pub mod firewall;
 pub mod hyperv_guest;
+#[cfg(windows)]
+mod hyperv_boot_files;
 pub mod mcp_firewall;
 pub mod models;
 pub mod privacy_shield;

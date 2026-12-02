@@ -18,10 +18,9 @@ mount -t devtmpfs dev /dev
 # kernel loads nothing by itself. The disk's are the disk driver,
 # device-mapper and dm-crypt, AES-XTS on the CPU's AES instructions, and ext4
 # with its journal and checksums.
-for module in vsock vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport virtio-rng \
-	virtio_blk dm-mod dm-crypt xts aes-ce-cipher aes-ce-blk crc16 mbcache jbd2 crc32c_generic ext4; do
-	insmod /lib/modules/$module.ko || { echo "cloak-guest: cannot load $module"; poweroff -f; }
-done
+while IFS= read -r module; do
+    insmod "/lib/modules/$module" || { echo "cloak-guest: cannot load $module"; poweroff -f; }
+done < /usr/lib/cloak/modules
 ip link set lo up
 
 # The payment disk, when the host attaches one (/dev/vda, its key in the
@@ -41,7 +40,8 @@ pay_pid=""
 if [ -e /run/cloak/pay-disk-key ]; then
 	verb=open
 	[ -e /etc/cloak/pay-disk-new ] && verb=create
-	/usr/lib/cloak/pay-disk $verb /dev/vda /run/cloak/pay-disk-key /var/lib/cloak-pay
+	case "$(uname -m)" in x86_64) device=/dev/sda ;; *) device=/dev/vda ;; esac
+	/usr/lib/cloak/pay-disk $verb "$device" /run/cloak/pay-disk-key /var/lib/cloak-pay
 	opened=$?
 	rm /run/cloak/pay-disk-key
 	[ $opened = 0 ] || poweroff -f

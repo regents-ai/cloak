@@ -34,6 +34,10 @@ cloak-door = { path = "../../core/crates/cloak-door" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

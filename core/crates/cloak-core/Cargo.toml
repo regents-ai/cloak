@@ -30,6 +30,9 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+cpio = "0.4"
+socket2 = "0.6"
+tempfile = "3"
 windows-sys.workspace = true
 
 [dev-dependencies]

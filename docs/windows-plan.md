@@ -165,3 +165,15 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 49. `stop_tor_daemon() -> Phase3RuntimeStatusDto`
 50. `start_zkapi_vm() -> Phase3RuntimeStatusDto`
 51. `stop_zkapi_vm() -> Phase3RuntimeStatusDto`
+
+### Verify a Windows guest boot
+
+On a Linux Docker builder, fetch the pinned sources with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Copy `Image`, `initrd.gz`, and `guest-manifest.txt` from `guest/build/amd64` to the Windows test machine.
+
+From the repo root on x86-64 Windows with Hyper-V running, build the interface with `pnpm --dir windows install --frozen-lockfile` and `pnpm --dir windows build`. In an elevated terminal, run the verifier with a guest directory and a new receipt path.
+
+```powershell
+cargo run --locked --manifest-path windows/src-tauri/Cargo.toml --example verify_hyperv_boot -- C:\CloakTest\guest C:\CloakTest\boot-receipt.json
+```
+
+The verifier calls the same desktop operations as **Start Sealed VM** and **Stop VM** using temporary app data and no payment disk. Boot succeeds when the Linux sender returns its five-byte greeting over Hyper-V socket port 8020. The JSON receipt records the Windows version, guest file hashes, boot summary, and final app state. The **Windows Hyper-V guest boot** workflow runs this check on Windows Server and matches the receipt hashes to the Linux build.
