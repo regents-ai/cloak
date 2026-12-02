@@ -1705,7 +1705,15 @@ impl<S: Read + Write + std::marker::Send + 'static> ChannelStore for Keep<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
+    use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
+
+    fn stream_pair() -> (StdTcpStream, StdTcpStream) {
+        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = StdTcpStream::connect(addr).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
 
     fn entry(channel: u8, cumulative: u128) -> StoredChannelEntry {
         let address = "0x0000000000000000000000000000000000000001".to_owned();
@@ -1733,7 +1741,7 @@ mod tests {
 
     /// The host's end: keeps each deposit reported, answering K, until the
     /// store is dropped.
-    fn host(stream: UnixStream) -> std::thread::JoinHandle<Vec<Value>> {
+    fn host(stream: StdTcpStream) -> std::thread::JoinHandle<Vec<Value>> {
         std::thread::spawn(move || {
             let mut frames = Frames::new(stream);
             let mut kept = vec![];
@@ -1747,7 +1755,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn each_change_to_the_deposit_is_kept_by_the_host() {
-        let (sender, other) = UnixStream::pair().unwrap();
+        let (sender, other) = stream_pair();
         let kept = host(other);
         let keep = Keep::new(None, Arc::new(Mutex::new(Frames::new(sender))));
         keep.set_at("scope", &entry(1, 10)).await.unwrap();
@@ -1778,7 +1786,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_change_the_host_did_not_keep_is_not_taken() {
-        let (sender, other) = UnixStream::pair().unwrap();
+        let (sender, other) = stream_pair();
         drop(other);
         let keep = Keep::new(None, Arc::new(Mutex::new(Frames::new(sender))));
         assert!(keep.set_at("scope", &entry(1, 10)).await.is_err());
@@ -1829,7 +1837,7 @@ mod tests {
             base: format!("http://{addr}/base"),
             tor: None,
         };
-        let (sender, _other) = UnixStream::pair().unwrap();
+        let (sender, _other) = stream_pair();
         let keep = Keep::new(send.deposit.clone(), Arc::new(Mutex::new(Frames::new(sender))));
         let out = send.run(&network, keep).await.unwrap();
         assert!(out["completion"].as_str().unwrap().contains("ok"));
