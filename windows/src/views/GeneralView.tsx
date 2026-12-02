@@ -1,0 +1,342 @@
+import {
+  CheckCircle2,
+  Command,
+  Info,
+  Laptop,
+  ShieldAlert,
+  ShieldCheck,
+  Slash,
+  SlidersHorizontal,
+} from "lucide-react";
+import {
+  FIREWALL_PRESET_META,
+  SECURITY_PROFILE_META,
+  type AppStateSnapshot,
+  type FirewallPreset,
+  type SecurityProfile,
+} from "../types/cloak";
+import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
+
+interface GeneralViewProps {
+  state: AppStateSnapshot;
+  launchAtLogin: boolean;
+  saveChatHistory: boolean;
+  onChangeLaunchAtLogin: (v: boolean) => void;
+  onChangeSaveChatHistory: (v: boolean) => void;
+  onSelectProfile: (profile: SecurityProfile) => Promise<void>;
+  onSelectPreset: (preset: FirewallPreset) => Promise<void>;
+  onOpenAppsFirewall: () => void;
+  onOpenQuickBar: () => Promise<void>;
+  onPreviewTripwire: () => Promise<void>;
+}
+
+export function GeneralView({
+  state,
+  launchAtLogin,
+  saveChatHistory,
+  onChangeLaunchAtLogin,
+  onChangeSaveChatHistory,
+  onSelectProfile,
+  onSelectPreset,
+  onOpenAppsFirewall,
+  onOpenQuickBar,
+  onPreviewTripwire,
+}: GeneralViewProps) {
+  const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
+  const activePreset: FirewallPreset | null =
+    state.firewallLevel === "custom" ? null : state.firewallLevel;
+  const presetMeta = activePreset ? FIREWALL_PRESET_META[activePreset] : null;
+
+  return (
+    <div className="mx-auto max-w-[820px] space-y-5 pb-8">
+      <header className="space-y-1">
+        <h1 className="text-[22px] font-semibold tracking-tight">General</h1>
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          Two plain-English rules govern every AI chat, coding agent, MCP server, and Git hook on this PC.
+        </p>
+      </header>
+
+      {/* Rule 1: Where AI can run */}
+      <section aria-labelledby="rule-1-heading" className="cloak-card p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p
+              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Rule 1 · Allowed connections
+            </p>
+            <h2 id="rule-1-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
+              Where AI can run
+            </h2>
+          </div>
+          <StatusPill
+            tone={state.securityProfile === "localOnly" ? "green" : "neutral"}
+            icon={<Laptop aria-hidden="true" className="h-3 w-3" />}
+          >
+            {profileMeta.title}
+          </StatusPill>
+        </div>
+
+        <SegmentedControl<SecurityProfile>
+          ariaLabel="Where AI can run"
+          value={state.securityProfile}
+          onChange={(next) => {
+            void onSelectProfile(next);
+          }}
+          options={[
+            { value: "localOnly", label: "Local PC only" },
+            { value: "anonCloud", label: "zkAPI only" },
+            { value: "privateCloud", label: "Cloud allowed" },
+          ]}
+        />
+
+        <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          {profileMeta.summary}
+        </p>
+
+        <div
+          className="grid gap-3 rounded-[8px] p-3.5 sm:grid-cols-2"
+          style={{
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div className="space-y-2">
+            <p className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+              Allowed
+            </p>
+            <ul className="space-y-1.5">
+              {profileMeta.allowed.map((item) => (
+                <li key={item} className="flex items-start gap-2 text-[12.5px]">
+                  <CheckCircle2
+                    aria-hidden="true"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                    style={{ color: "var(--status-green)" }}
+                  />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+              {state.securityProfile === "privateCloud" ? "Guardrails" : "Blocked fail-closed"}
+            </p>
+            <ul className="space-y-1.5">
+              {profileMeta.blocked.map((item) => (
+                <li
+                  key={item}
+                  className="flex items-start gap-2 text-[12.5px]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  {state.securityProfile === "privateCloud" ? (
+                    <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Slash aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* Rule 2: Cloak Firewall */}
+      <section aria-labelledby="rule-2-heading" className="cloak-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p
+              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Rule 2 · Protection level
+            </p>
+            <h2 id="rule-2-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
+              Cloak Firewall
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {state.firewallLevel === "custom" ? (
+              <>
+                <StatusPill
+                  tone="amber"
+                  icon={<SlidersHorizontal aria-hidden="true" className="h-3 w-3" />}
+                >
+                  Custom
+                </StatusPill>
+                <button
+                  type="button"
+                  onClick={() => void onSelectPreset("standard")}
+                  className="cloak-btn-secondary"
+                >
+                  Reset to Standard
+                </button>
+              </>
+            ) : (
+              <StatusPill
+                tone="green"
+                icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
+              >
+                {FIREWALL_PRESET_META[state.firewallLevel].title}
+              </StatusPill>
+            )}
+          </div>
+        </div>
+
+        <SegmentedControl<FirewallPreset>
+          ariaLabel="Cloak Firewall preset"
+          value={activePreset}
+          onChange={(next) => {
+            void onSelectPreset(next);
+          }}
+          options={[
+            { value: "standard", label: "Standard" },
+            { value: "strict", label: "Strict" },
+            { value: "paranoid", label: "Paranoid" },
+          ]}
+        />
+
+        <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+          {presetMeta
+            ? presetMeta.summary
+            : "Custom mix of firewall rules — pick a preset above or review individual toggles in Apps & Firewall."}
+        </p>
+
+        {presetMeta ? (
+          <ul
+            className="space-y-1.5 rounded-[8px] p-3.5"
+            style={{
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            {presetMeta.bullets.map((bullet) => (
+              <li key={bullet} className="flex items-start gap-2 text-[12.5px]">
+                <ShieldCheck
+                  aria-hidden="true"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--status-green)" }}
+                />
+                <span>{bullet}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          state.firewallCustomHighlights.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5 rounded-[8px] p-3 text-[12px]"
+              style={{
+                background: "var(--status-amber-bg)",
+                border: "1px solid var(--status-amber-border)",
+                color: "var(--status-amber)",
+              }}
+            >
+              <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-medium">
+                {state.firewallCustomHighlights.join(" · ")}
+              </span>
+            </div>
+          )
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+            Your local files and notes never leave this PC.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenAppsFirewall}
+            className="cloak-btn-secondary"
+          >
+            Private words, spend cap &amp; rules…
+          </button>
+        </div>
+      </section>
+
+      {/* Windows Preferences & Quick Bar */}
+      <section aria-labelledby="prefs-heading" className="cloak-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
+        <div className="flex items-center justify-between gap-4 p-4">
+          <div className="min-w-0">
+            <h2 id="prefs-heading" className="text-[14px] font-semibold">
+              Floating Quick Bar
+            </h2>
+            <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+              Summon Cloak over any Windows app for instant 0ms local secret scrubbing and private replies.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <kbd
+              className="font-mono-cloak inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-semibold"
+              style={{
+                background: "var(--bg-card-subtle)",
+                border: "1px solid var(--border-strong)",
+              }}
+            >
+              <Command aria-hidden="true" className="h-3 w-3" />
+              Alt+Space
+            </kbd>
+            <button
+              type="button"
+              onClick={() => void onOpenQuickBar()}
+              className="cloak-btn-secondary"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={() => void onPreviewTripwire()}
+              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            >
+              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
+              Preview Tripwire
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-4 p-4"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="launch-login-switch" className="text-[13.5px] font-medium block">
+              Launch at login
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Starts Regents Cloak in the Windows system tray. Local models load on demand, and Tor starts only when a Tor route is active.
+            </p>
+          </div>
+          <Switch
+            id="launch-login-switch"
+            label="Launch at login"
+            checked={launchAtLogin}
+            onChange={onChangeLaunchAtLogin}
+          />
+        </div>
+
+        <div
+          className="flex items-center justify-between gap-4 p-4"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="save-history-switch" className="text-[13.5px] font-medium block">
+              Save chat history
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Off: new chats stay in RAM only and vanish when Cloak quits. Stored secrets use Windows DPAPI + owner-only DACL.
+            </p>
+          </div>
+          <Switch
+            id="save-history-switch"
+            label="Save chat history"
+            checked={saveChatHistory}
+            onChange={onChangeSaveChatHistory}
+          />
+        </div>
+      </section>
+    </div>
+  );
+}

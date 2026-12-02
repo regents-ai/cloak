@@ -1,0 +1,74 @@
+name: Windows Phase 1 CI
+
+on:
+  push:
+    branches: [main, "windows/**", "feat/windows-*"]
+  pull_request:
+    paths:
+      - "core/**"
+      - "windows/**"
+      - "guest/near/**"
+      - "guest/sender/**"
+      - ".github/workflows/windows-phase1.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-phase1:
+    name: Windows Rust Core, Engines & Tauri Shell
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust builds (core)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core -> core/target
+            guest/near -> guest/near/target
+            guest/sender -> guest/sender/target
+            windows/src-tauri -> windows/src-tauri/target
+
+      - name: Test shared Rust core workspace
+        run: cargo test --manifest-path core/Cargo.toml --all-targets
+
+      - name: Clippy check shared Rust core workspace
+        run: cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings
+
+      - name: Check guest/near on Windows
+        run: cargo check --manifest-path guest/near/Cargo.toml
+
+      - name: Check guest/sender on Windows
+        run: cargo check --manifest-path guest/sender/Cargo.toml
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+
+      - name: Build Windows Tauri frontend
+        working-directory: windows
+        run: |
+          pnpm install
+          pnpm build
+
+      - name: Clippy & test Windows Tauri Rust shell
+        run: |
+          cargo clippy --manifest-path windows/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path windows/src-tauri/Cargo.toml

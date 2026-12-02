@@ -1,0 +1,82 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Regents Cloak",
+  "version": "0.6.3",
+  "identifier": "sh.regents.cloak",
+  "build": {
+    "devUrl": "http://localhost:5173",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "pnpm dev",
+    "beforeBuildCommand": "pnpm build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Regents Cloak",
+        "url": "index.html",
+        "width": 1040,
+        "height": 720,
+        "minWidth": 860,
+        "minHeight": 580,
+        "resizable": true,
+        "center": true,
+        "decorations": true,
+        "transparent": false,
+        "visible": true
+      },
+      {
+        "label": "quickbar",
+        "title": "Cloak Quick Bar",
+        "url": "index.html?window=quickbar",
+        "width": 640,
+        "height": 420,
+        "resizable": false,
+        "center": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
+        "label": "tripwire",
+        "title": "Cloak Secret Tripwire",
+        "url": "index.html?window=tripwire",
+        "width": 440,
+        "height": 170,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "focus": false,
+        "visible": false,
+        "skipTaskbar": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:8742",
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "Private local and cloud AI firewall for Windows",
+    "longDescription": "Regents Cloak protects your AI chats, coding agents, MCP tools, and Git commits with a local-first privacy firewall, secret tripwire, and daily spend caps.",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

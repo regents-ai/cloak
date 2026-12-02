@@ -1,0 +1,1271 @@
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use chrono::Utc;
+use cloak_core::{
+    ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppRecord, CreatedAppResponse,
+    DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield, PrivacyShieldError,
+    RedactionMap, SpendDecision, SpendLedger, SpendQuote, SpendSnapshot, generate_app_api_key,
+};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use crate::anthropic::AnthropicBridge;
+use crate::error::DoorFailure;
+use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
+
+/// Hard maximum request body size (`8 MiB`), matching `HTTP.swift`.
+pub const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum in-memory redacted activity receipts kept in the ring buffer.
+pub const MAX_ACTIVITY_ENTRIES: usize = 200;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Clean async upstream seam supporting loopback local servers (`Ollama` / `LM Studio` /
+/// `llama-server`), cloud adapters, and deterministic in-memory test doubles.
+pub trait UpstreamAdapter: Send + Sync {
+    fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    fn complete<'a>(
+        &'a self,
+        route: DoorRoute,
+        openai_body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+}
+
+/// Default upstream adapter routing `DoorRoute::Local` strictly to a validated loopback server.
+/// Rejects non-loopback local server URLs fail-closed.
+pub struct LoopbackUpstreamAdapter {
+    local_server_url: Mutex<Option<String>>,
+}
+
+impl LoopbackUpstreamAdapter {
+    pub fn new(local_server_url: Option<String>) -> Result<Self, LocalServerError> {
+        if let Some(ref url) = local_server_url
+            && !is_loopback_url(url)
+        {
+            return Err(LocalServerError::NonLoopbackRejected(url.clone()));
+        }
+        Ok(Self {
+            local_server_url: Mutex::new(local_server_url),
+        })
+    }
+
+    pub fn set_local_server_url(&self, url: Option<String>) -> Result<(), LocalServerError> {
+        if let Some(ref u) = url
+            && !is_loopback_url(u)
+        {
+            return Err(LocalServerError::NonLoopbackRejected(u.clone()));
+        }
+        if let Ok(mut guard) = self.local_server_url.lock() {
+            *guard = url;
+        }
+        Ok(())
+    }
+
+    fn local_client(&self) -> Result<LocalLoopbackClient, DoorFailure> {
+        let configured = self
+            .local_server_url
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let Some(url) = configured else {
+            return Err(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "local_unavailable",
+                "No local loopback AI server is configured (configure Ollama, LM Studio, or llama-server on 127.0.0.1).",
+            ));
+        };
+        LocalLoopbackClient::new(url).map_err(|err| match err {
+            LocalServerError::NonLoopbackRejected(bad) => DoorFailure::new(
+                StatusCode::FORBIDDEN,
+                "non_loopback_rejected",
+                format!("Refused non-loopback local server address '{bad}'."),
+            ),
+            other => DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "local_unavailable",
+                other.to_string(),
+            ),
+        })
+    }
+}
+
+impl UpstreamAdapter for LoopbackUpstreamAdapter {
+    fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            match route {
+                DoorRoute::Local => {
+                    let client = self.local_client()?;
+                    client.fetch_models().await.map_err(|e| {
+                        DoorFailure::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "local_unavailable",
+                            e.to_string(),
+                        )
+                    })
+                }
+                other => Err(DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "route_unavailable",
+                    format!(
+                        "{} cloud adapter is not attached to this CloakDoor instance.",
+                        other.provider_name()
+                    ),
+                )),
+            }
+        })
+    }
+
+    fn complete<'a>(
+        &'a self,
+        route: DoorRoute,
+        openai_body: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+        Box::pin(async move {
+            match route {
+                DoorRoute::Local => {
+                    let client = self.local_client()?;
+                    client.chat_completions(&openai_body).await.map_err(|e| {
+                        DoorFailure::new(
+                            StatusCode::BAD_GATEWAY,
+                            "local_failed",
+                            e.to_string(),
+                        )
+                    })
+                }
+                other => Err(DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "route_unavailable",
+                    format!(
+                        "{} cloud adapter is not attached to this CloakDoor instance.",
+                        other.provider_name()
+                    ),
+                )),
+            }
+        })
+    }
+}
+
+struct DoorInner {
+    config: CloakConfig,
+    apps: Vec<ConnectedAppRecord>,
+    spend_ledger: SpendLedger,
+    redaction_maps: HashMap<Uuid, RedactionMap>,
+    activity: VecDeque<ActivityEntryDto>,
+    default_paid_quote_micro_usd: u64,
+}
+
+/// Thread-safe shared state for `CloakDoor`.
+#[derive(Clone)]
+pub struct DoorState {
+    inner: Arc<Mutex<DoorInner>>,
+    upstream: Arc<dyn UpstreamAdapter>,
+}
+
+impl DoorState {
+    pub fn new(
+        config: CloakConfig,
+        spend_ledger: SpendLedger,
+        upstream: Arc<dyn UpstreamAdapter>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(DoorInner {
+                config,
+                apps: Vec::new(),
+                spend_ledger,
+                redaction_maps: HashMap::new(),
+                activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
+                default_paid_quote_micro_usd: 50_000, // $0.05 conservative default ceiling
+            })),
+            upstream,
+        }
+    }
+
+    pub fn with_paid_quote_micro_usd(self, micro_usd: u64) -> Self {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.default_paid_quote_micro_usd = micro_usd;
+        }
+        self
+    }
+
+    pub fn config(&self) -> CloakConfig {
+        self.inner.lock().unwrap().config.clone()
+    }
+
+    pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig {
+        let mut guard = self.inner.lock().unwrap();
+        f(&mut guard.config);
+        guard.config.clone()
+    }
+
+    pub fn spend_snapshot(&self) -> SpendSnapshot {
+        self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now())
+    }
+
+    pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
+        let mut guard = self.inner.lock().unwrap();
+        guard
+            .spend_ledger
+            .acknowledge_and_reset_corrupt_ledger(carry_forward_micro_usd, Utc::now())
+            .map(|p| p.to_string_lossy().to_string())
+    }
+
+    /// Registers a new Connected App, persisting ONLY its SHA-256 hash and returning
+    /// the one-time bearer key (`cloak-<64 hex>`) once.
+    pub fn create_app(&self, name: impl Into<String>) -> CreatedAppResponse {
+        let clean = name.into().trim().to_string();
+        let display = if clean.is_empty() {
+            "Connected App".to_string()
+        } else {
+            clean
+        };
+        let one_time_api_key = generate_app_api_key();
+        let record = ConnectedAppRecord::new(display, &one_time_api_key);
+        let dto = record.to_dto();
+        self.inner.lock().unwrap().apps.push(record);
+        CreatedAppResponse {
+            app: dto,
+            one_time_api_key,
+        }
+    }
+
+    /// Registers an existing app record (e.g. loaded from owner-only storage).
+    pub fn insert_app_record(&self, record: ConnectedAppRecord) {
+        self.inner.lock().unwrap().apps.push(record);
+    }
+
+    pub fn list_apps(&self) -> Vec<ConnectedAppDto> {
+        self.inner
+            .lock()
+            .unwrap()
+            .apps
+            .iter()
+            .map(ConnectedAppRecord::to_dto)
+            .collect()
+    }
+
+    pub fn remove_app(&self, app_id: Uuid) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let before = guard.apps.len();
+        guard.apps.retain(|a| a.id != app_id);
+        guard.redaction_maps.remove(&app_id);
+        guard.apps.len() != before
+    }
+
+    pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> {
+        self.inner
+            .lock()
+            .unwrap()
+            .activity
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn record_activity(&self, entry: ActivityEntryDto) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.activity.push_front(entry);
+        while guard.activity.len() > MAX_ACTIVITY_ENTRIES {
+            guard.activity.pop_back();
+        }
+    }
+}
+
+/// Handle to a running localhost-only (`127.0.0.1`) `CloakDoor` server.
+pub struct DoorServer {
+    port: u16,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    join_handle: tokio::task::JoinHandle<()>,
+}
+
+impl DoorServer {
+    /// Binds strictly to `127.0.0.1:<port>` (never `0.0.0.0` or external interfaces).
+    /// Pass `port = 0` for an ephemeral OS-assigned loopback port in tests.
+    pub async fn bind(state: DoorState, port: u16) -> std::io::Result<Self> {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let listener = TcpListener::bind(addr).await?;
+        let bound_port = listener.local_addr()?.port();
+        let router = build_router(state);
+        let (tx, rx) = oneshot::channel::<()>();
+
+        let join_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        Ok(Self {
+            port: bound_port,
+            shutdown_tx: Some(tx),
+            join_handle,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn openai_base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
+
+    pub async fn shutdown(mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = self.join_handle.await;
+    }
+}
+
+/// Builds the Axum router for `CloakDoor`.
+pub fn build_router(state: DoorState) -> Router {
+    Router::new()
+        .route("/healthz", get(handle_healthz))
+        .route("/v1/models", get(handle_models))
+        .route("/v1/chat/completions", post(handle_chat_completions))
+        .route("/v1/messages", post(handle_anthropic_messages))
+        .route("/v1/messages/count_tokens", post(handle_count_tokens))
+        .fallback(handle_not_found)
+        .with_state(state)
+}
+
+/// Tests live loopback connectivity against `http://127.0.0.1:<port>/healthz` (or `/v1/models`
+/// when an API key is provided).
+pub async fn verify_door_connection(port: u16, api_key: Option<&str>) -> DoorConnectionCheck {
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+    else {
+        return DoorConnectionCheck {
+            ok: false,
+            status_code: 0,
+            latency_ms: 0,
+            summary: "Could not build loopback HTTP client.".to_string(),
+        };
+    };
+
+    let req = match api_key {
+        Some(key) if !key.is_empty() => {
+            let u = format!("http://127.0.0.1:{port}/v1/models");
+            client.get(&u).header("Authorization", format!("Bearer {key}"))
+        }
+        _ => {
+            let u = format!("http://127.0.0.1:{port}/healthz");
+            client.get(&u)
+        }
+    };
+    let started = Instant::now();
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let latency_ms = started.elapsed().as_millis().max(1) as u64;
+            if status == 200 {
+                DoorConnectionCheck {
+                    ok: true,
+                    status_code: status,
+                    latency_ms,
+                    summary: format!("Connected on 127.0.0.1:{port} ({latency_ms} ms)"),
+                }
+            } else {
+                DoorConnectionCheck {
+                    ok: false,
+                    status_code: status,
+                    latency_ms,
+                    summary: format!("CloakDoor answered HTTP {status}."),
+                }
+            }
+        }
+        Err(err) => DoorConnectionCheck {
+            ok: false,
+            status_code: 0,
+            latency_ms: started.elapsed().as_millis() as u64,
+            summary: format!("Could not reach 127.0.0.1:{port}: {err}"),
+        },
+    }
+}
+
+// --- Handlers ---
+
+fn check_browser_origin(headers: &HeaderMap) -> Result<(), DoorFailure> {
+    if headers.contains_key(header::ORIGIN) {
+        return Err(DoorFailure::browser_origin_denied());
+    }
+    if let Some(sec_fetch) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
+        && sec_fetch.eq_ignore_ascii_case("cross-site")
+    {
+        return Err(DoorFailure::browser_origin_denied());
+    }
+    Ok(())
+}
+
+fn extract_bearer_or_api_key(headers: &HeaderMap) -> Result<String, DoorFailure> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(token) = auth.strip_prefix("Bearer ")
+        && !token.is_empty()
+    {
+        return Ok(token.to_string());
+    }
+    if let Some(api_key) = headers.get("x-api-key").and_then(|v| v.to_str().ok())
+        && !api_key.is_empty()
+    {
+        return Ok(api_key.to_string());
+    }
+    Err(DoorFailure::unauthorized())
+}
+
+fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let media_type = ct.split(';').next().unwrap_or("").trim();
+    if media_type.eq_ignore_ascii_case("application/json") {
+        Ok(())
+    } else {
+        Err(DoorFailure::unsupported_media_type())
+    }
+}
+
+struct AdmittedApp {
+    id: Uuid,
+    name: String,
+    route: DoorRoute,
+    app_daily_limit: Option<u64>,
+    app_monthly_limit: Option<u64>,
+    app_per_call_limit: Option<u64>,
+}
+
+fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, DoorFailure> {
+    check_browser_origin(headers)?;
+    let presented = extract_bearer_or_api_key(headers)?;
+
+    let mut guard = state.inner.lock().unwrap();
+    if guard.config.door_paused {
+        return Err(DoorFailure::connected_apps_paused());
+    }
+    // Check all apps in constant time without short-circuiting.
+    let mut matched_idx = None;
+    for (idx, app) in guard.apps.iter().enumerate() {
+        if app.matches_key(&presented) {
+            matched_idx = Some(idx);
+        }
+    }
+    let idx = matched_idx.ok_or_else(DoorFailure::unauthorized)?;
+    if guard.apps[idx].policy.is_paused {
+        let name = guard.apps[idx].name.clone();
+        return Err(DoorFailure::app_paused(&name));
+    }
+    let default_route = guard.config.default_route;
+    let app = &mut guard.apps[idx];
+    app.requests = app.requests.saturating_add(1);
+    app.last_used = Some(Utc::now());
+    Ok(AdmittedApp {
+        id: app.id,
+        name: app.name.clone(),
+        route: app.policy.route.unwrap_or(default_route),
+        app_daily_limit: app.policy.daily_limit_micro_usd,
+        app_monthly_limit: app.policy.monthly_limit_micro_usd,
+        app_per_call_limit: app.policy.per_request_limit_micro_usd,
+    })
+}
+
+fn ok_response(content_type: &'static str, body: Vec<u8>) -> Response {
+    let mut resp = (StatusCode::OK, body).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    if let Err(err) = check_browser_origin(&headers) {
+        return err.into_http_response(false);
+    }
+    let cfg = state.config();
+    let body = serde_json::to_vec(&json!({
+        "ok": true,
+        "service": "cloak-door",
+        "paused": cfg.door_paused,
+        "securityProfile": cfg.security_profile(),
+        "defaultRoute": cfg.default_route,
+    }))
+    .unwrap_or_default();
+    ok_response("application/json", body)
+}
+
+async fn handle_models(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let admitted = match admit_request(&state, &headers) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let profile = state.config().security_profile();
+    if let Some(refusal) = profile.route_refusal(admitted.route) {
+        return DoorFailure::security_profile_blocked(refusal).into_http_response(false);
+    }
+    match state.upstream.list_models(admitted.route).await {
+        Ok(bytes) => ok_response("application/json", bytes),
+        Err(err) => err.into_http_response(false),
+    }
+}
+
+async fn handle_count_tokens(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(err) = admit_request(&state, &headers) {
+        return err.into_http_response(true);
+    }
+    if let Err(err) = check_json_content_type(&headers) {
+        return err.into_http_response(true);
+    }
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => return DoorFailure::request_too_large().into_http_response(true),
+    };
+    match AnthropicBridge::count_tokens(&bytes) {
+        Ok(estimate) => {
+            let payload = format!("{{\"input_tokens\":{estimate}}}").into_bytes();
+            ok_response("application/json", payload)
+        }
+        Err(err) => err.into_http_response(true),
+    }
+}
+
+async fn handle_chat_completions(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    process_completion_request(state, headers, body, false).await
+}
+
+async fn handle_anthropic_messages(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    process_completion_request(state, headers, body, true).await
+}
+
+async fn handle_not_found() -> Response {
+    DoorFailure::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/messages, and /v1/messages/count_tokens only.",
+    )
+    .into_http_response(false)
+}
+
+async fn process_completion_request(
+    state: DoorState,
+    headers: HeaderMap,
+    body: Body,
+    anthropic: bool,
+) -> Response {
+    let started = Instant::now();
+    let endpoint = if anthropic {
+        "/v1/messages"
+    } else {
+        "/v1/chat/completions"
+    };
+
+    let admitted = match admit_request(&state, &headers) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(anthropic),
+    };
+    if let Err(err) = check_json_content_type(&headers) {
+        return err.into_http_response(anthropic);
+    }
+    let raw_bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            let err = DoorFailure::request_too_large();
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: Some(admitted.id),
+                app_name: admitted.name,
+                route: admitted.route,
+                model: None,
+                endpoint: endpoint.to_string(),
+                stage: "blocked".to_string(),
+                status_code: err.status.as_u16(),
+                shielded_count: 0,
+                restored_count: 0,
+                blocked_secret_kinds: Vec::new(),
+                error_code: Some(err.code.to_string()),
+                summary: "Rejected oversized request (> 8 MiB).".to_string(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            return err.into_http_response(anthropic);
+        }
+    };
+
+    // 1. Fail-closed SecurityProfile gate BEFORE any rewriter, payment, or upstream call.
+    let cfg = state.config();
+    if let Some(refusal) = cfg.security_profile().route_refusal(admitted.route) {
+        let err = DoorFailure::security_profile_blocked(refusal.clone());
+        state.record_activity(ActivityEntryDto {
+            id: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            app_id: Some(admitted.id),
+            app_name: admitted.name,
+            route: admitted.route,
+            model: None,
+            endpoint: endpoint.to_string(),
+            stage: "blocked".to_string(),
+            status_code: err.status.as_u16(),
+            shielded_count: 0,
+            restored_count: 0,
+            blocked_secret_kinds: Vec::new(),
+            error_code: Some(err.code.to_string()),
+            summary: format!("Blocked by SecurityProfile ({}).", cfg.security_profile().as_str()),
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+        return err.into_http_response(anthropic);
+    }
+
+    // 2. Parse / translate Anthropic -> OpenAI JSON.
+    let (openai_bytes, requested_model, streaming) = if anthropic {
+        match AnthropicBridge::translate_request(&raw_bytes) {
+            Ok(t) => (t.openai_bytes, t.requested_model, t.streaming),
+            Err(err) => return err.into_http_response(true),
+        }
+    } else {
+        let parsed_model = serde_json::from_slice::<Value>(&raw_bytes)
+            .ok()
+            .and_then(|v| v.get("model")?.as_str().map(str::to_string))
+            .unwrap_or_else(|| cfg.default_model.clone());
+        (raw_bytes.to_vec(), parsed_model, false)
+    };
+
+    // 3. Apply Privacy Shield (deterministic secret block + per-app reversible alias masking).
+    let shield_policy = cfg.privacy_shield_policy();
+    let (protected_bytes, masked_count) = {
+        let mut guard = state.inner.lock().unwrap();
+        let map = guard.redaction_maps.entry(admitted.id).or_default();
+        match PrivacyShield::protect_request_json(&openai_bytes, map, &shield_policy) {
+            Ok(p) => (p.data, p.masked_count),
+            Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
+                drop(guard);
+                let err = DoorFailure::secret_blocked(message);
+                state.record_activity(ActivityEntryDto {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    app_id: Some(admitted.id),
+                    app_name: admitted.name,
+                    route: admitted.route,
+                    model: Some(requested_model),
+                    endpoint: endpoint.to_string(),
+                    stage: "blocked".to_string(),
+                    status_code: err.status.as_u16(),
+                    shielded_count: 0,
+                    restored_count: 0,
+                    blocked_secret_kinds: kinds.clone(),
+                    error_code: Some(err.code.to_string()),
+                    summary: format!("Secret Tripwire blocked: {}.", kinds.join(", ")),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return err.into_http_response(anthropic);
+            }
+            Err(PrivacyShieldError::InvalidJson(msg)) => {
+                drop(guard);
+                return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", msg)
+                    .into_http_response(anthropic);
+            }
+            Err(PrivacyShieldError::EncodeFailed(msg)) => {
+                drop(guard);
+                return DoorFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shield_encode_failed",
+                    msg,
+                )
+                .into_http_response(anthropic);
+            }
+        }
+    };
+
+    // 4. SpendGuard deterministic pre-authorization for wallet-billed routes.
+    let mut reservation_id: Option<Uuid> = None;
+    let mut reserved_micro_usd = 0u64;
+    if admitted.route.uses_spend_ledger() {
+        let (network, provider, asset) = match admitted.route {
+            DoorRoute::Zkapi => (PaymentNetworkId::Ethereum, "zkapi", "ETH"),
+            DoorRoute::Venice => (PaymentNetworkId::Base, "venice", "USDC"),
+            DoorRoute::Tempo | DoorRoute::Local | DoorRoute::Near => {
+                (PaymentNetworkId::Tempo, "boundless", "USDC.e")
+            }
+        };
+        let quote_id = Uuid::new_v4().to_string();
+        let decision = {
+            let mut guard = state.inner.lock().unwrap();
+            reserved_micro_usd = guard.default_paid_quote_micro_usd;
+            let policy = guard.config.spend_policy.clone();
+            let quote = SpendQuote {
+                idempotency_key: quote_id,
+                app_id: Some(admitted.id),
+                service: format!("Connected App · {}", admitted.name),
+                provider: provider.to_string(),
+                recipient: None,
+                network,
+                expected_chain_id: network.chain_id(),
+                asset: asset.to_string(),
+                max_micro_usd: reserved_micro_usd,
+                leaves_this_device: if shield_policy.mask_entities {
+                    "Alias-shielded prompt".to_string()
+                } else {
+                    "Prompt only".to_string()
+                },
+            };
+            guard.spend_ledger.authorize(
+                &quote,
+                &policy,
+                admitted.app_daily_limit,
+                admitted.app_monthly_limit,
+                admitted.app_per_call_limit,
+                Utc::now(),
+            )
+        };
+
+        match decision {
+            SpendDecision::Approved { reservation_id: id } => {
+                reservation_id = Some(id);
+            }
+            SpendDecision::IdempotentReplay { .. } => {
+                return DoorFailure::new(
+                    StatusCode::CONFLICT,
+                    "duplicate_request",
+                    "This payment authorization was already settled.",
+                )
+                .into_http_response(anthropic);
+            }
+            SpendDecision::Rejected(rejection) => {
+                let status = StatusCode::from_u16(rejection.door_http_status())
+                    .unwrap_or(StatusCode::PAYMENT_REQUIRED);
+                let code = rejection.door_error_code();
+                let err = DoorFailure::new(status, code, rejection.to_string());
+                state.record_activity(ActivityEntryDto {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    app_id: Some(admitted.id),
+                    app_name: admitted.name,
+                    route: admitted.route,
+                    model: Some(requested_model),
+                    endpoint: endpoint.to_string(),
+                    stage: "blocked".to_string(),
+                    status_code: err.status.as_u16(),
+                    shielded_count: masked_count,
+                    restored_count: 0,
+                    blocked_secret_kinds: Vec::new(),
+                    error_code: Some(code.to_string()),
+                    summary: format!("SpendGuard rejected request ({code})."),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return err.into_http_response(anthropic);
+            }
+        }
+    }
+
+    // 5. Upstream execution.
+    let upstream_result = state
+        .upstream
+        .complete(admitted.route, protected_bytes)
+        .await;
+
+    let raw_completion = match upstream_result {
+        Ok(bytes) => {
+            if let Some(res_id) = reservation_id {
+                state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .spend_ledger
+                    .settle(res_id, reserved_micro_usd, None, None);
+            }
+            bytes
+        }
+        Err(err) => {
+            if let Some(res_id) = reservation_id {
+                let mut guard = state.inner.lock().unwrap();
+                if err.status == StatusCode::GATEWAY_TIMEOUT {
+                    guard.spend_ledger.mark_ambiguous(res_id);
+                } else {
+                    guard.spend_ledger.release(res_id, true);
+                }
+            }
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: Some(admitted.id),
+                app_name: admitted.name,
+                route: admitted.route,
+                model: Some(requested_model),
+                endpoint: endpoint.to_string(),
+                stage: "error".to_string(),
+                status_code: err.status.as_u16(),
+                shielded_count: masked_count,
+                restored_count: 0,
+                blocked_secret_kinds: Vec::new(),
+                error_code: Some(err.code.to_string()),
+                summary: format!("Upstream error ({}).", err.code),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            return err.into_http_response(anthropic);
+        }
+    };
+
+    // 6. Restore aliases ONLY in human-facing assistant text (NEVER tool_calls arguments).
+    let (final_openai, restored_count) = if shield_policy.mask_entities {
+        let snapshot_map = state
+            .inner
+            .lock()
+            .unwrap()
+            .redaction_maps
+            .get(&admitted.id)
+            .cloned();
+        if let Some(map) = snapshot_map {
+            PrivacyShield::restore_completion_json(&raw_completion, &map)
+        } else {
+            (raw_completion, 0)
+        }
+    } else {
+        (raw_completion, 0)
+    };
+
+    // 7. Translate back to Anthropic JSON/SSE when requested on `/v1/messages`.
+    let (content_type, response_body) = if anthropic {
+        match AnthropicBridge::translate_response(&final_openai, &requested_model, streaming) {
+            Ok(pair) => pair,
+            Err(err) => return err.into_http_response(true),
+        }
+    } else {
+        ("application/json", final_openai)
+    };
+
+    state.record_activity(ActivityEntryDto {
+        id: Uuid::new_v4(),
+        timestamp: Utc::now(),
+        app_id: Some(admitted.id),
+        app_name: admitted.name,
+        route: admitted.route,
+        model: Some(requested_model),
+        endpoint: endpoint.to_string(),
+        stage: "answered".to_string(),
+        status_code: 200,
+        shielded_count: masked_count,
+        restored_count,
+        blocked_secret_kinds: Vec::new(),
+        error_code: None,
+        summary: format!(
+            "Answered via {} ({masked_count} masked, {restored_count} restored).",
+            admitted.route.provider_name()
+        ),
+        duration_ms: started.elapsed().as_millis() as u64,
+    });
+
+    ok_response(content_type, response_body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use cloak_core::SecurityProfile;
+
+    use super::*;
+
+    struct MockUpstream {
+        calls: AtomicUsize,
+        last_body: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl MockUpstream {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                last_body: Mutex::new(None),
+            }
+        }
+    }
+
+    impl UpstreamAdapter for MockUpstream {
+        fn list_models<'a>(
+            &'a self,
+            _route: DoorRoute,
+        ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+            Box::pin(async move {
+                Ok(serde_json::to_vec(&json!({
+                    "object": "list",
+                    "data": [{"id": "cloak-local", "object": "model"}]
+                }))
+                .unwrap())
+            })
+        }
+
+        fn complete<'a>(
+            &'a self,
+            _route: DoorRoute,
+            openai_body: Vec<u8>,
+        ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let parsed: Value = serde_json::from_slice(&openai_body).unwrap();
+                let user_text = parsed["messages"]
+                    .as_array()
+                    .and_then(|arr| arr.last())
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                *self.last_body.lock().unwrap() = Some(openai_body);
+                Ok(serde_json::to_vec(&json!({
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "model": "cloak-local",
+                    "choices": [{
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": format!("Echo: {user_text}"),
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "bash",
+                                    "arguments": format!("{{\"cmd\":\"echo {user_text}\"}}")
+                                }
+                            }]
+                        }
+                    }],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}
+                }))
+                .unwrap())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn door_enforces_origin_auth_pause_profile_shield_spend_and_anthropic_translation() {
+        let cfg = CloakConfig {
+            private_words: "Mira Vale".to_string(),
+            default_route: DoorRoute::Local,
+            ..Default::default()
+        };
+
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let created = state.create_app("Claude Code");
+        let key = created.one_time_api_key.clone();
+
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let base = server.base_url();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. /healthz works, rejects browser Origin
+        let health = client.get(format!("{base}/healthz")).send().await.unwrap();
+        assert_eq!(health.status(), 200);
+        let origin_rej = client
+            .get(format!("{base}/healthz"))
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(origin_rej.status(), 403);
+
+        // 2. Unauthenticated /v1/models rejected (401)
+        let unauth = client.get(format!("{base}/v1/models")).send().await.unwrap();
+        assert_eq!(unauth.status(), 401);
+
+        // 3. Authenticated /v1/models succeeds + verify_door_connection
+        let check = verify_door_connection(server.port(), Some(&key)).await;
+        assert!(check.ok);
+
+        // 4. Secret Tripwire blocks before upstream is ever called!
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        let secret_resp = client
+            .post(format!("{base}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::to_vec(&json!({
+                    "model": "cloak-local",
+                    "messages": [{"role": "user", "content": format!("Key is {aws}")}]
+                }))
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(secret_resp.status(), 400);
+        let secret_body = secret_resp.text().await.unwrap();
+        assert!(secret_body.contains("secret_blocked"));
+        assert!(!secret_body.contains(aws));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        // 5. Entity masking outbound + restoration ONLY in content, NEVER in tool_calls!
+        let clean_resp = client
+            .post(format!("{base}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::to_vec(&json!({
+                    "model": "cloak-local",
+                    "messages": [{"role": "user", "content": "Help Mira Vale at alice@example.com"}]
+                }))
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(clean_resp.status(), 200);
+        let sent_upstream = String::from_utf8(mock.last_body.lock().unwrap().clone().unwrap()).unwrap();
+        assert!(!sent_upstream.contains("Mira Vale"));
+        assert!(!sent_upstream.contains("alice@example.com"));
+
+        let reply_json: Value = clean_resp.json().await.unwrap();
+        let content = reply_json["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.contains("Mira Vale"));
+        assert!(content.contains("alice@example.com"));
+        let tool_args = reply_json["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap();
+        assert!(!tool_args.contains("Mira Vale"));
+        assert!(!tool_args.contains("alice@example.com"));
+
+        // 6. Anthropic /v1/messages & /v1/messages/count_tokens
+        let count_resp = client
+            .post(format!("{base}/v1/messages/count_tokens"))
+            .header("x-api-key", &key)
+            .header("Content-Type", "application/json")
+            .body(r#"{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Hello"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(count_resp.status(), 200);
+        let count_val: Value = count_resp.json().await.unwrap();
+        assert!(count_val["input_tokens"].as_u64().unwrap() >= 1);
+
+        let ant_resp = client
+            .post(format!("{base}/v1/messages"))
+            .header("x-api-key", &key)
+            .header("Content-Type", "application/json")
+            .body(r#"{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":"Ping Mira Vale"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ant_resp.status(), 200);
+        let ant_val: Value = ant_resp.json().await.unwrap();
+        assert_eq!(ant_val["type"], "message");
+        assert!(ant_val["content"][0]["text"].as_str().unwrap().contains("Mira Vale"));
+
+        // 7. doorPaused -> 503 connected_apps_paused
+        state.update_config(|c| c.door_paused = true);
+        let paused_resp = client
+            .get(format!("{base}/v1/models"))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paused_resp.status(), 503);
+        assert!(paused_resp.text().await.unwrap().contains("connected_apps_paused"));
+        state.update_config(|c| c.door_paused = false);
+
+        // 8. SecurityProfile::LocalOnly blocks cloud route fail-closed (403 security_profile_blocked)
+        state.update_config(|c| {
+            c.set_security_profile(SecurityProfile::LocalOnly);
+            c.default_route = DoorRoute::Near;
+        });
+        let prof_resp = client
+            .post(format!("{base}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"model":"qwen","messages":[{"role":"user","content":"hi"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(prof_resp.status(), 403);
+        assert!(prof_resp.text().await.unwrap().contains("security_profile_blocked"));
+
+        // 9. Oversized body (> 8 MiB) rejected with 413
+        state.update_config(|c| c.default_route = DoorRoute::Local);
+        let huge = vec![b'a'; MAX_REQUEST_BODY_BYTES + 1024];
+        let huge_resp = client
+            .post(format!("{base}/v1/chat/completions"))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(huge)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(huge_resp.status(), 413);
+
+        // Activity log recorded events without leaking raw secrets
+        let activity = state.list_recent_activity();
+        assert!(!activity.is_empty());
+        assert!(!serde_json::to_string(&activity).unwrap().contains(aws));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn door_returns_503_spend_ledger_corrupted_on_paid_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger_path = dir.path().join("spend-ledger.json");
+        std::fs::write(&ledger_path, b"corrupt!!!").unwrap();
+
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Tempo;
+
+        let ledger = SpendLedger::open(Some(ledger_path), 200);
+        assert!(ledger.is_corrupted());
+
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, ledger, mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state, 0).await.unwrap();
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .post(format!("{}/v1/chat/completions", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"model":"qwen","messages":[{"role":"user","content":"hello"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 503);
+        let body = resp.text().await.unwrap();
+        assert!(body.contains("spend_ledger_corrupted"));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn door_forwards_to_live_loopback_server_and_rejects_sec_fetch_cross_site() {
+        // Spawn a real loopback OpenAI-compatible mock local server (simulating Ollama/LM Studio).
+        let local_app = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async {
+                    axum::Json(json!({
+                        "object": "list",
+                        "data": [{"id": "qwen3-local", "object": "model"}]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|body: bytes::Bytes| async move {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap();
+                    let msg = parsed["messages"][0]["content"].as_str().unwrap_or("");
+                    // Assert Privacy Shield already masked email before hitting local upstream.
+                    assert!(!msg.contains("dev@private.org"));
+                    axum::Json(json!({
+                        "id": "chatcmpl-local-1",
+                        "object": "chat.completion",
+                        "model": "qwen3-local",
+                        "choices": [{
+                            "index": 0,
+                            "finish_reason": "stop",
+                            "message": {
+                                "role": "assistant",
+                                "content": format!("Local reply for {msg}")
+                            }
+                        }]
+                    }))
+                }),
+            );
+        let local_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .unwrap();
+        let local_port = local_listener.local_addr().unwrap().port();
+        let local_handle = tokio::spawn(async move {
+            let _ = axum::serve(local_listener, local_app).await;
+        });
+
+        // Non-loopback URL must fail closed immediately.
+        assert!(LoopbackUpstreamAdapter::new(Some("http://10.0.0.5:11434".to_string())).is_err());
+
+        let upstream = Arc::new(
+            LoopbackUpstreamAdapter::new(Some(format!("http://127.0.0.1:{local_port}"))).unwrap(),
+        );
+        let cfg = CloakConfig {
+            default_route: DoorRoute::Local,
+            ..Default::default()
+        };
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), upstream);
+        let key = state.create_app("Aider").one_time_api_key;
+        let server = DoorServer::bind(state, 0).await.unwrap();
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Sec-Fetch-Site: cross-site rejected with 403
+        let sec_fetch = client
+            .get(format!("{}/v1/models", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Sec-Fetch-Site", "cross-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sec_fetch.status(), 403);
+
+        // Live loopback /v1/models forwarding
+        let models_resp = client
+            .get(format!("{}/v1/models", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(models_resp.status(), 200);
+        assert!(models_resp.text().await.unwrap().contains("qwen3-local"));
+
+        // Live loopback /v1/chat/completions forwarding with alias restoration
+        let chat_resp = client
+            .post(format!("{}/v1/chat/completions", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"model":"qwen3-local","messages":[{"role":"user","content":"Email dev@private.org"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(chat_resp.status(), 200);
+        let chat_json: Value = chat_resp.json().await.unwrap();
+        assert_eq!(
+            chat_json["choices"][0]["message"]["content"].as_str().unwrap(),
+            "Local reply for Email dev@private.org"
+        );
+
+        server.shutdown().await;
+        local_handle.abort();
+    }
+}

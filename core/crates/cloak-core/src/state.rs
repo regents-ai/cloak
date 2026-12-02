@@ -1,0 +1,510 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use rand::RngCore;
+use rand::rngs::OsRng;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::firewall::{
+    FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
+};
+use crate::privacy_shield::PrivacyShieldPolicy;
+use crate::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
+use crate::spend_guard::{PaymentNetworkId, SpendPolicy, SpendSnapshot};
+use crate::storage;
+
+pub const DEFAULT_DOOR_PORT: u16 = 8742;
+
+/// Generates a fresh one-time Connected App bearer key (`cloak-<64 lowercase hex>`).
+/// Only its SHA-256 hash should ever be persisted.
+pub fn generate_app_api_key() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    format!("cloak-{}", hex::encode(bytes))
+}
+
+/// Computes the 32-byte SHA-256 fingerprint of an API key.
+pub fn hash_api_key(key: &str) -> [u8; 32] {
+    let digest = Sha256::digest(key.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// Constant-time byte-slice equality (never short-circuits on first differing byte).
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Per-app routing, pause, and spending overrides persisted alongside a Connected App.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAppPolicy {
+    pub route: Option<DoorRoute>,
+    pub model_override: Option<String>,
+    #[serde(default)]
+    pub allowed_alternatives: Vec<DoorRoute>,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
+    pub daily_limit_micro_usd: Option<u64>,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
+    pub monthly_limit_micro_usd: Option<u64>,
+    #[serde(rename = "perRequestLimitMicroUSD", alias = "perRequestLimitMicroUsd")]
+    pub per_request_limit_micro_usd: Option<u64>,
+    pub is_paused: bool,
+}
+
+/// Internal persisted record for one Connected App. Stores ONLY the SHA-256 hex digest
+/// of its one-time key — never the plaintext key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAppRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub added_at: DateTime<Utc>,
+    pub key_sha256_hex: String,
+    #[serde(default)]
+    pub requests: u64,
+    pub last_used: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub policy: ConnectedAppPolicy,
+}
+
+impl ConnectedAppRecord {
+    pub fn new(name: impl Into<String>, raw_key: &str) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            added_at: Utc::now(),
+            key_sha256_hex: hex::encode(hash_api_key(raw_key)),
+            requests: 0,
+            last_used: None,
+            policy: ConnectedAppPolicy::default(),
+        }
+    }
+
+    pub fn matches_key(&self, presented_key: &str) -> bool {
+        let Ok(stored) = hex::decode(&self.key_sha256_hex) else {
+            return false;
+        };
+        let presented = hash_api_key(presented_key);
+        constant_time_eq(&stored, &presented)
+    }
+
+    pub fn to_dto(&self) -> ConnectedAppDto {
+        ConnectedAppDto {
+            id: self.id,
+            name: self.name.clone(),
+            added_at: self.added_at,
+            requests: self.requests,
+            last_used: self.last_used,
+            policy: self.policy.clone(),
+        }
+    }
+}
+
+/// Public IPC DTO for one Connected App (structurally omits key hash and raw key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAppDto {
+    pub id: Uuid,
+    pub name: String,
+    pub added_at: DateTime<Utc>,
+    pub requests: u64,
+    pub last_used: Option<DateTime<Utc>>,
+    pub policy: ConnectedAppPolicy,
+}
+
+/// Response from `create_connected_app(name)` returning the one-time bearer key once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedAppResponse {
+    pub app: ConnectedAppDto,
+    pub one_time_api_key: String,
+}
+
+/// Structurally redacted "What Cloak blocked or sent" receipt for Connected Apps.
+/// Never contains raw secrets or unredacted prompt text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEntryDto {
+    pub id: Uuid,
+    pub timestamp: DateTime<Utc>,
+    pub app_id: Option<Uuid>,
+    pub app_name: String,
+    pub route: DoorRoute,
+    pub model: Option<String>,
+    pub endpoint: String,
+    pub stage: String,
+    pub status_code: u16,
+    pub shielded_count: usize,
+    pub restored_count: usize,
+    pub blocked_secret_kinds: Vec<String>,
+    pub error_code: Option<String>,
+    pub summary: String,
+    pub duration_ms: u64,
+}
+
+/// Result of testing live loopback connectivity (`test_door_connection`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorConnectionCheck {
+    pub ok: bool,
+    pub status_code: u16,
+    pub latency_ms: u64,
+    pub summary: String,
+}
+
+/// Result of `scrub_preview(text, maskEntities)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubPreviewResult {
+    pub scrubbed: String,
+    pub secret_count: usize,
+    pub secret_kinds: Vec<String>,
+    pub entity_count: usize,
+}
+
+/// Request DTO for `send_chat_turn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurnRequest {
+    pub route: DoorRoute,
+    pub model: Option<String>,
+    pub prompt: String,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+}
+
+/// Response DTO for `send_chat_turn`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurnResponse {
+    pub answer: String,
+    pub route: DoorRoute,
+    pub model: String,
+    pub shielded_count: usize,
+    pub restored_count: usize,
+    pub blocked_secret_kinds: Vec<String>,
+}
+
+/// Patch DTO for `update_firewall_rule(patch)` matching `docs/windows-plan.md` Section 3.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallRulePatch {
+    pub block_secrets: Option<bool>,
+    #[serde(rename = "tripwireHUD", alias = "tripwireHud")]
+    pub tripwire_hud: Option<bool>,
+    pub mask_entities: Option<bool>,
+    #[serde(
+        rename = "neuralPIIFailurePolicyIsBlock",
+        alias = "neuralPiiFailurePolicyIsBlock"
+    )]
+    pub neural_pii_failure_policy_is_block: Option<bool>,
+    pub spend_guard_enabled: Option<bool>,
+    pub rewrite_mode: Option<FirewallRewriteMode>,
+    pub token_tor: Option<bool>,
+    pub near_tor: Option<bool>,
+    pub near_require_signature: Option<bool>,
+    pub cover: Option<bool>,
+    pub clipboard_secret_guard: Option<bool>,
+    pub boundless_attribution: Option<bool>,
+    pub private_words: Option<String>,
+}
+
+/// Public Spend Policy DTO matching `docs/windows-plan.md` Section 3.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendPolicyDto {
+    pub enabled: bool,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
+    pub daily_limit_micro_usd: u64,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
+    pub monthly_limit_micro_usd: Option<u64>,
+    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")]
+    pub per_call_limit_micro_usd: u64,
+    pub allowed_networks: Vec<PaymentNetworkId>,
+    pub allowed_providers: Vec<String>,
+    pub allowed_recipients: Vec<String>,
+}
+
+impl From<&SpendPolicy> for SpendPolicyDto {
+    fn from(policy: &SpendPolicy) -> Self {
+        Self {
+            enabled: policy.enabled,
+            daily_limit_micro_usd: policy.daily_limit_micro_usd,
+            monthly_limit_micro_usd: policy.monthly_limit_micro_usd,
+            per_call_limit_micro_usd: policy.per_call_limit_micro_usd,
+            allowed_networks: policy.allowed_networks.iter().copied().collect(),
+            allowed_providers: policy.allowed_providers.iter().cloned().collect(),
+            allowed_recipients: policy.allowed_recipients.iter().cloned().collect(),
+        }
+    }
+}
+
+/// Patch DTO for `update_spend_policy(patch)`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendPolicyPatch {
+    pub enabled: Option<bool>,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
+    pub daily_limit_micro_usd: Option<u64>,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
+    pub monthly_limit_micro_usd: Option<Option<u64>>,
+    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")]
+    pub per_call_limit_micro_usd: Option<u64>,
+    pub allowed_networks: Option<Vec<PaymentNetworkId>>,
+    pub allowed_providers: Option<Vec<String>>,
+    pub allowed_recipients: Option<Vec<String>>,
+}
+
+/// Persisted core Cloak configuration stored in an owner-only JSON file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloakConfig {
+    pub firewall_snapshot: FirewallSettingsSnapshot,
+    pub door_port: u16,
+    pub door_paused: bool,
+    pub default_route: DoorRoute,
+    pub default_model: String,
+    pub smart_auto_failover: bool,
+    pub private_words: String,
+    pub spend_policy: SpendPolicy,
+    #[serde(default)]
+    pub local_server_url: Option<String>,
+}
+
+impl Default for CloakConfig {
+    fn default() -> Self {
+        Self {
+            firewall_snapshot: FirewallSettingsSnapshot::fresh_defaults(),
+            door_port: DEFAULT_DOOR_PORT,
+            door_paused: false,
+            default_route: DoorRoute::Local,
+            default_model: "cloak-local".to_string(),
+            smart_auto_failover: false,
+            private_words: String::new(),
+            spend_policy: SpendPolicy::enabled_defaults(),
+            local_server_url: None,
+        }
+    }
+}
+
+impl CloakConfig {
+    pub fn default_path() -> PathBuf {
+        storage::default_data_dir().join("config.json")
+    }
+
+    pub fn load_or_default(path: &Path) -> Self {
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        storage::write_owner_only_atomically(path, &bytes)
+    }
+
+    pub fn security_profile(&self) -> SecurityProfile {
+        self.firewall_snapshot.security_profile
+    }
+
+    pub fn set_security_profile(&mut self, profile: SecurityProfile) {
+        self.firewall_snapshot.security_profile = profile;
+        if !profile.allows_boundless_attribution() {
+            self.firewall_snapshot.boundless_attribution = false;
+        }
+    }
+
+    pub fn apply_firewall_preset(&mut self, preset: FirewallPreset) {
+        self.firewall_snapshot = FirewallLevel::applying(preset, &self.firewall_snapshot);
+        self.spend_policy.enabled = self.firewall_snapshot.spend_guard_enabled;
+    }
+
+    pub fn apply_firewall_patch(&mut self, patch: FirewallRulePatch) {
+        if let Some(v) = patch.block_secrets {
+            self.firewall_snapshot.block_secrets = v;
+        }
+        if let Some(v) = patch.tripwire_hud {
+            self.firewall_snapshot.tripwire_hud = v;
+        }
+        if let Some(v) = patch.mask_entities {
+            self.firewall_snapshot.mask_entities = v;
+        }
+        if let Some(v) = patch.neural_pii_failure_policy_is_block {
+            self.firewall_snapshot.neural_pii_failure_policy_is_block = v;
+        }
+        if let Some(v) = patch.spend_guard_enabled {
+            self.firewall_snapshot.spend_guard_enabled = v;
+            self.spend_policy.enabled = v;
+        }
+        if let Some(v) = patch.rewrite_mode {
+            self.firewall_snapshot.rewrite_mode = v;
+        }
+        if let Some(v) = patch.token_tor {
+            self.firewall_snapshot.token_tor = v;
+        }
+        if let Some(v) = patch.near_tor {
+            self.firewall_snapshot.near_tor = v;
+        }
+        if let Some(v) = patch.near_require_signature {
+            self.firewall_snapshot.near_require_signature = v;
+        }
+        if let Some(v) = patch.cover {
+            self.firewall_snapshot.cover = v;
+        }
+        if let Some(v) = patch.clipboard_secret_guard {
+            self.firewall_snapshot.clipboard_secret_guard = v;
+        }
+        if let Some(v) = patch.boundless_attribution {
+            self.firewall_snapshot.boundless_attribution =
+                v && self.firewall_snapshot.security_profile.allows_boundless_attribution();
+        }
+        if let Some(words) = patch.private_words {
+            self.private_words = words;
+        }
+    }
+
+    pub fn apply_spend_policy_patch(&mut self, patch: SpendPolicyPatch) {
+        if let Some(enabled) = patch.enabled {
+            self.spend_policy.enabled = enabled;
+            self.firewall_snapshot.spend_guard_enabled = enabled;
+        }
+        if let Some(daily) = patch.daily_limit_micro_usd {
+            self.spend_policy.daily_limit_micro_usd = daily;
+        }
+        if let Some(monthly) = patch.monthly_limit_micro_usd {
+            self.spend_policy.monthly_limit_micro_usd = monthly;
+        }
+        if let Some(per_call) = patch.per_call_limit_micro_usd {
+            self.spend_policy.per_call_limit_micro_usd = per_call;
+        }
+        if let Some(nets) = patch.allowed_networks {
+            self.spend_policy.allowed_networks = nets.into_iter().collect();
+        }
+        if let Some(providers) = patch.allowed_providers {
+            self.spend_policy.allowed_providers =
+                providers.into_iter().map(|s| s.to_lowercase()).collect();
+        }
+        if let Some(recipients) = patch.allowed_recipients {
+            self.spend_policy.allowed_recipients =
+                recipients.into_iter().map(|s| s.to_lowercase()).collect();
+        }
+    }
+
+    pub fn privacy_shield_policy(&self) -> PrivacyShieldPolicy {
+        PrivacyShieldPolicy {
+            block_secrets: self.firewall_snapshot.block_secrets,
+            mask_entities: self.firewall_snapshot.mask_entities,
+            neural_pii: false,
+            neural_pii_failure_policy: if self.firewall_snapshot.neural_pii_failure_policy_is_block
+            {
+                crate::privacy_shield::NeuralPIIFailurePolicy::Block
+            } else {
+                crate::privacy_shield::NeuralPIIFailurePolicy::AllowDegradedRegexOnly
+            },
+            private_terms: PrivacyShieldPolicy::parse_private_terms(&self.private_words),
+        }
+    }
+
+    pub fn to_snapshot(&self, door_running: bool, spend_snapshot: SpendSnapshot) -> AppStateSnapshot {
+        let level = FirewallLevel::detect(&self.firewall_snapshot);
+        let highlights = FirewallLevel::custom_highlights(&self.firewall_snapshot);
+        AppStateSnapshot {
+            security_profile: self.firewall_snapshot.security_profile,
+            firewall_level: level,
+            firewall_snapshot: self.firewall_snapshot.clone(),
+            firewall_custom_highlights: highlights,
+            door_port: self.door_port,
+            door_running,
+            door_paused: self.door_paused,
+            default_route: self.default_route,
+            default_model: self.default_model.clone(),
+            smart_auto_failover: self.smart_auto_failover,
+            private_words: self.private_words.clone(),
+            spend_snapshot,
+            spend_policy: SpendPolicyDto::from(&self.spend_policy),
+            platform: PlatformKind::current(),
+        }
+    }
+}
+
+/// Complete app state snapshot matching `docs/windows-plan.md` Section 3 (`camelCase` JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateSnapshot {
+    pub security_profile: SecurityProfile,
+    pub firewall_level: FirewallLevel,
+    pub firewall_snapshot: FirewallSettingsSnapshot,
+    pub firewall_custom_highlights: Vec<String>,
+    pub door_port: u16,
+    pub door_running: bool,
+    pub door_paused: bool,
+    pub default_route: DoorRoute,
+    pub default_model: String,
+    pub smart_auto_failover: bool,
+    pub private_words: String,
+    pub spend_snapshot: SpendSnapshot,
+    pub spend_policy: SpendPolicyDto,
+    pub platform: PlatformKind,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_key_format_and_constant_time_verification() {
+        let key = generate_app_api_key();
+        assert!(key.starts_with("cloak-"));
+        assert_eq!(key.len(), 6 + 64);
+        assert!(key[6..].bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let app = ConnectedAppRecord::new("Claude Code", &key);
+        assert!(app.matches_key(&key));
+        assert!(!app.matches_key("cloak-0000"));
+        assert!(!serde_json::to_string(&app).unwrap().contains(&key));
+    }
+
+    #[test]
+    fn app_state_snapshot_matches_windows_plan_json_contract() {
+        let cfg = CloakConfig::default();
+        let snap = cfg.to_snapshot(true, SpendSnapshot::default());
+        let val = serde_json::to_value(&snap).unwrap();
+        let obj = val.as_object().unwrap();
+
+        for required in [
+            "securityProfile",
+            "firewallLevel",
+            "firewallSnapshot",
+            "firewallCustomHighlights",
+            "doorPort",
+            "doorRunning",
+            "doorPaused",
+            "defaultRoute",
+            "defaultModel",
+            "smartAutoFailover",
+            "privateWords",
+            "spendSnapshot",
+            "spendPolicy",
+            "platform",
+        ] {
+            assert!(obj.contains_key(required), "Missing JSON field {required}");
+        }
+        assert_eq!(obj["securityProfile"], "privateCloud");
+        assert_eq!(obj["firewallLevel"], "standard");
+        assert_eq!(obj["doorPort"], 8742);
+    }
+}

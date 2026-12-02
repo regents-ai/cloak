@@ -1,0 +1,494 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Cloud,
+  Cpu,
+  MessageSquare,
+  Moon,
+  Settings,
+  Shield,
+  ShieldCheck,
+  Sun,
+} from "lucide-react";
+import {
+  SECURITY_PROFILE_META,
+  type ActivityEntryDto,
+  type AppStateSnapshot,
+  type ConnectedAppDto,
+  type DetectedCodingTool,
+  type DoorRoute,
+  type FirewallPreset,
+  type FirewallRulePatch,
+  type SecurityProfile,
+  type SpendPolicyPatch,
+  type TripwireDecision,
+} from "./types/cloak";
+import { cloakIpc, isTauriRuntime } from "./lib/ipc";
+import { CloakTileLogo } from "./components/BrandMark";
+import { GeneralView } from "./views/GeneralView";
+import { AppsFirewallView } from "./views/AppsFirewallView";
+import { ChatView } from "./views/ChatView";
+import { LocalModelsView } from "./views/LocalModelsView";
+import { PrivateCloudView } from "./views/PrivateCloudView";
+import { QuickBarWindow } from "./windows/QuickBarWindow";
+import { TripwireHudWindow } from "./windows/TripwireHudWindow";
+
+type NavSection = "chat" | "apps" | "local" | "cloud" | "general";
+
+const NAV_ITEMS: Array<{
+  id: NavSection;
+  label: string;
+  icon: typeof MessageSquare;
+}> = [
+  { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "apps", label: "Apps & Firewall", icon: Shield },
+  { id: "local", label: "Local Models", icon: Cpu },
+  { id: "cloud", label: "Private Cloud", icon: Cloud },
+  { id: "general", label: "General", icon: Settings },
+];
+
+export function App() {
+  const windowKind =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("window")
+      : null;
+
+  if (windowKind === "quickbar") {
+    return <QuickBarWindow />;
+  }
+  if (windowKind === "tripwire") {
+    return <TripwireHudWindow />;
+  }
+
+  return <MainShell />;
+}
+
+function MainShell() {
+  const [section, setSection] = useState<NavSection>("apps");
+  const [state, setState] = useState<AppStateSnapshot | null>(null);
+  const [tools, setTools] = useState<DetectedCodingTool[]>([]);
+  const [apps, setApps] = useState<ConnectedAppDto[]>([]);
+  const [activity, setActivity] = useState<ActivityEntryDto[]>([]);
+  const [launchAtLogin, setLaunchAtLogin] = useState(true);
+  const [saveChatHistory, setSaveChatHistory] = useState(false);
+  const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
+  const [statusMessage, setStatusMessage] = useState("");
+  const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
+  const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const announce = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setStatusMessage("");
+    window.requestAnimationFrame(() => {
+      setStatusMessage(msg);
+      toastTimerRef.current = window.setTimeout(() => {
+        setStatusMessage("");
+        toastTimerRef.current = null;
+      }, 3200);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    const [snap, detected, connected, recent] = await Promise.all([
+      cloakIpc.getAppState(),
+      cloakIpc.detectCodingTools(),
+      cloakIpc.listConnectedApps(),
+      cloakIpc.listRecentActivity(),
+    ]);
+    setState(snap);
+    setTools(detected);
+    setApps(connected);
+    setActivity(recent);
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+    let unlisten: (() => void) | undefined;
+    void cloakIpc
+      .onStateChanged((snap) => {
+        setState(snap);
+        void Promise.all([
+          cloakIpc.detectCodingTools(),
+          cloakIpc.listConnectedApps(),
+          cloakIpc.listRecentActivity(),
+        ]).then(([detected, connected, recent]) => {
+          setTools(detected);
+          setApps(connected);
+          setActivity(recent);
+        });
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten?.();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") {
+      root.removeAttribute("data-theme");
+    } else {
+      root.setAttribute("data-theme", theme);
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const label = NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak";
+    document.title = `${label} — Regents Cloak`;
+  }, [section]);
+
+  const handleSelectProfile = async (profile: SecurityProfile) => {
+    const next = await cloakIpc.setSecurityProfile(profile);
+    setState(next);
+    announce(`Where AI can run set to ${SECURITY_PROFILE_META[profile].title}`);
+  };
+
+  const handleApplyPreset = async (preset: FirewallPreset) => {
+    const next = await cloakIpc.applyFirewallPreset(preset);
+    setState(next);
+    announce(`Cloak Firewall preset applied: ${preset}`);
+  };
+
+  const handleUpdateRule = async (patch: FirewallRulePatch) => {
+    try {
+      const next = await cloakIpc.updateFirewallRule(patch);
+      setState(next);
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
+  const handleUpdateSpend = async (patch: SpendPolicyPatch) => {
+    const next = await cloakIpc.updateSpendPolicy(patch);
+    setState(next);
+  };
+
+  const handleSetPaused = async (paused: boolean) => {
+    const next = await cloakIpc.setDoorPaused(paused);
+    setState(next);
+    announce(paused ? "Connected apps paused" : "Connected apps resumed");
+  };
+
+  const handleSetDefaultRoute = async (
+    route: DoorRoute,
+    model?: string,
+    smartAutoFailover?: boolean
+  ) => {
+    try {
+      const next = await cloakIpc.setDefaultRoute(route, model, smartAutoFailover);
+      setState(next);
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
+  const handleOpenQuickBar = async () => {
+    if (isTauriRuntime()) {
+      await cloakIpc.toggleQuickBar();
+    } else {
+      setBrowserQuickBarOpen((v) => !v);
+    }
+  };
+
+  const handlePreviewTripwire = async () => {
+    if (isTauriRuntime()) {
+      await cloakIpc.previewTripwireHud();
+    } else {
+      setBrowserTripwireOpen(true);
+    }
+  };
+
+  const cycleTheme = () => {
+    setTheme((prev) =>
+      prev === "system" ? "dark" : prev === "dark" ? "light" : "system"
+    );
+  };
+
+  if (!state) {
+    return (
+      <div className="flex h-full items-center justify-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
+        Loading Regents Cloak…
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full overflow-hidden" style={{ background: "var(--bg-canvas)" }}>
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
+
+      {/* Windows 11 Mica Sidebar */}
+      <aside
+        aria-label="Primary navigation"
+        className="flex w-[224px] shrink-0 flex-col justify-between p-3 select-none"
+        style={{
+          background: "var(--bg-mica)",
+          borderRight: "1px solid var(--border-hairline)",
+        }}
+      >
+        <div className="space-y-4">
+          {/* Brand Header */}
+          <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CloakTileLogo size={28} />
+              <div className="min-w-0">
+                <p className="truncate text-[13.5px] font-semibold tracking-tight leading-tight">
+                  Regents&nbsp;Cloak
+                </p>
+                <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+                  v0.6.3 · Windows
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={cycleTheme}
+              aria-label={`Appearance: ${theme}. Click to switch theme`}
+              title={`Theme: ${theme}`}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              {theme === "dark" ? (
+                <Moon aria-hidden="true" className="h-3.5 w-3.5" />
+              ) : (
+                <Sun aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+
+          {/* 5 Primary Sections */}
+          <nav aria-label="Cloak sections" className="space-y-0.5">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    setSection(item.id);
+                    mainRef.current?.scrollTo({ top: 0 });
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-[13px] font-medium cursor-pointer transition-colors duration-150"
+                  style={
+                    active
+                      ? {
+                          background: "var(--bg-active)",
+                          color: "var(--text-primary)",
+                        }
+                      : {
+                          background: "transparent",
+                          color: "var(--text-secondary)",
+                        }
+                  }
+                >
+                  <Icon
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0"
+                    style={{
+                      color: active ? "var(--text-primary)" : "var(--text-muted)",
+                    }}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Footer: Live Gateway Pill + Security Profile Badge */}
+        <div
+          className="rounded-[8px] p-2.5 space-y-2 text-[11.5px]"
+          style={{
+            background: "var(--bg-card)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full"
+                style={{
+                  background: state.doorPaused
+                    ? "var(--status-amber)"
+                    : state.doorRunning
+                      ? "var(--status-green)"
+                      : "var(--status-red)",
+                }}
+              />
+              <span>{state.doorPaused ? "Gateway paused" : "Gateway live"}</span>
+            </span>
+            <code
+              className="font-mono-cloak tabular-nums text-[10.5px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              :{state.doorPort}
+            </code>
+          </div>
+
+          <div
+            className="flex items-center justify-between gap-1 pt-1.5 text-[11px]"
+            style={{
+              borderTop: "1px solid var(--border-hairline)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <span className="inline-flex items-center gap-1 truncate">
+              <ShieldCheck
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+                style={{ color: "var(--status-green)" }}
+              />
+              <span className="truncate">
+                {SECURITY_PROFILE_META[state.securityProfile].title}
+              </span>
+            </span>
+            <span
+              className="shrink-0 font-semibold capitalize"
+              style={{
+                color:
+                  state.firewallLevel === "custom"
+                    ? "var(--status-amber)"
+                    : "var(--text-primary)",
+              }}
+            >
+              {state.firewallLevel}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <main
+        id="main-content"
+        ref={mainRef}
+        tabIndex={-1}
+        className="min-w-0 flex-1 overflow-y-auto px-6 py-5"
+      >
+        {section === "general" && (
+          <GeneralView
+            state={state}
+            launchAtLogin={launchAtLogin}
+            saveChatHistory={saveChatHistory}
+            onChangeLaunchAtLogin={(v) => {
+              setLaunchAtLogin(v);
+              announce(v ? "Launch at login enabled" : "Launch at login disabled");
+            }}
+            onChangeSaveChatHistory={(v) => {
+              setSaveChatHistory(v);
+              announce(v ? "Chat history saving enabled" : "Chat history set to RAM only");
+            }}
+            onSelectProfile={handleSelectProfile}
+            onSelectPreset={handleApplyPreset}
+            onOpenAppsFirewall={() => setSection("apps")}
+            onOpenQuickBar={handleOpenQuickBar}
+            onPreviewTripwire={handlePreviewTripwire}
+          />
+        )}
+
+        {section === "apps" && (
+          <AppsFirewallView
+            state={state}
+            tools={tools}
+            apps={apps}
+            activity={activity}
+            onRefreshAll={refreshAll}
+            onApplyPreset={handleApplyPreset}
+            onUpdateRule={handleUpdateRule}
+            onUpdateSpend={handleUpdateSpend}
+            onSetPaused={handleSetPaused}
+            onSetDefaultRoute={handleSetDefaultRoute}
+            onPreviewTripwire={handlePreviewTripwire}
+            onAnnounce={announce}
+          />
+        )}
+
+        {section === "chat" && (
+          <ChatView
+            state={state}
+            onRefreshState={refreshAll}
+            onOpenGeneral={() => setSection("general")}
+            onAnnounce={announce}
+          />
+        )}
+
+        {section === "local" && (
+          <LocalModelsView
+            state={state}
+            onSelectDefaultModel={handleSetDefaultRoute}
+            onAnnounce={announce}
+          />
+        )}
+
+        {section === "cloud" && (
+          <PrivateCloudView
+            state={state}
+            onUpdateRule={handleUpdateRule}
+            onOpenGeneral={() => setSection("general")}
+          />
+        )}
+      </main>
+
+      {/* Polite Screen-Reader & Visual Toast Status Region */}
+      <div role="status" aria-live="polite" className="fixed bottom-4 left-6 z-40 pointer-events-none">
+        {statusMessage && (
+          <div
+            className="rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
+            style={{
+              background: "var(--cta-bg)",
+              color: "var(--cta-text)",
+              boxShadow: "var(--shadow-float)",
+            }}
+          >
+            {statusMessage}
+          </div>
+        )}
+      </div>
+
+      {/* Browser-Only Floating Previews for Quick Bar & Tripwire HUD */}
+      {browserQuickBarOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: "rgba(10,10,10,0.35)" }}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setBrowserQuickBarOpen(false);
+          }}
+        >
+          <div className="h-[420px] w-[640px] max-w-full">
+            <QuickBarWindow
+              onCloseBrowserPreview={() => setBrowserQuickBarOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {browserTripwireOpen && (
+        <div className="fixed right-4 bottom-4 z-50 h-[170px] w-[440px] max-w-[calc(100vw-2rem)]">
+          <TripwireHudWindow
+            onResolvedBrowserPreview={(decision: TripwireDecision) => {
+              setBrowserTripwireOpen(false);
+              announce(`Tripwire decision: ${decision}`);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

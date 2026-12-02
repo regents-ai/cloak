@@ -1,0 +1,358 @@
+// TypeScript DTOs mirroring `windows/src-tauri/src/contract.rs` and
+// `docs/windows-plan.md` Section 3 verbatim (`camelCase` JSON).
+
+export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
+export type FirewallPreset = "standard" | "strict" | "paranoid";
+export type FirewallLevel = "standard" | "strict" | "paranoid" | "custom";
+export type FirewallRewriteMode = "review" | "automatic" | "off";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "zkapi";
+export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
+
+export interface FirewallSettingsSnapshot {
+  securityProfile: SecurityProfile;
+  blockSecrets: boolean;
+  tripwireHud: boolean;
+  maskEntities: boolean;
+  neuralPiiFailurePolicyIsBlock: boolean;
+  spendGuardEnabled: boolean;
+  rewriteMode: FirewallRewriteMode;
+  tokenTor: boolean;
+  nearTor: boolean;
+  nearRequireSignature: boolean;
+  cover: boolean;
+  clipboardSecretGuard: boolean;
+  boundlessAttribution: boolean;
+}
+
+export interface FirewallRulePatch {
+  blockSecrets?: boolean;
+  tripwireHud?: boolean;
+  maskEntities?: boolean;
+  neuralPiiFailurePolicyIsBlock?: boolean;
+  spendGuardEnabled?: boolean;
+  rewriteMode?: FirewallRewriteMode;
+  tokenTor?: boolean;
+  nearTor?: boolean;
+  nearRequireSignature?: boolean;
+  cover?: boolean;
+  clipboardSecretGuard?: boolean;
+  boundlessAttribution?: boolean;
+  privateWords?: string;
+}
+
+export interface SpendPolicyDto {
+  enabled: boolean;
+  dailyLimitMicroUsd: number;
+  monthlyLimitMicroUsd: number | null;
+  perCallLimitMicroUsd: number;
+  allowedNetworks: string[];
+}
+
+export interface SpendPolicyPatch {
+  enabled?: boolean;
+  dailyLimitMicroUsd?: number;
+  monthlyLimitMicroUsd?: number;
+  clearMonthlyLimit?: boolean;
+  perCallLimitMicroUsd?: number;
+  allowedNetworks?: string[];
+}
+
+export interface SpendReceiptDto {
+  id: string;
+  timestamp: string;
+  service: string;
+  network: string;
+  asset: string;
+  leavesThisPc: string;
+  authorizedMaxMicroUsd: number;
+  actualChargeMicroUsd: number | null;
+  status: string;
+}
+
+export interface SpendSnapshot {
+  spentTodayMicroUsd: number;
+  reservedMicroUsd: number;
+  spentThisMonthMicroUsd: number;
+  reservedThisMonthMicroUsd: number;
+  corruptLedgerReason: string | null;
+  quarantinedFile: string | null;
+  recentReceipts: SpendReceiptDto[];
+}
+
+export interface AppStateSnapshot {
+  securityProfile: SecurityProfile;
+  firewallLevel: FirewallLevel;
+  firewallSnapshot: FirewallSettingsSnapshot;
+  firewallCustomHighlights: string[];
+  doorPort: number;
+  doorRunning: boolean;
+  doorPaused: boolean;
+  defaultRoute: DoorRoute;
+  defaultModel: string;
+  smartAutoFailover: boolean;
+  privateWords: string;
+  spendSnapshot: SpendSnapshot;
+  spendPolicy: SpendPolicyDto;
+  platform: "windows" | "macos" | "linux";
+}
+
+export interface DetectedCodingTool {
+  id: string;
+  name: string;
+  path: string;
+  wired: boolean;
+  wsl: boolean;
+}
+
+export interface WireOutcome {
+  toolId: string;
+  toolName: string;
+  mode: string;
+  configPath: string;
+  summary: string;
+  launchHint: string | null;
+}
+
+export interface DoorConnectionCheck {
+  ok: boolean;
+  statusCode: number;
+  latencyMs: number;
+  summary: string;
+}
+
+export interface ConnectedAppDto {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  route: DoorRoute | null;
+  effectiveRoute: DoorRoute;
+  paused: boolean;
+  spentTodayMicroUsd: number;
+  dailyLimitMicroUsd: number | null;
+  createdAt: string;
+}
+
+export interface CreatedAppResponse {
+  app: ConnectedAppDto;
+  oneTimeApiKey: string;
+}
+
+export interface ActivityEntryDto {
+  id: string;
+  timestamp: string;
+  appName: string;
+  route: DoorRoute;
+  model: string;
+  status: "allowed" | "scrubbed" | "blocked" | string;
+  secretsBlocked: number;
+  entitiesMasked: number;
+  secretKinds: string[];
+  costMicroUsd: number;
+  summary: string;
+  destinationHost: string;
+  privacyMode: string;
+  signatureStatus: string | null;
+  redactedWirePreview: string;
+}
+
+export interface ScrubPreviewResult {
+  scrubbed: string;
+  secretCount: number;
+  secretKinds: string[];
+  entityCount: number;
+}
+
+export interface ChatTurnRequest {
+  route: DoorRoute;
+  model: string;
+  prompt: string;
+  allowScrubAndSend?: boolean;
+}
+
+export interface ChatTurnResponse {
+  id: string;
+  route: DoorRoute;
+  model: string;
+  reply: string;
+  blocked: boolean;
+  blockReason: string | null;
+  secretsDetected: number;
+  secretKinds: string[];
+  entitiesMasked: number;
+  costMicroUsd: number;
+  signatureStatus: string | null;
+  guarantees: string[];
+  timestamp: string;
+}
+
+export interface TripwirePromptEvent {
+  id: string;
+  appName: string;
+  destination: string;
+  secretKinds: string[];
+  canRerouteLocal: boolean;
+  timeoutSeconds: number;
+}
+
+// ---------------------------------------------------------------------------
+// Canonical copy & formatting helpers (1:1 with Cloak v0.6.3 Windows baseline)
+// ---------------------------------------------------------------------------
+
+export const SECURITY_PROFILE_META: Record<
+  SecurityProfile,
+  {
+    title: string;
+    summary: string;
+    allowed: string[];
+    blocked: string[];
+  }
+> = {
+  localOnly: {
+    title: "Local PC only",
+    summary:
+      "Permission policy: blocks all cloud AI traffic and cloud wallets. Only models on this PC (built-in GGUF or 127.0.0.1 local servers), local Connected Apps, and explicit model downloads are allowed.",
+    allowed: [
+      "Chat on this PC (built-in llama.cpp GGUF models + 127.0.0.1 local servers)",
+      "Connected Apps routed to this PC ($0) with Privacy Shield",
+      "Local folders, Obsidian notes, and explicit model downloads",
+    ],
+    blocked: [
+      "NEAR TEE, Direct Venice, Boundless Tempo, and zkAPI cloud requests",
+      "Cloud wallet RPC reads and cloud Connected Apps billing",
+      "App-attribution headers and cloud integrations",
+    ],
+  },
+  anonCloud: {
+    title: "zkAPI only",
+    summary:
+      "Advanced restriction: allows models on this PC plus zkAPI only. Locks Tor, Cover Traffic, and local prompt rewriting ON; blocks account-linked and single-wallet cloud providers.",
+    allowed: [
+      "Everything in Local PC only",
+      "zkAPI (fresh one-time ZK keys over Tor + Cover Traffic + local rewriting locked ON)",
+      "Connected Apps routed to this PC ($0) or zkAPI (Phase 3 Hyper-V microVM)",
+    ],
+    blocked: [
+      "Account-linked NEAR and single-wallet Venice / Boundless routes",
+      "Direct non-Tor cloud traffic, turning off Cover Traffic, or turning off local rewriting",
+      "App-attribution headers (e.g. Boundless User-Agent) and non-anonymous integrations",
+    ],
+  },
+  privateCloud: {
+    title: "Cloud allowed",
+    summary:
+      "Permission policy: allows models on this PC plus cloud providers (NEAR TEE, Direct Venice, Boundless Tempo, zkAPI) and Connected Apps on any route. Each provider enforces its own privacy, attestation, and spending rules.",
+    allowed: [
+      "On this PC and Cloud providers (NEAR TEE, Direct Venice, Boundless Tempo, zkAPI)",
+      "Connected Apps on every route (local or cloud) with Cloak Firewall",
+      "Optional per-provider Tor routing and Ed25519 signature verification",
+    ],
+    blocked: [
+      "No routes blocked — each cloud provider still enforces its own privacy, attestation, and spending rules",
+    ],
+  },
+};
+
+export const FIREWALL_PRESET_META: Record<
+  FirewallPreset,
+  { title: string; summary: string; bullets: string[] }
+> = {
+  standard: {
+    title: "Standard",
+    summary:
+      "Blocks secrets, replaces personal details, and caps daily spend — stays fast on Local and NEAR.",
+    bullets: [
+      "Secret blocking + interactive alert banner ON",
+      "Personal details & private words masked; daily spend cap ON",
+      "Local & NEAR stay fast (direct); Boundless & Venice use Tor",
+    ],
+  },
+  strict: {
+    title: "Strict",
+    summary:
+      "Also routes every cloud rail (including NEAR) through Tor, requires NEAR response signatures, and auto-rewrites wording.",
+    bullets: [
+      "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
+      "NEAR Ed25519 response signatures required (fail-closed)",
+      "Automatic local prompt rewriting ON (plus Neural PII fail-closed policy)",
+    ],
+  },
+  paranoid: {
+    title: "Paranoid",
+    summary:
+      "Maximum anonymity: locks cloud access to zkAPI only (or Local PC only), turns on Tor, cover traffic, clipboard guard, and read-only MCP defaults.",
+    bullets: [
+      "Everything in Strict + Cover Traffic & Clipboard Secret Guard ON",
+      "Locks cloud access to zkAPI only (keeps Local PC only untouched)",
+      "Defaults MCP Privacy Firewall snippets to --read-only",
+    ],
+  },
+};
+
+export const DOOR_ROUTE_META: Record<
+  DoorRoute,
+  { label: string; shortLabel: string; note: string; phase3?: boolean }
+> = {
+  local: {
+    label: "Local AI",
+    shortLabel: "Local PC",
+    note: "100% on-device llama.cpp / 127.0.0.1 · $0",
+  },
+  near: {
+    label: "NEAR TEE",
+    shortLabel: "NEAR TEE",
+    note: "Intel TDX + GPU enclave · E2EE v3 · Ed25519 signatures",
+  },
+  venice: {
+    label: "Direct Venice",
+    shortLabel: "Venice",
+    note: "Zero-retention inference · Base USDC / API key",
+  },
+  tempo: {
+    label: "Boundless Tempo",
+    shortLabel: "Boundless",
+    note: "Tempo USDC.e · MPP pay-per-prompt",
+  },
+  zkapi: {
+    label: "zkAPI",
+    shortLabel: "zkAPI",
+    note: "Phase 3 · Hyper-V sealed NIC-less microVM",
+    phase3: true,
+  },
+};
+
+export function routeAllowedInProfile(
+  route: DoorRoute,
+  profile: SecurityProfile
+): boolean {
+  if (route === "local") return true;
+  if (route === "zkapi") return profile === "anonCloud" || profile === "privateCloud";
+  return profile === "privateCloud";
+}
+
+export function formatMicroUsd(microUsd: number): string {
+  const dollars = microUsd / 1_000_000;
+  if (dollars === 0) return "$0.00";
+  if (dollars < 0.01) return `$${dollars.toFixed(4)}`;
+  return `$${dollars.toFixed(2)}`;
+}
+
+export function parseUsdToMicro(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^\$/, "");
+  if (!cleaned) return null;
+  if (!/^\d+(\.\d{1,6})?$/.test(cleaned)) return null;
+  const val = Number(cleaned);
+  if (!Number.isFinite(val) || val < 0) return null;
+  return Math.round(val * 1_000_000);
+}
+
+export function formatMicroUsdInput(microUsd: number): string {
+  return (microUsd / 1_000_000).toFixed(2);
+}
+
+export function formatRelativeTime(iso: string): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 60) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
