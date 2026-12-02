@@ -55,74 +55,78 @@ enum UnifiedBalanceBuilder {
     }
 }
 
-/// Hero Unified Private Balance card shown in both the Funds Overview tab and
-/// `Settings → Private Cloud → Wallets`.
+/// Wallet balance total and per-chain breakdown shown in both the Funds Overview
+/// tab and `Settings → Wallets`.
 struct UnifiedBalanceCard: View {
     let summary: UnifiedBalanceSummary
     var primaryActionTitle: String? = nil
     var primaryAction: (() -> Void)? = nil
 
-    private var subtitleText: String {
-        if summary.readyProviderCount == 0 {
-            return "No private cloud balance loaded yet — fund any rail below or chat free with Local AI ($0)."
+    private var isETHOnly: Bool {
+        summary.chains.count == 1 && summary.chains.first?.id == .ethereum
+    }
+
+    private var totalHeadline: String {
+        if isETHOnly {
+            return "Total: \(UnifiedBalanceSummary.formatETH(gwei: summary.totalZkAPIGwei))"
         }
-        let plural = summary.readyProviderCount == 1 ? "provider" : "providers"
-        return "Spendable across \(summary.readyProviderCount) private cloud \(plural). All keys stay on this Mac only."
+        return "Total: \(summary.formattedTotalUSD)"
+    }
+
+    private var secondaryETHText: String? {
+        guard !isETHOnly else { return nil }
+        return summary.zkAPIETHText
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Section {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Unified Private Balance")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text("Self-Custodial")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.green)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Color.green.opacity(0.13), in: Capsule())
+                Text(totalHeadline)
+                    .font(.system(size: 24, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.primary)
+
+                if let ethText = secondaryETHText {
+                    Text("+ \(ethText)")
+                        .font(.callout.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
                 Spacer(minLength: 8)
+
                 if let primaryActionTitle, let primaryAction {
                     Button(primaryActionTitle, action: primaryAction)
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                 }
             }
+            .padding(.vertical, 4)
 
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(summary.formattedTotalUSD)
-                    .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.primary)
-
-                if let ethText = summary.zkAPIETHText {
-                    Text("+ \(ethText) (zkAPI)")
-                        .font(.callout.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.purple)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.purple.opacity(0.14), in: Capsule())
+            ForEach(summary.chains) { chain in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(chain.name)
+                                .font(.callout.weight(.medium))
+                            Text(chain.assetLabel)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let detail = chain.detailText {
+                            Text(detail)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Text(chain.amountText)
+                        .font(.callout.monospacedDigit().weight(chain.hasBalance ? .semibold : .regular))
+                        .foregroundStyle(chain.hasBalance ? .primary : .secondary)
                 }
-
-                if summary.nearReady {
-                    Label("NEAR AI Ready", systemImage: "checkmark.seal.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.teal)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.teal.opacity(0.14), in: Capsule())
-                }
-                Spacer(minLength: 0)
+                .padding(.vertical, 1)
             }
 
-            Text(subtitleText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
             if summary.isLowBalance {
-                Label("Running low — consider topping up $5–$20 on your preferred rail.", systemImage: "exclamationmark.circle.fill")
+                Label("Running low — consider topping up $5–$20 on your preferred chain.", systemImage: "exclamationmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if summary.exceedsBetaGuidance {
@@ -131,6 +135,5 @@ struct UnifiedBalanceCard: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(.vertical, 4)
     }
 }

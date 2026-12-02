@@ -565,13 +565,11 @@ private struct WalletsPane: View {
                     nearMode: nearMode
                 )
                 Form {
-                    Section {
-                        UnifiedBalanceCard(
-                            summary: unified,
-                            primaryActionTitle: "Open Funds",
-                            primaryAction: showFunds
-                        )
-                    }
+                    UnifiedBalanceCard(
+                        summary: unified,
+                        primaryActionTitle: "Open Funds",
+                        primaryAction: showFunds
+                    )
 
                     Section {
                         BetaWalletNotice(includeZkAPILimit: true)
@@ -584,7 +582,7 @@ private struct WalletsPane: View {
                                 Button {
                                     showingCrossRailBridge = true
                                 } label: {
-                                    Label("Bridge Across Rails…", systemImage: "arrow.left.arrow.right")
+                                    Label("Bridge to other chains…", systemImage: "arrow.left.arrow.right")
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)

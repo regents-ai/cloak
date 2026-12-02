@@ -27,6 +27,12 @@ struct UnifiedBalanceTests {
         #expect(!summary.exceedsBetaGuidance)
         // Strict equal alphabetical order: Boundless, NEAR AI, Venice, zkAPI
         #expect(summary.providers.map(\.name) == ["Boundless", "NEAR AI", "Venice", "zkAPI"])
+        // Per-chain rows: Arc, Base, Tempo, Ethereum with exact amounts matching Total
+        #expect(summary.chains.map(\.id) == [.arc, .base, .tempo, .ethereum])
+        #expect(summary.chains.map(\.amountText) == ["$5.00", "$5.75", "$5.25", "0.0085 ETH"])
+        #expect(summary.chains[1].detailText == "$2.25 wallet · $3.50 credit")
+        #expect(summary.chains[2].detailText == "$1.00 wallet · $4.25 deposit")
+        #expect(summary.chains.map(\.hasBalance) == [true, true, true, true])
     }
 
     @Test("Respects SecurityProfile boundaries strictly")
@@ -42,6 +48,7 @@ struct UnifiedBalanceTests {
         #expect(localOnly.zkAPIETHText == nil)
         #expect(!localOnly.nearReady)
         #expect(localOnly.providers.isEmpty)
+        #expect(localOnly.chains.isEmpty)
 
         let zkOnly = UnifiedBalanceSummary(inputs: .init(
             profile: .anonCloud,
@@ -54,6 +61,8 @@ struct UnifiedBalanceTests {
         #expect(zkOnly.zkAPIETHText == "0.0120 ETH")
         #expect(!zkOnly.nearReady)
         #expect(zkOnly.providers.map(\.id) == [.zkapi])
+        #expect(zkOnly.chains.map(\.id) == [.ethereum])
+        #expect(zkOnly.chains.first?.amountText == "0.0120 ETH")
     }
 
     @Test("Flags low balance (<$1) and beta balance guidance (>$50)")
