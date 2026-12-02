@@ -67,9 +67,23 @@ async function run(exe, proof) {
     await page.getByRole('button', {name:'Private Cloud',exact:true}).click();
     const start = page.getByRole('button', {name:'Start Sealed VM',exact:true});
     await start.waitFor();
+    const vmTitle = 'Windows HCS / Hyper-V Sealed MicroVM';
+    const vm = page.getByText(vmTitle, {exact:true}).locator('../../..');
+    await vm.getByRole('listitem').first().waitFor();
+    const summary = page.getByText(vmTitle, {exact:true}).locator('..').locator('p').nth(1);
+    const before = await summary.innerText();
     if (await start.isEnabled()) {
       await start.click();
-      await page.getByRole('button',{name:/^(Start Sealed VM|Stop VM)$/}).waitFor();
+      await Promise.race([
+        vm.getByRole('alert').first().waitFor(),
+        vm.getByRole('button', {name:'Stop VM',exact:true}).waitFor(),
+        page.waitForFunction(({title,previous}) => {
+          const label = Array.from(document.querySelectorAll('p')).find(p=>p.textContent.trim()===title);
+          return label?.nextElementSibling?.textContent.trim() !== previous;
+        },{title:vmTitle,previous:before})
+      ]);
+    } else {
+      await fs.writeFile(path.join(proof,'vm-control.txt'),'Start Sealed VM disabled after preflight.');
     }
     await fs.writeFile(path.join(proof,'vm-screen.txt'), await page.locator('main').innerText());
     await page.screenshot({path:path.join(proof,'vm-screen.png')});

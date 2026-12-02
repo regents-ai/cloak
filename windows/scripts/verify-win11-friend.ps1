@@ -1,4 +1,4 @@
-param([string]$Installer, [string]$Sha256, [switch]$AsFriend)
+param([string]$Installer, [string]$Sha256, [switch]$AsFriend, [switch]$RequireSigned)
 
 $ErrorActionPreference = 'Stop'
 $work = 'C:\CloakBetaTest'
@@ -9,6 +9,10 @@ if (!$AsFriend) {
     $os = Get-CimInstance Win32_OperatingSystem
     if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw "Expected Windows 11 desktop. Found $($os.Caption)." }
     New-Item -ItemType Directory $proof -Force | Out-Null
+    if ($RequireSigned) {
+        $signature = Get-AuthenticodeSignature $Installer
+        if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) { throw 'The draft installer lacks a trusted, timestamped Windows signature.' }
+    }
     Copy-Item $Installer "$work\setup.exe"
     Copy-Item $PSCommandPath "$work\check.ps1"
     Copy-Item "$PSScriptRoot\verify-win11-reader.cjs" $work
@@ -21,6 +25,18 @@ if (!$AsFriend) {
     if ($friend.SID -notin (Get-LocalGroupMember $users).SID) { Add-LocalGroupMember $users $friend }
     icacls $work /grant "$($friend.Name):(OI)(CI)RX" | Out-Null
     icacls $proof /grant "$($friend.Name):(OI)(CI)M" | Out-Null
+    # A secondary logon on a fresh runner needs a real first-time Windows user profile.
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class FriendProfile {
+    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+    public static extern int CreateProfile(string sid, string name, StringBuilder path, uint length);
+}
+'@
+    $profilePath = [Text.StringBuilder]::new(260)
+    $profileResult = [FriendProfile]::CreateProfile($friend.SID.Value, $friend.Name, $profilePath, 260)
+    if ($profileResult -ne 0) { throw ('Could not initialize the regular user profile. HRESULT {0:X}' -f $profileResult) }
     $creds = [pscredential]::new("$env:COMPUTERNAME\$($friend.Name)", (ConvertTo-SecureString $password -AsPlainText -Force))
     $argsForFriend = '/d /c powershell.exe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File C:\CloakBetaTest\check.ps1 -AsFriend >C:\CloakBetaTest\proof\account.log 2>&1'
     $process = Start-Process "$env:SystemRoot\System32\cmd.exe" -Credential $creds -LoadUserProfile -WorkingDirectory $work -ArgumentList $argsForFriend -PassThru
@@ -32,10 +48,12 @@ if (!$AsFriend) {
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+$profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($identity.User.Value)"
+$env:USERPROFILE = (Get-ItemProperty $profileKey).ProfileImagePath
+$env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+$env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
 $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 $env:USERNAME = $identity.Name.Split('\')[-1]
 $adminGroup = 'S-1-5-32-544'
 $os = Get-CimInstance Win32_OperatingSystem

@@ -5,8 +5,12 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Run containing the setup artifact
-        required: true
+        description: Run containing the setup artifact (leave empty to test a draft release)
+        required: false
+        type: string
+      draft_release_id:
+        description: Private draft release containing the signed setup (as an alternative to an artifact run)
+        required: false
         type: string
       artifact:
         description: Setup artifact name
@@ -29,19 +33,36 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: ${{ !inputs.draft_release_id }}
         with:
           name: ${{ inputs.artifact || 'cloak-windows-x64-setup' }}
           run-id: ${{ inputs.run_id || '46967857943' }}
           github-token: ${{ github.token }}
           path: installer
+      - name: Retrieve the signed setup from the repository draft
+        if: inputs.draft_release_id
+        shell: pwsh
+        env:
+          DRAFT_ID: ${{ inputs.draft_release_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:DRAFT_ID -notmatch '^[0-9]+$') { throw 'Expected a release ID.' }
+          $draft = gh api "repos/$env:GITHUB_REPOSITORY/releases/$env:DRAFT_ID" | ConvertFrom-Json
+          if (!$draft.draft) { throw 'Expected a private draft release.' }
+          $setups = @($draft.assets | Where-Object name -like '*-setup.exe')
+          if ($setups.Count -ne 1) { throw 'Expected one setup executable in the draft.' }
+          New-Item -ItemType Directory installer | Out-Null
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$($setups[0].id)" --header 'Accept: application/octet-stream' > installer/candidate.exe
+          if ($LASTEXITCODE) { throw 'Could not retrieve the draft installer.' }
       - name: Install and use Cloak from a new standard account
         shell: pwsh
         env:
+          REQUIRE_SIGNED: ${{ inputs.draft_release_id != '' }}
           INSTALLER_SHA256: ${{ inputs.sha256 || '47894d5e3430ab9a4575293f467bd2c105dae92ec3287a6afcba32d5fab92377' }}
         run: |
           $files = @(Get-ChildItem installer -Filter *.exe -File -Recurse)
           if ($files.Count -ne 1) { throw 'Expected exactly one setup executable' }
-          ./windows/scripts/verify-win11-friend.ps1 -Installer $files[0].FullName -Sha256 $env:INSTALLER_SHA256
+          ./windows/scripts/verify-win11-friend.ps1 -Installer $files[0].FullName -Sha256 $env:INSTALLER_SHA256 -RequireSigned:($env:REQUIRE_SIGNED -eq 'true')
       - uses: actions/upload-artifact@v4
         if: always()
         with:
