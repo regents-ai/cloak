@@ -17,7 +17,7 @@ use cloak_core::{
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, TorManager,
-    WalletKind, default_models_dir, delete_model_files, detect_gpu_backend, download_model_files,
+    WalletKind, default_models_dir, delete_model_files, download_model_files,
     find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
@@ -1333,11 +1333,11 @@ impl CloakRuntime {
         let models_dir = default_models_dir(&self.data_dir);
         let installed =
             scan_installed_models(&models_dir, None).map_err(|e| AppError::Model(e.to_string()))?;
-        let gpu_backend = detect_gpu_backend();
+        let llama_status = self.managed_llama.status();
         let llama_path = locate_llama_server();
 
         Ok(GgufCatalogSnapshotDto {
-            gpu_backend: gpu_backend.label().to_string(),
+            gpu_backend: if llama_status.running { llama_status.gpu_backend.label() } else { "Automatic (CPU / Vulkan)" }.to_string(),
             models_dir: models_dir.to_string_lossy().into_owned(),
             llama_server_available: llama_path.is_some(),
             llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
@@ -3295,6 +3295,11 @@ async fn start_managed_llama(
         }
     };
 
+    let verify_spec = spec.clone();
+    tokio::task::spawn_blocking(move || cloak_core::models::verify_installed_model(&models_dir, &verify_spec))
+        .await
+        .map_err(|e| AppError::Model(e.to_string()))?
+        .map_err(|e| AppError::Model(e.to_string()))?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
@@ -4327,7 +4332,7 @@ mod tests {
         let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
 
         let catalog = rt.list_gguf_catalog_internal().expect("scan catalog");
-        assert_eq!(catalog.models.len(), 6);
+        assert_eq!(catalog.models.len(), 7);
 
         let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
         assert!(ids.contains(&"inkling-2-mini-2.6"));
@@ -4344,7 +4349,7 @@ mod tests {
             .iter()
             .filter(|m| m.role == "specialist")
             .count();
-        assert_eq!(primary_count, 4);
+        assert_eq!(primary_count, 5);
         assert_eq!(specialist_count, 2);
 
         let cat_json = serde_json::to_value(&catalog).expect("serialize GgufCatalogSnapshotDto");

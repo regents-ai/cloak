@@ -14,3 +14,8 @@ execFileSync("uv", ["run", "--python", "3.13",
   fileURLToPath(new URL("../../web-tools/build.py", import.meta.url)),
   fileURLToPath(new URL("../src-tauri/target/web-tools", import.meta.url)),
 ], { stdio: "inherit" });
+
+execFileSync("uv", ["run", "--python", "3.13",
+  fileURLToPath(new URL("./stage-llama.py", import.meta.url)),
+  fileURLToPath(new URL("../src-tauri/target/llama-runtime", import.meta.url)),
+], { stdio: "inherit" });

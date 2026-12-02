@@ -30,6 +30,8 @@ pub enum ModelError {
         expected: String,
         actual: String,
     },
+    #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
+    ModifiedModel(String),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
@@ -69,7 +71,7 @@ impl GpuBackend {
             Self::Cuda => "CUDA",
             Self::Vulkan => "Vulkan",
             Self::Metal => "Metal",
-            Self::CpuAvx2 => "CPU (AVX2)",
+            Self::CpuAvx2 => "CPU",
         }
     }
 
@@ -230,6 +232,15 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         default_context: 19_456,
     },
     CuratedMapping {
+        id: "smollm2-360m-instruct",
+        manifest_name: "smollm2-360m-instruct",
+        display_name: "SmolLM2 360M Instruct",
+        role: ModelRole::FastSmall,
+        summary: "A small text model for short answers. Download once, then chat offline.",
+        default_memory_gib: 1.0,
+        default_context: 4_096,
+    },
+    CuratedMapping {
         id: "qwen35-4b",
         manifest_name: "qwen35-4b-vmlx",
         display_name: "Qwen 3.5 4B (Fast + Vision)",
@@ -279,8 +290,11 @@ pub fn load_curated_catalog(override_path: Option<&Path>) -> Result<Vec<CatalogM
 
 /// Parses the curated catalog from a `models.json` JSON string.
 pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec>, ModelError> {
-    let manifest: RawManifest =
+    let mut manifest: RawManifest =
         serde_json::from_str(json_str).map_err(|e| ModelError::Manifest(e.to_string()))?;
+    let windows: RawManifest = serde_json::from_str(include_str!("../../../../reference/windows-models.json"))
+        .map_err(|e| ModelError::Manifest(e.to_string()))?;
+    manifest.models.extend(windows.models);
     let by_name: HashMap<&str, &RawManifestModel> = manifest
         .models
         .iter()
@@ -442,18 +456,29 @@ pub fn scan_installed_models(
         .collect())
 }
 
-/// Inspects `<models_dir>/<spec.id>` (and falls back to `<models_dir>/<spec.manifest_name>`)
-/// to compute `installed`, `installed_bytes`, `weights_path`, and `mmproj_path`.
-pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {
+fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf {
     let primary_dir = models_dir.join(&spec.id);
     let fallback_dir = models_dir.join(&spec.manifest_name);
-    let model_dir = if primary_dir.is_dir() {
-        primary_dir
-    } else if fallback_dir.is_dir() {
+    if !primary_dir.is_dir() && fallback_dir.is_dir() {
         fallback_dir
     } else {
         primary_dir
-    };
+    }
+}
+
+/// Recheck every pinned file before starting a downloaded model, including its vision projector.
+pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> {
+    let dir = installed_model_dir(models_dir, spec);
+    for file in &spec.files {
+        if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
+            return Err(ModelError::ModifiedModel(file.path.clone()));
+        }
+    }
+    Ok(())
+}
+
+pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {
+    let model_dir = installed_model_dir(models_dir, &spec);
 
     let mut installed_bytes = 0u64;
     let mut all_present = !spec.files.is_empty();
@@ -814,9 +839,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn embedded_manifest_exposes_all_six_curated_models_with_pinned_digests() {
+    fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
         let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 6);
+        assert_eq!(catalog.len(), 7);
 
         let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
@@ -824,6 +849,7 @@ mod tests {
             vec![
                 "inkling-2-mini-2.6",
                 "inkling-2-mini-2.4",
+                "smollm2-360m-instruct",
                 "qwen35-4b",
                 "qwen38-27b",
                 "inkling-mini-cyber-iq4",
