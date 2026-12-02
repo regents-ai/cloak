@@ -174,6 +174,6 @@ Open Cloak, select **Private Cloud**, and click **Start Sealed VM**. The app rep
 
 To build the installers, fetch the pinned sources on a Linux Docker builder with `uv run scripts/fetch_sources.py` and run `guest/build.sh amd64`. Supply the resulting `Image` and `initrd.gz` to the Windows **builder** in `guest/build/amd64`. From `windows`, run `pnpm install --frozen-lockfile` followed by `pnpm tauri build --bundles nsis,msi -- --locked`. The existing release configuration also includes separately staged sidecars.
 
-The **Windows Hyper-V guest boot** workflow hands each installer to a fresh Windows runner. The test opens the installed app, clicks its controls, and records the guest’s reply and shutdown in screenshots and JSON. It also compares the installed files to independent checksums from the Linux build.
+The **Windows Hyper-V guest boot** workflow tests both installers on separate, clean Windows Server 2022 and 2025 machines. The test opens the installed app, clicks its controls, and records the guest’s reply and shutdown in screenshots and JSON. It compares the installed files to independent checksums from the Linux build. To repeat the test on the exact same installers, run the workflow with their original GitHub Actions run ID while the guest and installer artifacts are available.
 
 For host-side debugging, the standalone `verify_hyperv_boot` Cargo example in `windows/src-tauri` accepts a guest directory and a new receipt path. It exercises the desktop boot operation with temporary app data.

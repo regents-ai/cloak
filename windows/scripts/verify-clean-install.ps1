@@ -49,6 +49,7 @@ if (Test-Path (Join-Path $profileDir 'guest\initrd.gz')) { throw 'Unexpected per
 if ($LASTEXITCODE -ne 0) { throw "Installed-app click verification failed ($LASTEXITCODE)." }
 
 [ordered]@{
+    buildRun = $env:CLOAK_BUILD_RUN
     installer = $setup.Name
     installerSha256 = (Get-FileHash -LiteralPath $setup.FullName).Hash.ToLowerInvariant()
     installedExecutable = $exe.FullName
