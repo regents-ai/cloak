@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.desktop_features && '["desktop","native-x64","hyperv-group","update"]' || '["desktop"]') }}
+        scenario: ${{ fromJSON(inputs.desktop_features && '["desktop","native-x64","hyperv-group","update"]' || github.event_name == 'push' && '["hyperv-group"]' || '["desktop"]') }}
     runs-on: ${{ contains(fromJSON('["native-x64","hyperv-group"]'), matrix.scenario) && 'windows-2025' || 'windows-11-arm' }}
     timeout-minutes: 35
     steps:
