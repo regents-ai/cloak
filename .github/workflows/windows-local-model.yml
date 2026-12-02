@@ -2,7 +2,7 @@ name: Windows native local model
 
 on:
   push:
-    branches: [windows/hyperv-boot]
+    branches: [windows/hyperv-boot, qa/friends-bundled-llama]
     paths:
       - '.github/workflows/windows-local-model.yml'
       - 'core/crates/cloak-door/src/llama_runtime.rs'
@@ -10,6 +10,7 @@ on:
       - 'core/crates/cloak-core/src/models.rs'
       - 'reference/windows-models.json'
       - 'windows/scripts/stage-llama.py'
+      - 'windows/scripts/verify-software-vulkan.py'
   workflow_dispatch:
 
 permissions:
@@ -53,10 +54,24 @@ jobs:
             runtimeFiles = @(Get-ChildItem "$examples/llama-runtime" -File -Recurse | ForEach-Object { [ordered]@{name=$_.Name; sha256=(Get-FileHash $_.FullName).Hash} })
           } | ConvertTo-Json -Depth 5 | Set-Content "$proof/hardware.json"
           & "$examples/windows_local_chat.exe" chat $proof
+      - name: Install a QA-only software Vulkan driver
+        id: msys
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-mesa
+      - name: Verify the packaged Vulkan plugin computes model layers
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          uv run --python 3.13 windows/scripts/verify-software-vulkan.py core/target/debug/examples/llama-runtime "$env:RUNNER_TEMP/cloak-engine-qa" "$env:MSYS_ROOT/ucrt64"
       - name: Preserve model answers, device choice and exact runtime file hashes
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cloak-native-x64-local-chat
-          path: ${{ runner.temp }}/cloak-engine-qa/*.json
+          path: |
+            ${{ runner.temp }}/cloak-engine-qa/*.json
+            ${{ runner.temp }}/cloak-engine-qa/*.txt
           if-no-files-found: warn

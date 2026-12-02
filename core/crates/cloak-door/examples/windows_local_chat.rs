@@ -74,6 +74,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         verify_installed_model(&models, &spec),
         Err(cloak_core::ModelError::ModifiedModel(_))
     ));
+    let mut file = std::fs::OpenOptions::new().write(true).open(&weights)?;
+    file.write_all(&first)?;
+    drop(file);
+    verify_installed_model(&models, &spec)?;
     let proof = json!({"runtime":"llama.cpp b12858", "model":spec.display_name, "revision":spec.revision,
                        "modelBytes":spec.total_bytes, "sha256":spec.files[0].sha256, "turns":turns,
                        "downloadedOnce":true, "outboundBlocked":true, "corruptedModelRejected":true});
