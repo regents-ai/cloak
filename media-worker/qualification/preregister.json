@@ -1,0 +1,40 @@
+{
+  "images": {
+    "advanced-paste/advanced-paste": "A panel for pasting clipboard contents in a different format",
+    "always-on-top/always-on-top": "A highlighted window stays above other applications",
+    "awake/awake-menu": "A tray menu for keeping the machine awake",
+    "color-picker/color-picker": "A tool sampling a pixel color from the screen",
+    "command-palette/gallery": null,
+    "crop-and-lock/crop-and-lock": null,
+    "environment-variables/environment-variables": "A table for editing the computer's environment variables",
+    "fancyzones/grideditor": "A grid for dividing the desktop into window zones",
+    "file-explorer/file-explorer": null,
+    "file-locksmith/file-locksmith": "Which process has this file open?",
+    "general/settings-home": null,
+    "hosts-file-editor/facade": "An editor mapping network addresses to host names",
+    "image-resizer/image-resizer": "A dialog for shrinking several pictures",
+    "keyboard-manager/keyboard-remap-a-b": "One keyboard letter mapped to a different letter",
+    "mouse-utilities/crosshairs": "Crosshairs that help locate the pointer",
+    "peek/peek": null,
+    "powerrename/rename": "A preview of renaming a batch of files",
+    "registry-preview/registrypreview": null,
+    "screen-ruler/screen-ruler": null,
+    "shortcut-guide/shortcut-guide": null,
+    "quick-accent/keyboard-accent": null,
+    "text-extractor/image-to-text": null,
+    "workspaces/workspaces_editor": null,
+    "power-display/profiles": null
+  },
+  "audio": {
+    "dog": "A dog barking",
+    "rain": "Rain pattering outside",
+    "sea_waves": "Surf washing onto the beach",
+    "crying_baby": "An infant crying",
+    "clock_tick": "A clock ticking steadily",
+    "sneezing": "Someone sneezing",
+    "helicopter": "The blades of a helicopter overhead",
+    "chainsaw": "The buzz of a motorized saw",
+    "rooster": "A rooster crowing",
+    "crackling_fire": "A fire crackling"
+  }
+}
