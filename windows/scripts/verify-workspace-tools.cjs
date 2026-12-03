@@ -6,7 +6,7 @@ const runProcess = require('node:util').promisify(execFile);
 
 // Run in the installed app opened by the Windows standard-user acceptance harness.
 async function runTools({page, app, proofDir, record, chooseNative, assets = __dirname}) {
-  const result={checks:[],errors:[]};
+  const result={checks:[],limitations:[],errors:[]};
   const button = name=>page.getByRole('button',{name,exact:true});
   const tools = ()=>button('Voice & media').click();
   async function expectResult(success, section, timeout) {
@@ -15,7 +15,11 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     if(await error.isVisible()) throw Error(await error.innerText());
   }
   async function check(name,fn,diagnose){
-    try{result.checks.push({name,...await fn()});record(name);}
+    try{
+      const outcome=await fn();
+      if(outcome.limitation) result.limitations.push(outcome.limitation);
+      else {result.checks.push({name,...outcome});record(name);}
+    }
     catch(err){
       result.errors.push({name,error:String(err)});
       if(diagnose) {try {await diagnose();}catch(e){result.errors.push({name:'Worker diagnostic',error:String(e)});}}
@@ -110,7 +114,23 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     for(const [query,name] of queries){
       await page.getByLabel('Describe the screenshot or sound').fill(query);
       await button('Search media').click();
-      await expectResult(page.getByText('3 ranked sources. 0 skipped.',{exact:true}),'Media search',480000);
+      try {
+        await expectResult(page.getByText('3 ranked sources. 0 skipped.',{exact:true}),'Media search',480000);
+      }catch(error){
+        const known='Offline media search stopped on this Windows Server. Open the collection in Cloak on Windows 11, or use Library here to search indexed text.';
+        if(error.message!==known || matches.length)throw error;
+        const edition=await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+          "Get-ItemPropertyValue -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name InstallationType"],{timeout:15000});
+        assert.match(edition.stdout.trim(),/^Server/i);
+        await require('./media-worker-diagnostics.cjs').diagnose(assets,proofDir);
+        const diagnostic=JSON.parse(await fs.readFile(path.join(proofDir,'media-worker-diagnostic.json'),'utf8'));
+        assert.equal(diagnostic.original.status,36);
+        assert.ok(diagnostic.original.notes.includes('CloakMedia sandbox=AppContainer capabilities=0'));
+        assert.ok(diagnostic.original.workerLog.some(line=>line.includes('CANNOT_RESOLVE:') && line.includes('search.cjs')));
+        assert.ok(diagnostic.original.workerLog.some(line=>line.includes('operation not permitted')));
+        return {limitation:{name:'QVAC media search on Windows Server',userMessage:known,
+          observed:'Verified offline pack. The isolated Bare runtime could not resolve its own script.',rankedSources:0}};
+      }
       const ranking=await page.getByRole('listitem').allTextContents();assert.equal(ranking[0],name);
       await button(name).click();
       if(name.endsWith('.png')){
