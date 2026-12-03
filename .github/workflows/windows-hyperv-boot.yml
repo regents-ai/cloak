@@ -10,7 +10,7 @@ on:
         description: Existing run whose installers should be tested again (leave empty for a new build)
         type: string
       verify_workspace:
-        description: Also check Library and archive workflows when retesting an existing installer
+        description: Retest an existing installer on Windows 11 for Library, recipes, and archives
         type: boolean
         default: false
       verify_websites:
@@ -200,6 +200,7 @@ jobs:
     needs: [guest, package]
     if: >-
       ${{ !cancelled() && needs.guest.result == 'success' &&
+          !(inputs.installer_run_id && inputs.verify_workspace && !inputs.verify_websites) &&
           (needs.package.result == 'success' || (inputs.installer_run_id && needs.package.result == 'skipped')) }}
     strategy:
       fail-fast: false
