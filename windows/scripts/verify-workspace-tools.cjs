@@ -76,7 +76,7 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
       job.on('close',code=>{clearTimeout(watchdog);resolve({exit:code,transcript:returned.trim()});});
     });
     await fs.writeFile(path.join(proofDir,'speech-engine-reference.json'),JSON.stringify(reference,null,2));
-    const field=page.getByLabel('Transcript',{exact:true});
+    const field=page.getByRole('region',{name:'Voice Inbox',exact:true}).getByPlaceholder('Record, import audio, or paste a transcript',{exact:true});
     await page.waitForFunction(()=>Boolean(document.querySelector('section[aria-label="Voice Inbox"] textarea')?.value.trim() ||
       document.querySelector('section[aria-label="Voice Inbox"] [role="alert"]')?.textContent.trim()),{},{timeout:240000});
     const error=page.getByRole('region',{name:'Voice Inbox',exact:true}).getByRole('alert');
