@@ -380,6 +380,12 @@ Then each release, by the chief alone, on this Mac:
 4. Check from a Mac with the previous release that it finds the update,
    takes it, and opens Paused.
 
+The drag-to-install window uses `app/install-window.tiff`, generated at
+standard and Retina resolutions by `app/art.sh`. During packaging,
+`app/install-window.py` points Finder at the copy on the mounted disk image
+and positions the real Cloak app and Applications shortcut. Open the finished
+disk image in Finder to check the artwork and both labels.
+
 Releases so far:
 
 - 0.5.0 (164), 19 November 2026, from commit `e19db9e`. Apple accepted

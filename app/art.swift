@@ -70,24 +70,79 @@ func icon() -> CGContext {
     return context
 }
 
-/// The install window's picture, 640 by 400 points at `scale`: an arrow
-/// from where the app sits (170, 180) to where Applications sits (470, 180),
-/// as app/install-window.py places them, on the design system's near-white.
+/// The 640 × 400 Finder background. Finder supplies the names and icons.
+/// Keep the arrow centered on the icon row in app/install-window.py.
 func installWindow(scale: CGFloat) -> CGContext {
     let context = canvas(Int(640 * scale), Int(400 * scale))
     context.scaleBy(x: scale, y: scale)
-    context.setFillColor(grey(0xF5F5F2))
-    context.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
-    context.setStrokeColor(grey(0x9A9A94))
-    context.setLineWidth(4)
+    let colorSpace = context.colorSpace!
+
+    func gradient(_ colors: [CGColor], locations: [CGFloat]? = nil) -> CGGradient {
+        CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: locations)!
+    }
+
+    func glow(_ color: Int, at center: CGPoint, radius: CGFloat, opacity: CGFloat) {
+        context.drawRadialGradient(
+            gradient([grey(color, opacity), grey(color, 0)]),
+            startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+    }
+
+    context.drawLinearGradient(
+        gradient([grey(0x0B1429), grey(0x171832), grey(0x1F102E)]),
+        start: CGPoint(x: 0, y: 0), end: CGPoint(x: 640, y: 400), options: [])
+    glow(0x426AC5, at: CGPoint(x: 92, y: 122), radius: 278, opacity: 0.64)
+    glow(0x9765DE, at: CGPoint(x: 610, y: 60), radius: 330, opacity: 0.53)
+    glow(0x7649C3, at: CGPoint(x: 394, y: 400), radius: 310, opacity: 0.34)
+
+    // Finder's tab bar can reduce the visible image height to 360 points.
+    for (rect, tint, labelX) in [
+        (CGRect(x: 12, y: 12, width: 301, height: 336), 0xB6D6FF, CGFloat(170)),
+        (CGRect(x: 327, y: 12, width: 301, height: 336), 0xDFBDFF, CGFloat(470)),
+    ] {
+        let panel = CGPath(roundedRect: rect, cornerWidth: 23, cornerHeight: 23, transform: nil)
+        context.saveGState()
+        context.addPath(panel)
+        context.clip()
+        context.drawLinearGradient(
+            gradient([grey(tint, 0.18), grey(tint, 0.07), grey(tint, 0.025)]),
+            start: CGPoint(x: rect.minX, y: rect.minY),
+            end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
+        glow(tint, at: CGPoint(x: rect.midX, y: 157), radius: 142, opacity: 0.17)
+        // Finder draws its labels in black over a custom picture, even in Dark Mode.
+        let labelLight = CGPoint(x: labelX, y: 250)
+        context.drawRadialGradient(
+            gradient([grey(tint, 0.58), grey(tint, 0.49), grey(tint, 0)], locations: [0, 0.35, 1]),
+            startCenter: labelLight, startRadius: 0, endCenter: labelLight, endRadius: 128, options: [])
+        context.restoreGState()
+        context.addPath(panel)
+        context.setStrokeColor(grey(tint, 0.28))
+        context.setLineWidth(1)
+        context.strokePath()
+    }
+
+    context.saveGState()
+    context.clip(to: CGRect(x: 319.5, y: 18, width: 1, height: 324))
+    context.drawLinearGradient(
+        gradient([grey(0xD4CEFF, 0.04), grey(0xD4CEFF, 0.38), grey(0xD4CEFF, 0.07)]),
+        start: CGPoint(x: 320, y: 18), end: CGPoint(x: 320, y: 342), options: [])
+    context.restoreGState()
+
+    let arrow = CGMutablePath()
+    arrow.move(to: CGPoint(x: 296, y: 180))
+    arrow.addLine(to: CGPoint(x: 342, y: 180))
+    arrow.move(to: CGPoint(x: 327, y: 165))
+    arrow.addLine(to: CGPoint(x: 342, y: 180))
+    arrow.addLine(to: CGPoint(x: 327, y: 195))
     context.setLineCap(.round)
     context.setLineJoin(.round)
-    context.move(to: CGPoint(x: 288, y: 180))
-    context.addLine(to: CGPoint(x: 352, y: 180))
-    context.move(to: CGPoint(x: 336, y: 164))
-    context.addLine(to: CGPoint(x: 352, y: 180))
-    context.addLine(to: CGPoint(x: 336, y: 196))
-    context.strokePath()
+    context.addPath(arrow)
+    context.setLineWidth(8)
+    context.replacePathWithStrokedPath()
+    context.clip()
+    context.drawLinearGradient(
+        gradient([grey(0xF1F5FF), grey(0xC0CBFF), grey(0xB891EC)]),
+        start: CGPoint(x: 320, y: 161), end: CGPoint(x: 320, y: 199),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     return context
 }
 
