@@ -104,6 +104,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows/src-tauri -> target
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.7
       - name: Build the Windows installers
         working-directory: windows
         run: |

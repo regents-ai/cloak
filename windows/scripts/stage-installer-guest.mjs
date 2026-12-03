@@ -19,3 +19,17 @@ execFileSync("uv", ["run", "--python", "3.13",
   fileURLToPath(new URL("./stage-llama.py", import.meta.url)),
   fileURLToPath(new URL("../src-tauri/target/llama-runtime", import.meta.url)),
 ], { stdio: "inherit" });
+
+const workspaceAgent = new URL("../src-tauri/target/workspace-agent/", import.meta.url);
+execFileSync("uv", ["run", "--python", "3.13",
+  fileURLToPath(new URL("../workspace-agent/build.py", import.meta.url)),
+  fileURLToPath(workspaceAgent),
+], { stdio: "inherit" });
+
+const near = new URL("../../guest/near/", import.meta.url);
+const nearTarget = new URL("../src-tauri/target/near-build/", import.meta.url);
+execFileSync("cargo", ["build", "--release", "--locked", "--target-dir", fileURLToPath(nearTarget)],
+  { cwd: fileURLToPath(near), stdio: "inherit" });
+const binaries = new URL("../src-tauri/target/cloud-binaries/", import.meta.url);
+await mkdir(binaries, { recursive: true });
+await copyFile(new URL("release/cloak-near.exe", nearTarget), new URL("cloak-near.exe", binaries));

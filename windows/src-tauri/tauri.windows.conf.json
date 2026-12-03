@@ -7,7 +7,9 @@
     "resources": {
       "target/installer-guest": "guest",
       "target/web-tools": "web-tools",
-      "target/llama-runtime": "llama-runtime"
+      "target/llama-runtime": "llama-runtime",
+      "target/workspace-agent": "workspace-agent",
+      "target/cloud-binaries": "binaries"
     }
   }
 }

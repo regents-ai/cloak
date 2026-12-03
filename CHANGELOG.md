@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The Windows workspace can ask the selected on-device model to identify passages in an approved collection. Its bundled Nanocode session runs in memory and ends when access changes.
+
 - Mac Library finds related wording in approved folders and opens the matching passage or PDF selection. Voice Inbox lets you edit a suggested task, save or dismiss it, and return to its transcript.
 - The renewal recipe cites each agreement it reviews. Offline readiness exercises the selected jobs. Cloud drafting uses the reviewed brief and the selected NEAR route. Library collections support password-protected export and restore.
 - Cloak Dev can use its bundled local model to select original Library passages with Nanocode, and an optional QVAC model to search screenshots and recordings. The helper stops when the selected privacy mode, model or approved collection changes.
