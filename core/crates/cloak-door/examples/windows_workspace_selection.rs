@@ -48,25 +48,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
             serde_json::from_slice(&reply).map_err(|e| e.to_string())
         }
     };
-    let candidates = || {
-        Ok(vec![
-            "The pottery class meets on Saturday.".to_owned(),
-            "The picnic starts at noon in Cedar Park.".to_owned(),
-        ])
-    };
-    let ids = workspace_agent::select(
-        &helper,
-        "Which passage gives the location of the picnic in Cedar Park?",
-        &spec.display_name,
-        2,
-        allowed.clone(),
-        || Ok(()),
-        candidates,
-        complete,
-    )
-    .await?;
-    assert_eq!(ids, vec![2]);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let cases = [
+        (
+            "Which passage gives the location of the picnic in Cedar Park?",
+            [
+                "The pottery class meets on Saturday.",
+                "The picnic starts at noon in Cedar Park.",
+            ],
+            vec![2],
+        ),
+        (
+            "What time does the repair counter close?",
+            [
+                "The repair counter closes at five in the evening.",
+                "The shuttle takes passengers to East Pier.",
+            ],
+            vec![1],
+        ),
+        (
+            "What is the membership fee?",
+            [
+                "The handbook is available as a PDF.",
+                "Board meetings take place on Thursdays.",
+            ],
+            vec![],
+        ),
+    ];
+    let mut results = Vec::new();
+    for (question, sources, expected) in &cases {
+        let actual = workspace_agent::select(
+            &helper,
+            question,
+            &spec.display_name,
+            sources.len(),
+            allowed.clone(),
+            || Ok(()),
+            || Ok(sources.iter().map(|s| (*s).to_owned()).collect()),
+            complete,
+        )
+        .await?;
+        results.push(
+            json!({"question":question,"sources":sources,"expected":expected,"selected":actual}),
+        );
+    }
+    std::fs::write(
+        proof.join("relevance.json"),
+        serde_json::to_vec_pretty(&results)?,
+    )?;
+    for case in &results {
+        assert_eq!(case["selected"], case["expected"], "{case}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), cases.len());
     let missing = helper.with_file_name("missing-workspace-helper.exe");
     assert!(
         workspace_agent::select(
@@ -147,7 +179,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .unwrap_err()
             .contains("stopped")
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), cases.len());
     // The OS supplies no parent stdin to this separate instance. It must stop without opening a local model.
     let child = Command::new(&helper)
         .env_clear()
@@ -156,8 +188,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .await?;
     assert!(!child.status.success());
     worker.stop();
-    let result = json!({"model":spec.display_name,"engine":status.gpu_backend.label(),"selected":ids,
-        "candidateCount":2,"actualCompletions":1,"collectionRemovalStoppedRun":true,"revokedDuringModelCall":true,
+    let result = json!({"model":spec.display_name,"engine":status.gpu_backend.label(),"cases":results,
+        "actualCompletions":calls.load(Ordering::SeqCst),"collectionRemovalStoppedRun":true,"revokedDuringModelCall":true,
         "helperCrashStoppedCall":cfg!(windows),"missingHelperFailed":true,"disconnectedParentFailed":true,"egressFirewallBlocked":true});
     std::fs::write(
         proof.join("source-selection.json"),
