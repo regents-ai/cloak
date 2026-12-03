@@ -47,4 +47,3 @@ private struct Case: Codable { let target: String; let query: String }
     try JSONSerialization.data(withJSONObject:info, options:[.prettyPrinted,.sortedKeys]).write(to:output,options:.atomic)
   }
 }
-
