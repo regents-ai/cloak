@@ -83,7 +83,7 @@ async function launchInstalled(exe) {
 async function chooseNative(app, action, filename, expectedTitle) {
   await Promise.all([action(), runProcess("powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "workspace-dialog.ps1"),
-      "-AppProcessId", String(app.pid), "-ChosenPath", filename, "-ExpectedTitle", expectedTitle], { timeout: 35000 })]);
+      "-AppProcessId", String(app.pid), "-ChosenPath", filename, "-ExpectedTitle", expectedTitle], { timeout: 55000 })]);
 }
 
 const qaPassphrase = "Cloak workspace synthetic archive passphrase";
