@@ -1,0 +1,82 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {execFile} = require('node:child_process');
+const runProcess = require('node:util').promisify(execFile);
+
+// Run in the installed app opened by the Windows standard-user acceptance harness.
+async function runTools({page, app, proofDir, record, chooseNative, assets = __dirname}) {
+  const result={checks:[],errors:[]};
+  const button = name=>page.getByRole('button',{name,exact:true});
+  const tools = ()=>button('Voice & media').click();
+  async function check(name,fn){
+    try{result.checks.push({name,...await fn()});record(name);}
+    catch(err){result.errors.push({name,error:String(err)});}
+    await fs.writeFile(path.join(proofDir,'workspace-tools.json'),JSON.stringify(result,null,2));
+  }
+  const original='We reviewed the west office. Please send the Thursday agenda. Remember to call the printer.';
+  const edited='Send the final Thursday agenda to Hannah.';
+  await check('Voice suggestion edited, saved once, dismissed, and reopened in the original transcript after reload',async()=>{
+    await tools();await button('Voice Inbox').click();
+    await page.getByLabel('Transcript',{exact:true}).fill(original);
+    await button('Save transcript').click();
+    await page.getByLabel('Suggested task',{exact:true}).first().fill(edited);
+    await button('Save task').first().click();await button('Dismiss').click();
+    await page.reload();await tools();await button('Voice Inbox').click();
+    await page.getByText(edited,{exact:false}).waitFor();
+    assert.equal(await button('Save task').count(),0);
+    assert.equal(await page.getByText(edited,{exact:false}).count(),1);
+    await button('Open original transcript').click();
+    assert.equal(await page.getByRole('region',{name:'Original transcript'}).innerText(),original);
+    return {original,edited};
+  });
+  await check('Windows transcribed a synthetic local English speech WAV',async()=>{
+    const wav=path.join(proofDir,'synthetic-voice-input.wav');
+    const ps="$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.SetOutputToWaveFile($env:CLOAK_TEST_WAV);$s.Speak('The blue bicycle is outside the library.');$s.Dispose()";
+    await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{env:{...process.env,CLOAK_TEST_WAV:wav},timeout:45000});
+    await page.getByLabel('Voice recording',{exact:true}).setInputFiles(wav);
+    const field=page.getByLabel('Transcript',{exact:true});
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('textarea')).some(t=>t.value.trim()),{},{timeout:240000});
+    const heard=await field.inputValue();assert.match(heard,/bicycle|library|blue/i);
+    return {heard};
+  });
+  await check('Installed model translated an English request into French on the managed loopback runtime',async()=>{
+    await button('Local Models').click();
+    const name='SmolLM2 360M Instruct';
+    const download=button('Download '+name), start=button('Start '+name);
+    await page.getByText(name,{exact:true}).first().waitFor({timeout:35000});
+    if(await download.isVisible()){await download.click();await start.waitFor({timeout:480000});}
+    if(await start.isVisible()) await start.click();
+    await page.getByText('Serving',{exact:true}).first().waitFor({timeout:120000});
+    await tools();await button('Translate').click();
+    await page.getByLabel('Text to translate').fill('Good morning. Thank you.');
+    await button('Translate offline').click();
+    const out=page.getByRole('region',{name:'Translation'});await out.waitFor({timeout:180000});
+    const translated=await out.innerText();assert.match(translated,/bonjour|bon matin/i);assert.match(translated,/merci/i);
+    return {from:'English',to:'French',model:name,translated};
+  });
+  await check('QVAC ranked a screenshot and a recording from an approved collection and reopened both original files',async()=>{
+    await button('Library').click();
+    const fixtures=path.join(assets,'workspace-media');
+    await chooseNative(app,()=>button('Add folder').click(),fixtures,'Select local folder or Obsidian vault');
+    await tools();await button('Media Search').click();
+    await chooseNative(app,()=>button('Choose offline media pack').click(),path.join(assets,'qvac-media-v1'),'Choose the Windows offline media pack');
+    await page.getByText('Offline media pack verified.',{exact:true}).waitFor({timeout:120000});
+    await page.getByRole('combobox',{name:'Media collection'}).selectOption({label:'workspace-media'});
+    const queries=[['a colorful donut pie chart','asset-a.png'],['a clock ticking rhythmically','asset-c.wav']];
+    const matches=[];
+    for(const [query,name] of queries){
+      await page.getByLabel('Describe the screenshot or sound').fill(query);
+      await button('Search media').click();
+      await page.getByText('3 ranked sources. 0 skipped.',{exact:true}).waitFor({timeout:480000});
+      const ranking=await page.getByRole('listitem').allTextContents();assert.equal(ranking[0],name);
+      await button(name).click();
+      if(name.endsWith('.png')) await page.getByRole('img',{name}).waitFor();
+      else await page.getByText('Playing '+name,{exact:true}).waitFor();
+      matches.push({query,ranking});
+    }
+    return {matches};
+  });
+  if(result.errors.length) throw Error('Installed workspace checks failed: '+JSON.stringify(result.errors));
+}
+module.exports={runTools};

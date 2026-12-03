@@ -1,4 +1,6 @@
 use cap_std::fs::Dir;
+pub mod media;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
