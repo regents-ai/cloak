@@ -4,9 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- In the internal Windows build, **Library → Ask local model** selects original passages with the bundled model. **Draft a recipe with NEAR** previews the outgoing message and asks for approval. Saved recipes can run offline on a selected collection.
-
-- The Windows workspace can ask the selected on-device model to identify passages in an approved collection. Its bundled Nanocode session runs in memory and ends when access changes.
+- In the internal Windows build, download **Qwen3 4B** in Local Models to use **Library → Ask local model**. Cloak returns original passages from the approved folder. With the SmolLM2 starter, Library shows text matches. The bundled Nanocode session uses memory and ends when access changes.
+- **Draft a recipe with NEAR** previews the outgoing message and asks for approval. Saved recipes can run offline on the selected collection.
 
 - Mac Library finds related wording in approved folders and opens the matching passage or PDF selection. Voice Inbox lets you edit a suggested task, save or dismiss it, and return to its transcript.
 - The renewal recipe cites each agreement it reviews. Offline readiness exercises the selected jobs. Cloud drafting uses the reviewed brief and the selected NEAR route. Library collections support password-protected export and restore.

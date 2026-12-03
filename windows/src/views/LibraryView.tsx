@@ -7,6 +7,7 @@ import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
 
 type Passage = {citation: string; text: string};
 type Source = {relativePath: string; passages: Passage[]};
+type LibraryAnswer = {method: "textSearch" | "modelSelection"; passages: RagHitDto[]};
 type ReportRow = {document: Source; hadText: boolean};
 
 export default function LibraryView({folders, refresh}: {
@@ -55,9 +56,14 @@ export default function LibraryView({folders, refresh}: {
   function askLocal() {
     return run(async () => {
       clearResults();
-      const answer = await invoke<RagHitDto[]>("library_ask_local", {folderId, question});
-      setHits(answer);
-      setStatus(answer.length ? "The local model selected these original passages." : "No supporting passage was found.");
+      const answer = await invoke<LibraryAnswer>("library_ask_local", {folderId, question});
+      setHits(answer.passages);
+      if (answer.method === "textSearch") {
+        const result = answer.passages.length ? "Showing matching passages." : "No matching passages.";
+        setStatus(`SmolLM2 uses Library text search. ${result} For model-selected passages, start Qwen3 4B in Local Models.`);
+      } else {
+        setStatus(answer.passages.length ? "The local model selected these original passages." : "No supporting passage was found.");
+      }
     });
   }
   function renewals() {

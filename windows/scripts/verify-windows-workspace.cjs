@@ -368,10 +368,23 @@ async function run(exe, proofDir) {
     await button("Library").click();
     await chooseAgreements();
     await button("Ask local model").click();
+    await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
+    await page().getByRole("button",{name:/Elm\.md/i}).first().waitFor();
+    record("The starter model showed ordinary Library text matches and identified how to enable model selection");
+    await button("Local Models").click();
+    await button("Stop llama-server").click();
+    await button("Stop llama-server").waitFor({state:"hidden"});
+    await button("Download Qwen3 4B").click();
+    await button("Start Qwen3 4B").waitFor({timeout:480000});
+    await button("Start Qwen3 4B").click();
+    await page().getByText("Serving",{exact:true}).waitFor({timeout:180000});
+    await button("Library").click();
+    await chooseAgreements();
+    await button("Ask local model").click();
     await page().getByRole("status").filter({hasText:"The local model selected these original passages."}).waitFor({timeout:150000});
     await page().getByRole("button",{name:/Elm\.md/i}).first().click();
     await page().getByRole("region",{name:"Original passage"}).getByText(/60 days of written notice/).waitFor();
-    record("The installed Nanocode helper selected the original Elm agreement using the bundled local model");
+    record("The installed Nanocode helper selected the original Elm agreement using the downloaded Qwen3 4B model and bundled engine");
     if (toolsError) throw toolsError;
     proof.passed = true;
   } catch (error) {

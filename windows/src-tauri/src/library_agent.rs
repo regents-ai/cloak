@@ -1,5 +1,6 @@
 use super::{CloakRuntime, LocalLoopbackClient, workspace_agent};
 use cloak_core::{RagHit, rag::verify_passage};
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -34,13 +35,20 @@ fn check_sources(
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(tag = "method", content = "passages", rename_all = "camelCase")]
+pub enum LibraryAnswer {
+    TextSearch(Vec<RagHit>),
+    ModelSelection(Vec<RagHit>),
+}
+
 #[tauri::command]
 pub async fn library_ask_local(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
     folder_id: String,
     question: String,
-) -> Result<Vec<RagHit>, String> {
+) -> Result<LibraryAnswer, String> {
     let question = question.trim();
     if question.is_empty() || question.chars().count() > 2000 {
         return Err("Enter a question of up to 2,000 characters.".into());
@@ -95,8 +103,16 @@ pub async fn library_ask_local(
     })
     .await
     .map_err(|e| e.to_string())??;
+    if *revoked.borrow() {
+        return Err("The model or privacy settings changed. Ask again.".into());
+    }
+    // The starter model selected the first source even when no source answered the question.
+    if worker.model_id.as_deref() == Some("smollm2-360m-instruct") {
+        check_sources(&runtime, &folder_id, &root, &hits)?;
+        return Ok(LibraryAnswer::TextSearch(hits));
+    }
     if hits.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LibraryAnswer::ModelSelection(Vec::new()));
     }
     let valid = || {
         let current = runtime.managed_llama.status();
@@ -139,5 +155,6 @@ pub async fn library_ask_local(
                 .cloned()
                 .ok_or_else(|| "The agent selected an unknown passage.".into())
         })
-        .collect()
+        .collect::<Result<_, _>>()
+        .map(LibraryAnswer::ModelSelection)
 }

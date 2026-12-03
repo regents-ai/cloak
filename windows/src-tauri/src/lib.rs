@@ -4369,9 +4369,10 @@ mod tests {
         let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
 
         let catalog = rt.list_gguf_catalog_internal().expect("scan catalog");
-        assert_eq!(catalog.models.len(), 7);
+        assert_eq!(catalog.models.len(), 8);
 
         let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"qwen3-4b"));
         assert!(ids.contains(&"inkling-2-mini-2.6"));
         assert!(ids.contains(&"inkling-mini-cyber-iq4"));
         assert!(ids.contains(&"inkling-mini-cyber-q6k"));
@@ -4386,7 +4387,7 @@ mod tests {
             .iter()
             .filter(|m| m.role == "specialist")
             .count();
-        assert_eq!(primary_count, 5);
+        assert_eq!(primary_count, 6);
         assert_eq!(specialist_count, 2);
 
         let cat_json = serde_json::to_value(&catalog).expect("serialize GgufCatalogSnapshotDto");
