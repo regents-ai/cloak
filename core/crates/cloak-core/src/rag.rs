@@ -531,10 +531,7 @@ impl LocalFolderRagIndex {
         let Some((folder_path_str, _name)) = folder_row else {
             return Err(RagError::FolderNotFound(folder_id.to_string()));
         };
-        let root = PathBuf::from(&folder_path_str);
-        if !root.is_dir() {
-            return Err(RagError::InvalidFolder(folder_path_str));
-        }
+        let directory = open_approved_folder(Path::new(&folder_path_str))?;
 
         // Load existing file cache for incremental mtime/size comparison.
         let mut cached_files: HashMap<String, (i64, i64, i64)> = HashMap::new();
@@ -556,7 +553,6 @@ impl LocalFolderRagIndex {
             }
         }
 
-        let directory = open_approved_folder(&root)?;
         let discovered = walk_safe_files(&directory);
         let mut seen_rel: HashSet<String> = HashSet::new();
 
@@ -983,7 +979,8 @@ pub(crate) fn open_approved_folder(path: &Path) -> std::io::Result<Dir> {
         let Component::Normal(name) = component else {
             return Err(invalid());
         };
-        handle = cap_primitives::fs::open_dir_nofollow(&handle, Path::new(name))?;
+        handle = cap_primitives::fs::open_dir_nofollow(&handle, Path::new(name))
+            .map_err(|_| invalid())?;
         #[cfg(windows)]
         if std::os::windows::fs::MetadataExt::file_attributes(&handle.metadata()?)
             & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT

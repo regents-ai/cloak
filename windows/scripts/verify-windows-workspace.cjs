@@ -246,6 +246,24 @@ async function run(exe, proofDir) {
     await launchLibrary();
     await page().getByRole("combobox", { name: "Collection", exact: true }).getByRole("option", { name: /Agreements/i }).waitFor({ state: "attached" });
     record("Approved collection remained available after a cold launch");
+    const afterRestart = page().getByRole("combobox", {name: "Collection", exact: true});
+    await afterRestart.selectOption({label: "Agreements"});
+    const parent = path.dirname(input.fixtureDir);
+    const originalParent = path.join(proofDir, "unchanged-synthetic-sources");
+    await fs.rename(parent, originalParent);
+    try {
+      await fs.symlink(originalParent, parent, "junction");
+      try {
+        await search("written notice");
+        await page().getByRole("alert").filter({hasText: /approved folder changed/i}).waitFor();
+        assert.equal(await page().getByRole("article").count(), 0);
+        record("A junction pointing to the same synthetic sources was rejected before search returned any passage");
+      } finally {
+        await fs.unlink(parent);
+      }
+    } finally {
+      await fs.rename(originalParent, parent);
+    }
     proof.passed = true;
   } catch (error) {
     proof.error = error.message;
