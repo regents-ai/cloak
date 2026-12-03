@@ -2,6 +2,10 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- Choose **Improve a Skill** in the Cloak menu to open the Skills service in your default browser.
+
 ## v0.6.5 (Beta) — 2026-12-02
 
 - In Connected Apps, click **Pin** next to a harness to put its private cloud switch in the Cloak menu. Switching it off sends new requests from that harness through Cloak to the local model. Switching it back on restores its saved cloud rules.

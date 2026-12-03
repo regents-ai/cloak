@@ -963,6 +963,8 @@ private struct MenuPanelView: View {
 
     private var footerRow: some View {
         HStack(spacing: 10) {
+            SkillPilotLink()
+                .font(.caption.weight(.medium))
             FooterLinkButton(title: "Tour") {
                 dismiss()
                 actions.showTour()

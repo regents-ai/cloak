@@ -377,6 +377,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
+        menu.addItem(Action(SkillPilotLink.title, symbol: "arrow.up.right.square") {
+            NSWorkspace.shared.open(SkillPilotLink.destination)
+        })
         menu.addItem(Action("Take a Tour…", symbol: "sparkles", run: showTour))
         menu.addItem(Action("Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
         menu.addItem(Action("Quit", symbol: "power", key: "q") { NSApp.terminate(nil) })
