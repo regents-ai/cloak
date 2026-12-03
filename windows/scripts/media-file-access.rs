@@ -40,6 +40,14 @@ fn measure(label: &str, path: &Path) {
         let resolved = unsafe { GetFinalPathNameByHandleW(file, value.as_mut_ptr(), 1024, 0) };
         let error = if resolved == 0 { last_error() } else { 0 };
         println!("probe target={label} open={open} error=0 realpath-error={error}");
+        if open == "realpath" {
+            for (mode, flag) in [("nt", 2), ("no-volume", 4), ("opened-dos", 8)] {
+                let length =
+                    unsafe { GetFinalPathNameByHandleW(file, value.as_mut_ptr(), 1024, flag) };
+                let error = if length == 0 { last_error() } else { 0 };
+                println!("probe target={label} mode={mode} error={error}");
+            }
+        }
         unsafe { CloseHandle(file) };
     }
 }
@@ -61,6 +69,9 @@ fn main() {
                 .and_then(|e| e.raw_os_error())
                 .unwrap_or(0)
         );
+    }
+    if let Some(source) = env::var_os("CLOAK_MEDIA_QA_CONTAINER_SOURCE") {
+        measure("native-container-storage", &PathBuf::from(source));
     }
     measure("pack", pack);
     measure("scratch", scratch);

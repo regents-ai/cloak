@@ -62,27 +62,31 @@ foreach($name in $targets.Keys){
 }
 $observed | ConvertTo-Json | Set-Content (Join-Path $scratch 'acl-qa.json') -Encoding UTF8
 `;
-    const explicitMembers=String.raw`
-foreach($dir in @($pack,$scratch)){
-  $rights=if($dir -eq $pack){'ReadAndExecute'}else{'Modify'}
-  foreach($item in Get-ChildItem -LiteralPath $dir -Recurse -Force){
-    $acl=Get-Acl -LiteralPath $item.FullName
-    $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,$rights,'None','None','Allow')
-    $rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
-    if(-not ($rules | Where-Object {$_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $rule.FileSystemRights) -eq $rule.FileSystemRights})){
-      $acl.AddAccessRule($rule); Set-Acl -LiteralPath $item.FullName -AclObject $acl
-    }
+    const storageSetup=String.raw`
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CloakMediaQAStorage {
+  [DllImport("userenv.dll",CharSet=CharSet.Unicode)]
+  static extern int GetAppContainerFolderPath(string sid,out IntPtr value);
+  public static string PathFor(string sid){
+    IntPtr value; Marshal.ThrowExceptionForHR(GetAppContainerFolderPath(sid,out value));
+    try{return Marshal.PtrToStringUni(value);}finally{Marshal.FreeCoTaskMem(value);}
   }
 }
+'@
+$localState=Join-Path ([CloakMediaQAStorage]::PathFor($sid.Value)) 'LocalState'
+[IO.Directory]::CreateDirectory($localState) | Out-Null
+$fixture=Join-Path $localState ('media-qa-'+[guid]::NewGuid().ToString()+'.cjs')
+[IO.File]::WriteAllText($fixture,"console.log('public AppContainer storage fixture')")
+$env:CLOAK_MEDIA_QA_CONTAINER_SOURCE=$fixture
 `;
-    const exactAncestorAttributes=String.raw`
-$dirs=@((Split-Path $pack),(Split-Path (Split-Path $pack)),(Split-Path $scratch),$env:LOCALAPPDATA,(Split-Path $env:LOCALAPPDATA),$env:USERPROFILE)
-foreach($dir in $dirs | Select-Object -Unique){
-  $acl=Get-Acl -LiteralPath $dir
-  $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'Traverse,ReadAttributes','None','None','Allow')
-  $acl.AddAccessRule($rule); Set-Acl -LiteralPath $dir -AclObject $acl
-}
-`;
+    const underStorage=(source,native)=>{
+      const line="$exitCode=[CloakMediaProcess]::Run($bare, (Join-Path $pack 'search.cjs'), $pack, $scratch)";
+      const invoke=native?"$exitCode=[CloakMediaProcess]::Run((Join-Path $scratch 'media-file-access.exe'), $fixture, $pack, $scratch)":"$exitCode=[CloakMediaProcess]::Run($bare, $fixture, $pack, $scratch)";
+      if(!source.includes(line))throw Error('Checked worker launch signature changed.');
+      return source.replace(line,()=>storageSetup+"\ntry{"+invoke+"}finally{[IO.File]::Delete($fixture)}");
+    };
     const beforeLaunch=(source,setup)=>source.replace("$phase='launch'",()=>setup+"\n$phase='launch'");
     async function childLog(){
       const raw=await fs.readFile(path.join(scratch,'bare-diagnostic.log'),'utf8').catch(()=>'');
@@ -97,9 +101,7 @@ foreach($dir in $dirs | Select-Object -Unique){
     proof.original.workerLog=await childLog();
     if(withNative){
       proof.initialRules=JSON.parse((await fs.readFile(path.join(scratch,'acl-qa.json'),'utf8')).replace(/^\uFEFF/,''));
-      const native=capture.replace("$exitCode=[CloakMediaProcess]::Run($bare,",()=>"$exitCode=[CloakMediaProcess]::Run((Join-Path $scratch 'media-file-access.exe'),");
-      if(native===capture) throw Error('Could not locate the confined file API probe entry point.');
-      proof.native=await run(ps,env,native);
+      proof.native=await run(ps,env,underStorage(capture,true));
       proof.native.results=(await fs.readFile(path.join(scratch,'bare-diagnostic.log'),'utf8')).split(/\r?\n/).filter(s=>/^probe [a-zA-Z0-9= -]+$/.test(s));
     }
     if(proof.original.status===0){
@@ -112,14 +114,8 @@ foreach($dir in $dirs | Select-Object -Unique){
       proof.probe.workerLog=await childLog();
       proof.phases=await fs.readFile(path.join(scratch,'probe.json'),'utf8').then(JSON.parse).catch(()=>[]);
       if(withNative){
-        for(const [name,setup] of [['explicitMemberAccess',explicitMembers],['ancestorAttributes',exactAncestorAttributes]]){
-          proof[name]=await run(ps,env,beforeLaunch(capture,setup));
-          proof[name].workerLog=await childLog();
-          if(proof[name].status===0){
-            proof[name].ranking=JSON.parse(await fs.readFile(path.join(scratch,'result.json'),'utf8'));
-            break;
-          }
-        }
+        proof.appContainerStorage=await run(ps,env,underStorage(capture,false));
+        proof.appContainerStorage.workerLog=await childLog();
       }
       // Change only the worker's writable environment, after host-side Add-Type and ACL setup.
       const scoped=reference.replace("$phase='launch'","$phase='launch'\n$env:TEMP=$env:TMP=$env:HOME=$env:USERPROFILE=$env:LOCALAPPDATA=$env:APPDATA=$scratch");
