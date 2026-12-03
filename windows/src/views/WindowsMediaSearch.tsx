@@ -22,8 +22,9 @@ export default function WindowsMediaSearch({folders}: {folders:RagFolderDto[]}) 
   async function preview(hit:Hit){
     await run(async g=>{
       show(null);await audio.current?.close().catch(()=>{});audio.current=null;
-      const data=await invoke<ArrayBuffer>("open_windows_media",{folderId,path:hit.path,expected:hit.digest});
+      const response=await invoke<ArrayBuffer | number[]>("open_windows_media",{folderId,path:hit.path,expected:hit.digest});
       if(g!==generation.current)return;
+      const data=Array.isArray(response) ? Uint8Array.from(response).buffer : response;
       if(hit.path.toLowerCase().endsWith(".wav")){
         const ctx=new AudioContext();audio.current=ctx;
         const wav=await ctx.decodeAudioData(data);

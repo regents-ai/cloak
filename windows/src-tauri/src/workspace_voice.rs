@@ -227,14 +227,27 @@ pub(crate) fn system_powershell() -> Result<std::path::PathBuf> {
 
 #[tauri::command]
 pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<String> {
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("Choose a PCM WAV recording.".into());
+    use std::borrow::Cow;
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let invalid = || "Choose a PCM WAV recording under 32 MB.".to_string();
+    let data: Cow<'_, [u8]> = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) if bytes.len() <= LIMIT => Cow::Borrowed(bytes),
+        // WebView2's postMessage fallback serializes a typed array as a JSON array.
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) if items.len() <= LIMIT => {
+            let bytes = items
+                .iter()
+                .map(|item| {
+                    item.as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(invalid)
+                })
+                .collect::<Result<Vec<u8>>>()?;
+            Cow::Owned(bytes)
+        }
+        _ => return Err(invalid()),
     };
-    if data.len() > 32 * 1024 * 1024
-        || !data.starts_with(b"RIFF")
-        || data.get(8..12) != Some(b"WAVE")
-    {
-        return Err("Choose a PCM WAV recording under 32 MB.".into());
+    if !data.starts_with(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
+        return Err(invalid());
     }
     #[cfg(windows)]
     {
@@ -262,7 +275,7 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
             .ok_or("Windows Speech did not accept audio.")?;
         let run = async {
             input
-                .write_all(data)
+                .write_all(&data)
                 .await
                 .map_err(|_| "Windows Speech did not accept this recording.")?;
             drop(input);

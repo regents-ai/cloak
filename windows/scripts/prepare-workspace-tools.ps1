@@ -5,6 +5,7 @@ $src = Join-Path $repo 'media-worker'
 $dest = New-Item -ItemType Directory -Force $Destination
 Copy-Item "$PSScriptRoot/fixtures/workspace-media" $dest -Recurse -Force
 Copy-Item "$PSScriptRoot/verify-workspace-tools.cjs" $dest -Force
+Copy-Item "$repo/windows/src-tauri/src/voice-transcribe.ps1" $dest -Force
 $issue = Join-Path $dest 'media-staging-error.json'
 $temp = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ("cloak-qvac-qa-" + [guid]::NewGuid()))
 try {

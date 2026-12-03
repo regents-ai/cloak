@@ -57,6 +57,18 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
       "@{recognizerCultures=$langs;architecture=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Compress"
     ].join('')],{timeout:20000});
     await fs.writeFile(path.join(proofDir,'installed-speech-environment.json'),environment.stdout.trim());
+    // Record an independent synthetic WAV through the shipped recognition script as the same standard user.
+    // A successful diagnostic never substitutes for the installed UI check below.
+    const reference = await new Promise(resolve=>{
+      const wavInput = require('node:fs').createReadStream(wav);
+      const job=require('node:child_process').spawn('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',path.join(assets,'voice-transcribe.ps1')]);
+      let returned=''; job.stdout.on('data',b=>{returned+=b.toString();}); job.stderr.resume();
+      const watchdog=setTimeout(()=>job.kill(),45000);
+      wavInput.on('error',()=>job.kill()); job.stdin.on('error',()=>{}); wavInput.pipe(job.stdin);
+      job.on('error',err=>{clearTimeout(watchdog);resolve({error:err.message});});
+      job.on('close',code=>{clearTimeout(watchdog);resolve({exit:code,transcript:returned.trim()});});
+    });
+    await fs.writeFile(path.join(proofDir,'speech-engine-reference.json'),JSON.stringify(reference,null,2));
     const field=page.getByLabel('Transcript',{exact:true});
     await page.waitForFunction(()=>Boolean(document.querySelector('section[aria-label="Voice Inbox"] textarea')?.value.trim() ||
       document.querySelector('section[aria-label="Voice Inbox"] [role="alert"]')?.textContent.trim()),{},{timeout:240000});
