@@ -34,7 +34,12 @@ const paths=[...files.keys()].sort()
 const manifest=(await Promise.all(paths.map(async name=>(name==='search.cjs'?workerHash:await hashFile(files.get(name)))+'  '+name+'\n'))).join('')
 const digest=createHash('sha256').update(manifest).digest('hex')
 const pinned=(await readFile(join(here,'pack-windows.sha256'),'utf8')).trim()
-if (digest !== pinned) throw Error('Unexpected Windows pack digest: '+digest)
+if (digest !== pinned) {
+  const known=(await readFile(join(here,'pack-windows.files.sha256'),'utf8')).replaceAll('\r\n','\n')
+  const observed=new Set(manifest.trimEnd().split('\n'))
+  const changed=known.trimEnd().split('\n').filter(line=>!observed.has(line)).map(line=>line.slice(66))
+  throw Error('Unexpected Windows pack digest: '+digest+'; missing or changed: '+changed.slice(0,6).join(', '))
+}
 if (await stat(destination).catch(()=>null)) throw Error('Select an unused pack folder.')
 try {
   for (const [name,path] of files) {

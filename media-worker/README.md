@@ -36,3 +36,6 @@ node stage-windows.mjs "<prepared npm project>" "<GGUF folder>" "<new Windows pa
 In Cloak on Windows, open **Voice & media → Media Search → Choose offline media pack** and select the resulting directory. Cloak verifies its contents and imports a second copy under the current user’s app-data folder. Open **Library → Add folder** to approve a collection. Return to Media Search, choose the collection and enter a description. Select a result to see the original screenshot or hear the recording.
 
 The x64 Windows CPU worker runs in an AppContainer with zero network capabilities. Cloak grants the container read and execute access to the imported pack and read/write access to a temporary directory containing only the query and numbered input files. Windows PNG and PCM WAV limits match the Mac development pack.
+
+
+The Windows pin covers 280 files. The full file-by-file SHA-256 manifest is `pack-windows.files.sha256`; its canonical LF digest is `pack-windows.sha256`. Two independent Windows hosts (Arm running x64 tooling and native x64) produced the same published npm/model contents. The stager writes the reviewed JavaScript worker with LF endings so a Windows Git checkout produces the same pack.

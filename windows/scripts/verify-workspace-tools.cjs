@@ -57,6 +57,8 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
   });
   await check('QVAC ranked a screenshot and a recording from an approved collection and reopened both original files',async()=>{
     await button('Library').click();
+    const issue=await fs.readFile(path.join(assets,'media-staging-error.json'),'utf8').catch(err=>{if(err.code==='ENOENT')return null;throw err;});
+    assert.equal(issue,null,'Optional pack staging failed: '+(issue??''));
     const fixtures=path.join(assets,'workspace-media');
     await chooseNative(app,()=>button('Add folder').click(),fixtures,'Select local folder or Obsidian vault');
     await tools();await button('Media Search').click();
