@@ -270,23 +270,38 @@ async function run(exe, proofDir) {
     await launchLibrary();
     await page().getByRole("combobox", { name: "Collection", exact: true }).getByRole("option", { name: /Agreements/i }).waitFor({ state: "attached" });
     record("Approved collection remained available after a cold launch");
-    const afterRestart = page().getByRole("combobox", {name: "Collection", exact: true});
-    await afterRestart.selectOption({label: "Agreements"});
+    // The Windows folder watcher holds a handle while the app is running. Exercise
+    // a folder changed between launches, then reopen the stored registration.
+    await current.close();
+    current = undefined;
     const parent = path.dirname(input.fixtureDir);
     const originalParent = path.join(proofDir, "unchanged-synthetic-sources");
-    await fs.rename(parent, originalParent);
+    async function moveClosedFolder(from, to) {
+      for (let attempt = 0; ; attempt++) {
+        try { await fs.rename(from, to); return; }
+        catch (error) {
+          if (attempt === 15 || !["EBUSY", "EPERM", "EACCES"].includes(error.code)) throw error;
+          await pause(250);
+        }
+      }
+    }
+    await moveClosedFolder(parent, originalParent);
     try {
       await fs.symlink(originalParent, parent, "junction");
       try {
+        await launchLibrary();
+        const storedCollection = page().getByRole("combobox", {name: "Collection", exact: true});
+        await storedCollection.selectOption({label: "Agreements"});
         await search("written notice");
         await page().getByRole("alert").filter({hasText: /approved folder changed/i}).waitFor();
         assert.equal(await page().getByRole("article").count(), 0);
         record("A junction pointing to the same synthetic sources was rejected before search returned any passage");
       } finally {
+        if (current) { await current.close(); current = undefined; }
         await fs.unlink(parent);
       }
     } finally {
-      await fs.rename(originalParent, parent);
+      await moveClosedFolder(originalParent, parent);
     }
     proof.passed = true;
   } catch (error) {
