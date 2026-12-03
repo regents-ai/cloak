@@ -80,10 +80,10 @@ async function launchInstalled(exe) {
   }
 }
 
-async function chooseNative(app, action, filename, expectedTitle) {
+async function chooseNative(app, action, filename, expectedTitle, mode = "choose") {
   await Promise.all([action(), runProcess("powershell.exe",
     ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "workspace-dialog.ps1"),
-      "-AppProcessId", String(app.pid), "-ChosenPath", filename, "-ExpectedTitle", expectedTitle], { timeout: 55000 })]);
+      "-AppProcessId", String(app.pid), "-ChosenPath", filename, "-ExpectedTitle", expectedTitle, "-Mode", mode], { timeout: 55000 })]);
 }
 
 const qaPassphrase = "Cloak workspace synthetic archive passphrase";
@@ -103,14 +103,15 @@ async function prepareInputs(proof) {
   const expected = Object.fromEntries([...files].map(([name, text]) => [name, sha256(text)]));
   await fs.writeFile(path.join(proof, "windows-export.expected.json"), JSON.stringify({ password: qaPassphrase, files: expected }, null, 2));
   const macExpected = JSON.parse(await fs.readFile(path.join(__dirname, "mac-collection.expected.json"), "utf8"));
-  const macArchive = path.join(__dirname, "mac-collection.cloaklibrary");
+  const macArchive = path.join(fixtureDir, "mac-collection.cloaklibrary");
+  await fs.copyFile(path.join(__dirname, "mac-collection.cloaklibrary"), macArchive);
   const macBytes = await fs.readFile(macArchive);
   checkSourceHashes(openArchive(macBytes, macExpected.password), macExpected.files);
   const corrupt = JSON.parse(macBytes);
   const bytes = Buffer.from(corrupt.ciphertext, "base64");
   bytes[bytes.length - 1] ^= 1;
   corrupt.ciphertext = bytes.toString("base64");
-  const changedArchive = path.join(proof, "inputs", "modified.cloaklibrary");
+  const changedArchive = path.join(fixtureDir, "modified.cloaklibrary");
   await fs.writeFile(changedArchive, JSON.stringify(corrupt), { flag: "wx" });
   return { fixtureDir, files, expected, macArchive, macExpected, changedArchive };
 }
@@ -169,10 +170,20 @@ async function run(exe, proofDir) {
     await chooseNative(current.app, async () => {}, parent, "Choose restore destination");
     await page().getByRole("status").filter({hasText: /^Restored Cloak Library /}).waitFor();
   }
+  const registeredCollections = () => page().getByRole("combobox", {name: "Collection", exact: true}).locator("option").allTextContents();
+  async function restoreOutputs() {
+    const entries = await fs.readdir(proofDir, { recursive: true, withFileTypes: true });
+    return entries.filter(entry => entry.isDirectory() && /^(Cloak Library |\.cloak-restore-)/.test(entry.name))
+      .map(entry => path.join(entry.parentPath, entry.name)).sort();
+  }
   async function rejectedArchive(archive, password, stage) {
+    const before = await registeredCollections();
+    const diskBefore = await restoreOutputs();
     await setPassphrase(password);
     await openRestore(archive);
     await page().getByRole("alert").filter({ hasText: /passphrase|authentication|archive.*changed|decrypt|damaged/i }).waitFor();
+    assert.deepEqual(await registeredCollections(), before, "An unsuccessful restore registered a collection");
+    assert.deepEqual(await restoreOutputs(), diskBefore, "An unsuccessful restore wrote collection output");
     record(stage);
   }
   try {
@@ -216,8 +227,12 @@ async function run(exe, proofDir) {
     record("Offline readiness opened a real search result and renewal clause, reported a missing match, and skipped the unselected job");
     const exported = path.join(proofDir, "windows-export.cloaklibrary");
     await setPassphrase(qaPassphrase);
-    await chooseNative(current.app, () => button("Export collection…").click(), exported, "Export encrypted collection");
+    const originalArchives = new Set((await fs.readdir(input.fixtureDir)).filter(name => name.endsWith(".cloaklibrary")));
+    await chooseNative(current.app, () => button("Export collection…").click(), "Collection.cloaklibrary", "Export encrypted collection", "accept-default");
     await page().getByRole("status").filter({hasText: /^Encrypted collection saved\./}).waitFor();
+    const created = (await fs.readdir(input.fixtureDir)).filter(name => name.endsWith(".cloaklibrary") && !originalArchives.has(name));
+    assert.deepEqual(created, ["Collection.cloaklibrary"], "Saving with the displayed filename must create just that archive");
+    await fs.copyFile(path.join(input.fixtureDir, created[0]), exported);
     const bytes = await fs.readFile(exported);
     checkSourceHashes(openArchive(bytes, qaPassphrase), input.expected);
     assert.throws(() => openArchive(bytes, qaPassphrase + "-incorrect"));
@@ -230,8 +245,17 @@ async function run(exe, proofDir) {
     await rejectedArchive(input.changedArchive, input.macExpected.password, "Modified authentication tag rejected");
     const restoreParent = path.join(proofDir, "mac-restore");
     await setPassphrase(input.macExpected.password);
+    const beforeCancel = await registeredCollections();
+    const diskBeforeCancel = await restoreOutputs();
+    await openRestore(input.macArchive);
+    await chooseNative(current.app, async () => {}, "unused", "Choose restore destination", "cancel");
+    await button("Restore collection…").waitFor();
+    assert.deepEqual(await registeredCollections(), beforeCancel, "Cancelled restore registered a collection");
+    assert.deepEqual(await restoreOutputs(), diskBeforeCancel, "Cancelling created collection output");
+    record("Cancelled a valid restore at its native destination picker without adding a collection");
     await completeRestore(input.macArchive, restoreParent);
     await checkRestored(restoreParent, input.macExpected.files);
+    assert.equal((await registeredCollections()).length, beforeCancel.length + 1, "Exactly one collection was restored");
     const selection = page().locator("select option:checked").filter({hasText: /^Cloak Library /});
     await selection.waitFor({state: "attached"});
     await search("written notice");

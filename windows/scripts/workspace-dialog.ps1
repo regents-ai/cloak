@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][int]$AppProcessId,
     [Parameter(Mandatory)][string]$ChosenPath,
-    [Parameter(Mandatory)][string]$ExpectedTitle
+    [Parameter(Mandatory)][string]$ExpectedTitle,
+    [ValidateSet('choose','accept-default','cancel')][string]$Mode = 'choose'
 )
 
 # The standard user's test runs on a secondary Windows logon desktop. The desktop
@@ -60,10 +61,13 @@ public static class CloakPicker {
         EnumChildWindows(dialog, (h,unused) => { controls.Add(PathWithin(h,dialog)); return true; }, IntPtr.Zero);
         return String.Join(" ",controls);
     }
+    public static bool Cancel(IntPtr dialog) {
+        return PostMessage(dialog,273,new IntPtr(2),IntPtr.Zero); // WM_COMMAND, IDCANCEL
+    }
     public static bool Confirm(IntPtr dialog) {
         return PostMessage(dialog,273,new IntPtr(1),IntPtr.Zero); // WM_COMMAND, IDOK
     }
-    public static bool SelectPath(IntPtr dialog, string path) {
+    private static IntPtr NameField(IntPtr dialog) {
         var candidates = new List<IntPtr>();
         EnumChildWindows(dialog, (h,unused) => {
             var hierarchy=PathWithin(h,dialog);
@@ -72,9 +76,20 @@ public static class CloakPicker {
                 hierarchy.IndexOf("Address",StringComparison.OrdinalIgnoreCase)<0) candidates.Add(h);
             return true;
         }, IntPtr.Zero);
-        if (candidates.Count!=1) return false;
+        return candidates.Count==1 ? candidates[0] : IntPtr.Zero;
+    }
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] private static extern IntPtr ReadText(IntPtr h, uint msg, IntPtr length, StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    public static string CurrentName(IntPtr dialog) {
+        IntPtr field=NameField(dialog), result;
+        var text=new StringBuilder(2048);
+        if (field!=IntPtr.Zero) ReadText(field,13,new IntPtr(text.Capacity),text,2,3000,out result);
+        return text.ToString();
+    }
+    public static bool SelectPath(IntPtr dialog, string path) {
+        var field=NameField(dialog);
+        if (field==IntPtr.Zero) return false;
         IntPtr result;
-        if (SendMessageTimeout(candidates[0],12,IntPtr.Zero,path,2,3000,out result)==IntPtr.Zero || result==IntPtr.Zero) return false;
+        if (SendMessageTimeout(field,12,IntPtr.Zero,path,2,3000,out result)==IntPtr.Zero || result==IntPtr.Zero) return false;
         return Confirm(dialog);
     }
 }
@@ -105,7 +120,31 @@ while ([DateTime]::UtcNow -lt $deadline) {
         $controls = @($elements | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName)#$($_.Current.AutomationId) '$($_.Current.Name)'" })
         $native = [CloakPicker]::NativeControls($handle)
         $sent = $false
+        if ($Mode -eq 'accept-default') {
+            $displayed = [CloakPicker]::CurrentName($handle)
+            if ($displayed -ne $ChosenPath) { $selection = "Expected '$ChosenPath'; filename currently '$displayed'"; continue }
+            $selection = "Accepted displayed filename '$displayed'"
+            $sent = [CloakPicker]::Confirm($handle)
+        } elseif ($Mode -eq 'cancel') {
+            $selection = 'Cancelled native destination selection'
+            $sent = [CloakPicker]::Cancel($handle)
+        } elseif ([IO.File]::Exists($ChosenPath)) {
+            # The synthetic archives are in the selected collection. Pick the actual file shown in Explorer.
+            $names = @([IO.Path]::GetFileName($ChosenPath), [IO.Path]::GetFileNameWithoutExtension($ChosenPath))
+            $matches = @($elements | Where-Object {
+                $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::ListItem, [System.Windows.Automation.ControlType]::DataItem) -and $_.Current.Name -in $names
+            })
+            if ($matches.Count -eq 1) {
+                $item = $null
+                if ($matches[0].TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$item)) {
+                    $item.Select()
+                    $selection = "Selected displayed file '$($matches[0].Current.Name)'"
+                    $sent = [CloakPicker]::Confirm($handle)
+                }
+            }
+        }
         foreach ($element in $elements) {
+            if ($sent -or $Mode -ne 'choose') { break }
             $info = $element.Current
             if ($info.ControlType -notin @([System.Windows.Automation.ControlType]::Edit, [System.Windows.Automation.ControlType]::ComboBox)) { continue }
             $parent = [System.Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($element)
@@ -125,7 +164,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             $sent = $true
             break
         }
-        if (!$sent) {
+        if (!$sent -and $Mode -eq 'choose') {
             $sent = [CloakPicker]::SelectPath($handle, $ChosenPath)
             if ($sent) { $selection = 'Filled the native filename edit and requested confirmation' }
         }
@@ -133,7 +172,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 800
             if (![CloakPicker]::IsWindow($handle) -or [CloakPicker]::Title($handle) -ne $ExpectedTitle) { Write-Receipt $true; return }
             # A folder picker can navigate to the entered directory before accepting it.
-            [void][CloakPicker]::Confirm($handle)
+            if ($Mode -eq 'choose' -and [IO.Directory]::Exists($ChosenPath)) { [void][CloakPicker]::Confirm($handle) }
             Start-Sleep -Milliseconds 500
             if (![CloakPicker]::IsWindow($handle) -or [CloakPicker]::Title($handle) -ne $ExpectedTitle) { Write-Receipt $true; return }
         }
