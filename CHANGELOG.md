@@ -13,6 +13,19 @@ All notable changes to Cloak are documented in this file.
 - The Windows setup executable and MSI include the x86-64 Linux guest. Open **Private Cloud** and click **Start Sealed VM** to boot it on a Hyper-V-enabled PC.
 - Windows has an x86-64 Linux guest build target. Cloak waits for a reply from the guest before showing the VM as running. The boot check records the Windows version and the exact guest files tested.
 
+## v0.6.5 (Beta) — 2026-12-02
+
+- In Connected Apps, click **Pin** next to a harness to put its private cloud switch in the Cloak menu. Switching it off sends new requests from that harness through Cloak to the local model. Switching it back on restores its saved cloud rules.
+- Fixed a Tor startup failure when a previously downloaded vMLX worker differed from the current release. Cloak checks that worker when it is used. The bundled Tor files also work when another Mac account installs Cloak.
+- Fixed a menu Quit hang that could leave Cloak showing “Cloak is stopping” and prevent Pause, Resume, and Connect an App from responding. The connection sheet now shows the new key or the reason it could not be created and supports cancellation.
+
+## v0.6.4 (Beta) — 2026-12-02
+
+### Inkling 2 Mini Cyber GGUFs, Per-Chain Wallet Balance Rows & "Bridge to other chains"
+- **Inkling 2 Mini Cyber GGUF + Vision (`reference/models.json`, `LocalModelCatalog.swift`)**: Added pinned, SHA-256 verified **Inkling 2 Mini Cyber** (`IQ4_NL` 18.3 GB and `Q6_K` 25.3 GB, `sergiogmn/Inkling-2-Mini-Cyber-GGUF`, Apache-2.0) paired with `mmproj-F16.gguf` multimodal vision under opt-in **More models…** (`Cybersecurity & CTI`) for Cloak's `llama.cpp b12858 + libmtmd` worker.
+- **Per-Chain Wallet Balances (`UnifiedBalanceSummary.swift`, `UnifiedBalanceCard.swift`, `UnifiedBalanceTests.swift`)**: Replaced the "Unified Private Balance" card (`NEAR AI Ready` badge / "Spendable across N providers" subtitle) with a direct **`Total: $X.XX`** header and per-chain rows (**Arc** `USDC`, **Base** `USDC · Venice`, **Tempo** `USDC.e · Boundless`, and **Ethereum** `ETH · zkAPI`) showing exact amounts and wallet/deposit/credit breakdowns in both **Settings → Wallets** and **Funds → Overview**.
+- **Clearer Bridge Labels (`CrossRailBridgeSheet.swift`, `CrossRailBridge.swift`, `SettingsView.swift`, `WalletView.swift`)**: Renamed **Cross-Rail Bridge** and **Bridge Across Rails…** to **Bridge to other chains** (`Recent Bridge Transfers`).
+
 ## v0.6.3 (Beta) — 2026-12-01
 
 ### Simplified Cloak Firewall, Stdio MCP Privacy Firewall, `cloak scrub`, 12 Agent Wirers & Obsidian Live RAG

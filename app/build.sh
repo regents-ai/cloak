@@ -99,7 +99,8 @@ if [ -n "$darkbloom" ]; then
 else
 	sed '/<command name="show darkbloom"/,/<\/command>/d' app/RegentsCloak.sdef > "$app/Contents/Resources/RegentsCloak.sdef"
 fi
-cp host/.build/tor/tor host/.build/tor/libevent-2.1.7.dylib "$app/Contents/Resources/tor/"
+# A shared Applications install must also run for users other than its owner.
+install -m 0755 host/.build/tor/tor host/.build/tor/libevent-2.1.7.dylib "$app/Contents/Resources/tor/"
 cp guest/near/target/release/cloak-near "$app/Contents/Resources/near/"
 cp guest/sender/target/release/cloak-sender "$app/Contents/Resources/sender/"
 # Signed into its sandbox by llama-worker/install.sh. The app copies it to

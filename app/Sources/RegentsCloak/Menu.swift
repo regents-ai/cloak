@@ -30,6 +30,37 @@ final class MenuBarIndicator {
     var isDarkbloomServing = false
 }
 
+/// Presentation shared by the expanded panel and the macOS 26 status menu.
+struct PinnedAppCloud {
+    let enabled: Bool
+    let canSwitch: Bool
+    let needsProvider: Bool
+    let detail: String
+
+    @MainActor
+    init(app: AgentApp, door: Door, settings: AppSettings) {
+        let primary = app.policy.route ?? settings.doorPayment.macRoute
+        let route = door.configuredCloudRoute(for: app)
+        let paused = settings.doorPaused || app.policy.isPaused
+        let allowed = settings.securityProfile.allowsAnyCloud
+        canSwitch = !paused && allowed && route != nil
+        enabled = canSwitch && !app.policy.localOnly
+        needsProvider = !paused && allowed && route == nil
+
+        if paused {
+            detail = "Paused"
+        } else if !allowed {
+            detail = "Cloud blocked in Settings"
+        } else if enabled, let route {
+            detail = route == primary ? route.providerName : "\(route.providerName) fallback"
+        } else if primary.isCloud && !app.policy.localOnly {
+            detail = "\(primary.providerName) blocked in Settings"
+        } else {
+            detail = "On this Mac only"
+        }
+    }
+}
+
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let supervisor: Supervisor
@@ -225,6 +256,41 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         var darkbloomServing: Bool
     }
 
+    private func addPinnedApps() {
+        let pinned = door.apps.filter(\.policy.pinnedToMenuBar)
+        guard !pinned.isEmpty else { return }
+        menu.addItem(.sectionHeader(title: "Private cloud through Cloak"))
+        for app in pinned {
+            let cloud = PinnedAppCloud(app: app, door: door, settings: settings)
+            if cloud.needsProvider {
+                let item = NSMenuItem(title: "\(app.name) · Choose provider…", action: nil, keyEquivalent: "")
+                let providers = NSMenu()
+                for provider in DoorPayment.allCases where provider.macRoute.isCloud && provider.isAllowed(in: settings.securityProfile) {
+                    providers.addItem(Action(provider.title, symbol: "cloud") { [weak self] in
+                        self?.saveCloudChoice(for: app) {
+                            $0.route = provider.macRoute
+                            $0.localOnly = false
+                        }
+                    })
+                }
+                item.submenu = providers
+                menu.addItem(item)
+            } else {
+                let item = Action("\(app.name) · \(cloud.detail)", symbol: "cloud") { [weak self] in
+                    self?.saveCloudChoice(for: app) { $0.localOnly = cloud.enabled }
+                }
+                item.state = cloud.enabled ? .on : .off
+                item.isEnabled = cloud.canSwitch
+                menu.addItem(item)
+            }
+        }
+        menu.addItem(.separator())
+    }
+
+    private func saveCloudChoice(for app: AgentApp, _ change: (inout AgentAppPolicy) -> Void) {
+        if !door.updateAppPolicy(app.id, change) { showConnectedApps() }
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         // The model's files can change while the menu is closed.
         download.refresh()
@@ -277,6 +343,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             menu.addItem(header)
         }
         menu.addItem(.separator())
+        addPinnedApps()
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         let pauseTitle = settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps"
@@ -376,11 +443,13 @@ private final class Action: NSMenuItem {
     }
 
     @objc private func choose() {
-        // Run after NSMenu exits its modal tracking runloop so activation
-        // policy changes and window presentation never get swallowed.
-        Task { @MainActor in
-            self.run()
-        }
+        // Wait for menu tracking to end. Quit enters AppKit's termination
+        // loop, which must be free to run the main-actor cleanup tasks.
+        perform(#selector(runAction), with: nil, afterDelay: 0, inModes: [.default])
+    }
+
+    @objc private func runAction() {
+        run()
     }
 }
 

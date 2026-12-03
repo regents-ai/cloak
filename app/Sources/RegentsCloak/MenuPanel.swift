@@ -39,6 +39,7 @@ final class MenuPanelController: NSObject {
     @Observable
     fileprivate final class PanelState {
         var selectedMode: Chat.Kind = .llama
+        var choosingCloudFor: UUID?
     }
 
     private let supervisor: Supervisor
@@ -130,6 +131,7 @@ final class MenuPanelController: NSObject {
         }
 
         hideGeneration &+= 1
+        state.choosingCloudFor = nil
         state.selectedMode = actions.activeMode()
         anchorButtonWindow = statusItem.button?.window
         self.cancelSession = cancelSession
@@ -182,17 +184,19 @@ final class MenuPanelController: NSObject {
 
     private func measuredSize() -> NSSize {
         let width: CGFloat = 336
-        let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: 640))
-        return NSSize(width: width, height: min(max(fitting.height, 200), 620))
+        let screen = anchorButtonWindow?.screen ?? panel.screen ?? NSScreen.main
+        let maximum = min(620, (screen?.visibleFrame.height ?? 640) - 16)
+        let fitting = hosting.sizeThatFits(in: CGSize(width: width, height: maximum))
+        return NSSize(width: width, height: min(max(fitting.height, 200), maximum))
     }
 
     /// Keeps the panel's top edge pinned under the menu bar when startup steps
     /// or conditional status banners expand/collapse while the panel is already open.
     private func startResizeObserver() {
         resizeTask?.cancel()
-        resizeTask = Task { [weak self, supervisor, download, door, indicator] in
+        resizeTask = Task { [weak self, supervisor, download, door, indicator, state] in
             for await _ in Observations({
-                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing)
+                (supervisor.phase, supervisor.startStep, supervisor.loadedLocalModel, supervisor.runtimePacks.activeDownload?.state, download.state, door.isPaused, door.apps.filter(\.policy.pinnedToMenuBar).count, door.apps.count, door.requests.count, door.requests.first?.stage, indicator.isDarkbloomServing, state.choosingCloudFor)
             }) {
                 guard let self, self.isShowing else { break }
                 await Task.yield()
@@ -372,6 +376,7 @@ private struct MenuPanelView: View {
     let dismiss: () -> Void
 
     @State private var draft = ""
+    @State private var cloudSaveError: String?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -433,8 +438,22 @@ private struct MenuPanelView: View {
     }
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            contents.fixedSize(horizontal: false, vertical: true)
+            ScrollView { contents }
+        }
+        .frame(width: 336)
+        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var contents: some View {
         VStack(alignment: .leading, spacing: 11) {
             headerSection
+
+            if door.apps.contains(where: \.policy.pinnedToMenuBar) {
+                pinnedCloudApps
+            }
 
             if supervisor.phase.state == .preparing {
                 VStack(alignment: .leading, spacing: 8) {
@@ -484,8 +503,10 @@ private struct MenuPanelView: View {
                 localMemoryRow(loaded: loaded)
             }
 
-            if showConnectedAppsBar {
-                connectedAppsStatusRow
+            if let spendLine = connectedAppsSpendLine {
+                Text(spendLine)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
 
             if !door.requests.isEmpty {
@@ -527,9 +548,6 @@ private struct MenuPanelView: View {
             footerRow
         }
         .padding(14)
-        .frame(width: 336)
-        .background(reduceTransparency ? Color(nsColor: .windowBackgroundColor) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .textSelection(.enabled)
     }
 
@@ -693,8 +711,6 @@ private struct MenuPanelView: View {
                 PanelTileButton(
                     title: "Connected Apps",
                     symbol: "cable.connector",
-                    badge: settings.doorPaused ? "Paused" : (door.apps.isEmpty ? nil : "\(door.apps.count)"),
-                    badgeTint: settings.doorPaused ? .orange : .secondary,
                     fill: surfaceFill,
                     stroke: surfaceStroke
                 ) {
@@ -778,46 +794,67 @@ private struct MenuPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
     }
 
-    private var connectedAppsStatusRow: some View {
+    private var pinnedCloudApps: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: settings.doorPaused ? "pause.circle.fill" : "cable.connector")
-                    .font(.caption)
-                    .foregroundStyle(settings.doorPaused ? .orange : .secondary)
-                Text(settings.doorPaused ? "Connected apps paused" : "Connected apps")
-                    .font(.caption.weight(.medium))
-                Spacer(minLength: 0)
-                Button(settings.doorPaused ? "Resume" : "Pause connected apps") {
-                    settings.doorPaused.toggle()
+            Text("Private cloud through Cloak")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(door.apps.filter(\.policy.pinnedToMenuBar)) { app in
+                let cloud = PinnedAppCloud(app: app, door: door, settings: settings)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                        Text(cloud.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if cloud.needsProvider {
+                        Button(state.choosingCloudFor == app.id ? "Cancel" : "Choose provider…") {
+                            state.choosingCloudFor = state.choosingCloudFor == app.id ? nil : app.id
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel("Choose a private cloud provider for \(app.name)")
+                    } else {
+                        Toggle("Private cloud for \(app.name)", isOn: Binding(
+                            get: { cloud.enabled },
+                            set: { on in saveCloudChoice(for: app) { $0.localOnly = !on } }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(!cloud.canSwitch)
+                            .accessibilityLabel("Private cloud for \(app.name)")
+                            .tip("When off, new requests from this app through Cloak use only the local model.")
+                    }
                 }
-                .buttonStyle(.link)
-                .font(.caption)
-                .tip(
-                    settings.doorPaused
-                        ? "Allow Connected Apps to send requests through Cloak again."
-                        : "Stops new requests through Cloak and cancels queued requests. Requests already sent may still incur charges."
-                )
+                if state.choosingCloudFor == app.id && cloud.needsProvider {
+                    ForEach(DoorPayment.allCases.filter { $0.macRoute.isCloud && $0.isAllowed(in: settings.securityProfile) }) { provider in
+                        Button(provider.title) {
+                            saveCloudChoice(for: app) {
+                                $0.route = provider.macRoute
+                                $0.localOnly = false
+                            }
+                            state.choosingCloudFor = nil
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
             }
-            if let spendLine = connectedAppsSpendLine {
-                Text(spendLine)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            } else if settings.doorPaused {
-                Text("New and queued requests through Cloak are blocked. Local chat stays ready.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            if let cloudSaveError {
+                Text(cloudSaveError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            settings.doorPaused ? Color.orange.opacity(reduceTransparency ? 0.16 : 0.10) : surfaceFill,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(settings.doorPaused ? Color.orange.opacity(0.30) : surfaceStroke, lineWidth: 1)
-        )
+        .padding(10)
+        .background(surfaceFill, in: cardShape)
+        .overlay(cardShape.stroke(surfaceStroke, lineWidth: 1))
+    }
+
+    private func saveCloudChoice(for app: AgentApp, _ change: (inout AgentAppPolicy) -> Void) {
+        cloudSaveError = door.updateAppPolicy(app.id, change) ? nil : "Couldn't save the private cloud setting for \(app.name)."
     }
 
     private var liveTrafficFeedSection: some View {

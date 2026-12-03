@@ -1,7 +1,7 @@
 # Regents Cloak — Architecture & Tech Stack Reference
 
-> **Release scope:** `v0.6.3` Beta (`regents-ai/cloak`, MIT license).  
-> **Last verified against source:** `2026-12-01`.  
+> **Release scope:** `v0.6.4` Beta (`regents-ai/cloak`, MIT license).  
+> **Last verified against source:** `2026-12-02`.  
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/` Everystate TLA+ and OpenShell Z3 SMT proofs), but its full implementation has not yet undergone an independent third-party security audit.
 
 Complete code-level map of Regents Cloak's architecture, modes, security boundaries, cryptography, wallets, local inference workers, guest microVM, and native macOS shell — showing both **where each component lives in the codebase** and **how it executes at runtime**.

@@ -24,8 +24,7 @@ struct AgentsView: View {
     /// Optional request ID deep-linked from MenuPanel's Live AI Traffic feed.
     @Binding var pendingInspectRequestID: UUID?
 
-    /// Nil while no app is being added.
-    @State private var adding: Adding?
+    @State private var showingAddApp = false
     /// App currently being edited in the per-app rules sheet.
     @State private var configuringAppID: UUID?
     @State private var removing: AgentApp?
@@ -41,7 +40,10 @@ struct AgentsView: View {
     @State private var showCustomFirewallRules = false
     @State private var showNeuralPIIFailurePolicy = false
     @State private var detectedTools: [DetectedCodingTool] = []
-    @State private var wiredToolIDs: Set<String> = []
+    private struct WiredTool: Sendable {
+        let registeredID: UUID?
+    }
+    @State private var wiredTools: [String: WiredTool] = [:]
     @State private var wiringToolID: String?
     @State private var testingToolID: String?
     @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
@@ -97,8 +99,8 @@ struct AgentsView: View {
             openPendingRequestIfNeeded()
         }
         .textSelection(.enabled)
-        .sheet(item: $adding) { stage in
-            AddApp(door: door, adding: stage) { adding = $0 }
+        .sheet(isPresented: $showingAddApp) {
+            AddApp(door: door)
         }
         .sheet(
             item: Binding(
@@ -189,7 +191,9 @@ struct AgentsView: View {
             case .open, .opening:
                 EmptyView()
             case .stopped:
-                StartRow(supervisor: supervisor, download: download, showDetails: showDetails)
+                if !settings.doorPaused {
+                    StartRow(supervisor: supervisor, download: download, showDetails: showDetails)
+                }
             case .refused(let refusal):
                 HStack(spacing: 8) {
                     Text(refusal.words)
@@ -230,6 +234,7 @@ struct AgentsView: View {
                         effectiveDailyLimit: app.policy.dailyLimitMicroUSD ?? (effectiveRoute.usesSpendLedger ? dailyLimit : nil),
                         projectName: projectName,
                         onConfigure: { configuringAppID = app.id },
+                        onTogglePin: { door.updateAppPolicy(app.id) { $0.pinnedToMenuBar.toggle() } },
                         onTogglePause: { door.setAppPaused(app.id, paused: !app.policy.isPaused) },
                         onRemove: { removing = app }
                     )
@@ -242,7 +247,7 @@ struct AgentsView: View {
                 Text("Apps on this Mac")
                 Spacer()
                 Button {
-                    adding = .naming(stop: nil)
+                    showingAddApp = true
                 } label: {
                     Label("Connect an app…", systemImage: "plus")
                         .font(.caption.weight(.medium))
@@ -266,7 +271,8 @@ struct AgentsView: View {
     @ViewBuilder
     private var detectedToolsRows: some View {
         ForEach(detectedTools) { tool in
-            let isWired = wiredToolIDs.contains(tool.id)
+            let wiring = wiredTools[tool.id]
+            let isWired = wiring != nil
             let isBusy = wiringToolID == tool.id
             let isTesting = testingToolID == tool.id
             let testResult = toolTestResults[tool.id]
@@ -297,6 +303,11 @@ struct AgentsView: View {
                     }
                     Spacer(minLength: 8)
                     if isWired {
+                        if let id = wiring?.registeredID, let app = door.apps.first(where: { $0.id == id }) {
+                            PinAppButton(app: app) {
+                                door.updateAppPolicy(id) { $0.pinnedToMenuBar.toggle() }
+                            }
+                        }
                         Button(isTesting ? "Testing…" : "Test") {
                             testWiredTool(tool)
                         }
@@ -368,18 +379,22 @@ struct AgentsView: View {
     private func refreshDetectedTools() async {
         let baseURL = door.baseURL
         let openAIBaseURL = door.address
+        let registeredApps = door.apps
         let (tools, wired) = await Task.detached(priority: .utility) {
             let found = LocalToolDetector.detectInstalled()
-            var wiredSet = Set<String>()
+            var connections: [String: WiredTool] = [:]
             for tool in found {
                 if AgentAutoWirer.isWired(toolID: tool.id, baseURL: baseURL, openAIBaseURL: openAIBaseURL) {
-                    wiredSet.insert(tool.id)
+                    let registeredID = AgentAutoWirer.wiredAPIKey(toolID: tool.id).flatMap { key in
+                        registeredApps.first { $0.matches(apiKey: key) }?.id
+                    }
+                    connections[tool.id] = WiredTool(registeredID: registeredID)
                 }
             }
-            return (found, wiredSet)
+            return (found, connections)
         }.value
         detectedTools = tools
-        wiredToolIDs = wired
+        wiredTools = wired
     }
 
     private func connectTool(_ tool: DetectedCodingTool) {
@@ -403,7 +418,7 @@ struct AgentsView: View {
                     apiKey: pass
                 )
                 lastWireOutcome = outcome
-                wiredToolIDs.insert(tool.id)
+                wiredTools[tool.id] = WiredTool(registeredID: door.apps.first { $0.matches(apiKey: pass) }?.id)
             } catch {
                 wireError = "Couldn't configure \(tool.name): \(error.localizedDescription)"
             }
@@ -420,7 +435,7 @@ struct AgentsView: View {
                 if let existing = door.apps.first(where: { $0.name == tool.name }) {
                     door.remove(existing.id)
                 }
-                wiredToolIDs.remove(tool.id)
+                wiredTools[tool.id] = nil
                 toolTestResults.removeValue(forKey: tool.id)
                 if lastWireOutcome?.toolID == tool.id {
                     lastWireOutcome = nil
@@ -1380,6 +1395,21 @@ struct AgentsView: View {
 
 // MARK: - Per-App Row & Rules Sheet
 
+private struct PinAppButton: View {
+    let app: AgentApp
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(app.policy.pinnedToMenuBar ? "Pinned" : "Pin", systemImage: app.policy.pinnedToMenuBar ? "pin.fill" : "pin")
+        }
+        .controlSize(.small)
+        .accessibilityLabel(app.policy.pinnedToMenuBar ? "Unpin \(app.name) from the Cloak menu" : "Pin \(app.name) to the Cloak menu")
+        .tip(app.policy.pinnedToMenuBar ? "Remove this shortcut from the Cloak menu." : "Pin to the Cloak menu to switch private cloud on or off.")
+        .fixedSize()
+    }
+}
+
 private struct AppRow: View {
     let app: AgentApp
     let effectiveRoute: Door.MacRoute
@@ -1388,17 +1418,19 @@ private struct AppRow: View {
     let effectiveDailyLimit: UInt64?
     let projectName: String?
     let onConfigure: () -> Void
+    let onTogglePin: () -> Void
     let onTogglePause: () -> Void
     let onRemove: () -> Void
 
     private var destinationLabel: String {
+        if app.policy.localOnly { return "On this Mac only" }
         let base = effectiveRoute.shortTitle
         let modelPart = app.policy.modelOverride.map { " · \($0.split(separator: "/").last.map(String.init) ?? $0)" } ?? ""
         return usesDefaultRoute ? "\(base)\(modelPart) (default)" : "\(base)\(modelPart)"
     }
 
     private var spendLine: String {
-        if effectiveRoute == .local && app.policy.allowedAlternatives.isEmpty {
+        if app.policy.localOnly || (effectiveRoute == .local && app.policy.allowedAlternatives.isEmpty) {
             return "Free ($0)"
         }
         if effectiveRoute == .near && spendSummary.spentTodayMicroUSD == 0 && spendSummary.reservedMicroUSD == 0 {
@@ -1447,7 +1479,7 @@ private struct AppRow: View {
                     Text(spendLine)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                    if !app.policy.allowedAlternatives.isEmpty {
+                    if !app.policy.localOnly && !app.policy.allowedAlternatives.isEmpty {
                         let count = app.policy.allowedAlternatives.count
                         Text("·")
                             .foregroundStyle(.tertiary)
@@ -1464,6 +1496,7 @@ private struct AppRow: View {
             }
             Spacer(minLength: 8)
             HStack(spacing: 4) {
+                PinAppButton(app: app, action: onTogglePin)
                 Button(app.policy.isPaused ? "Resume" : "Pause", action: onTogglePause)
                     .controlSize(.small)
                 Button("Rules…", action: onConfigure)
@@ -1498,6 +1531,7 @@ private struct AppPolicySheet: View {
     let spendSummary: AppSpendSummary
     let onClose: () -> Void
 
+    @State private var localOnlyEdit: Bool?
     @State private var selectedRoute: Door.MacRoute?
     @State private var modelOverride: String
     @State private var allowedAlternatives: Set<Door.MacRoute>
@@ -1588,6 +1622,9 @@ private struct AppPolicySheet: View {
 
             Form {
                 Section("Destination") {
+                    Toggle("Use only the local model", isOn: Binding(
+                        get: { localOnlyEdit ?? app.policy.localOnly },
+                        set: { localOnlyEdit = $0 }))
                     Picker("Run with", selection: $selectedRoute) {
                         Text("Default for all apps (\(settings.doorPayment.shortTitle))").tag(Door.MacRoute?.none)
                         Divider()
@@ -1725,6 +1762,7 @@ private struct AppPolicySheet: View {
                         allowedAlternatives.contains($0) && $0 != effectiveRoute
                     }
                     door.updateAppPolicy(app.id) { policy in
+                        if let localOnlyEdit { policy.localOnly = localOnlyEdit }
                         policy.route = selectedRoute
                         policy.modelOverride = modelOverride.trimmingCharacters(in: .whitespacesAndNewlines)
                         policy.allowedAlternatives = orderedAlts
@@ -2037,14 +2075,6 @@ private struct MessageTexts: View {
 
 // MARK: - Connect an app sheet (holds endpoint URLs & shell snippets)
 
-private enum Adding: Identifiable {
-    case naming(stop: String?)
-    case keeping(name: String)
-    case kept(name: String, pass: String)
-
-    var id: Int { 0 }
-}
-
 private enum ClientPreset: String, CaseIterable, Identifiable {
     case claudeCode = "Claude Code"
     case openCode = "OpenCode"
@@ -2106,9 +2136,16 @@ private enum ClientPreset: String, CaseIterable, Identifiable {
 }
 
 private struct AddApp: View {
+    private enum Step {
+        case naming(stop: String?)
+        case keeping
+        case kept(name: String, pass: String)
+    }
+
     let door: Door
-    let adding: Adding
-    let move: (Adding?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var step: Step = .naming(stop: nil)
+    @State private var creation: Task<Void, Never>?
     @State private var name = ""
     @State private var preset: ClientPreset = .claudeCode
 
@@ -2116,7 +2153,7 @@ private struct AddApp: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            switch adding {
+            switch step {
             case .kept(let name, let pass):
                 let guide = preset.snippet(door: door, pass: pass)
                 Text(name)
@@ -2151,7 +2188,7 @@ private struct AddApp: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
-                    Button("Done") { move(nil) }
+                    Button("Done") { dismiss() }
                         .keyboardShortcut(.defaultAction)
                 }
             case .naming(let stop):
@@ -2174,7 +2211,7 @@ private struct AddApp: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Cancel") { move(nil) }
+                    Button("Cancel") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                     Button("Create Key", action: add)
                         .keyboardShortcut(.defaultAction)
@@ -2186,17 +2223,24 @@ private struct AddApp: View {
                 field
                     .disabled(true)
                 HStack {
-                    Spacer()
-                    ProgressView()
+                    ProgressView("Creating API key…")
                         .controlSize(.small)
-                        .accessibilityLabel("Adding")
+                    Spacer()
+                    Button("Cancel") {
+                        creation?.cancel()
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
                 }
+                Text("If macOS asks for Keychain access, choose Allow to continue.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(20)
         .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
-        .interactiveDismissDisabled(isKeeping)
+        .onDisappear { creation?.cancel() }
     }
 
     private var field: some View {
@@ -2206,20 +2250,18 @@ private struct AddApp: View {
             .onSubmit(add)
     }
 
-    private var isKeeping: Bool {
-        if case .keeping = adding { true } else { false }
-    }
-
     private func add() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard case .naming = adding, !trimmed.isEmpty else { return }
+        guard case .naming = step, !trimmed.isEmpty else { return }
         preset = ClientPreset.inferred(from: trimmed)
-        move(.keeping(name: trimmed))
-        Task {
-            if let pass = await door.add(trimmed) {
-                move(.kept(name: trimmed, pass: pass))
+        step = .keeping
+        creation = Task {
+            let pass = await door.add(trimmed)
+            guard !Task.isCancelled else { return }
+            if let pass {
+                step = .kept(name: trimmed, pass: pass)
             } else {
-                move(.naming(stop: door.problem))
+                step = .naming(stop: door.problem ?? "Cloak couldn’t create the API key.")
             }
         }
     }
