@@ -31,6 +31,8 @@ async fn send(pipe: &mut ChildStdin, value: Value) -> Result<(), String> {
         .map_err(|_| "The local helper disconnected.".into())
 }
 
+// The caller owns cancellation, source authorization, source reads and the model independently.
+#[allow(clippy::too_many_arguments)]
 pub async fn select<Fut>(
     helper: &Path,
     question: &str,
@@ -113,7 +115,11 @@ where
                             {"role":"user","content":prompt.to_string()}
                         ]
                     });
-                    let response = complete(body).await?;
+                    let response = tokio::select! {
+                        biased;
+                        _ = child.wait() => return Err("The local helper disconnected during source selection.".into()),
+                        response = complete(body) => response?,
+                    };
                     valid()?;
                     let text = response
                         .pointer("/choices/0/message/content")
