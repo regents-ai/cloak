@@ -11,9 +11,19 @@ try {
     $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($english)
     $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
     $engine.SetInputToWaveStream($audio)
-    while ($null -ne ($line = $engine.Recognize())) {
-        if ($line.Text) { [Console]::WriteLine($line.Text) }
-    }
+    # Run one recognition operation over the entire stream. Starting a second
+    # operation after the end of a WAV can discard the valid transcript as an error.
+    Register-ObjectEvent -InputObject $engine -EventName SpeechRecognized -SourceIdentifier 'CloakPhrase' | Out-Null
+    Register-ObjectEvent -InputObject $engine -EventName RecognizeCompleted -SourceIdentifier 'CloakFinished' | Out-Null
+    $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)
+    do {
+        $event = Wait-Event
+        Remove-Event -EventIdentifier $event.EventIdentifier
+        if ($event.SourceIdentifier -eq 'CloakPhrase') {
+            [Console]::WriteLine($event.SourceEventArgs.Result.Text)
+        }
+    } until ($event.SourceIdentifier -eq 'CloakFinished')
+    if ($event.SourceEventArgs.Error -or $event.SourceEventArgs.Cancelled) { exit 1 }
     $engine.Dispose()
     $audio.Dispose()
 } catch { exit 1 }
