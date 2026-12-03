@@ -281,6 +281,9 @@ pub async fn search_windows_media(
                 }
                 Some(34) => "Windows could not launch the media worker inside its AppContainer.",
                 Some(35) => "The isolated QVAC runtime stopped before it returned its results.",
+                Some(36) => {
+                    "Offline media search could not start on Windows Server. Open the collection in Cloak on Windows 11, or use Library here to search indexed text."
+                }
                 _ => "The isolated media worker stopped before returning results.",
             };
             return Err(message.into());

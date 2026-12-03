@@ -114,7 +114,15 @@ Grant $scratch 'Modify'
 $bare = Join-Path $pack 'node_modules\bare-runtime-win32-x64\bin\bare.exe'
 $phase='launch'
 $exitCode=[CloakMediaProcess]::Run($bare, (Join-Path $pack 'search.cjs'), $pack, $scratch)
-if($exitCode -ne 0) { [Console]::Error.WriteLine("CloakMedia worker-exit=$exitCode"); exit 35 }
+if($exitCode -ne 0) {
+  [Console]::Error.WriteLine("CloakMedia worker-exit=$exitCode")
+  # Bare aborts before opening its entry file on the tested Server 2025 image.
+  if($exitCode -eq -1073740791) {
+    $edition=Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallationType -ErrorAction SilentlyContinue
+    if($edition -like 'Server*') { exit 36 }
+  }
+  exit 35
+}
 exit 0
 } catch {
   $err=$_.Exception.GetBaseException()
