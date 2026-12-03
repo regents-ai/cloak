@@ -2,7 +2,7 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.6.5 (Beta) — 2026-12-02
 
 - In Connected Apps, click **Pin** next to a harness to put its private cloud switch in the Cloak menu. Switching it off sends new requests from that harness through Cloak to the local model. Switching it back on restores its saved cloud rules.
 - Fixed a Tor startup failure when a previously downloaded vMLX worker differed from the current release. Cloak checks that worker when it is used.
