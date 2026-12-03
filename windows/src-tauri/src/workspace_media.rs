@@ -272,10 +272,18 @@ pub async fn search_windows_media(
             s=child.status()=>s.map_err(|_|"The isolated Windows worker could not start.")?,
         };
         if !status.success() {
-            return Err(
-                "The isolated media worker stopped. Verify the pack and its folder permissions."
-                    .into(),
-            );
+            let message = match status.code() {
+                Some(30) => "Windows could not prepare the isolated media launcher.",
+                Some(31) => "Windows could not create the isolated media profile.",
+                Some(32) => "Windows could not grant the media worker access to its verified pack.",
+                Some(33) => {
+                    "Windows could not grant the media worker access to its temporary files."
+                }
+                Some(34) => "Windows could not launch the media worker inside its AppContainer.",
+                Some(35) => "The isolated QVAC runtime stopped before it returned its results.",
+                _ => "The isolated media worker stopped before returning results.",
+            };
+            return Err(message.into());
         }
         if *revoked.borrow() || collection(&runtime, &folder_id)? != root {
             return Err("The selected collection changed.".into());

@@ -14,9 +14,12 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await success.or(error).first().waitFor({timeout});
     if(await error.isVisible()) throw Error(await error.innerText());
   }
-  async function check(name,fn){
+  async function check(name,fn,diagnose){
     try{result.checks.push({name,...await fn()});record(name);}
-    catch(err){result.errors.push({name,error:String(err)});}
+    catch(err){
+      result.errors.push({name,error:String(err)});
+      if(diagnose) {try {await diagnose();}catch(e){result.errors.push({name:'Worker diagnostic',error:String(e)});}}
+    }
     await fs.writeFile(path.join(proofDir,'workspace-tools.json'),JSON.stringify(result,null,2));
   }
   const original='We reviewed the west office. Please send the Thursday agenda. Remember to call the printer.';
@@ -110,12 +113,15 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
       await expectResult(page.getByText('3 ranked sources. 0 skipped.',{exact:true}),'Media search',480000);
       const ranking=await page.getByRole('listitem').allTextContents();assert.equal(ranking[0],name);
       await button(name).click();
-      if(name.endsWith('.png')) await page.getByRole('img',{name}).waitFor();
+      if(name.endsWith('.png')){
+        await page.waitForFunction(n=>Array.from(document.images).some(img=>img.alt===n && img.complete && img.naturalWidth===640 && img.naturalHeight===420),name);
+      }
       else await page.getByText('Playing '+name,{exact:true}).waitFor();
       matches.push({query,ranking});
     }
+    await require('./media-worker-diagnostics.cjs').diagnose(assets,proofDir);
     return {matches};
-  });
+  },()=>require('./media-worker-diagnostics.cjs').diagnose(assets,proofDir));
   if(result.errors.length) throw Error('Installed workspace checks failed: '+JSON.stringify(result.errors));
 }
 module.exports={runTools};

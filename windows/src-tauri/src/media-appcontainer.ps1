@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+$phase = 'compile'
+try {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -28,7 +30,26 @@ public static class CloakMediaProcess {
   [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h,out int result);
   [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h,uint reason);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  static void Check(bool ok){if(!ok) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());}
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int type,IntPtr buffer,int length,out int used);
+  static void ConfirmSandbox(IntPtr process) {
+    IntPtr token;Check(OpenProcessToken(process,8,out token),"open-token");
+    try {
+      int size;IntPtr flag=Marshal.AllocHGlobal(4);
+      try {
+        Check(GetTokenInformation(token,29,flag,4,out size),"read-container-token");
+        if(Marshal.ReadInt32(flag)!=1)throw new InvalidOperationException("Expected an AppContainer.");
+      } finally {Marshal.FreeHGlobal(flag);}
+      GetTokenInformation(token,30,IntPtr.Zero,0,out size);Check(size>=4,"capability-count-size");
+      IntPtr groups=Marshal.AllocHGlobal(size);
+      try {
+        int used;Check(GetTokenInformation(token,30,groups,size,out used),"read-capabilities");
+        if(Marshal.ReadInt32(groups)!=0)throw new InvalidOperationException("Expected zero capabilities.");
+      } finally {Marshal.FreeHGlobal(groups);}
+      Console.Error.WriteLine("CloakMedia sandbox=AppContainer capabilities=0");
+    } finally {CloseHandle(token);}
+  }
+  static void Check(bool ok,string step){if(!ok){var error=new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());error.Data["CloakMediaStep"]=step;throw error;}}
   const string Profile="Regents.Cloak.OfflineMedia.v1";
   static IntPtr Identity(){
     IntPtr sid; int rc=CreateAppContainerProfile(Profile, "Cloak offline media", "Local screenshot and recording search",IntPtr.Zero,0,out sid);
@@ -40,20 +61,20 @@ public static class CloakMediaProcess {
     IntPtr sid=Identity(),zero=IntPtr.Zero,sz=IntPtr.Zero,attrs=zero,cap=zero,job=zero;
     PROCESS p=new PROCESS(); bool started=false, initialized=false;
     try {
-      InitializeProcThreadAttributeList(zero,1,0,ref sz);Check(sz.ToInt64()>0);
-      attrs=Marshal.AllocHGlobal(sz);Check(InitializeProcThreadAttributeList(attrs,1,0,ref sz));initialized=true;
+      InitializeProcThreadAttributeList(zero,1,0,ref sz);Check(sz.ToInt64()>0,"attribute-size");
+      attrs=Marshal.AllocHGlobal(sz);Check(InitializeProcThreadAttributeList(attrs,1,0,ref sz),"initialize-attributes");initialized=true;
       CAPS caps=new CAPS();caps.sid=sid; // zero capabilities, including network
       int cl=Marshal.SizeOf(typeof(CAPS));cap=Marshal.AllocHGlobal(cl);Marshal.StructureToPtr(caps,cap,false);
-      Check(UpdateProcThreadAttribute(attrs,0,new IntPtr(0x20009),cap,new IntPtr(cl),zero,zero));
+      Check(UpdateProcThreadAttribute(attrs,0,new IntPtr(0x20009),cap,new IntPtr(cl),zero,zero),"assign-capabilities");
       EXTENDED si=new EXTENDED();si.startup.cb=Marshal.SizeOf(typeof(EXTENDED));si.attributes=attrs;
-      job=CreateJobObjectW(zero,zero);Check(job!=zero);
+      job=CreateJobObjectW(zero,zero);Check(job!=zero,"create-job");
       JOBLIMIT limits=new JOBLIMIT();limits.basic.flags=0x2000; // kill descendants on job close
-      Check(SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JOBLIMIT))));
+      Check(SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JOBLIMIT))),"set-job-limits");
       StringBuilder command=new StringBuilder("\""+app+"\" \""+worker+"\" \""+pack+"\" \""+scratch+"\"");
-      Check(CreateProcessW(app,command,zero,zero,false,0x08080004,zero,scratch,ref si,out p));started=true;
-      Check(AssignProcessToJobObject(job,p.process));Check(ResumeThread(p.thread)!=uint.MaxValue);
+      Check(CreateProcessW(app,command,zero,zero,false,0x08080004,zero,scratch,ref si,out p),"create-process");started=true;
+      ConfirmSandbox(p.process);Check(AssignProcessToJobObject(job,p.process),"assign-job");Check(ResumeThread(p.thread)!=uint.MaxValue,"resume-worker");
       if(WaitForSingleObject(p.process,900000)!=0)throw new Exception("Media search exceeded its time limit.");
-      int exit;Check(GetExitCodeProcess(p.process,out exit));return exit;
+      int exit;Check(GetExitCodeProcess(p.process,out exit),"worker-exit-code");return exit;
     } finally {
       if(started){TerminateProcess(p.process,1);CloseHandle(p.thread);CloseHandle(p.process);}
       if(job!=zero)CloseHandle(job);
@@ -63,6 +84,7 @@ public static class CloakMediaProcess {
   }
 }
 '@
+$phase='profile'
 $sid = New-Object System.Security.Principal.SecurityIdentifier([CloakMediaProcess]::Sid())
 function Grant([string]$dir,[string]$rights) {
   $acl = Get-Acl -LiteralPath $dir
@@ -74,7 +96,20 @@ function Grant([string]$dir,[string]$rights) {
 }
 $pack = $env:CLOAK_MEDIA_PACK
 $scratch = $env:CLOAK_MEDIA_SCRATCH
+$phase='pack-permissions'
 Grant $pack 'ReadAndExecute'
+$phase='scratch-permissions'
 Grant $scratch 'Modify'
 $bare = Join-Path $pack 'node_modules\bare-runtime-win32-x64\bin\bare.exe'
-exit [CloakMediaProcess]::Run($bare, (Join-Path $pack 'search.cjs'), $pack, $scratch)
+$phase='launch'
+$exitCode=[CloakMediaProcess]::Run($bare, (Join-Path $pack 'search.cjs'), $pack, $scratch)
+if($exitCode -ne 0) { [Console]::Error.WriteLine("CloakMedia worker-exit=$exitCode"); exit 35 }
+exit 0
+} catch {
+  $err=$_.Exception.GetBaseException()
+  $step=[string]$err.Data["CloakMediaStep"]
+  $native=if($err -is [ComponentModel.Win32Exception]) {$err.NativeErrorCode} else {0}
+  $compiler=[regex]::Match([string]$_,'\bCS[0-9]{4}\b').Value
+  [Console]::Error.WriteLine("CloakMedia phase=$phase step=$step hresult=$($err.HResult) native=$native compiler=$compiler")
+  exit (@{'compile'=30;'profile'=31;'pack-permissions'=32;'scratch-permissions'=33;'launch'=34}[$phase])
+}
