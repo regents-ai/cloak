@@ -2,7 +2,7 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.6.6 (Beta) — 2026-12-02
 
 - Choose **Improve a Skill** in the Cloak menu to open the Skills service in your default browser.
 
