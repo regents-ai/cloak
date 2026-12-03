@@ -142,10 +142,8 @@ where
                     selected_by_model = Some(ids);
                 }
                 Request::Selected { ids } if selected_by_model.as_ref() == Some(&ids) => {
-                    input
-                        .shutdown()
-                        .await
-                        .map_err(|_| "The local helper disconnected.")?;
+                    // The helper's stream prefetch waits for EOF. Close the OS pipe before joining it.
+                    drop(input);
                     if !child
                         .wait()
                         .await
