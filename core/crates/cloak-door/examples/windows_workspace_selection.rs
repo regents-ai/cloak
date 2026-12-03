@@ -48,18 +48,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
             serde_json::from_slice(&reply).map_err(|e| e.to_string())
         }
     };
+    let candidates = || {
+        Ok(vec![
+            "The pottery class meets on Saturday.".to_owned(),
+            "The picnic starts at noon in Cedar Park.".to_owned(),
+        ])
+    };
     let ids = workspace_agent::select(
         &helper,
-        "Which passage says where and when the picnic starts?",
+        "Which passage gives the location of the picnic in Cedar Park?",
         &spec.display_name,
-        1,
+        2,
         allowed.clone(),
         || Ok(()),
-        passages,
+        candidates,
         complete,
     )
     .await?;
-    assert_eq!(ids, vec![1]);
+    assert_eq!(ids, vec![2]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let missing = helper.with_file_name("missing-workspace-helper.exe");
     assert!(
@@ -151,7 +157,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     assert!(!child.status.success());
     worker.stop();
     let result = json!({"model":spec.display_name,"engine":status.gpu_backend.label(),"selected":ids,
-        "actualCompletions":1,"collectionRemovalStoppedRun":true,"revokedDuringModelCall":true,
+        "candidateCount":2,"actualCompletions":1,"collectionRemovalStoppedRun":true,"revokedDuringModelCall":true,
         "helperCrashStoppedCall":cfg!(windows),"missingHelperFailed":true,"disconnectedParentFailed":true,"egressFirewallBlocked":true});
     std::fs::write(
         proof.join("source-selection.json"),
