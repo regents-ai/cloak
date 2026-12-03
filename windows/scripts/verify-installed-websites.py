@@ -85,9 +85,12 @@ def saved_entry(window, title_pattern):
 
 
 def verify(executable, output):
+    import win32clipboard
+    import win32con
     from pywinauto import Desktop, keyboard
     from pywinauto.application import process_module
     from pywinauto.uia_defines import IUIA
+    from pywinauto.timings import wait_until
 
     desktop = Desktop(backend="uia")
     IUIA().iuia.GetRootElement()
@@ -119,8 +122,16 @@ def verify(executable, output):
 
     def enter(path):
         field = control(window, "Edit", "Website address")
+        expected = address + path
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(expected, win32con.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
         field.set_focus()
-        keyboard.send_keys("^a{BACKSPACE}" + address + path, pause=0.01)
+        keyboard.send_keys("^a^v")
+        wait_until(8, 0.2, lambda: field.iface_value.CurrentValue == expected)
 
     def method(name):
         control(window, "RadioButton", name).set_focus()

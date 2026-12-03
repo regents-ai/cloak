@@ -122,7 +122,7 @@ while ([DateTime]::UtcNow -lt $deadline) {
         $sent = $false
         if ($Mode -eq 'accept-default') {
             $displayed = [CloakPicker]::CurrentName($handle)
-            if ($displayed -ne $ChosenPath) { $selection = "Expected '$ChosenPath'; filename currently '$displayed'"; continue }
+            if ($displayed -notin @($ChosenPath, [IO.Path]::GetFileNameWithoutExtension($ChosenPath))) { $selection = "Expected '$ChosenPath'; filename currently '$displayed'"; continue }
             $selection = "Accepted displayed filename '$displayed'"
             $sent = [CloakPicker]::Confirm($handle)
         } elseif ($Mode -eq 'cancel') {
