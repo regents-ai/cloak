@@ -22,13 +22,14 @@ struct VoiceNotesView: View {
     @State private var expandedTranscriptIDs: Set<UUID> = []
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @State private var transcriptSource: VoiceTranscriptSource?
 
     private var filteredNotes: [VoiceNote] {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return notes }
         let terms = trimmed.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return notes.filter { note in
-            let haystack = ([note.title, note.transcript, note.summary ?? ""] + note.actionItems)
+            let haystack = ([note.title, note.transcript, note.summary ?? ""] + note.suggestions.filter { $0.state != .dismissed }.map(\.text))
                 .joined(separator: "\n")
                 .lowercased()
             return terms.allSatisfy { haystack.contains($0) }
@@ -44,6 +45,8 @@ struct VoiceNotesView: View {
     var body: some View {
         Form {
             captureSection
+            suggestionsSection(.pending)
+            suggestionsSection(.saved)
             librarySection
         }
         .onAppear {
@@ -52,6 +55,29 @@ struct VoiceNotesView: View {
         .onDisappear {
             if voice.isListening {
                 stopAndSaveRecording()
+            }
+        }
+        .sheet(item: $transcriptSource) { source in
+            VoiceTranscriptView(source: source)
+        }
+    }
+
+    @ViewBuilder
+    private func suggestionsSection(_ state: VoiceNote.ReviewState) -> some View {
+        let matching = notes.filter { note in note.suggestions.contains { $0.state == state } }
+        if !matching.isEmpty {
+            Section(state == .saved ? "Saved tasks" : "Voice Inbox · Review suggestions") {
+                ForEach(matching) { note in
+                    ForEach(note.suggestions.filter { $0.state == state }) { suggestion in
+                        VoiceSuggestionRow(suggestion: suggestion, title: note.title) { text, decision in
+                            do {
+                                notes = try VoiceNotesStore.shared.review(noteID: note.id, suggestionID: suggestion.id, text: text, state: decision)
+                            } catch { errorMessage = error.localizedDescription }
+                        } openTranscript: {
+                            transcriptSource = VoiceTranscriptSource(note: note, quote: note.actionSources?[suggestion.id])
+                        }
+                    }
+                }
             }
         }
     }
@@ -309,22 +335,6 @@ struct VoiceNotesView: View {
                         .font(.callout)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    if !note.actionItems.isEmpty {
-                        Text("Action Items")
-                            .font(.caption.weight(.semibold))
-                            .padding(.top, 2)
-                        ForEach(note.actionItems, id: \.self) { item in
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 2)
-                                Text(item)
-                                    .font(.caption)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
                 }
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -460,7 +470,7 @@ struct VoiceNotesView: View {
                     id: note.id,
                     summary: parsed.summary,
                     actionItems: parsed.actionItems,
-                    modelUsed: modelLabel
+                    modelUsed: modelLabel, sources: parsed.sources
                 )
                 statusMessage = "Summarized locally with \(modelLabel)."
             } catch {
@@ -474,8 +484,13 @@ struct VoiceNotesView: View {
         if let summary = note.summary, !summary.isEmpty {
             sections.append("## Summary\n\(summary)")
         }
-        if !note.actionItems.isEmpty {
-            sections.append("## Action Items\n" + note.actionItems.map { "- \($0)" }.joined(separator: "\n"))
+        let saved = note.suggestions.filter { $0.state == .saved }
+        let pending = note.suggestions.filter { $0.state == .pending }
+        if !saved.isEmpty {
+            sections.append("## Saved tasks\n" + saved.map { "- \($0.text)" }.joined(separator: "\n"))
+        }
+        if !pending.isEmpty {
+            sections.append("## Suggestions to review\n" + pending.map { "- \($0.text)" }.joined(separator: "\n"))
         }
         sections.append("## Transcript\n\(note.transcript)")
         NSPasteboard.general.clearContents()

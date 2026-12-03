@@ -1,6 +1,14 @@
 {
-  "originHash" : "3189b3e5f5512f799fe383ed06e84349335fa78a661068b30c864b5ead30f290",
+  "originHash" : "40c4c39c014fa5b28e4160067678f0a1c200137e251524f32aacd38b7c3b7d31",
   "pins" : [
+    {
+      "identity" : "nanocode-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/nanocodexyz/nanocode-swift.git",
+      "state" : {
+        "revision" : "1e5768ca3a56415b0f4c0a9b8091c89deab56b1e"
+      }
+    },
     {
       "identity" : "pii",
       "kind" : "remoteSourceControl",

@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@qvac/embed-llamacpp": "0.59.1",
+    "bare": "1.39.0"
+  }
+}

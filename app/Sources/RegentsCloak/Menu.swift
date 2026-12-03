@@ -70,6 +70,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let indicator: MenuBarIndicator
     private let showChat: () -> Void
     private let showConnectedApps: () -> Void
+    private let showLocalWorkspace: () -> Void
     private let showFunds: () -> Void
     private let showTour: () -> Void
     private let showDetails: () -> Void
@@ -91,7 +92,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         supervisor: Supervisor, download: ModelDownload, settings: AppSettings,
         door: Door,
         indicator: MenuBarIndicator,
-        showChat: @escaping () -> Void, showConnectedApps: @escaping () -> Void,
+        showChat: @escaping () -> Void, showConnectedApps: @escaping () -> Void, showLocalWorkspace: @escaping () -> Void,
         inspectDoorRequest: @escaping (UUID) -> Void,
         showFunds: @escaping () -> Void,
         showTour: @escaping () -> Void, showDetails: @escaping () -> Void,
@@ -110,6 +111,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         self.indicator = indicator
         self.showChat = showChat
         self.showConnectedApps = showConnectedApps
+        self.showLocalWorkspace = showLocalWorkspace
         self.showFunds = showFunds
         self.showTour = showTour
         self.showDetails = showDetails
@@ -143,7 +145,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if #available(macOS 27.0, *) {
             #if DARKBLOOM
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 fundsBadge: fundsBadge,
@@ -152,7 +154,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             )
             #else
             let actions = MenuPanelController.Actions(
-                showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
+                showChat: showChat, showConnectedApps: showConnectedApps, showLocalWorkspace: showLocalWorkspace, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 fundsBadge: fundsBadge,
@@ -345,6 +347,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         addPinnedApps()
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
+        menu.addItem(Action("Library & Recipes", symbol: "books.vertical", run: showLocalWorkspace))
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         let pauseTitle = settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps"
         menu.addItem(Action(pauseTitle, symbol: settings.doorPaused ? "play.circle" : "pause.circle") { [settings] in

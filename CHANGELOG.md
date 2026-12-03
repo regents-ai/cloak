@@ -4,8 +4,11 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- The Windows test build adds a Library for approved folders, cited passages, a renewal recipe, and password-protected collection export and restore. Offline readiness runs the selected search and renewal jobs on the chosen folder.
+- Mac Library finds related wording in approved folders and opens the matching passage or PDF selection. Voice Inbox lets you edit a suggested task, save or dismiss it, and return to its transcript.
+- The renewal recipe cites each agreement it reviews. Offline readiness exercises the selected jobs. Cloud drafting uses the reviewed brief and the selected NEAR route. Library collections support password-protected export and restore.
+- Cloak Dev can use its bundled local model to select original Library passages with Nanocode, and an optional QVAC model to search screenshots and recordings. The helper stops when the selected privacy mode, model or approved collection changes.
 
+- The Windows test build adds a Library for approved folders, cited passages, a renewal recipe, and password-protected collection export and restore. Offline readiness runs the selected search and renewal jobs on the chosen folder.
 - Windows settings can check for beta updates and install a package after verifying its Windows update signature and version.
 - Windows chat stays in memory by default. Turn on **General → Save chat history** to reopen new messages after restarting. Saved messages are encrypted for your Windows account. **Clear chat** and turning history off remove saved messages.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.

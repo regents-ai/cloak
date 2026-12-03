@@ -1672,7 +1672,7 @@ final class Chat {
     /// Builds the exact outbound cloud request payload + `PreparedCloudRequest` metadata.
     /// Used by BOTH **Review cloud request** and actual **Send** dispatch so the user always
     /// reviews and approves the exact request that leaves this Mac.
-    private func prepareCloudSend(
+    func prepareCloudSend(
         _ turn: UUID,
         in conversation: Conversation,
         allowDegradedNeural: Bool = false,
@@ -2046,7 +2046,7 @@ final class Chat {
         }
     }
 
-    private func recordSentReceipt(for turn: UUID, prepared: PreparedCloudRequest) {
+    func recordSentReceipt(for turn: UUID, prepared: PreparedCloudRequest) {
         sentCloudReceipts[turn] = SentCloudReceipt(from: prepared, sentAt: .now)
     }
 

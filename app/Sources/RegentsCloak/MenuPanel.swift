@@ -18,6 +18,7 @@ final class MenuPanelController: NSObject {
     struct Actions {
         let showChat: () -> Void
         let showConnectedApps: () -> Void
+        let showLocalWorkspace: () -> Void
         let inspectDoorRequest: (UUID) -> Void
         let showFunds: () -> Void
         let showTour: () -> Void
@@ -722,6 +723,10 @@ private struct MenuPanelView: View {
                 PanelTileButton(title: "Models & Settings", symbol: "gearshape", fill: surfaceFill, stroke: surfaceStroke) {
                     dismiss()
                     actions.showSettings()
+                }
+                PanelTileButton(title: "Library & Recipes", symbol: "books.vertical", fill: surfaceFill, stroke: surfaceStroke) {
+                    dismiss()
+                    actions.showLocalWorkspace()
                 }
                 if showFundsShortcut {
                     let balanceBadge = actions.fundsBadge()

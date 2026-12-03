@@ -132,7 +132,11 @@ final class NearMode {
     }
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "near")
 
-    init(near: Near, supervisor: Supervisor, settings: AppSettings) {
+    private let keyPresence: @Sendable () async throws(Keychain.Failure) -> Bool
+
+    init(near: Near, supervisor: Supervisor, settings: AppSettings,
+         keyPresence: @escaping @Sendable () async throws(Keychain.Failure) -> Bool = { try await NearKeychain.has() }) {
+        self.keyPresence = keyPresence
         self.near = near
         self.supervisor = supervisor
         self.settings = settings
@@ -274,7 +278,7 @@ final class NearMode {
     /// Asks the keychain whether a key is kept, without reading it.
     func find() async throws(Keychain.Failure) {
         do throws(Keychain.Failure) {
-            hasKey = try await NearKeychain.has()
+            hasKey = try await keyPresence()
         } catch {
             logger.error("cannot read whether a NEAR key is kept: \(error.description, privacy: .public)")
             throw error
