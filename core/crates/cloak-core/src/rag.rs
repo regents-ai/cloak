@@ -1,5 +1,7 @@
+use cap_std::fs::Dir;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -75,7 +77,10 @@ const SECRET_FILENAMES: &[&str] = &[
 
 const INDEXABLE_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rst", "rs", "ts", "tsx", "js", "jsx", "py", "swift", "go", "java",
-    "c", "h", "cpp", "toml", "yaml", "yml", "json", "html", "css", "sql", "sh", "ps1",
+    "c", "h", "cpp", "toml", "yaml", "yml", "json", "html", "css", "sql", "sh", "ps1", "pdf",
+    "adoc", "org", "mjs", "cjs", "ex", "exs", "erl", "hrl", "rb", "kt", "kts", "scala", "cc",
+    "hpp", "m", "mm", "zig", "sol", "vy", "tla", "ini", "cfg", "graphql", "proto", "scss", "xml",
+    "csv", "tsv", "zsh", "bash", "makefile",
 ];
 
 #[derive(Debug, Error)]
@@ -362,6 +367,11 @@ pub fn is_allowed_rag_file(path: &Path) -> bool {
         return false;
     }
     INDEXABLE_EXTENSIONS.contains(&ext.as_str())
+        || (ext.is_empty()
+            && matches!(
+                lower.as_str(),
+                "readme" | "license" | "makefile" | "dockerfile" | "changelog"
+            ))
 }
 
 fn is_excluded_dir_name(name: &str) -> bool {
@@ -546,6 +556,7 @@ impl LocalFolderRagIndex {
             }
         }
 
+        let directory = Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
         let discovered = walk_safe_files(&root);
         let mut seen_rel: HashSet<String> = HashSet::new();
 
@@ -559,32 +570,13 @@ impl LocalFolderRagIndex {
                 continue;
             }
 
-            let Ok(bytes) = fs::read(&abs_path) else {
-                continue;
-            };
-            if bytes.is_empty() || bytes.iter().take(4096).any(|&b| b == 0) {
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-
-            // Remove old file + FTS rows if replacing an edited file.
             if let Some(&(old_file_id, _, _)) = cached_files.get(&rel_path) {
                 delete_file_and_fts_in_tx(&tx, old_file_id)?;
             }
-
-            let is_markdown = abs_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| {
-                    e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")
-                });
-            let meta = if is_markdown {
-                MarkdownNoteMetadata::parse(&text)
-            } else {
-                MarkdownNoteMetadata::default()
+            let Ok(bytes) = read_source(&directory, &rel_path) else {
+                continue;
             };
+            let (meta, chunks) = document_chunks(&abs_path, &bytes);
             let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_string());
             let wikilinks_json =
                 serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".to_string());
@@ -606,7 +598,6 @@ impl LocalFolderRagIndex {
             )?;
             let file_id = tx.last_insert_rowid();
 
-            let chunks = chunk_text_lines(&text);
             let mut insert_chunk = tx.prepare_cached(
                 "INSERT INTO chunks(file_id, folder_id, relative_path, start_line, end_line, title, tags, wikilinks, content)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -677,9 +668,9 @@ impl LocalFolderRagIndex {
 
     /// Lists all indexed folders with file, chunk, distinct tag, and distinct wikilink counts.
     pub fn list_folders(&self) -> Result<Vec<RagFolderSummary>, RagError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id FROM folders ORDER BY name COLLATE NOCASE ASC, path ASC",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM folders ORDER BY name COLLATE NOCASE ASC, path ASC")?;
         let ids: Vec<String> = stmt
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
@@ -694,6 +685,15 @@ impl LocalFolderRagIndex {
 
     /// Searches all indexed folders using SQLite FTS5 BM25 ranking with safe query sanitization.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<RagHit>, RagError> {
+        self.scoped_search(None, query, limit)
+    }
+
+    pub fn scoped_search(
+        &self,
+        folder: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<RagHit>, RagError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -715,12 +715,12 @@ impl LocalFolderRagIndex {
              FROM chunks_fts
              JOIN chunks c ON c.id = chunks_fts.rowid
              JOIN files f ON f.id = c.file_id
-             WHERE chunks_fts MATCH ?1
+             WHERE chunks_fts MATCH ?1 AND (?3 IS NULL OR c.folder_id = ?3)
              ORDER BY rank ASC
              LIMIT ?2",
         )?;
 
-        let rows = stmt.query_map(params![fts_match, candidate_limit], |row| {
+        let rows = stmt.query_map(params![fts_match, candidate_limit, folder], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -769,8 +769,13 @@ impl LocalFolderRagIndex {
                 }
             }
 
-            let citation = format_line_citation(start_line.max(1) as usize, end_line.max(1) as usize);
-            let snippet = make_focused_snippet(&content, &terms, 720);
+            let citation =
+                document_citation(&relative_path, start_line as usize, end_line as usize);
+            let snippet = if folder.is_some() {
+                content
+            } else {
+                make_focused_snippet(&content, &terms, 720)
+            };
             hits.push(RagHit {
                 folder_id,
                 relative_path,
@@ -811,7 +816,8 @@ impl LocalFolderRagIndex {
             if out.chars().count() + block.chars().count() > max_chars {
                 let remaining = max_chars.saturating_sub(out.chars().count());
                 if remaining > 32 {
-                    let truncated: String = block.chars().take(remaining.saturating_sub(3)).collect();
+                    let truncated: String =
+                        block.chars().take(remaining.saturating_sub(3)).collect();
                     out.push_str(&truncated);
                     out.push_str("...");
                 }
@@ -822,7 +828,30 @@ impl LocalFolderRagIndex {
         out
     }
 
-    fn folder_summary(&self, folder_id: &str) -> Result<Option<RagFolderSummary>, RagError> {
+    pub fn library_documents(&self, folder: &str) -> Result<Vec<LibraryDocument>, RagError> {
+        let mut stmt = self.conn.prepare("SELECT f.relative_path, c.start_line, c.end_line, c.content FROM files f LEFT JOIN chunks c ON c.file_id = f.id WHERE f.folder_id = ?1 ORDER BY f.relative_path, c.id")?;
+        let mut rows = stmt.query([folder])?;
+        let mut docs: Vec<LibraryDocument> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if docs.last().is_none_or(|doc| doc.relative_path != path) {
+                docs.push(LibraryDocument {
+                    relative_path: path.clone(),
+                    passages: Vec::new(),
+                });
+            }
+            if let Some(text) = row.get::<_, Option<String>>(3)? {
+                let citation = document_citation(&path, row.get(1)?, row.get(2)?);
+                docs.last_mut()
+                    .unwrap()
+                    .passages
+                    .push(LibraryPassage { citation, text });
+            }
+        }
+        Ok(docs)
+    }
+
+    pub fn folder_summary(&self, folder_id: &str) -> Result<Option<RagFolderSummary>, RagError> {
         let row: Option<(String, String, String)> = self
             .conn
             .query_row(
@@ -919,6 +948,95 @@ fn delete_file_and_fts_in_tx(tx: &rusqlite::Transaction<'_>, file_id: i64) -> Re
 
 /// Safe recursive directory walker: skips symlinks, excluded/hidden directories, secret files,
 /// and files over `MAX_FILE_BYTES`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryDocument {
+    pub relative_path: String,
+    pub passages: Vec<LibraryPassage>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LibraryPassage {
+    pub citation: String,
+    pub text: String,
+}
+
+fn document_citation(path: &str, start: usize, end: usize) -> String {
+    if path.to_ascii_lowercase().ends_with(".pdf") {
+        format!("p. {start}")
+    } else {
+        format_line_citation(start.max(1), end.max(1))
+    }
+}
+
+pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> {
+    let file = directory.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return Err(std::io::Error::other(
+            "Source is unavailable or exceeds the indexing size limit.",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(std::io::Error::other("Source changed."));
+    }
+    Ok(bytes)
+}
+
+fn document_chunks(
+    path: &Path,
+    bytes: &[u8],
+) -> (MarkdownNoteMetadata, Vec<(usize, usize, String)>) {
+    let extension = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if extension == "pdf" {
+        let mut chunks = Vec::new();
+        if let Ok(doc) = lopdf::Document::load_mem(bytes) {
+            for (page, _) in doc.get_pages() {
+                if let Ok(text) = doc.extract_text(&[page]) {
+                    let chars: Vec<char> = text.trim().chars().collect();
+                    for passage in chars.chunks(1600) {
+                        chunks.push((page as usize, page as usize, passage.iter().collect()));
+                    }
+                }
+            }
+        }
+        return (MarkdownNoteMetadata::default(), chunks);
+    }
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|s| !s.contains('\0'))
+        .unwrap_or("");
+    let meta = if matches!(extension.as_str(), "markdown" | "md") {
+        MarkdownNoteMetadata::parse(text)
+    } else {
+        MarkdownNoteMetadata::default()
+    };
+    (meta, chunk_text_lines(text))
+}
+
+pub fn verify_passage(
+    root: &Path,
+    path: &str,
+    citation: &str,
+    text: &str,
+) -> Result<bool, RagError> {
+    if !is_allowed_rag_file(Path::new(path)) {
+        return Ok(false);
+    }
+    let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    let bytes = read_source(&dir, path)?;
+    let (_, chunks) = document_chunks(Path::new(path), &bytes);
+    Ok(chunks.into_iter().any(|(start, end, content)| {
+        content == text && document_citation(path, start, end) == citation
+    }))
+}
+
 fn walk_safe_files(root: &Path) -> Vec<(PathBuf, String, i64, i64)> {
     let mut results = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -935,6 +1053,10 @@ fn walk_safe_files(root: &Path) -> Vec<(PathBuf, String, i64, i64)> {
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
+            #[cfg(windows)]
+            if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+                continue;
+            }
             if meta.file_type().is_symlink() {
                 continue;
             }
@@ -960,7 +1082,7 @@ fn walk_safe_files(root: &Path) -> Vec<(PathBuf, String, i64, i64)> {
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
+                .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
                 .unwrap_or(0);
             let rel = path
                 .strip_prefix(root)
@@ -1097,11 +1219,10 @@ impl RagWatcher {
             };
             for changed_path in event.paths {
                 // Skip excluded dirs cleanly without panicking if the path vanished.
-                if changed_path.components().any(|c| {
-                    c.as_os_str()
-                        .to_str()
-                        .is_some_and(is_excluded_dir_name)
-                }) {
+                if changed_path
+                    .components()
+                    .any(|c| c.as_os_str().to_str().is_some_and(is_excluded_dir_name))
+                {
                     continue;
                 }
                 for (folder_id, root) in &folders {
@@ -1118,7 +1239,11 @@ impl RagWatcher {
     }
 
     /// Starts watching `path` recursively for `folder_id`. Fails cleanly if `path` does not exist.
-    pub fn watch_folder(&mut self, folder_id: impl Into<String>, path: &Path) -> Result<(), RagError> {
+    pub fn watch_folder(
+        &mut self,
+        folder_id: impl Into<String>,
+        path: &Path,
+    ) -> Result<(), RagError> {
         let canonical = fs::canonicalize(path)
             .map_err(|_| RagError::InvalidFolder(path.display().to_string()))?;
         if !canonical.is_dir() {
@@ -1223,15 +1348,31 @@ Final note linking [[Threat Model]] again with #privacy.
 
         // Secret files and excluded directories MUST be completely skipped!
         fs::write(root.join(".env"), "SECRET_KEY=AKIAIOSFODNN7EXAMPLE\n").unwrap();
-        fs::write(root.join("prod.env.local"), "API_KEY=supersecretvalue12345\n").unwrap();
-        fs::write(root.join("wallet.pem"), "-----BEGIN PRIVATE KEY-----\nabc\n").unwrap();
+        fs::write(
+            root.join("prod.env.local"),
+            "API_KEY=supersecretvalue12345\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("wallet.pem"),
+            "-----BEGIN PRIVATE KEY-----\nabc\n",
+        )
+        .unwrap();
         fs::write(root.join("id_ed25519"), "openssh-private-key-material\n").unwrap();
-        fs::write(root.join("backup.cloakvault"), "{\"format\":\"regents-cloak-wallet-vault\"}").unwrap();
+        fs::write(
+            root.join("backup.cloakvault"),
+            "{\"format\":\"regents-cloak-wallet-vault\"}",
+        )
+        .unwrap();
         fs::write(root.join("credentials.json"), "{\"client_secret\":\"xyz\"}").unwrap();
         fs::write(root.join("binary.txt"), b"\x00\x01\x02not-utf8-binary").unwrap();
 
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
-        fs::write(root.join("node_modules/pkg/index.js"), "const ignored_nm = 1;").unwrap();
+        fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "const ignored_nm = 1;",
+        )
+        .unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join(".git/config"), "ignored_git_config").unwrap();
         fs::create_dir_all(root.join("target")).unwrap();
@@ -1266,7 +1407,9 @@ Final note linking [[Threat Model]] again with #privacy.
         assert!(index.search("ignored_target_code", 5).unwrap().is_empty());
 
         // Punctuation & malicious FTS5 syntax NEVER crash SQLite
-        let nasty = index.search(r#""unclosed (NEAR/0) ^* : NOT OR --"#, 5).unwrap();
+        let nasty = index
+            .search(r#""unclosed (NEAR/0) ^* : NOT OR --"#, 5)
+            .unwrap();
         assert!(nasty.is_empty());
 
         // Context block formatter respects max_chars

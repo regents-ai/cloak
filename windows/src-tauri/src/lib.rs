@@ -1,4 +1,5 @@
 mod chat_history;
+mod library;
 pub mod contract;
 mod websites;
 
@@ -3787,6 +3788,11 @@ pub fn run() {
             send_chat_turn,
             discover_local_servers,
             set_local_server,
+            library::library_search,
+            library::library_renewal,
+            library::library_open_passage,
+            library::library_export,
+            library::library_restore,
             list_rag_folders,
             add_rag_folder,
             remove_rag_folder,

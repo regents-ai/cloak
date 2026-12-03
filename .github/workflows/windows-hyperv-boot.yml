@@ -9,6 +9,10 @@ on:
       installer_run_id:
         description: Existing run whose installers should be tested again (leave empty for a new build)
         type: string
+      verify_workspace:
+        description: Also check Library and archive workflows when retesting an existing installer
+        type: boolean
+        default: false
       verify_websites:
         description: Also check saved websites when retesting a recent installer
         type: boolean
@@ -77,6 +81,8 @@ jobs:
     needs: guest
     runs-on: windows-2025
     timeout-minutes: 90
+    outputs:
+      setup_sha256: ${{ steps.setup_digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +109,13 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm tauri build --bundles nsis,msi -- --locked
+      - name: Identify the exact setup tested by the Windows 11 job
+        id: setup_digest
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem windows/src-tauri/target/release/bundle/nsis/*-setup.exe -File)
+          if ($setup.Count -ne 1) { throw "Expected one freshly built setup." }
+          "sha256=$((Get-FileHash $setup[0].FullName).Hash)" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: cloak-windows-x64-setup
@@ -117,7 +130,6 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-
       - name: Build isolated signed-update test fixture
         working-directory: windows
         shell: pwsh
@@ -127,6 +139,61 @@ jobs:
           name: cloak-windows-update-qa
           path: ${{ runner.temp }}/updates-qa/
           if-no-files-found: error
+          retention-days: 30
+
+  workspace-windows11:
+    needs: package
+    if: >-
+      ${{ !cancelled() && (needs.package.result == 'success' ||
+          (inputs.verify_workspace && inputs.installer_run_id && needs.package.result == 'skipped')) }}
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: windows/scripts
+      - name: Reuse the standard-account installer qualification
+        uses: actions/checkout@v4
+        with:
+          ref: f9bd9493941ddfb67461fa2a6350a1d63da1d376
+          path: account-harness
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /windows/scripts/verify-win11-friend.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloak-windows-x64-setup
+          path: installer
+          run-id: ${{ inputs.installer_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install and exercise the Library as a new Windows 11 user
+        shell: pwsh
+        env:
+          SETUP_SHA256: ${{ needs.package.outputs.setup_sha256 }}
+        run: |
+          $setup = @(Get-ChildItem installer -Filter '*.exe' -File -Recurse)
+          if ($setup.Count -ne 1) { throw "Expected exactly one setup artifact." }
+          $account = Resolve-Path account-harness/windows/scripts
+          # The account harness runs this scenario driver after verifying the per-user installation.
+          Copy-Item windows/scripts/verify-windows-workspace.cjs "$account/verify-win11-reader.cjs"
+          $work = New-Item -ItemType Directory -Force C:/CloakBetaTest
+          Copy-Item windows/scripts/workspace-dialog.ps1 $work
+          Copy-Item windows/scripts/fixtures/mac-collection.cloaklibrary,windows/scripts/fixtures/mac-collection.expected.json $work
+          $digest = $env:SETUP_SHA256
+          if (!$digest) { $digest = (Get-FileHash $setup[0].FullName).Hash }
+          & "$account/verify-win11-friend.ps1" -Installer $setup[0].FullName -Sha256 $digest -Scenario desktop
+          $result = Get-Content -Raw -LiteralPath C:/CloakBetaTest/proof/workspace-results.json | ConvertFrom-Json
+          if (!$result.passed) { throw "Windows Library acceptance flow did not complete." }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloak-windows11-workspace
+          path: C:/CloakBetaTest/proof
+          if-no-files-found: warn
           retention-days: 30
 
   installed:

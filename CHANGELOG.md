@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The Windows test build adds a Library for approved folders, cited passages, a renewal recipe, and password-protected collection export and restore. Offline readiness runs the selected search and renewal jobs on the chosen folder.
+
 - Windows settings can check for beta updates and install a package after verifying its Windows update signature and version.
 - Windows chat stays in memory by default. Turn on **General → Save chat history** to reopen new messages after restarting. Saved messages are encrypted for your Windows account. **Clear chat** and turning history off remove saved messages.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.

@@ -1,0 +1,264 @@
+const assert = require("node:assert/strict");
+const { spawn, execFile } = require("node:child_process");
+const crypto = require("node:crypto");
+const { once } = require("node:events");
+const fs = require("node:fs/promises");
+const http = require("node:http");
+const path = require("node:path");
+const { setTimeout: pause } = require("node:timers/promises");
+const { promisify } = require("node:util");
+const runProcess = promisify(execFile);
+
+const envelopeFormat = "sh.regents.cloak.library";
+const associatedData = Buffer.from(envelopeFormat + "/1", "utf8");
+
+// Decode the installed app’s export independently, without importing application code.
+function openArchive(bytes, password) {
+  const envelope = JSON.parse(bytes);
+  assert.equal(envelope.format, envelopeFormat);
+  assert.equal(envelope.version, 1);
+  const salt = Buffer.from(envelope.salt, "base64"), nonce = Buffer.from(envelope.nonce, "base64");
+  const encrypted = Buffer.from(envelope.ciphertext, "base64");
+  assert.equal(salt.length, 16);
+  assert.equal(nonce.length, 12);
+  assert.ok(encrypted.length > 16);
+  const key = crypto.pbkdf2Sync(password, salt, 600000, 32, "sha256");
+  const cipher = crypto.createDecipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(associatedData);
+  cipher.setAuthTag(encrypted.subarray(-16));
+  return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(0, -16)), cipher.final()]));
+}
+
+function sourceFiles() {
+  const marker = "SYNTHETIC-" + crypto.randomUUID();
+  return new Map([
+    ["Elm.md", "# Elm agreement\n\nThis contract renews automatically. Termination requires 60 days of written notice.\n" + marker + "\n"],
+    ["Invoices.txt", "Invoices are billed every seven days. No delivery fee applies.\n"],
+    ["records/Quarry.txt", "Quarry agreement\n\nAutomatic renewal applies unless either party gives 31 days of written notice. Billing occurs every 14 days.\n"],
+  ]);
+}
+
+async function launchInstalled(exe) {
+  const { chromium } = require("playwright-core");
+  const reservation = http.createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+  const app = spawn(exe, [], { cwd: path.dirname(exe), stdio: "ignore", env: {
+    ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+  } });
+  let browser, page;
+  async function close() {
+    if (app.exitCode === null && app.signalCode === null) {
+      const exited = once(app, "exit");
+      app.kill();
+      await exited;
+    }
+    if (browser) await browser.close().catch(() => {});
+  }
+  try {
+    for (let attempt = 0; attempt < 75; attempt++) {
+      if (app.exitCode !== null) throw Error("Installed app exited before its window opened: " + app.exitCode);
+      if (!browser) {
+        try { browser = await chromium.connectOverCDP("http://127.0.0.1:" + port, { timeout: 1500 }); } catch {}
+      }
+      if (browser) {
+        page = browser.contexts().flatMap(context => context.pages()).find(candidate => {
+          try { const url = new URL(candidate.url()); return url.hostname === "tauri.localhost" && !url.search; } catch { return false; }
+        });
+      }
+      if (page) break;
+      await pause(400);
+    }
+    assert.ok(page, "The installed WebView2 workspace window must open");
+    page.setDefaultTimeout(35000);
+    return { app, page, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function chooseNative(app, action, filename, expectedTitle) {
+  await Promise.all([action(), runProcess("powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "workspace-dialog.ps1"),
+      "-AppProcessId", String(app.pid), "-ChosenPath", filename, "-ExpectedTitle", expectedTitle], { timeout: 35000 })]);
+}
+
+const qaPassphrase = "Cloak workspace synthetic archive passphrase";
+const sha256 = data => crypto.createHash("sha256").update(data).digest("hex");
+
+async function prepareInputs(proof) {
+  const fixtureDir = path.join(proof, "inputs", "Agreements");
+  const files = sourceFiles();
+  for (const [relativePath, content] of files) {
+    const destination = path.join(fixtureDir, relativePath);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.writeFile(destination, content, { flag: "wx" });
+  }
+  // A private-key filename is not eligible for a Library collection, even with harmless text.
+  await fs.writeFile(path.join(fixtureDir, "ignored.pem"), "Synthetic exclusion fixture only", { flag: "wx" });
+  const expected = Object.fromEntries([...files].map(([name, text]) => [name, sha256(text)]));
+  await fs.writeFile(path.join(proof, "windows-export.expected.json"), JSON.stringify({ password: qaPassphrase, files: expected }, null, 2));
+  const macExpected = JSON.parse(await fs.readFile(path.join(__dirname, "mac-collection.expected.json"), "utf8"));
+  const macArchive = path.join(__dirname, "mac-collection.cloaklibrary");
+  const macBytes = await fs.readFile(macArchive);
+  checkSourceHashes(openArchive(macBytes, macExpected.password), macExpected.files);
+  const corrupt = JSON.parse(macBytes);
+  const bytes = Buffer.from(corrupt.ciphertext, "base64");
+  bytes[bytes.length - 1] ^= 1;
+  corrupt.ciphertext = bytes.toString("base64");
+  const changedArchive = path.join(proof, "inputs", "modified.cloaklibrary");
+  await fs.writeFile(changedArchive, JSON.stringify(corrupt), { flag: "wx" });
+  return { fixtureDir, files, expected, macArchive, macExpected, changedArchive };
+}
+
+function checkSourceHashes(payload, expected) {
+  const files = Object.fromEntries(payload.files.map(file => [file.path, sha256(Buffer.from(file.data, "base64"))]));
+  assert.equal(payload.files.length, Object.keys(files).length, "Duplicate archive paths");
+  assert.deepEqual(files, expected, "Archive contents differ from the selected source bytes");
+}
+
+async function treeHashes(folder, relativeDir = "") {
+  const files = {};
+  for (const entry of await fs.readdir(path.join(folder, relativeDir), { withFileTypes: true })) {
+    const relative = relativeDir ? relativeDir + "/" + entry.name : entry.name;
+    assert.ok(entry.isDirectory() || entry.isFile(), "Unexpected restored filesystem entry");
+    if (entry.isDirectory()) Object.assign(files, await treeHashes(folder, relative));
+    else files[relative] = sha256(await fs.readFile(path.join(folder, relative)));
+  }
+  return files;
+}
+
+async function checkRestored(folder, expected) {
+  const children = await fs.readdir(folder, { withFileTypes: true });
+  assert.equal(children.length, 1, "Restore must publish one collection");
+  assert.ok(children[0].isDirectory());
+  assert.deepEqual(await treeHashes(path.join(folder, children[0].name)), expected, "Restored bytes must match the other platform's source bytes");
+}
+
+module.exports = { openArchive, sourceFiles, checkSourceHashes, treeHashes, checkRestored };
+
+async function run(exe, proofDir) {
+  const proof = { passed: false, checks: [], driverArchitecture: process.arch };
+  const resultFile = path.join(proofDir, "workspace-results.json");
+  let input;
+  let current;
+  const page = () => current.page;
+  const button = name => page().getByRole("button", { name, exact: true });
+  function record(check) { proof.checks.push(check); }
+  async function launchLibrary() {
+    current = await launchInstalled(exe);
+    await button("Library").click();
+    await page().getByRole("textbox", { name: "Search question", exact: true }).waitFor();
+  }
+  async function search(query) {
+    await page().getByRole("textbox", { name: "Search question", exact: true }).fill(query);
+    await button("Search").click();
+  }
+  async function setPassphrase(passphrase) { await page().getByLabel("Archive passphrase", { exact: true }).fill(passphrase); }
+  async function openRestore(archive) {
+    await chooseNative(current.app, () => button("Restore collection…").click(), archive, "Open encrypted collection");
+  }
+  async function completeRestore(archive, parent) {
+    await fs.mkdir(parent, { recursive: false });
+    // The save destination dialog follows decryption, after the source dialog closes.
+    await openRestore(archive);
+    await chooseNative(current.app, async () => {}, parent, "Choose restore destination");
+    await page().getByRole("status").filter({hasText: /^Restored Cloak Library /}).waitFor();
+  }
+  async function rejectedArchive(archive, password, stage) {
+    await setPassphrase(password);
+    await openRestore(archive);
+    await page().getByRole("alert").filter({ hasText: /passphrase|authentication|archive.*changed|decrypt|damaged/i }).waitFor();
+    record(stage);
+  }
+  try {
+    input = await prepareInputs(proofDir);
+    await launchLibrary();
+    record("Installed Tauri Library opened");
+    await chooseNative(current.app, () => button("Add folder").click(), input.fixtureDir, "Select local folder or Obsidian vault");
+    const collection = page().getByRole("combobox", { name: "Collection", exact: true });
+    const fixtureOption = collection.getByRole("option", { name: /Agreements/i });
+    await fixtureOption.waitFor({ state: "attached" });
+    await collection.selectOption(await fixtureOption.getAttribute("value"));
+    await search("written notice");
+    const elm = page().getByRole("button", { name: /Elm\.md/i }).first();
+    await elm.waitFor();
+    await elm.click();
+    const original = page().getByRole("region", { name: "Original passage", exact: true });
+    await original.getByText(/60 days of written notice/i).waitFor();
+    await original.getByText(/Elm\.md/i).waitFor();
+    record("Search found a cited passage, and the citation opened the expected agreement");
+    await page().screenshot({ path: path.join(proofDir, "library-answer.png") });
+    await button("Close passage").click();
+    await button("Renewal report").click();
+    const articleFor = name => page().getByRole("article").filter({has: page().getByRole("heading", { name, exact: true })});
+    await articleFor("records/Quarry.txt").getByText(/31 days of written notice/i).waitFor();
+    await articleFor("Elm.md").getByText(/60 days of written notice/i).waitFor();
+    await articleFor("Invoices.txt").getByText(/no matching clause/i).waitFor();
+    const report = await page().locator("main").innerText();
+    assert.match(report, /Elm\.md/i);
+    assert.match(report, /Quarry\.txt/i);
+    record("Built-in renewal report found both notice periods and distinguished an invoice with no renewal clause");
+    await fs.writeFile(path.join(proofDir, "renewal-report.txt"), report);
+    await button("Check selected jobs").click();
+    await page().getByRole("listitem").filter({hasText: /^Document search ready.*Opened the matching original passage/}).waitFor();
+    await page().getByRole("listitem").filter({hasText: /^Renewal review ready.*3 sources.*Opened a cited clause/}).waitFor();
+    await page().getByRole("checkbox", {name: "Renewal review", exact: true}).uncheck();
+    await page().getByRole("textbox", {name: "Search question", exact: true}).fill("Huckleberry");
+    await button("Check selected jobs").click();
+    await page().getByRole("listitem").filter({hasText: /^Document search needs attention.*No source matched/}).waitFor();
+    assert.equal(await page().getByRole("listitem").filter({hasText: /^Renewal review/}).count(), 0);
+    proof.pendingOnWindows = await page().getByText(/^Windows qualification is pending for/).innerText();
+    record("Offline readiness opened a real search result and renewal clause, reported a missing match, and skipped the unselected job");
+    const exported = path.join(proofDir, "windows-export.cloaklibrary");
+    await setPassphrase(qaPassphrase);
+    await chooseNative(current.app, () => button("Export collection…").click(), exported, "Export encrypted collection");
+    await page().getByRole("status").filter({hasText: /^Encrypted collection saved\./}).waitFor();
+    const bytes = await fs.readFile(exported);
+    checkSourceHashes(openArchive(bytes, qaPassphrase), input.expected);
+    assert.throws(() => openArchive(bytes, qaPassphrase + "-incorrect"));
+    for (const [name, content] of input.files) {
+      assert.ok(!bytes.includes(Buffer.from(name)) && !bytes.includes(Buffer.from(content)), "Plain names or bodies in export");
+    }
+    proof.exportSha256 = sha256(bytes);
+    record("Independent reader decrypted the Windows archive; every eligible source byte matched");
+    await rejectedArchive(input.macArchive, qaPassphrase + "-incorrect", "Wrong passphrase rejected");
+    await rejectedArchive(input.changedArchive, input.macExpected.password, "Modified authentication tag rejected");
+    const restoreParent = path.join(proofDir, "mac-restore");
+    await setPassphrase(input.macExpected.password);
+    await completeRestore(input.macArchive, restoreParent);
+    await checkRestored(restoreParent, input.macExpected.files);
+    const selection = page().locator("select option:checked").filter({hasText: /^Cloak Library /});
+    await selection.waitFor({state: "attached"});
+    await search("written notice");
+    await page().getByRole("button", {name: /Elm\.txt/i}).click();
+    await page().getByRole("region", {name: "Original passage"}).getByText(/41 days/i).waitFor();
+    await search("Quarry");
+    await page().getByRole("status").filter({hasText: /^No matching passages/}).waitFor();
+    record("Imported Mac passages were searchable; a term unique to another approved folder produced no results");
+    record("Windows restored the macOS-produced archive with identical nested paths and file contents");
+    await current.close();
+    current = undefined;
+    await launchLibrary();
+    await page().getByRole("combobox", { name: "Collection", exact: true }).getByRole("option", { name: /Agreements/i }).waitFor({ state: "attached" });
+    record("Approved collection remained available after a cold launch");
+    proof.passed = true;
+  } catch (error) {
+    proof.error = error.message;
+    if (current) {
+      await fs.writeFile(path.join(proofDir, "workspace-failure-screen.txt"), await page().locator("body").innerText().catch(() => ""));
+      await page().screenshot({ path: path.join(proofDir, "workspace-failure.png"), timeout: 3000 }).catch(() => {});
+    }
+    throw error;
+  } finally {
+    if (current) await current.close();
+    await fs.writeFile(resultFile, JSON.stringify(proof, null, 2));
+  }
+}
+
+if (require.main === module) {
+  run(process.argv[2], process.argv[3]).catch(error => { console.error(error); process.exitCode = 1; });
+}

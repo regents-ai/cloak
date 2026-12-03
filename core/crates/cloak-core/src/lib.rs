@@ -30,6 +30,7 @@ pub mod mcp_firewall;
 pub mod models;
 pub mod privacy_shield;
 pub mod rag;
+pub mod library_archive;
 pub mod scrub_engine;
 pub mod security_profile;
 pub mod spend_guard;

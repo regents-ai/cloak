@@ -38,8 +38,9 @@ import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 
-type NavSection = "chat" | "apps" | "local" | "websites" | "cloud" | "general";
+type NavSection = "chat" | "apps" | "local" | "websites" | "library" | "cloud" | "general";
 
+const LibraryView = lazy(() => import("./views/LibraryView"));
 const WebsitesView = lazy(() => import("./views/WebsitesView"));
 
 const NAV_ITEMS: Array<{
@@ -50,6 +51,7 @@ const NAV_ITEMS: Array<{
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "apps", label: "Apps & Firewall", icon: Shield },
   { id: "local", label: "Local Models", icon: Cpu },
+  { id: "library", label: "Library", icon: BookOpen },
   { id: "websites", label: "Websites", icon: BookOpen },
   { id: "cloud", label: "Private Cloud", icon: Cloud },
   { id: "general", label: "General", icon: Settings },
@@ -456,6 +458,12 @@ function MainShell() {
             onPreviewTripwire={handlePreviewTripwire}
             onAnnounce={announce}
           />
+        )}
+
+        {section === "library" && (
+          <Suspense fallback={<p role="status">Opening Library…</p>}>
+            <LibraryView folders={ragFolders} refresh={refreshRagFolders} />
+          </Suspense>
         )}
 
         {section === "websites" && (
