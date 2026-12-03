@@ -393,7 +393,7 @@ public final class Supervisor {
         case .status:
             return Response(refusal: nil, status: status)
         case .doctor:
-            let findings = await Checks.run(manifest, layout, hardware: hardware, requiredPacks: []).map(\.0)
+            let findings = await Checks.run(manifest, layout, hardware: hardware, for: .doctor).map(\.0)
             return Response(refusal: nil, status: status, findings: findings)
         case .start: event = .start
         case .resume: event = .resume
@@ -802,7 +802,7 @@ public final class Supervisor {
         do {
             try await runtimePacks.ensureInstalled(.linuxVM)
             try Task.checkCancellation()
-            for case (_, let failure?) in await Checks.run(manifest, layout, hardware: hardware, requiredPacks: [.linuxVM]) {
+            for case (_, let failure?) in await Checks.run(manifest, layout, hardware: hardware, for: .torStartup) {
                 throw failure
             }
             try await Self.placeWorker(manifest, layout)

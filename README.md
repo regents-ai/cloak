@@ -104,6 +104,8 @@ Each conversation locks its mode on turn 1. The **Active Guarantees** rail in th
 2. Click **Connect** next to **Claude Code** under **Detected on This Mac** (or click **Connect an app… → Create Key** for a one-time `cloak-<64 hex>` key).
 3. Click **Rules…** next to an app to pick its rail (`Local ($0)`, `NEAR TEE`, `Venice · Base`, `Boundless · Tempo`, or `zkAPI Anon`), model override, or spend limits. Smart Failover **never** jumps off `Local ($0)`.
 
+Click **Pin** beside a connected app to show it in the Cloak menu. Turn its private cloud switch off to keep new requests through Cloak on this Mac. Turn it on to use that app’s saved cloud rules. If the app has no cloud provider configured, choose one in the menu the first time. **Pause apps** stops requests from all connected apps.
+
 **Claude Code (Anthropic Messages API):**
 
 ```sh

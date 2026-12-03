@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- In Connected Apps, click **Pin** next to a harness to put its private cloud switch in the Cloak menu. Switching it off sends new requests from that harness through Cloak to the local model. Switching it back on restores its saved cloud rules.
+- Fixed a Tor startup failure when a previously downloaded vMLX worker differed from the current release. Cloak checks that worker when it is used.
+- Fixed a menu Quit hang that could leave Cloak showing “Cloak is stopping” and prevent Pause, Resume, and Connect an App from responding. The connection sheet now shows the new key or the reason it could not be created and supports cancellation.
+
 ## v0.6.4 (Beta) — 2026-12-02
 
 ### Inkling 2 Mini Cyber GGUFs, Per-Chain Wallet Balance Rows & "Bridge to other chains"

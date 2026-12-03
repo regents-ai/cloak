@@ -27,6 +27,10 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
     /// Per-app pause state scoped to this app's requests through Cloak.
     public var isPaused: Bool
 
+    public var pinnedToMenuBar = false
+    /// Overrides cloud destinations and fallbacks without losing the app's saved rules.
+    public var localOnly = false
+
     public static let `default` = AgentAppPolicy()
 
     public init(
@@ -48,6 +52,21 @@ public struct AgentAppPolicy: Codable, Sendable, Equatable {
         self.projectID = projectID
         self.isPaused = isPaused
     }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            route: try values.decodeIfPresent(Door.MacRoute.self, forKey: .route),
+            modelOverride: try values.decodeIfPresent(String.self, forKey: .modelOverride),
+            allowedAlternatives: try values.decode([Door.MacRoute].self, forKey: .allowedAlternatives),
+            dailyLimitMicroUSD: try values.decodeIfPresent(UInt64.self, forKey: .dailyLimitMicroUSD),
+            monthlyLimitMicroUSD: try values.decodeIfPresent(UInt64.self, forKey: .monthlyLimitMicroUSD),
+            perRequestLimitMicroUSD: try values.decodeIfPresent(UInt64.self, forKey: .perRequestLimitMicroUSD),
+            projectID: try values.decodeIfPresent(UUID.self, forKey: .projectID),
+            isPaused: try values.decode(Bool.self, forKey: .isPaused))
+        pinnedToMenuBar = try values.decodeIfPresent(Bool.self, forKey: .pinnedToMenuBar) ?? false
+        localOnly = try values.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
+    }
 }
 
 /// One app given a pass to the door. The pass itself is shown once, when the
@@ -60,6 +79,10 @@ public struct AgentApp: Codable, Sendable, Identifiable, Equatable {
     public internal(set) var requests = 0
     public internal(set) var lastUsed: Date?
     public internal(set) var policy = AgentAppPolicy.default
+
+    public func matches(apiKey: String) -> Bool {
+        Pass.same(fingerprint, Pass.fingerprint(apiKey))
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, added, fingerprint, requests, lastUsed, policy
@@ -527,7 +550,7 @@ public final class Door {
 
     /// Active cancellation hooks for Mac Connected Apps requests still in `.preparing`
     /// (queued/rewording before dispatch) so pausing globally or per-app cancels them immediately without charging.
-    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void)] = [:]
+    @ObservationIgnored private var preparingCancels: [UUID: (app: UUID, cancel: () -> Void, blockCloud: () -> Void)] = [:]
 
     /// Pauses or resumes Connected Apps request admission globally.
     public func setPaused(_ paused: Bool) {
@@ -547,7 +570,14 @@ public final class Door {
 
     /// Resolves the active primary route for `app` (its explicit per-app route or the global default).
     public func effectiveRoute(for app: AgentApp) -> MacRoute {
-        app.policy.route ?? parts.macRoute()
+        app.policy.localOnly ? .local : (app.policy.route ?? parts.macRoute())
+    }
+
+    /// The first cloud destination allowed by this app's stored rules and the security profile.
+    /// Independent of the menu switch so its saved destination survives switching off.
+    public func configuredCloudRoute(for app: AgentApp) -> MacRoute? {
+        let primary = app.policy.route ?? parts.macRoute()
+        return configuredRoutes(primary: primary, policy: app.policy).first { $0.isCloud && parts.routeAllowed($0) == nil }
     }
 
     /// Updates and persists `AgentAppPolicy` for one connected app. When `isPaused`
@@ -559,7 +589,7 @@ public final class Door {
         else { return false }
         var updated = apps
         var policy = updated[index].policy
-        let wasPaused = policy.isPaused
+        let previous = policy
         mutate(&policy)
         // Normalize blanks and strip primary route from allowedAlternatives.
         if let model = policy.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) {
@@ -571,7 +601,12 @@ public final class Door {
         }
         updated[index].policy = policy
         guard keep(updated, key: key) else { return false }
-        if !wasPaused && policy.isPaused {
+        if policy.localOnly && !previous.localOnly {
+            for pending in preparingCancels.values where pending.app == id {
+                pending.blockCloud()
+            }
+        }
+        if !previous.isPaused && policy.isPaused {
             let matchingKeys = preparingCancels.compactMap { $0.value.app == id ? $0.key : nil }
             for cancelKey in matchingKeys {
                 let entry = preparingCancels.removeValue(forKey: cancelKey)
@@ -735,6 +770,8 @@ public final class Door {
         case .unread, .loading, .failed:
             return nil
         }
+        // Authorization can outlive the sheet if macOS is waiting for Keychain access.
+        guard !Task.isCancelled else { return nil }
         let pass = Pass.make()
         guard keep(apps + [AgentApp(id: UUID(), name: name, added: .now, fingerprint: Pass.fingerprint(pass))], key: key) else {
             return nil
@@ -766,22 +803,17 @@ public final class Door {
 
     private func scheduleKeep(key: SymmetricKey) {
         appFlush?.cancel()
-        let snapshot = apps
         let store = AgentStore(file: file, key: key)
         appFlush = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             do {
-                try await Self.saveApps(snapshot, to: store)
+                // Serialize statistics with pin and routing changes saved by keep(_:key:).
+                try store.save(apps)
             } catch {
                 logger.error("cannot keep the apps: \(String(describing: error), privacy: .public)")
             }
         }
-    }
-
-    @concurrent
-    private static func saveApps(_ apps: [AgentApp], to store: AgentStore) async throws {
-        try store.save(apps)
     }
 
     // MARK: Opening and closing
@@ -901,7 +933,7 @@ public final class Door {
             pending.cancel()
             appFlush = nil
             if case .read(let key?) = access {
-                try? await Self.saveApps(apps, to: AgentStore(file: file, key: key))
+                try? AgentStore(file: file, key: key).save(apps)
             }
         }
     }
@@ -1092,6 +1124,16 @@ public final class Door {
             case local
             case near
             case venice
+
+            var route: MacRoute {
+                switch self {
+                case .payer: .zkapi
+                case .wallet: .tempo
+                case .local: .local
+                case .near: .near
+                case .venice: .venice
+                }
+            }
         }
 
         let app: UUID
@@ -1197,6 +1239,7 @@ public final class Door {
 
         let preparingID = UUID()
         var pausedWhilePreparing = false
+        var cloudBlockedWhilePreparing = false
         defer { preparingCancels.removeValue(forKey: preparingID) }
 
         await withTaskGroup(of: Routed.self) { group in
@@ -1213,7 +1256,8 @@ public final class Door {
                         routeTask.cancel()
                         connection.cancel()
                         _ = self
-                    }
+                    },
+                    blockCloud: { cloudBlockedWhilePreparing = true }
                 )
             }
             group.addTask { await routeTask.value }
@@ -1258,21 +1302,27 @@ public final class Door {
                     preparingCancels.removeValue(forKey: preparingID)
                     let appPausedNow = side == .mac && app != Self.probeAppID
                         && (apps.first(where: { $0.id == app })?.policy.isPaused == true)
+                    let refusal: Failure?
                     if side == .mac && app != Self.probeAppID && (isPaused || appPausedNow || pausedWhilePreparing) {
+                        refusal = appPausedNow && !isPaused
+                            ? Failure(503, "app_paused", "This app is paused in Cloak. Resume it in Connected Apps to send new requests.")
+                            : Failure(503, "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
+                    } else if cloudBlockedWhilePreparing, ready.way.route.isCloud {
+                        refusal = Self.cloudSwitchedOff
+                    } else {
+                        refusal = nil
+                    }
+                    if let refusal {
                         if let reservationID = ready.reservationID {
                             await parts.spendLedger.release(reservationID: reservationID, failed: false)
                             spendSnapshot = await parts.spendLedger.snapshot()
                         }
-                        let pauseFailure = Failure(
-                            503, (appPausedNow && !isPaused) ? "app_paused" : "connected_apps_paused",
-                            (appPausedNow && !isPaused)
-                                ? "This app is paused in Cloak. Resume it in Connected Apps to send new requests."
-                                : "Connected apps are paused in Cloak. Resume connected apps to send new requests.")
                         note(ready.listed) { entry in
                             entry.spendStatus = ready.reservationID != nil ? .released : entry.spendStatus
-                            entry.end(.stopped((appPausedNow && !isPaused) ? "App paused before send." : "Connected apps paused before send."))
+                            entry.sentReceipt = nil
+                            entry.end(.stopped(refusal.message))
                         }
-                        await finish(pauseFailure.response(anthropic: isAnthropic), at: &stage)
+                        await finish(refusal.response(anthropic: isAnthropic), at: &stage)
                         continue
                     }
                     guard stage == .preparing else {
@@ -1360,9 +1410,14 @@ public final class Door {
         guard side == .mac, app != Self.probeAppID,
             let record = apps.first(where: { $0.id == app })
         else { return [primary] }
+        if record.policy.localOnly { return [.local] }
+        return configuredRoutes(primary: primary, policy: record.policy)
+    }
+
+    private func configuredRoutes(primary: MacRoute, policy: AgentAppPolicy) -> [MacRoute] {
         var seen: Set<MacRoute> = [primary]
         var list = [primary]
-        for alt in record.policy.allowedAlternatives where seen.insert(alt).inserted {
+        for alt in policy.allowedAlternatives where seen.insert(alt).inserted {
             list.append(alt)
         }
         if primary.isCloud {
@@ -1383,12 +1438,18 @@ public final class Door {
         var firstRefusal: String?
         var firstFailure: Failure?
         for candidate in candidates {
+            if candidate.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true {
+                continue
+            }
             if let refusal = parts.routeAllowed(candidate) {
                 if firstRefusal == nil { firstRefusal = refusal }
                 continue
             }
             do throws(Failure) {
                 let list = try await models(route: candidate)
+                if candidate.isCloud, side == .mac, apps.first(where: { $0.id == app })?.policy.localOnly == true {
+                    throw Self.cloudSwitchedOff
+                }
                 guard let ordered = Self.orderedIDs(list) else { throw Self.unreadable }
                 if ordered.isEmpty, candidate != candidates.last {
                     if firstFailure == nil {
@@ -1455,6 +1516,8 @@ public final class Door {
         }
     }
 
+    private static let cloudSwitchedOff = Failure(
+        403, "private_cloud_off", "Private cloud was switched off for this app before sending. Try the request again.")
     private static let unreadable = Failure(502, "invalid_upstream_response", "The provider's answer did not read.")
 
     /// The provider's list of models, as it gives it: the zkAPI service's
@@ -2056,24 +2119,10 @@ public final class Door {
                     }
                 }
             }
-            let settledRoute: MacRoute = switch ready.way {
-            case .local: .local
-            case .near: .near
-            case .venice: .venice
-            case .wallet: .tempo
-            case .payer: .zkapi
-            }
-            parts.onRailOutcome(settledRoute, true, nil)
+            parts.onRailOutcome(ready.way.route, true, nil)
             return .sent(ready.listed, .success(response))
         } catch {
-            let failedRoute: MacRoute = switch ready.way {
-            case .local: .local
-            case .near: .near
-            case .venice: .venice
-            case .wallet: .tempo
-            case .payer: .zkapi
-            }
-            parts.onRailOutcome(failedRoute, false, error.code)
+            parts.onRailOutcome(ready.way.route, false, error.code)
             if let reservationID = ready.reservationID {
                 let finalStatus: SpendReceipt.Status
                 if providerResponded {
