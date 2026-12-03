@@ -115,6 +115,7 @@ where
                     let prompt = json!({"question":question,"sources":sources});
                     let body = json!({
                         "model":model,"stream":false,"temperature":0,"max_tokens":16 + 10 * count,
+                        "chat_template_kwargs":{"enable_thinking":false},
                         "response_format":{"type":"json_schema","json_schema":{"name":"source_support","schema":{
                             "type":"object","properties":properties,"required":required,"additionalProperties":false}}},
                         "messages":[

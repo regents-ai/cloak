@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [smollm2-360m-instruct, qwen25-1.5b-instruct, qwen3-4b]
+        model: [qwen3-4b, qwen25-7b-instruct]
     env:
       QA_MODEL: ${{ matrix.model }}
     runs-on: windows-2025

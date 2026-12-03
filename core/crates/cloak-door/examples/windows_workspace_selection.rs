@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     error::Error,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -30,6 +30,43 @@ struct Case {
     question: String,
     sources: Vec<String>,
     expected: Vec<usize>,
+}
+
+// These receipts contain synthetic QA cases only. Keep private reasoning out of logs.
+async fn completion_receipt(
+    client: &LocalLoopbackClient,
+    body: &Value,
+    file: &Path,
+) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let bytes = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+    let bytes = client
+        .chat_completions(&bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let content = reply
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let reasoning = reply
+        .pointer("/choices/0/message/reasoning_content")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let evidence = json!({
+        "contentJson":serde_json::from_str::<Value>(content).ok(),
+        "contentBytes":content.len(), "reasoningBytes":reasoning.len(),
+        "contentHasThinkTag":content.contains("<think>"),
+        "finishReason":reply.pointer("/choices/0/finish_reason"),
+        "maxTokens":body["max_tokens"], "template":body["chat_template_kwargs"],
+        "usage":reply["usage"], "timings":reply["timings"], "wallMs":started.elapsed().as_millis(),
+    });
+    std::fs::write(
+        file,
+        serde_json::to_vec_pretty(&evidence).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(reply)
 }
 
 #[tokio::main]
@@ -88,15 +125,25 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let passages = || Ok(vec!["The picnic starts at noon in Cedar Park.".to_owned()]);
     let calls = AtomicUsize::new(0);
     let complete = |body: Value| {
-        calls.fetch_add(1, Ordering::SeqCst);
-        let bytes = serde_json::to_vec(&body);
+        let index = calls.fetch_add(1, Ordering::SeqCst);
+        let compare_defaults = id == "qwen3-4b" && index == 0;
+        let proof = &proof;
         let client = &client;
         async move {
-            let reply = client
-                .chat_completions(&bytes.map_err(|e| e.to_string())?)
-                .await
-                .map_err(|e| e.to_string())?;
-            serde_json::from_slice(&reply).map_err(|e| e.to_string())
+            if compare_defaults {
+                let mut defaults = body.clone();
+                defaults
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("chat_template_kwargs");
+                completion_receipt(client, &defaults, &proof.join("default-template.json")).await?;
+            }
+            completion_receipt(
+                client,
+                &body,
+                &proof.join(format!("completion-{index:02}.json")),
+            )
+            .await
         }
     };
     let cases: Vec<Case> = serde_json::from_str(include_str!(
