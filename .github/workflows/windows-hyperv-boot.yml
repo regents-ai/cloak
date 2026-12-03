@@ -165,6 +165,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             windows/scripts
+            windows/src-tauri/src
             media-worker
       - name: Reuse the standard-account installer qualification
         uses: actions/checkout@v4
