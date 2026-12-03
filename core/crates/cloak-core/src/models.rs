@@ -236,8 +236,17 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         manifest_name: "smollm2-360m-instruct",
         display_name: "SmolLM2 360M Instruct",
         role: ModelRole::FastSmall,
-        summary: "A small text model for short answers. Download once, then chat offline.",
+        summary: "A small model for short offline chats. Choose Qwen3 4B for Library questions.",
         default_memory_gib: 1.0,
+        default_context: 4_096,
+    },
+    CuratedMapping {
+        id: "qwen3-4b",
+        manifest_name: "qwen3-4b",
+        display_name: "Qwen3 4B",
+        role: ModelRole::FastSmall,
+        summary: "Ask questions about your Library or chat offline after downloading the model.",
+        default_memory_gib: 4.0,
         default_context: 4_096,
     },
     CuratedMapping {
@@ -841,7 +850,7 @@ mod tests {
     #[test]
     fn embedded_manifest_exposes_curated_models_with_pinned_digests() {
         let catalog = load_curated_catalog(None).expect("embedded manifest must parse");
-        assert_eq!(catalog.len(), 7);
+        assert_eq!(catalog.len(), 8);
 
         let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
@@ -850,6 +859,7 @@ mod tests {
                 "inkling-2-mini-2.6",
                 "inkling-2-mini-2.4",
                 "smollm2-360m-instruct",
+                "qwen3-4b",
                 "qwen35-4b",
                 "qwen38-27b",
                 "inkling-mini-cyber-iq4",

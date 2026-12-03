@@ -195,7 +195,7 @@ fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
         .unwrap();
     assert!(models_out.status.success());
     let models_json: serde_json::Value = serde_json::from_slice(&models_out.stdout).unwrap();
-    assert_eq!(models_json["models"].as_array().unwrap().len(), 7);
+    assert_eq!(models_json["models"].as_array().unwrap().len(), 8);
 
     // 2. `cloak bridge quote --json`
     let bridge_out = Command::new(bin)

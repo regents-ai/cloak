@@ -8,6 +8,8 @@ on:
       - 'windows/workspace-agent/**'
       - 'windows/src-tauri/src/workspace_agent.rs'
       - 'core/crates/cloak-door/examples/windows_workspace_selection.rs'
+      - 'reference/windows-models.json'
+      - 'core/crates/cloak-door/src/llama_runtime.rs'
   workflow_dispatch:
 
 permissions:
@@ -15,12 +17,8 @@ permissions:
 
 jobs:
   select:
-    strategy:
-      fail-fast: false
-      matrix:
-        model: [qwen3-4b, qwen25-7b-instruct]
     env:
-      QA_MODEL: ${{ matrix.model }}
+      QA_MODEL: qwen3-4b
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -59,6 +57,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-workspace-agent-proof-${{ matrix.model }}
+          name: windows-workspace-agent-proof-${{ env.QA_MODEL }}
           path: ${{ runner.temp }}/cloak-workspace-agent/*.json
           if-no-files-found: warn

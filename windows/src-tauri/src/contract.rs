@@ -1276,10 +1276,12 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
         if spec.has_mmproj {
             capabilities.push("Photos".to_string());
         }
-        if spec.id == "smollm2-360m-instruct" {
-            capabilities.push("Text chat".to_string());
-        } else {
-            capabilities.push("Coding tools".to_string());
+        match spec.id.as_str() {
+            "smollm2-360m-instruct" => capabilities.push("Text chat".to_string()),
+            "qwen3-4b" => {
+                capabilities.extend(["Text chat".to_string(), "Library sources".to_string()]);
+            }
+            _ => capabilities.push("Coding tools".to_string()),
         }
         if spec.role == ModelRole::MoreModels {
             capabilities.push("Cybersecurity".to_string());

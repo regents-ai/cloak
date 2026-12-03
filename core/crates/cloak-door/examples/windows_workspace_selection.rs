@@ -3,7 +3,7 @@
 mod workspace_agent;
 use cloak_core::{find_curated_model, inspect_model_on_disk, models::verify_installed_model};
 use cloak_door::{LocalLoopbackClient, ManagedLlamaConfig, ManagedLlamaRuntime};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -12,18 +12,6 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, sync::watch};
-
-#[derive(Deserialize, Serialize)]
-struct Candidate {
-    id: String,
-    name: String,
-    repo: String,
-    revision: String,
-    file: String,
-    bytes: u64,
-    sha256: String,
-    license: String,
-}
 
 #[derive(Deserialize)]
 struct Case {
@@ -78,35 +66,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("proof directory required")?,
     );
     let id = std::env::args().nth(3).ok_or("model ID required")?;
-    let candidates: Vec<Candidate> = serde_json::from_str(include_str!(
-        "../../../../windows/workspace-agent/qualification/models.json"
-    ))?;
-    let candidate = candidates
-        .into_iter()
-        .find(|m| m.id == id)
-        .ok_or("unknown qualification model")?;
-    // A trial candidate stays outside the app's catalog until it passes the same real helper.
-    let mut spec = find_curated_model("smollm2-360m-instruct", None)?;
-    spec.id = candidate.id.clone();
-    spec.display_name = candidate.name.clone();
-    spec.manifest_name = candidate.id.clone();
-    spec.total_bytes = candidate.bytes;
-    spec.repo = candidate.repo.clone();
-    spec.revision = candidate.revision.clone();
-    spec.files = vec![cloak_core::ModelFileSpec {
-        path: candidate.file.clone(),
-        remote_path: candidate.file.clone(),
-        source_repo: candidate.repo.clone(),
-        source_revision: candidate.revision.clone(),
-        size: candidate.bytes,
-        sha256: candidate.sha256.clone(),
-    }];
+    let spec = find_curated_model(&id, None)?;
     let models = proof.join("models");
     if std::env::args().nth(4).as_deref() == Some("download") {
         cloak_core::download_model_files(&models, &spec, |_| {}).await?;
+        let weights = spec
+            .files
+            .iter()
+            .find(|f| f.is_weights_gguf())
+            .ok_or("missing catalog weights")?;
+        let provenance = json!({
+            "id":spec.id,"name":spec.display_name,"repo":weights.source_repo,"revision":weights.source_revision,
+            "file":weights.remote_path,"bytes":weights.size,"sha256":weights.sha256,"license":spec.license
+        });
         std::fs::write(
             proof.join("model.json"),
-            serde_json::to_vec_pretty(&candidate)?,
+            serde_json::to_vec_pretty(&provenance)?,
         )?;
         return Ok(());
     }
@@ -118,7 +93,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         &spec.display_name,
         installed.weights_path.ok_or("missing model")?,
     );
-    cfg.ctx_size = 4096;
+    cfg.ctx_size = spec.context_tokens;
     let status = worker.start(cfg).await?;
     let client = LocalLoopbackClient::new(status.base_url.ok_or("missing model URL")?)?;
     let (cancel, allowed) = watch::channel(false);
