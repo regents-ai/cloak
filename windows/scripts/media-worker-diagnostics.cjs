@@ -46,15 +46,30 @@ async function diagnose(assets,proofDir) {
       if(process.env[name])env[name]=process.env[name];
     }
     const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
-    proof.original=await run(ps,env,launcher);
+    const capture=launcher.replace('CreateFileW("NUL",0x40000000,3,ref sa,3,0x80,zero)','CreateFileW(System.IO.Path.Combine(scratch,"bare-diagnostic.log"),0x40000000,3,ref sa,2,0x80,zero)');
+    if(capture===launcher) throw Error('The diagnostic output handle could not be configured.');
+    async function childLog(){
+      const raw=await fs.readFile(path.join(scratch,'bare-diagnostic.log'),'utf8').catch(()=>'');
+      // These files and the QA account are synthetic. Expose only failure text with local paths removed.
+      const cleaned=raw.replaceAll(pack,'<tested pack>').replaceAll(scratch,'<test inputs>').replaceAll(os.homedir(),'<QA account>');
+      return cleaned.split(/\r?\n/).filter(x=>/fatal|error|uncaught|assert|failed|denied|not found|module|invalid/i.test(x)).slice(0,12).map(l=>l.slice(0,650));
+    }
+    proof.original=await run(ps,env,capture);
+    proof.original.workerLog=await childLog();
     if(proof.original.status===0){
       proof.ranking=JSON.parse(await fs.readFile(path.join(scratch,'result.json'),'utf8'));
     }else{
       await fs.writeFile(path.join(scratch,'diagnostic.cjs'),probes);
-      const reference=launcher.replace("(Join-Path $pack 'search.cjs')","(Join-Path $scratch 'diagnostic.cjs')");
-      if(reference===launcher)throw Error('Could not locate the named worker in the checked launcher.');
+      const reference=capture.replace("(Join-Path $pack 'search.cjs')","(Join-Path $scratch 'diagnostic.cjs')");
+      if(reference===capture)throw Error('Could not locate the named worker in the checked launcher.');
       proof.probe=await run(ps,env,reference);
+      proof.probe.workerLog=await childLog();
       proof.phases=await fs.readFile(path.join(scratch,'probe.json'),'utf8').then(JSON.parse).catch(()=>[]);
+      // Change only the worker's writable environment, after host-side Add-Type and ACL setup.
+      const scoped=reference.replace("$phase='launch'","$phase='launch'\n$env:TEMP=$env:TMP=$env:HOME=$env:USERPROFILE=$env:LOCALAPPDATA=$env:APPDATA=$scratch");
+      proof.scopedEnvironment=await run(ps,env,scoped);
+      proof.scopedEnvironment.workerLog=await childLog();
+      proof.scopedEnvironment.phases=await fs.readFile(path.join(scratch,'probe.json'),'utf8').then(JSON.parse).catch(()=>[]);
     }
   } finally {
     await fs.writeFile(path.join(proofDir,'media-worker-diagnostic.json'),JSON.stringify(proof,null,2));
@@ -62,3 +77,14 @@ async function diagnose(assets,proofDir) {
   }
 }
 module.exports={diagnose};
+
+
+if(require.main===module){(async()=>{
+  const [assets,proof]=process.argv.slice(2);
+  const installed=path.join(process.env.LOCALAPPDATA,'Regents','Cloak','qvac-media-v1');
+  await fs.mkdir(path.dirname(installed),{recursive:true});
+  await fs.cp(path.join(assets,'qvac-media-v1'),installed,{recursive:true});
+  await diagnose(assets,proof);
+  const result=JSON.parse(await fs.readFile(path.join(proof,'media-worker-diagnostic.json'),'utf8'));
+  if(result.original.status!==0 || result.ranking?.[0]?.id!=='0') throw Error('The confined Windows runtime did not rank the expected source first.');
+})().catch(e=>{console.error(e.message);process.exitCode=1;});}

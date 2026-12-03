@@ -11,6 +11,7 @@ public static class CloakMediaProcess {
   struct STARTUPINFO {public int cb; public IntPtr reserved, desktop, title; public int x,y,w,h,xChars,yChars,fill,flags; public short show,reserved2; public IntPtr r2,stdin,stdout,stderr;}
   [StructLayout(LayoutKind.Sequential)] struct EXTENDED {public STARTUPINFO startup; public IntPtr attributes;}
   [StructLayout(LayoutKind.Sequential)] struct PROCESS {public IntPtr process,thread; public int pid,tid;}
+  [StructLayout(LayoutKind.Sequential)] struct SECURITYATTR {public int length;public IntPtr descriptor;public int inherit;}
   [StructLayout(LayoutKind.Sequential)] struct CAPS {public IntPtr sid,capabilities; public int count,reserved;}
   [StructLayout(LayoutKind.Sequential)] struct JOBCFG {public long perProcess,perJob; public uint flags; public UIntPtr min,max;public uint active;public UIntPtr affinity;public uint priority,scheduling;}
   [StructLayout(LayoutKind.Sequential)] struct IOCOUNTS { public ulong r1,r2,r3,r4,r5,r6; }
@@ -18,6 +19,7 @@ public static class CloakMediaProcess {
   [DllImport("userenv.dll",CharSet=CharSet.Unicode)] static extern int CreateAppContainerProfile(string name,string display,string description,IntPtr caps,uint n,out IntPtr sid);
   [DllImport("userenv.dll",CharSet=CharSet.Unicode)] static extern int DeriveAppContainerSidFromAppContainerName(string name,out IntPtr sid);
   [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr p);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateFileW(string path,uint access,uint share,ref SECURITYATTR security,uint mode,uint attributes,IntPtr template);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list,int count,int flags,ref IntPtr size);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list,int flags,IntPtr attribute,IntPtr data,IntPtr size,IntPtr old,IntPtr oldSize);
   [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
@@ -58,20 +60,28 @@ public static class CloakMediaProcess {
   }
   public static string Sid(){IntPtr s=Identity();try{return new SecurityIdentifier(s).Value;}finally{FreeSid(s);}}
   public static int Run(string app,string worker,string pack,string scratch) {
-    IntPtr sid=Identity(),zero=IntPtr.Zero,sz=IntPtr.Zero,attrs=zero,cap=zero,job=zero;
+    IntPtr sid=Identity(),zero=IntPtr.Zero,sz=IntPtr.Zero,attrs=zero,cap=zero,job=zero,handles=zero;
+    IntPtr invalid=new IntPtr(-1),input=invalid,output=invalid;
     PROCESS p=new PROCESS(); bool started=false, initialized=false;
     try {
-      InitializeProcThreadAttributeList(zero,1,0,ref sz);Check(sz.ToInt64()>0,"attribute-size");
-      attrs=Marshal.AllocHGlobal(sz);Check(InitializeProcThreadAttributeList(attrs,1,0,ref sz),"initialize-attributes");initialized=true;
+      InitializeProcThreadAttributeList(zero,2,0,ref sz);Check(sz.ToInt64()>0,"attribute-size");
+      attrs=Marshal.AllocHGlobal(sz);Check(InitializeProcThreadAttributeList(attrs,2,0,ref sz),"initialize-attributes");initialized=true;
       CAPS caps=new CAPS();caps.sid=sid; // zero capabilities, including network
       int cl=Marshal.SizeOf(typeof(CAPS));cap=Marshal.AllocHGlobal(cl);Marshal.StructureToPtr(caps,cap,false);
       Check(UpdateProcThreadAttribute(attrs,0,new IntPtr(0x20009),cap,new IntPtr(cl),zero,zero),"assign-capabilities");
       EXTENDED si=new EXTENDED();si.startup.cb=Marshal.SizeOf(typeof(EXTENDED));si.attributes=attrs;
+      // Only these explicit null-device handles may cross the sandbox boundary.
+      SECURITYATTR sa=new SECURITYATTR();sa.length=Marshal.SizeOf(typeof(SECURITYATTR));sa.inherit=1;
+      input=CreateFileW("NUL",0x80000000,3,ref sa,3,0x80,zero);Check(input!=invalid,"open-stdin");
+      output=CreateFileW("NUL",0x40000000,3,ref sa,3,0x80,zero);Check(output!=invalid,"open-output");
+      handles=Marshal.AllocHGlobal(IntPtr.Size*2);Marshal.WriteIntPtr(handles,0,input);Marshal.WriteIntPtr(handles,IntPtr.Size,output);
+      Check(UpdateProcThreadAttribute(attrs,0,new IntPtr(0x20002),handles,new IntPtr(IntPtr.Size*2),zero,zero),"restrict-handles");
+      si.startup.flags=0x100;si.startup.stdin=input;si.startup.stdout=output;si.startup.stderr=output;
       job=CreateJobObjectW(zero,zero);Check(job!=zero,"create-job");
       JOBLIMIT limits=new JOBLIMIT();limits.basic.flags=0x2000; // kill descendants on job close
       Check(SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JOBLIMIT))),"set-job-limits");
       StringBuilder command=new StringBuilder("\""+app+"\" \""+worker+"\" \""+pack+"\" \""+scratch+"\"");
-      Check(CreateProcessW(app,command,zero,zero,false,0x08080004,zero,scratch,ref si,out p),"create-process");started=true;
+      Check(CreateProcessW(app,command,zero,zero,true,0x08080004,zero,scratch,ref si,out p),"create-process");started=true;
       ConfirmSandbox(p.process);Check(AssignProcessToJobObject(job,p.process),"assign-job");Check(ResumeThread(p.thread)!=uint.MaxValue,"resume-worker");
       if(WaitForSingleObject(p.process,900000)!=0)throw new Exception("Media search exceeded its time limit.");
       int exit;Check(GetExitCodeProcess(p.process,out exit),"worker-exit-code");return exit;
@@ -79,6 +89,7 @@ public static class CloakMediaProcess {
       if(started){TerminateProcess(p.process,1);CloseHandle(p.thread);CloseHandle(p.process);}
       if(job!=zero)CloseHandle(job);
       if(initialized)DeleteProcThreadAttributeList(attrs);
+      if(input!=invalid)CloseHandle(input);if(output!=invalid)CloseHandle(output);if(handles!=zero)Marshal.FreeHGlobal(handles);
       if(attrs!=zero)Marshal.FreeHGlobal(attrs);if(cap!=zero)Marshal.FreeHGlobal(cap);FreeSid(sid);
     }
   }
