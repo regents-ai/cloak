@@ -240,7 +240,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- The Mac disk image opens with midnight-blue and purple glass panels and a lavender arrow pointing from Cloak to Applications. The area behind each Finder label is lighter for readability.
+- The Mac disk image opens with a continuous midnight-blue and purple gradient, a narrow glass seam, and a lavender arrow pointing from Cloak to Applications.
 
 - **Local negotiated-crypto session log (zero telemetry)**: Capture actual negotiated TLS metadata (`tls_protocol`, `tls_cipher_suite`, `tls_key_exchange`) directly from `rustls::ClientConnection` in `guest/near` (`cloak-near`), emit on `ProofLine`, decode into `NearProof`, display hybrid PQ (`X25519MLKEM768`) vs. classical ECC transport live in NEAR Gateway Insights and chat proof tooltips, and support local-only inclusion in Redacted Diagnostic Reports.
 - **Hybrid post-quantum TLS (`X25519MLKEM768`) in `cloak-near` and ML-DSA-65 release verification**: Switched `guest/near` (`cloak-near`) from `ring` to `aws-lc-rs` with `X25519MLKEM768` promoted to first preference in TLS 1.3 key exchange while retaining classical fallback groups. Added native Apple `CryptoKit` FIPS 204 `ML-DSA-65` release co-signature verification (`CloakControl.PostQuantumReleaseSignature`), `cloak verify-release` CLI subcommand, Keychain-backed `app/pq-release-sign.swift` signing helper, `app/build.sh` / `app/release.sh` / `app/publish.sh` release pipeline hooks, and **Settings → Status** ML-DSA-65 key fingerprint display.

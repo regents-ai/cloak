@@ -87,44 +87,24 @@ func installWindow(scale: CGFloat) -> CGContext {
             startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
     }
 
+    // One diagonal wash rises behind both black Finder labels.
     context.drawLinearGradient(
-        gradient([grey(0x0B1429), grey(0x171832), grey(0x1F102E)]),
-        start: CGPoint(x: 0, y: 0), end: CGPoint(x: 640, y: 400), options: [])
-    glow(0x426AC5, at: CGPoint(x: 92, y: 122), radius: 278, opacity: 0.64)
-    glow(0x9765DE, at: CGPoint(x: 610, y: 60), radius: 330, opacity: 0.53)
-    glow(0x7649C3, at: CGPoint(x: 394, y: 400), radius: 310, opacity: 0.34)
+        gradient([grey(0x10192F), grey(0x30345B), grey(0x8584B0), grey(0xA197CE)],
+                 locations: [0, 0.30, 0.60, 1]),
+        start: CGPoint(x: 360, y: 0), end: CGPoint(x: 250, y: 350),
+        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    glow(0x496BB2, at: CGPoint(x: -54, y: 164), radius: 466, opacity: 0.52)
+    glow(0x6B3E99, at: CGPoint(x: 669, y: 64), radius: 480, opacity: 0.53)
+    glow(0xC4A1EB, at: CGPoint(x: 404, y: 483), radius: 412, opacity: 0.40)
 
-    // Finder's tab bar can reduce the visible image height to 360 points.
-    for (rect, tint, labelX) in [
-        (CGRect(x: 12, y: 12, width: 301, height: 336), 0xB6D6FF, CGFloat(170)),
-        (CGRect(x: 327, y: 12, width: 301, height: 336), 0xDFBDFF, CGFloat(470)),
-    ] {
-        let panel = CGPath(roundedRect: rect, cornerWidth: 23, cornerHeight: 23, transform: nil)
-        context.saveGState()
-        context.addPath(panel)
-        context.clip()
-        context.drawLinearGradient(
-            gradient([grey(tint, 0.18), grey(tint, 0.07), grey(tint, 0.025)]),
-            start: CGPoint(x: rect.minX, y: rect.minY),
-            end: CGPoint(x: rect.maxX, y: rect.maxY), options: [])
-        glow(tint, at: CGPoint(x: rect.midX, y: 157), radius: 142, opacity: 0.17)
-        // Finder draws its labels in black over a custom picture, even in Dark Mode.
-        let labelLight = CGPoint(x: labelX, y: 250)
-        context.drawRadialGradient(
-            gradient([grey(tint, 0.58), grey(tint, 0.49), grey(tint, 0)], locations: [0, 0.35, 1]),
-            startCenter: labelLight, startRadius: 0, endCenter: labelLight, endRadius: 128, options: [])
-        context.restoreGState()
-        context.addPath(panel)
-        context.setStrokeColor(grey(tint, 0.28))
-        context.setLineWidth(1)
-        context.strokePath()
-    }
-
+    // Only the inner edges of the glass are visible. The color wash runs underneath.
     context.saveGState()
-    context.clip(to: CGRect(x: 319.5, y: 18, width: 1, height: 324))
+    context.clip(to: CGRect(x: 315, y: 0, width: 10, height: 400))
     context.drawLinearGradient(
-        gradient([grey(0xD4CEFF, 0.04), grey(0xD4CEFF, 0.38), grey(0xD4CEFF, 0.07)]),
-        start: CGPoint(x: 320, y: 18), end: CGPoint(x: 320, y: 342), options: [])
+        gradient([grey(0x0D1028, 0), grey(0x0D1028, 0.18), grey(0x0D1028, 0.06),
+                  grey(0x0D1028, 0.06), grey(0xEEE8FF, 0.12), grey(0xEEE8FF, 0)],
+                 locations: [0, 0.14, 0.28, 0.72, 0.88, 1]),
+        start: CGPoint(x: 315, y: 0), end: CGPoint(x: 325, y: 0), options: [])
     context.restoreGState()
 
     let arrow = CGMutablePath()
