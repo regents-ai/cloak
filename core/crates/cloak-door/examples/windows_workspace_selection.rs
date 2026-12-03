@@ -3,6 +3,7 @@
 mod workspace_agent;
 use cloak_core::{find_curated_model, inspect_model_on_disk, models::verify_installed_model};
 use cloak_door::{LocalLoopbackClient, ManagedLlamaConfig, ManagedLlamaRuntime};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     error::Error,
@@ -12,6 +13,25 @@ use std::{
 };
 use tokio::{process::Command, sync::watch};
 
+#[derive(Deserialize, Serialize)]
+struct Candidate {
+    id: String,
+    name: String,
+    repo: String,
+    revision: String,
+    file: String,
+    bytes: u64,
+    sha256: String,
+    license: String,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    question: String,
+    sources: Vec<String>,
+    expected: Vec<usize>,
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let helper = PathBuf::from(std::env::args_os().nth(1).ok_or("helper path required")?);
@@ -20,8 +40,39 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .nth(2)
             .ok_or("proof directory required")?,
     );
-    let spec = find_curated_model("smollm2-360m-instruct", None)?;
+    let id = std::env::args().nth(3).ok_or("model ID required")?;
+    let candidates: Vec<Candidate> = serde_json::from_str(include_str!(
+        "../../../../windows/workspace-agent/qualification/models.json"
+    ))?;
+    let candidate = candidates
+        .into_iter()
+        .find(|m| m.id == id)
+        .ok_or("unknown qualification model")?;
+    // A trial candidate stays outside the app's catalog until it passes the same real helper.
+    let mut spec = find_curated_model("smollm2-360m-instruct", None)?;
+    spec.id = candidate.id.clone();
+    spec.display_name = candidate.name.clone();
+    spec.manifest_name = candidate.id.clone();
+    spec.total_bytes = candidate.bytes;
+    spec.repo = candidate.repo.clone();
+    spec.revision = candidate.revision.clone();
+    spec.files = vec![cloak_core::ModelFileSpec {
+        path: candidate.file.clone(),
+        remote_path: candidate.file.clone(),
+        source_repo: candidate.repo.clone(),
+        source_revision: candidate.revision.clone(),
+        size: candidate.bytes,
+        sha256: candidate.sha256.clone(),
+    }];
     let models = proof.join("models");
+    if std::env::args().nth(4).as_deref() == Some("download") {
+        cloak_core::download_model_files(&models, &spec, |_| {}).await?;
+        std::fs::write(
+            proof.join("model.json"),
+            serde_json::to_vec_pretty(&candidate)?,
+        )?;
+        return Ok(());
+    }
     verify_installed_model(&models, &spec)?;
     let installed = inspect_model_on_disk(&models, spec.clone());
     let worker = ManagedLlamaRuntime::new();
@@ -48,56 +99,41 @@ async fn main() -> Result<(), Box<dyn Error>> {
             serde_json::from_slice(&reply).map_err(|e| e.to_string())
         }
     };
-    let cases = [
-        (
-            "Which passage gives the location of the picnic in Cedar Park?",
-            [
-                "The pottery class meets on Saturday.",
-                "The picnic starts at noon in Cedar Park.",
-            ],
-            vec![2],
-        ),
-        (
-            "What time does the repair counter close?",
-            [
-                "The repair counter closes at five in the evening.",
-                "The shuttle takes passengers to East Pier.",
-            ],
-            vec![1],
-        ),
-        (
-            "What is the membership fee?",
-            [
-                "The handbook is available as a PDF.",
-                "Board meetings take place on Thursdays.",
-            ],
-            vec![],
-        ),
-    ];
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../../windows/workspace-agent/qualification/cases.json"
+    ))?;
     let mut results = Vec::new();
-    for (question, sources, expected) in &cases {
-        let actual = workspace_agent::select(
+    for case in &cases {
+        let result = workspace_agent::select(
             &helper,
-            question,
+            &case.question,
             &spec.display_name,
-            sources.len(),
+            case.sources.len(),
             allowed.clone(),
             || Ok(()),
-            || Ok(sources.iter().map(|s| (*s).to_owned()).collect()),
+            || Ok(case.sources.clone()),
             complete,
         )
-        .await?;
-        results.push(
-            json!({"question":question,"sources":sources,"expected":expected,"selected":actual}),
-        );
+        .await;
+        let record = match result {
+            Ok(ids) => json!({"selected":ids,"pass":ids == case.expected}),
+            Err(error) => json!({"error":error,"pass":false}),
+        };
+        results.push(json!({"question":case.question,"sources":case.sources,"expected":case.expected,"result":record}));
     }
     std::fs::write(
         proof.join("relevance.json"),
         serde_json::to_vec_pretty(&results)?,
     )?;
-    for case in &results {
-        assert_eq!(case["selected"], case["expected"], "{case}");
-    }
+    let correct = results
+        .iter()
+        .filter(|row| row["result"]["pass"] == true)
+        .count();
+    println!(
+        "{correct}/{} exact source selections for {}",
+        cases.len(),
+        spec.display_name
+    );
     assert_eq!(calls.load(Ordering::SeqCst), cases.len());
     let missing = helper.with_file_name("missing-workspace-helper.exe");
     assert!(
@@ -195,6 +231,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         proof.join("source-selection.json"),
         serde_json::to_vec_pretty(&result)?,
     )?;
+    assert_eq!(
+        correct,
+        cases.len(),
+        "See relevance.json for case-by-case results."
+    );
     println!("{result}");
     Ok(())
 }

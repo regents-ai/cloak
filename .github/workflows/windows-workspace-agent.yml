@@ -15,6 +15,12 @@ permissions:
 
 jobs:
   select:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [smollm2-360m-instruct, qwen25-1.5b-instruct, qwen3-4b]
+    env:
+      QA_MODEL: ${{ matrix.model }}
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -28,7 +34,7 @@ jobs:
       - name: Build the release helper and the application-side verification client
         shell: pwsh
         run: |
-          cargo build --locked --manifest-path core/Cargo.toml -p cloak-door --example windows_workspace_selection --example windows_local_chat
+          cargo build --locked --manifest-path core/Cargo.toml -p cloak-door --example windows_workspace_selection
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --python 3.13 windows/workspace-agent/build.py core/target/debug/examples/workspace-agent
       - name: Stage the bundled engine and download the pinned model once
@@ -37,7 +43,7 @@ jobs:
           $examples = "core/target/debug/examples"
           uv run --python 3.13 windows/scripts/stage-llama.py "$examples/llama-runtime"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$examples/windows_local_chat.exe" download "$env:RUNNER_TEMP/cloak-workspace-agent"
+          & "$examples/windows_workspace_selection.exe" "$examples/workspace-agent/cloak-workspace-agent.exe" "$env:RUNNER_TEMP/cloak-workspace-agent" $env:QA_MODEL download
       - name: Verify real local source selection, revocation and helper failure
         shell: pwsh
         run: |
@@ -49,10 +55,10 @@ jobs:
           }
           $helper = (Resolve-Path "$examples/workspace-agent/cloak-workspace-agent.exe").Path
           [ordered]@{commit=$env:GITHUB_SHA; system=(Get-CimInstance Win32_OperatingSystem).Caption; helperSha256=(Get-FileHash $helper).Hash} | ConvertTo-Json | Set-Content "$proof/runtime.json"
-          & "$examples/windows_workspace_selection.exe" $helper $proof
+          & "$examples/windows_workspace_selection.exe" $helper $proof $env:QA_MODEL
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-workspace-agent-proof
+          name: windows-workspace-agent-proof-${{ matrix.model }}
           path: ${{ runner.temp }}/cloak-workspace-agent/*.json
           if-no-files-found: warn
