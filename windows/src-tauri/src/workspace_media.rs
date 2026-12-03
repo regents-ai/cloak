@@ -93,27 +93,42 @@ pub async fn choose_windows_media_pack(
             .canonicalize()
             .map_err(|_| "Media pack is unavailable.")?;
         verify_pack(&path)?;
-        cloak_core::storage::write_owner_only_atomically(
-            &root.join("media-pack.json"),
-            &serde_json::to_vec(&path).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let installed = root.join("qvac-media-v1");
+        if installed.exists() {
+            verify_pack(&installed)?;
+            return Ok(true);
+        }
+        let temporary = tempfile::Builder::new()
+            .prefix("media-setup-")
+            .tempdir_in(&root)
+            .map_err(|e| e.to_string())?;
+        let manifest = fs::read_to_string(path.join("files.sha256")).map_err(|e| e.to_string())?;
+        if digest(manifest.as_bytes()) != PIN.trim() {
+            return Err("The selected pack changed during import.".into());
+        }
+        for line in manifest.lines() {
+            let (_, filename) = line.split_once("  ").ok_or("Invalid pack manifest.")?;
+            let to = temporary.path().join(filename);
+            fs::create_dir_all(to.parent().ok_or("Invalid pack file.")?)
+                .map_err(|e| e.to_string())?;
+            fs::copy(path.join(filename), to).map_err(|e| e.to_string())?;
+        }
+        fs::write(temporary.path().join("files.sha256"), manifest).map_err(|e| e.to_string())?;
+        verify_pack(temporary.path())?;
+        // The regular user owns this staged copy. The worker receives read/execute here only.
+        if let Err(err) = fs::rename(temporary.path(), &installed) {
+            if installed.is_dir() {
+                verify_pack(&installed)?;
+            } else {
+                return Err(err.to_string());
+            }
+        }
         Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-#[cfg(windows)]
-fn selected_pack(root: &Path) -> Result<PathBuf> {
-    match fs::read(root.join("media-pack.json")) {
-        Ok(b) => {
-            serde_json::from_slice(&b).map_err(|_| "Select the Windows media pack again.".into())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(root.join("qvac-media-v1")),
-        Err(e) => Err(e.to_string()),
-    }
-}
 fn collection(runtime: &CloakRuntime, id: &str) -> Result<PathBuf> {
     let db = runtime
         .rag_index
@@ -168,7 +183,7 @@ pub async fn search_windows_media(
     {
         use std::process::Stdio;
         let root = collection(&runtime, &folder_id)?;
-        let pack = selected_pack(&runtime.data_dir)?;
+        let pack = runtime.data_dir.join("qvac-media-v1");
         let mut revoked = runtime.workspace_runs.subscribe()?;
         let valid = revoked.clone();
         let source_root = root.clone();
