@@ -9,6 +9,11 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
   const result={checks:[],errors:[]};
   const button = name=>page.getByRole('button',{name,exact:true});
   const tools = ()=>button('Voice & media').click();
+  async function expectResult(success, section, timeout) {
+    const error=page.getByRole('region',{name:section,exact:true}).getByRole('alert');
+    await success.or(error).first().waitFor({timeout});
+    if(await error.isVisible()) throw Error(await error.innerText());
+  }
   async function check(name,fn){
     try{result.checks.push({name,...await fn()});record(name);}
     catch(err){result.errors.push({name,error:String(err)});}
@@ -24,11 +29,17 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await button('Save task').first().click();await button('Dismiss').click();
     await page.reload();await tools();await button('Voice Inbox').click();
     await page.getByText(edited,{exact:false}).waitFor();
+    await page.getByText(/Dismissed.*Remember to call the printer/).waitFor();
     assert.equal(await button('Save task').count(),0);
     assert.equal(await page.getByText(edited,{exact:false}).count(),1);
     await button('Open original transcript').click();
     assert.equal(await page.getByRole('region',{name:'Original transcript'}).innerText(),original);
-    return {original,edited};
+    const storage=await fs.readFile(path.join(process.env.LOCALAPPDATA,'Regents','Cloak','voice-inbox.sqlite3'));
+    assert.equal(storage.subarray(0,15).toString(),'SQLite format 3');
+    for(const encoding of ['utf8','utf16le']) {
+      assert.ok(!storage.includes(Buffer.from(original,encoding)));assert.ok(!storage.includes(Buffer.from(edited,encoding)));
+    }
+    return {original,edited,storedAsPlaintext:false};
   });
   await check('Windows transcribed a synthetic local English speech WAV',async()=>{
     const wav=path.join(proofDir,'synthetic-voice-input.wav');
@@ -36,8 +47,11 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{env:{...process.env,CLOAK_TEST_WAV:wav},timeout:45000});
     await page.getByLabel('Voice recording',{exact:true}).setInputFiles(wav);
     const field=page.getByLabel('Transcript',{exact:true});
-    await page.waitForFunction(()=>Array.from(document.querySelectorAll('textarea')).some(t=>t.value.trim()),{},{timeout:240000});
-    const heard=await field.inputValue();assert.match(heard,/bicycle|library|blue/i);
+    await page.waitForFunction(()=>Boolean(document.querySelector('section[aria-label="Voice Inbox"] textarea')?.value.trim() ||
+      document.querySelector('section[aria-label="Voice Inbox"] [role="alert"]')?.textContent.trim()),{},{timeout:240000});
+    const error=page.getByRole('region',{name:'Voice Inbox',exact:true}).getByRole('alert');
+    if(await error.isVisible()) throw Error(await error.innerText());
+    const heard=await field.inputValue();assert.ok(['blue','bicycle','outside','library'].filter(word=>heard.toLowerCase().includes(word)).length>=2,'Recognizer returned: '+heard);
     return {heard};
   });
   await check('Installed model translated an English request into French on the managed loopback runtime',async()=>{
@@ -51,7 +65,7 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await tools();await button('Translate').click();
     await page.getByLabel('Text to translate').fill('Good morning. Thank you.');
     await button('Translate offline').click();
-    const out=page.getByRole('region',{name:'Translation'});await out.waitFor({timeout:180000});
+    const out=page.getByRole('region',{name:'Translation'});await expectResult(out,'Offline translation',180000);
     const translated=await out.innerText();assert.match(translated,/bonjour|bon matin/i);assert.match(translated,/merci/i);
     return {from:'English',to:'French',model:name,translated};
   });
@@ -63,14 +77,14 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await chooseNative(app,()=>button('Add folder').click(),fixtures,'Select local folder or Obsidian vault');
     await tools();await button('Media Search').click();
     await chooseNative(app,()=>button('Choose offline media pack').click(),path.join(assets,'qvac-media-v1'),'Choose the Windows offline media pack');
-    await page.getByText('Offline media pack verified.',{exact:true}).waitFor({timeout:120000});
+    await expectResult(page.getByText('Offline media pack verified.',{exact:true}),'Media search',120000);
     await page.getByRole('combobox',{name:'Media collection'}).selectOption({label:'workspace-media'});
     const queries=[['a colorful donut pie chart','asset-a.png'],['a clock ticking rhythmically','asset-c.wav']];
     const matches=[];
     for(const [query,name] of queries){
       await page.getByLabel('Describe the screenshot or sound').fill(query);
       await button('Search media').click();
-      await page.getByText('3 ranked sources. 0 skipped.',{exact:true}).waitFor({timeout:480000});
+      await expectResult(page.getByText('3 ranked sources. 0 skipped.',{exact:true}),'Media search',480000);
       const ranking=await page.getByRole('listitem').allTextContents();assert.equal(ranking[0],name);
       await button(name).click();
       if(name.endsWith('.png')) await page.getByRole('img',{name}).waitFor();
