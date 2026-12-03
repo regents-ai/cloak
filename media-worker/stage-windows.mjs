@@ -27,15 +27,20 @@ async function hashFile (path) {
   for await (const data of createReadStream(path)) hash.update(data)
   return hash.digest('hex')
 }
+// Git for Windows may check out the reviewed worker with CRLF line endings.
+const worker=Buffer.from((await readFile(files.get('search.cjs'),'utf8')).replaceAll('\r\n','\n'))
+const workerHash=createHash('sha256').update(worker).digest('hex')
 const paths=[...files.keys()].sort()
-const manifest=(await Promise.all(paths.map(async name=>(await hashFile(files.get(name)))+'  '+name+'\n'))).join('')
+const manifest=(await Promise.all(paths.map(async name=>(name==='search.cjs'?workerHash:await hashFile(files.get(name)))+'  '+name+'\n'))).join('')
 const digest=createHash('sha256').update(manifest).digest('hex')
 const pinned=(await readFile(join(here,'pack-windows.sha256'),'utf8')).trim()
 if (digest !== pinned) throw Error('Unexpected Windows pack digest: '+digest)
 if (await stat(destination).catch(()=>null)) throw Error('Select an unused pack folder.')
 try {
   for (const [name,path] of files) {
-    const to=join(staging,name);await mkdir(dirname(to),{recursive:true});await copyFile(path,to)
+    const to=join(staging,name);await mkdir(dirname(to),{recursive:true})
+    if (name==='search.cjs') await writeFile(to,worker)
+    else await copyFile(path,to)
   }
   await writeFile(join(staging,'files.sha256'),manifest)
   await rename(staging,destination)
