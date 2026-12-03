@@ -5,6 +5,7 @@ on:
     paths:
       - 'windows/src-tauri/src/media-appcontainer.ps1'
       - 'windows/scripts/media-worker-diagnostics.cjs'
+      - 'windows/scripts/media-file-access.rs'
       - 'windows/scripts/qualify-media-account.ps1'
       - '.github/workflows/windows-media-worker.yml'
   workflow_dispatch:
@@ -31,6 +32,8 @@ jobs:
           $work='C:/CloakMediaQA'
           & ./windows/scripts/prepare-workspace-tools.ps1 -Destination $work
           if(Test-Path "$work/media-staging-error.json"){throw 'Public pack stage failed.'}
+          rustc --edition 2021 windows/scripts/media-file-access.rs -o "$work/media-file-access.exe"
+          if($LASTEXITCODE -ne 0){throw 'Could not build the public file-access probe.'}
           & ./windows/scripts/qualify-media-account.ps1 -Work $work
       - uses: actions/upload-artifact@v4
         if: always()

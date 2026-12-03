@@ -48,14 +48,60 @@ async function diagnose(assets,proofDir) {
     const ps=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
     const capture=launcher.replace('CreateFileW("NUL",0x40000000,3,ref sa,3,0x80,zero)','CreateFileW(System.IO.Path.Combine(scratch,"bare-diagnostic.log"),0x40000000,3,ref sa,2,0x80,zero)');
     if(capture===launcher) throw Error('The diagnostic output handle could not be configured.');
+    // The dedicated synthetic account has no private files. Probe only explicit
+    // pack paths, public fixtures and their immediate folder ancestors.
+    const nativeSource=path.join(assets,'media-file-access.exe');
+    const withNative=await fs.stat(nativeSource).then(s=>s.isFile()).catch(()=>false);
+    if(withNative) await fs.copyFile(nativeSource,path.join(scratch,'media-file-access.exe'));
+    const aclSnapshot=String.raw`
+$targets=[ordered]@{entry=(Join-Path $pack 'search.cjs');dependency=(Join-Path $pack 'node_modules/bare-fs/package.json');request=(Join-Path $scratch 'request.json');fixture=(Join-Path $scratch '0');pack=$pack;scratch=$scratch;cloak=(Split-Path $pack);temp=(Split-Path $scratch);profile=$env:USERPROFILE}
+$observed=[ordered]@{}
+foreach($name in $targets.Keys){
+  $rules=(Get-Acl -LiteralPath $targets[$name]).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+  $observed[$name]=@($rules | Where-Object {$_.IdentityReference -eq $sid} | ForEach-Object { "$($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) inherited=$($_.IsInherited)" })
+}
+$observed | ConvertTo-Json | Set-Content (Join-Path $scratch 'acl-qa.json') -Encoding UTF8
+`;
+    const explicitMembers=String.raw`
+foreach($dir in @($pack,$scratch)){
+  $rights=if($dir -eq $pack){'ReadAndExecute'}else{'Modify'}
+  foreach($item in Get-ChildItem -LiteralPath $dir -Recurse -Force){
+    $acl=Get-Acl -LiteralPath $item.FullName
+    $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,$rights,'None','None','Allow')
+    $rules=$acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+    if(-not ($rules | Where-Object {$_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $rule.FileSystemRights) -eq $rule.FileSystemRights})){
+      $acl.AddAccessRule($rule); Set-Acl -LiteralPath $item.FullName -AclObject $acl
+    }
+  }
+}
+`;
+    const exactAncestorAttributes=String.raw`
+$dirs=@((Split-Path $pack),(Split-Path (Split-Path $pack)),(Split-Path $scratch),$env:LOCALAPPDATA,(Split-Path $env:LOCALAPPDATA),$env:USERPROFILE)
+foreach($dir in $dirs | Select-Object -Unique){
+  $acl=Get-Acl -LiteralPath $dir
+  $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'Traverse,ReadAttributes','None','None','Allow')
+  $acl.AddAccessRule($rule); Set-Acl -LiteralPath $dir -AclObject $acl
+}
+`;
+    const beforeLaunch=(source,setup)=>source.replace("$phase='launch'",()=>setup+"\n$phase='launch'");
     async function childLog(){
       const raw=await fs.readFile(path.join(scratch,'bare-diagnostic.log'),'utf8').catch(()=>'');
       // These files and the QA account are synthetic. Expose only failure text with local paths removed.
-      const cleaned=raw.replaceAll(pack,'<tested pack>').replaceAll(scratch,'<test inputs>').replaceAll(os.homedir(),'<QA account>');
+      let cleaned=raw;
+      for(const [local,display] of [[pack,'<tested pack>'],[scratch,'<test inputs>'],[os.homedir(),'<QA account>']]){
+        cleaned=cleaned.replaceAll(local,display).replaceAll(local.split(path.sep).join('/'),display);
+      }
       return cleaned.split(/\r?\n/).filter(x=>/fatal|error|uncaught|assert|failed|denied|not found|module|invalid/i.test(x)).slice(0,12).map(l=>l.slice(0,650));
     }
-    proof.original=await run(ps,env,capture);
+    proof.original=await run(ps,env,withNative?beforeLaunch(capture,aclSnapshot):capture);
     proof.original.workerLog=await childLog();
+    if(withNative){
+      proof.initialRules=JSON.parse((await fs.readFile(path.join(scratch,'acl-qa.json'),'utf8')).replace(/^\uFEFF/,''));
+      const native=capture.replace("$exitCode=[CloakMediaProcess]::Run($bare,",()=>"$exitCode=[CloakMediaProcess]::Run((Join-Path $scratch 'media-file-access.exe'),");
+      if(native===capture) throw Error('Could not locate the confined file API probe entry point.');
+      proof.native=await run(ps,env,native);
+      proof.native.results=(await fs.readFile(path.join(scratch,'bare-diagnostic.log'),'utf8')).split(/\r?\n/).filter(s=>/^probe [a-zA-Z0-9= -]+$/.test(s));
+    }
     if(proof.original.status===0){
       proof.ranking=JSON.parse(await fs.readFile(path.join(scratch,'result.json'),'utf8'));
     }else{
@@ -65,6 +111,16 @@ async function diagnose(assets,proofDir) {
       proof.probe=await run(ps,env,reference);
       proof.probe.workerLog=await childLog();
       proof.phases=await fs.readFile(path.join(scratch,'probe.json'),'utf8').then(JSON.parse).catch(()=>[]);
+      if(withNative){
+        for(const [name,setup] of [['explicitMemberAccess',explicitMembers],['ancestorAttributes',exactAncestorAttributes]]){
+          proof[name]=await run(ps,env,beforeLaunch(capture,setup));
+          proof[name].workerLog=await childLog();
+          if(proof[name].status===0){
+            proof[name].ranking=JSON.parse(await fs.readFile(path.join(scratch,'result.json'),'utf8'));
+            break;
+          }
+        }
+      }
       // Change only the worker's writable environment, after host-side Add-Type and ACL setup.
       const scoped=reference.replace("$phase='launch'","$phase='launch'\n$env:TEMP=$env:TMP=$env:HOME=$env:USERPROFILE=$env:LOCALAPPDATA=$env:APPDATA=$scratch");
       proof.scopedEnvironment=await run(ps,env,scoped);
