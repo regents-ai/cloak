@@ -44,24 +44,33 @@ pub struct RenewalSource {
 pub async fn library_renewal(
     runtime: State<'_, Arc<CloakRuntime>>,
     folder_id: String,
+    recipe_name: Option<String>,
 ) -> Result<Vec<RenewalSource>, String> {
     let index = runtime.rag_index.clone();
+    let dir = runtime.data_dir.clone();
     work(move || {
         let mut db = index.lock().map_err(|_| "The Library is unavailable.")?;
         db.reindex_folder(&folder_id).map_err(|e| e.to_string())?;
         let docs = db
             .library_documents(&folder_id)
             .map_err(|e| e.to_string())?;
-        let phrases = [
-            "renew",
-            "notice of nonrenewal",
-            "roll over",
-            "rolls over",
-            "extends automatically",
-            "automatically extends",
-            "successive terms",
-            "notice of cancellation",
-        ];
+        let phrases: Vec<String> = match recipe_name {
+            Some(name) => super::recipes::phrases(&dir, &name)?,
+            None => [
+                "renew",
+                "notice of nonrenewal",
+                "roll over",
+                "rolls over",
+                "extends automatically",
+                "automatically extends",
+                "successive terms",
+                "notice of cancellation",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        };
+        let phrases: Vec<_> = phrases.iter().map(|phrase| phrase.to_lowercase()).collect();
         Ok(docs
             .into_iter()
             .map(|mut document| {

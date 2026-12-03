@@ -149,13 +149,23 @@ jobs:
     if: >-
       ${{ !cancelled() && (needs.package.result == 'success' ||
           (inputs.verify_workspace && inputs.installer_run_id && needs.package.result == 'skipped')) }}
-    runs-on: windows-11-arm
-    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            scenario: desktop
+          - os: windows-2025
+            scenario: native-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: windows/scripts
+          sparse-checkout: |
+            windows/scripts
+            media-worker
       - name: Reuse the standard-account installer qualification
         uses: actions/checkout@v4
         with:
@@ -184,17 +194,18 @@ jobs:
           # The account harness runs this scenario driver after verifying the per-user installation.
           Copy-Item windows/scripts/verify-windows-workspace.cjs "$account/verify-win11-reader.cjs"
           $work = New-Item -ItemType Directory -Force C:/CloakBetaTest
+          & ./windows/scripts/prepare-workspace-tools.ps1 -Destination $work.FullName
           Copy-Item windows/scripts/workspace-dialog.ps1 $work
           Copy-Item windows/scripts/fixtures/mac-collection.cloaklibrary,windows/scripts/fixtures/mac-collection.expected.json $work
           $digest = $env:SETUP_SHA256
           if (!$digest) { $digest = (Get-FileHash $setup[0].FullName).Hash }
-          & "$account/verify-win11-friend.ps1" -Installer $setup[0].FullName -Sha256 $digest -Scenario desktop
+          & "$account/verify-win11-friend.ps1" -Installer $setup[0].FullName -Sha256 $digest -Scenario ${{ matrix.scenario }}
           $result = Get-Content -Raw -LiteralPath C:/CloakBetaTest/proof/workspace-results.json | ConvertFrom-Json
           if (!$result.passed) { throw "Windows Library acceptance flow did not complete." }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: cloak-windows11-workspace
+          name: cloak-workspace-${{ matrix.os }}
           path: C:/CloakBetaTest/proof
           if-no-files-found: warn
           retention-days: 30

@@ -142,6 +142,52 @@ async function checkRestored(folder, expected) {
 
 module.exports = { openArchive, sourceFiles, checkSourceHashes, treeHashes, checkRestored };
 
+async function qualifyRecipePolicy(page, record) {
+  const button = name => page.getByRole("button", {name, exact:true});
+  const brief = "Find annual renewal dates for example@example.test.";
+  const review = () => button("Review outgoing message").click();
+  async function openBrief() {
+    await button("Library").click();
+    await page.getByText("Draft a recipe with NEAR", {exact:true}).click();
+    await page.getByLabel("Recipe brief", {exact:true}).fill(brief);
+  }
+  for (const mode of ["Local PC only", "zkAPI only"]) {
+    await button("General").click();
+    await page.getByRole("radio", {name:mode, exact:true}).click();
+    await openBrief();
+    await review();
+    await page.getByText(mode + " blocks cloud recipe drafting through NEAR.",{exact:true}).waitFor();
+    assert.equal(await button("Send reviewed message").count(),0);
+  }
+  record("Both restricted privacy modes blocked cloud recipe drafting before send");
+  await button("General").click();
+  await page.getByRole("radio", {name:"Cloud allowed",exact:true}).click();
+  await button("Apps & Firewall").click();
+  await page.getByLabel("Default route for Connected Apps").selectOption("local");
+  await openBrief(); await review();
+  await page.getByText("Select NEAR as the default route to draft a recipe.",{exact:true}).waitFor();
+  await button("Apps & Firewall").click();
+  await page.getByLabel("Default route for Connected Apps").selectOption("near");
+  await openBrief(); await review();
+  const outgoing = page.getByRole("region",{name:"Outgoing recipe request"});
+  await outgoing.waitFor();
+  const message = await outgoing.locator("pre").innerText();
+  assert.match(message,/Find annual renewal dates/);
+  assert.doesNotMatch(message,/Quarry|Elm agreement|example@example\.test/);
+  await page.getByLabel("Recipe brief").fill("A changed synthetic brief");
+  assert.equal(await button("Send reviewed message").count(),0);
+  record("Cloud mode showed the protected outgoing brief, omitted Library sources and discarded approval after editing");
+  const stale = await page.evaluate(async () => {
+    const {invoke} = window.__TAURI_INTERNALS__;
+    const brief = "Review a fictional renewal date";
+    const preview = await invoke("recipe_review",{brief});
+    await invoke("set_security_profile",{profile:"localOnly"});
+    try { await invoke("recipe_send",{id:preview.id,brief}); return "accepted"; }
+    catch (error) { return String(error); }
+  });
+  assert.match(stale,/review|block/i);
+  record("Changing privacy mode invalidated the previously reviewed NEAR request");
+}
 async function run(exe, proofDir) {
   const proof = { passed: false, checks: [], driverArchitecture: process.arch };
   const resultFile = path.join(proofDir, "workspace-results.json");
@@ -223,7 +269,7 @@ async function run(exe, proofDir) {
     await button("Check selected jobs").click();
     await page().getByRole("listitem").filter({hasText: /^Document search needs attention.*No source matched/}).waitFor();
     assert.equal(await page().getByRole("listitem").filter({hasText: /^Renewal review/}).count(), 0);
-    proof.pendingOnWindows = await page().getByText(/^Windows qualification is pending for/).innerText();
+
     record("Offline readiness opened a real search result and renewal clause, reported a missing match, and skipped the unselected job");
     const exported = path.join(proofDir, "windows-export.cloaklibrary");
     await setPassphrase(qaPassphrase);
@@ -303,6 +349,30 @@ async function run(exe, proofDir) {
     } finally {
       await moveClosedFolder(originalParent, parent);
     }
+    await launchLibrary();
+    const chooseAgreements = async () => {
+      const selected = page().getByRole("combobox", {name:"Collection",exact:true});
+      await selected.selectOption({label:"Agreements"});
+      await page().getByRole("textbox",{name:"Search question",exact:true}).fill("Elm termination notice");
+    };
+    await chooseAgreements();
+    const stopped = Date.now();
+    await button("Ask local model").click();
+    await page().getByRole("alert").filter({hasText:"Start an installed model"}).waitFor({timeout:5000});
+    proof.stoppedModelMilliseconds = Date.now() - stopped;
+    record("The installed app reported a stopped local model within five seconds");
+    await qualifyRecipePolicy(page(), record);
+    let toolsError;
+    try { await require("./verify-workspace-tools.cjs").runTools({page:page(),app:current.app,proofDir,record,chooseNative}); }
+    catch (error) { toolsError = error; }
+    await button("Library").click();
+    await chooseAgreements();
+    await button("Ask local model").click();
+    await page().getByRole("status").filter({hasText:"The local model selected these original passages."}).waitFor({timeout:150000});
+    await page().getByRole("button",{name:/Elm\.md/i}).first().click();
+    await page().getByRole("region",{name:"Original passage"}).getByText(/60 days of written notice/).waitFor();
+    record("The installed Nanocode helper selected the original Elm agreement using the bundled local model");
+    if (toolsError) throw toolsError;
     proof.passed = true;
   } catch (error) {
     proof.error = error.message;

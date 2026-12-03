@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
 import type { RagFolderDto, RagHitDto } from "../types/cloak";
 
+import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
+
 type Passage = {citation: string; text: string};
 type Source = {relativePath: string; passages: Passage[]};
 type ReportRow = {document: Source; hadText: boolean};
@@ -25,6 +27,11 @@ export default function LibraryView({folders, refresh}: {
   const [original, setOriginal] = useState<{name:string; citation:string; text:string} | null>(null);
   const folderId = folders.find(f => f.id === selected)?.id ?? folders[0]?.id ?? "";
   const native = isTauriRuntime();
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [recipeName, setRecipeName] = useState("");
+  useEffect(() => {
+    if (native) void invoke<Recipe[]>("recipe_list").then(setRecipes).catch(e=>setFailure(String(e)));
+  }, [native]);
   useEffect(() => {
     setReport([]); setHits([]); setOriginal(null); setJobResults([]);
   }, [folderId]);
@@ -45,10 +52,18 @@ export default function LibraryView({folders, refresh}: {
       setStatus(matches.length ? `${matches.length} matching passages.` : "No matching passages in this collection.");
     });
   }
+  function askLocal() {
+    return run(async () => {
+      clearResults();
+      const answer = await invoke<RagHitDto[]>("library_ask_local", {folderId, question});
+      setHits(answer);
+      setStatus(answer.length ? "The local model selected these original passages." : "No supporting passage was found.");
+    });
+  }
   function renewals() {
     return run(async () => {
       clearResults();
-      const rows = await invoke<ReportRow[]>("library_renewal", {folderId});
+      const rows = await invoke<ReportRow[]>("library_renewal", {folderId, recipeName: recipeName || null});
       setReport(rows);
       setStatus(rows.length ? `Reviewed ${rows.length} source files.` : "No indexed source files in this collection.");
     });
@@ -79,13 +94,20 @@ export default function LibraryView({folders, refresh}: {
           {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
         </select>
       </label>
+      {recipes.length > 0 && <label className="block"><span>Recipe</span>
+        <select className="cloak-input" disabled={busy} value={recipeName} onChange={e=>{setRecipeName(e.target.value);setReport([]);setJobResults([]);}}>
+          <option value="">Renewal review</option>
+          {recipes.map(recipe=><option key={recipe.title}>{recipe.title}</option>)}
+        </select>
+      </label>}
       <form className="space-y-2" onSubmit={e => {e.preventDefault(); void find();}}>
         <label className="block space-y-1"><span>Search question</span>
           <input className="cloak-input" value={question} onChange={e => setQuestion(e.target.value)} placeholder="Search this collection" />
         </label>
         <div className="flex flex-wrap gap-2">
           <button type="submit" className="cloak-btn-primary" disabled={!native || busy || !folderId || !question.trim()}>Search</button>
-          <button type="button" className="cloak-btn-secondary" disabled={!native || busy || !folderId} onClick={renewals}>Renewal report</button>
+          <button type="button" className="cloak-btn-secondary" disabled={!native || busy || !folderId || !question.trim()} onClick={askLocal}>Ask local model</button>
+          <button type="button" className="cloak-btn-secondary" disabled={!native || busy || !folderId} onClick={renewals}>{recipeName ? "Run recipe" : "Renewal report"}</button>
         </div>
       </form>
       {hits.map((h,i) => <article className="space-y-2" key={i}>{source(h.relativePath,{citation:h.citation, text:h.snippet})}
@@ -122,7 +144,7 @@ export default function LibraryView({folders, refresh}: {
       <h2 className="font-semibold">Offline readiness</h2>
       <p className="text-sm">Run these checks on the selected collection before disconnecting.</p>
       <label className="flex gap-2"><input type="checkbox" checked={checkSearch} onChange={e=>setCheckSearch(e.target.checked)} disabled={busy}/>Document search</label>
-      <label className="flex gap-2"><input type="checkbox" checked={checkRenewal} onChange={e=>setCheckRenewal(e.target.checked)} disabled={busy}/>Renewal review</label>
+      <label className="flex gap-2"><input type="checkbox" checked={checkRenewal} onChange={e=>setCheckRenewal(e.target.checked)} disabled={busy}/>{recipeName || "Renewal review"}</label>
       <button className="cloak-btn-secondary" disabled={!native || busy || !folderId || !(checkSearch || checkRenewal)} onClick={()=>run(async()=>{
         setJobResults([]);
         if (checkSearch) {
@@ -137,20 +159,22 @@ export default function LibraryView({folders, refresh}: {
         }
         if (checkRenewal) {
           try {
-            const rows = await invoke<ReportRow[]>("library_renewal", {folderId});
+            const rows = await invoke<ReportRow[]>("library_renewal", {folderId, recipeName: recipeName || null});
             if (!rows.some(row=>row.hadText)) throw new Error("Add a readable source to run the renewal review.");
             const row = rows.find(row=>row.document.passages.length);
             if (row) {
               const passage = row.document.passages[0];
               await invoke("library_open_passage", {folderId, path:row.document.relativePath, ...passage});
             }
-            setJobResults(previous=>[...previous,`Renewal review ready · Read ${rows.length} sources. ${row ? "Opened a cited clause." : "No renewal clause found."}`]);
-          } catch (error) { setJobResults(previous=>[...previous,`Renewal review needs attention · ${String(error)}`]); }
+            setJobResults(previous=>[...previous,`${recipeName || "Renewal review"} ready · Read ${rows.length} sources. ${row ? "Opened a cited clause." : "No renewal clause found."}`]);
+          } catch (error) { setJobResults(previous=>[...previous,`${recipeName || "Renewal review"} needs attention · ${String(error)}`]); }
         }
       })}>Check selected jobs</button>
       <ul aria-live="polite">{jobResults.map(result=><li key={result}>{result}</li>)}</ul>
-      <p className="text-sm">Windows qualification is pending for offline translation, Voice Inbox, screenshot and recording search, cloud recipe drafting, and model-assisted Library answers.</p>
     </section>
+    {native && <RecipeDraftView onSaved={async recipe=>{
+      setRecipes(await invoke<Recipe[]>("recipe_list")); setRecipeName(recipe.title); setReport([]); setJobResults([]);
+    }}/>}
     {failure && <p role="alert">{failure}</p>}
     <p role="status" aria-live="polite">{busy ? "Working…" : status}</p>
   </div>;

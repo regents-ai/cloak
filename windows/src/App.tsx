@@ -5,6 +5,7 @@ import {
   Cpu,
   MessageSquare,
   Moon,
+  AudioLines,
   Settings,
   Shield,
   ShieldCheck,
@@ -38,9 +39,10 @@ import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 
-type NavSection = "chat" | "apps" | "local" | "websites" | "library" | "cloud" | "general";
+type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "general";
 
 const LibraryView = lazy(() => import("./views/LibraryView"));
+const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
 const WebsitesView = lazy(() => import("./views/WebsitesView"));
 
 const NAV_ITEMS: Array<{
@@ -52,6 +54,7 @@ const NAV_ITEMS: Array<{
   { id: "apps", label: "Apps & Firewall", icon: Shield },
   { id: "local", label: "Local Models", icon: Cpu },
   { id: "library", label: "Library", icon: BookOpen },
+  { id: "workspaceTools", label: "Voice & media", icon: AudioLines },
   { id: "websites", label: "Websites", icon: BookOpen },
   { id: "cloud", label: "Private Cloud", icon: Cloud },
   { id: "general", label: "General", icon: Settings },
@@ -463,6 +466,12 @@ function MainShell() {
         {section === "library" && (
           <Suspense fallback={<p role="status">Opening Library…</p>}>
             <LibraryView folders={ragFolders} refresh={refreshRagFolders} />
+          </Suspense>
+        )}
+
+        {section === "workspaceTools" && (
+          <Suspense fallback={<p role="status">Opening Voice &amp; media…</p>}>
+            <WindowsWorkspaceTools folders={ragFolders} />
           </Suspense>
         )}
 

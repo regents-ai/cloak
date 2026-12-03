@@ -1,5 +1,11 @@
 mod chat_history;
 mod library;
+mod recipes;
+mod library_agent;
+mod workspace_agent;
+mod workspace_voice;
+mod workspace_translation;
+mod workspace_media;
 pub mod contract;
 mod websites;
 
@@ -143,6 +149,7 @@ pub struct CloakRuntime {
     tool_app_links: Mutex<HashMap<String, Uuid>>,
     ui_activity: Mutex<Vec<ActivityEntryDto>>,
     active_tripwire: Mutex<Option<TripwirePromptEvent>>,
+    workspace_runs: recipes::WorkspaceRuns,
 }
 
 impl CloakRuntime {
@@ -282,6 +289,7 @@ impl CloakRuntime {
             tool_app_links: Mutex::new(HashMap::new()),
             ui_activity: Mutex::new(Vec::new()),
             active_tripwire: Mutex::new(None),
+            workspace_runs: recipes::WorkspaceRuns::default(),
         }
     }
 
@@ -379,6 +387,7 @@ impl CloakRuntime {
     }
 
     fn save_config_and_sync(&self, cfg: &CloakConfig) -> Result<(), AppError> {
+        self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
         cfg.save(&self.config_path())
             .map_err(|e| AppError::Storage(format!("Could not save config.json: {e}")))
@@ -571,6 +580,7 @@ impl CloakRuntime {
     }
 
     pub fn remove_rag_folder_internal(&self, folder_id: &str) -> Result<bool, AppError> {
+        self.workspace_runs.invalidate();
         if let Ok(mut watcher_guard) = self.rag_watcher.lock()
             && let Some(watcher) = watcher_guard.as_mut()
         {
@@ -2803,6 +2813,7 @@ async fn set_near_api_key(
     api_key: Option<String>,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ProviderCredentialsStatusDto, AppError> {
+    runtime.workspace_runs.invalidate();
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || {
         {
@@ -3281,6 +3292,7 @@ async fn start_managed_llama(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ManagedLlamaStatusDto, AppError> {
+    runtime.workspace_runs.invalidate();
     let trimmed = model_id.trim().to_string();
     let spec =
         find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
@@ -3326,6 +3338,7 @@ async fn stop_managed_llama(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ManagedLlamaStatusDto, AppError> {
+    runtime.workspace_runs.invalidate();
     let prev_url = runtime.managed_llama.base_url();
     let rt = Arc::clone(&runtime);
     let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop())
@@ -3788,6 +3801,19 @@ pub fn run() {
             send_chat_turn,
             discover_local_servers,
             set_local_server,
+            workspace_voice::list_voice_notes,
+            workspace_voice::save_voice_transcript,
+            workspace_voice::review_voice_suggestion,
+            workspace_voice::transcribe_voice_wav,
+            workspace_translation::translate_workspace_text,
+            workspace_media::choose_windows_media_pack,
+            workspace_media::search_windows_media,
+            workspace_media::open_windows_media,
+            recipes::recipe_list,
+            recipes::recipe_save,
+            recipes::recipe_review,
+            recipes::recipe_send,
+            library_agent::library_ask_local,
             library::library_search,
             library::library_renewal,
             library::library_open_passage,
