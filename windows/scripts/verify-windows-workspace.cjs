@@ -99,6 +99,7 @@ async function prepareInputs(proof) {
   }
   // A private-key filename is not eligible for a Library collection, even with harmless text.
   await fs.writeFile(path.join(fixtureDir, "ignored.pem"), "Synthetic exclusion fixture only", { flag: "wx" });
+  await fs.writeFile(path.join(fixtureDir, "binary.txt"), Buffer.from([0xff, 0xfe, 0x31]), { flag: "wx" });
   const expected = Object.fromEntries([...files].map(([name, text]) => [name, sha256(text)]));
   await fs.writeFile(path.join(proof, "windows-export.expected.json"), JSON.stringify({ password: qaPassphrase, files: expected }, null, 2));
   const macExpected = JSON.parse(await fs.readFile(path.join(__dirname, "mac-collection.expected.json"), "utf8"));

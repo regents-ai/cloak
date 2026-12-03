@@ -2,7 +2,7 @@ use cap_std::fs::Dir;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -556,12 +556,12 @@ impl LocalFolderRagIndex {
             }
         }
 
-        let directory = Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
-        let discovered = walk_safe_files(&root);
+        let directory = open_approved_folder(&root)?;
+        let discovered = walk_safe_files(&directory);
         let mut seen_rel: HashSet<String> = HashSet::new();
 
         let tx = self.conn.transaction()?;
-        for (abs_path, rel_path, mtime_secs, byte_size) in discovered {
+        for (rel_path, mtime_secs, byte_size) in discovered {
             seen_rel.insert(rel_path.clone());
             if let Some(&(_file_id, prev_mtime, prev_size)) = cached_files.get(&rel_path)
                 && prev_mtime == mtime_secs
@@ -576,7 +576,7 @@ impl LocalFolderRagIndex {
             let Ok(bytes) = read_source(&directory, &rel_path) else {
                 continue;
             };
-            let (meta, chunks) = document_chunks(&abs_path, &bytes);
+            let (meta, chunks) = document_chunks(Path::new(&rel_path), &bytes);
             let tags_json = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_string());
             let wikilinks_json =
                 serde_json::to_string(&meta.wikilinks).unwrap_or_else(|_| "[]".to_string());
@@ -969,6 +969,32 @@ fn document_citation(path: &str, start: usize, end: usize) -> String {
     }
 }
 
+/// A registered folder stores its canonical path. Open each component relative to the
+/// previous handle so replacing an ancestor with a link cannot redirect the read.
+pub(crate) fn open_approved_folder(path: &Path) -> std::io::Result<Dir> {
+    let invalid = || std::io::Error::other("The approved folder changed. Select the folder again.");
+    let root = path
+        .ancestors()
+        .last()
+        .filter(|root| root.is_absolute())
+        .ok_or_else(invalid)?;
+    let mut handle = Dir::open_ambient_dir(root, cap_std::ambient_authority())?.into_std_file();
+    for component in path.strip_prefix(root).map_err(|_| invalid())?.components() {
+        let Component::Normal(name) = component else {
+            return Err(invalid());
+        };
+        handle = cap_primitives::fs::open_dir_nofollow(&handle, Path::new(name))?;
+        #[cfg(windows)]
+        if std::os::windows::fs::MetadataExt::file_attributes(&handle.metadata()?)
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(Dir::from_std_file(handle))
+}
+
 pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> {
     let file = directory.open(path)?;
     let metadata = file.metadata()?;
@@ -981,6 +1007,15 @@ pub fn read_source(directory: &Dir, path: &str) -> std::io::Result<Vec<u8>> {
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != metadata.len() {
         return Err(std::io::Error::other("Source changed."));
+    }
+    // PDFs can contain binary data, including scanned pages without extractable text.
+    if !path.to_ascii_lowercase().ends_with(".pdf")
+        && (bytes.contains(&0) || std::str::from_utf8(&bytes).is_err())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "This source is not a text document.",
+        ));
     }
     Ok(bytes)
 }
@@ -1029,7 +1064,7 @@ pub fn verify_passage(
     if !is_allowed_rag_file(Path::new(path)) {
         return Ok(false);
     }
-    let dir = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    let dir = open_approved_folder(root)?;
     let bytes = read_source(&dir, path)?;
     let (_, chunks) = document_chunks(Path::new(path), &bytes);
     Ok(chunks.into_iter().any(|(start, end, content)| {
@@ -1037,24 +1072,27 @@ pub fn verify_passage(
     }))
 }
 
-fn walk_safe_files(root: &Path) -> Vec<(PathBuf, String, i64, i64)> {
+fn walk_safe_files(root: &Dir) -> Vec<(String, i64, i64)> {
     let mut results = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![PathBuf::from(".")];
 
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
+        let Ok(entries) = root.read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
             if results.len() >= MAX_FILES_PER_FOLDER {
                 return results;
             }
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
+            let path = dir.join(entry.file_name());
+            let Ok(meta) = root.symlink_metadata(&path) else {
                 continue;
             };
             #[cfg(windows)]
-            if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 {
+            if cap_std::fs::MetadataExt::file_attributes(&meta)
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+            {
                 continue;
             }
             if meta.file_type().is_symlink() {
@@ -1081,19 +1119,19 @@ fn walk_safe_files(root: &Path) -> Vec<(PathBuf, String, i64, i64)> {
             let mtime_secs = meta
                 .modified()
                 .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
                 .unwrap_or(0);
             let rel = path
-                .strip_prefix(root)
+                .strip_prefix(".")
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            results.push((path, rel, mtime_secs, size as i64));
+            results.push((rel, mtime_secs, size as i64));
         }
     }
 
-    results.sort_by(|a, b| a.1.cmp(&b.1));
+    results.sort_by(|a, b| a.0.cmp(&b.0));
     results
 }
 

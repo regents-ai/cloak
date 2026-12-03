@@ -1,7 +1,6 @@
 //! Portable encrypted Library collections, shared with the native macOS app.
-use crate::rag::{LocalFolderRagIndex, is_allowed_rag_file, read_source};
+use crate::rag::{LocalFolderRagIndex, is_allowed_rag_file, open_approved_folder, read_source};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cap_std::fs::Dir;
 use ring::{
     aead, pbkdf2,
     rand::{SecureRandom, SystemRandom},
@@ -114,8 +113,7 @@ impl Collection {
 
     pub fn from_folder(index: &mut LocalFolderRagIndex, folder_id: &str) -> Result<Self, String> {
         let folder = index.reindex_folder(folder_id).map_err(|e| e.to_string())?;
-        let dir = Dir::open_ambient_dir(folder.path, cap_std::ambient_authority())
-            .map_err(|e| e.to_string())?;
+        let dir = open_approved_folder(Path::new(&folder.path)).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
         let mut total = 0;
         for doc in index

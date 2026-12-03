@@ -9,6 +9,7 @@ description = "Regents Cloak cross-platform security core: SecurityProfile, Fire
 
 [dependencies]
 base64.workspace = true
+cap-primitives = "3"
 cap-std = "3"
 lopdf = { version = "0.38", default-features = false }
 ring = "0.17"
