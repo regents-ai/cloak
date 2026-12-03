@@ -26,7 +26,12 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await page.getByLabel('Transcript',{exact:true}).fill(original);
     await button('Save transcript').click();
     await page.getByLabel('Suggested task',{exact:true}).first().fill(edited);
-    await button('Save task').first().click();await button('Dismiss').click();
+    await button('Save task').first().click();
+    await page.getByText(edited,{exact:false}).waitFor();
+    const remaining=page.getByLabel('Suggested task',{exact:true});
+    assert.equal(await remaining.inputValue(),'Remember to call the printer.');
+    await button('Dismiss').click();
+    await page.getByText(/Dismissed.*Remember to call the printer/).waitFor();
     await page.reload();await tools();await button('Voice Inbox').click();
     await page.getByText(edited,{exact:false}).waitFor();
     await page.getByText(/Dismissed.*Remember to call the printer/).waitFor();
@@ -46,6 +51,12 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     const ps="$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.SetOutputToWaveFile($env:CLOAK_TEST_WAV);$s.Speak('The blue bicycle is outside the library.');$s.Dispose()";
     await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{env:{...process.env,CLOAK_TEST_WAV:wav},timeout:45000});
     await page.getByLabel('Voice recording',{exact:true}).setInputFiles(wav);
+    const environment = await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',[
+      "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;",
+      "$langs=@([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | ForEach-Object {$_.Culture.Name});",
+      "@{recognizerCultures=$langs;architecture=$env:PROCESSOR_ARCHITECTURE} | ConvertTo-Json -Compress"
+    ].join('')],{timeout:20000});
+    await fs.writeFile(path.join(proofDir,'installed-speech-environment.json'),environment.stdout.trim());
     const field=page.getByLabel('Transcript',{exact:true});
     await page.waitForFunction(()=>Boolean(document.querySelector('section[aria-label="Voice Inbox"] textarea')?.value.trim() ||
       document.querySelector('section[aria-label="Voice Inbox"] [role="alert"]')?.textContent.trim()),{},{timeout:240000});
@@ -65,7 +76,7 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     await tools();await button('Translate').click();
     await page.getByLabel('Text to translate').fill('Good morning. Thank you.');
     await button('Translate offline').click();
-    const out=page.getByRole('region',{name:'Translation'});await expectResult(out,'Offline translation',180000);
+    const out=page.getByRole('region',{name:'Translation',exact:true});await expectResult(out,'Offline translation',180000);
     const translated=await out.innerText();assert.match(translated,/bonjour|bon matin/i);assert.match(translated,/merci/i);
     return {from:'English',to:'French',model:name,translated};
   });
