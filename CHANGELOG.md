@@ -4,7 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+## v0.6.10 (Beta) — 2026-12-04
+
 - Change models from the Chat toolbar while staying with the current provider.
+- A different cloud model opens a fresh chat if the current one has messages, keeping its history with the original chat.
 
 ## v0.6.9 (Beta) — 2026-12-04
 
