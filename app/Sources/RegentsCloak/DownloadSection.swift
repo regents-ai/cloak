@@ -12,7 +12,9 @@ struct DownloadSection: View {
 
     var body: some View {
         let host = download.hosts.joined(separator: " and ")
-        Section("Download") {
+        Section("Download \(download.model.label)") {
+            Text("Cloak needs this model to start Tor. When prompt rewriting is enabled, it rewrites prompts on this Mac before sending them.")
+                .font(.callout)
             LabeledContent("Size", value: Self.text(download.total))
             LabeledContent("From", value: host)
             Text("This download goes straight from this Mac to \(host) and its download servers, so they see this Mac's internet address. Messages Cloak sends take another route.")

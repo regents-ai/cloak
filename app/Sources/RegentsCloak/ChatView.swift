@@ -3359,6 +3359,7 @@ private struct TitlebarModePill: View {
     let showLlamaSettings: () -> Void
     let showNearSettings: () -> Void
     @State private var showingPicker = false
+    @State private var localServerModels: [DiscoveredLocalModel]?
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var isExternalLocalServer: Bool {
@@ -3398,8 +3399,55 @@ private struct TitlebarModePill: View {
         chat.selected?.turns.isEmpty == false
     }
 
+    @ViewBuilder
+    private var localServerChoices: some View {
+        let saved = chat.settings.externalLocalSelection
+        let models = localServerModels ?? []
+        if localServerModels == nil {
+            Text("Looking for local servers…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+        }
+        if let saved, !models.contains(where: { $0.baseURL == saved.baseURL && $0.modelID == saved.modelID }) {
+            RoutePickerRow(
+                symbol: "server.rack",
+                tint: .blue,
+                title: saved.displayName,
+                subtitle: localServerModels == nil ? "\(saved.serverName) · Local server" : "\(saved.serverName) · Server not detected",
+                selected: kind == .llama
+            ) {
+                if kind != .llama { chat.selectMode(.llama) }
+                showingPicker = false
+            }
+            .help(saved.displayName)
+        }
+        ForEach(models) { model in
+            RoutePickerRow(
+                symbol: "server.rack",
+                tint: .blue,
+                title: model.displayName,
+                subtitle: "\(model.server.rawValue) · \(model.baseURL.absoluteString)",
+                selected: kind == .llama && saved?.baseURL == model.baseURL && saved?.modelID == model.modelID
+            ) {
+                chat.settings.selectExternalLocal(model)
+                if kind != .llama { chat.selectMode(.llama) }
+                showingPicker = false
+            }
+            .help(model.displayName)
+        }
+        if saved != nil || !models.isEmpty {
+            Text("Cloak connects to these servers on this Mac. The server controls where requests go next.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
+        }
+    }
+
     var body: some View {
         Button {
+            if !showingPicker { localServerModels = nil }
             showingPicker.toggle()
         } label: {
             HStack(spacing: 5) {
@@ -3512,18 +3560,7 @@ private struct TitlebarModePill: View {
                             }
                         }
 
-                        if let ext = chat.settings.externalLocalSelection {
-                            RoutePickerRow(
-                                symbol: "server.rack",
-                                tint: .blue,
-                                title: "Local server (127.0.0.1) · \(ext.displayName)",
-                                subtitle: "\(ext.serverName) — Cloak cannot verify whether an external 127.0.0.1 server forwards requests off this Mac.",
-                                selected: kind == .llama
-                            ) {
-                                if kind != .llama { chat.selectMode(.llama) }
-                                showingPicker = false
-                            }
-                        }
+                        localServerChoices
                     }
 
                     Divider()
@@ -3666,6 +3703,10 @@ private struct TitlebarModePill: View {
             }
             .frame(width: 348)
             .frame(maxHeight: 620)
+            .task {
+                let models = await LocalServerDiscovery.discover()
+                if !Task.isCancelled { localServerModels = models }
+            }
         }
         .tip("Run on \(primaryPlaceLabel) · \(chat.activeModelFullName(for: kind, conversation: chat.selected)). Click to choose where this chat runs.")
     }

@@ -2209,10 +2209,13 @@ private struct PrivateCloudPane: View {
                                             ProgressView()
                                                 .controlSize(.small)
                                         } else {
-                                            SymbolButton("Refresh NEAR models", symbol: "arrow.clockwise") {
+                                            Button {
                                                 Task { await nearMode.refreshModels(force: true) }
+                                            } label: {
+                                                Label("Refresh", systemImage: "arrow.clockwise")
                                             }
-                                            .overhanging()
+                                            .controlSize(.small)
+                                            .accessibilityLabel("Refresh NEAR models")
                                             .disabled(nearMode.route == nil)
                                         }
                                     }
@@ -2797,48 +2800,8 @@ private struct LlamaPane: View {
                 } header: {
                     Text("Inkling 2 Small (594B MoE · M5 / High-Memory Macs)")
                 } footer: {
-                    Text("Inkling 2 Small activates 17B/594B parameters (384 experts). On 192 GB–512 GB Macs (e.g. M5 Ultra / high-RAM Mac Studio), serve a quant above via oMLX, mlx-serve, or llama-server on 127.0.0.1 and pick it under Detected Local Servers below. On 16–128 GB M5 / M5 Max Macs, use Inkling 2 Mini below.")
+                    Text("Inkling 2 Small activates 17B/594B parameters (384 experts). On 192 GB–512 GB Macs (e.g. M5 Ultra / high-RAM Mac Studio), serve a quant above via oMLX, mlx-serve, or llama-server on 127.0.0.1 and pick it under Models on Local Servers below. On 16–128 GB M5 / M5 Max Macs, use Inkling 2 Mini below.")
                 }
-            }
-
-            Section {
-                ForEach(chatDownloads, id: \.model.name) { download in
-                    ModelRow(
-                        download: download,
-                        chosen: externalSelection == nil && download.model.name == chosenBuiltIn,
-                        best: download.model.name == best,
-                        selectable: true
-                    ) {
-                        settings.selectExternalLocal(nil)
-                        settings.answerModel = download.model.name
-                    }
-                }
-            } header: {
-                HStack(spacing: 2) {
-                    Text("Built-in Pinned Models")
-                    InfoButton("About Model", hint: bullets.joined(separator: " ")) {
-                        BulletNote("Local Models", bullets: bullets)
-                    }
-                }
-            } footer: {
-                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [nanoattention](https://github.com/justrach/nanoattention) (v0.3.4 · Zig + Metal · DFlash 2) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
-            }
-
-            Section {
-                LabeledContent("Thinking Depth") {
-                    Picker("Thinking Depth", selection: $settings.localReasoningEffort) {
-                        ForEach(LocalReasoningEffort.allCases) { effort in
-                            Text(effort.title).tag(effort)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-            } header: {
-                Text("Reasoning Effort")
-            } footer: {
-                Text(settings.localReasoningEffort.detail)
             }
 
             Section {
@@ -2856,10 +2819,6 @@ private struct LlamaPane: View {
                                 .foregroundStyle(.orange)
                         }
                         Spacer()
-                        Button("Use Built-in") {
-                            settings.selectExternalLocal(nil)
-                        }
-                        .controlSize(.small)
                     }
                 }
                 if scanningServers && discovered.isEmpty {
@@ -2918,7 +2877,7 @@ private struct LlamaPane: View {
                 }
             } header: {
                 HStack {
-                    Text("Detected Local Servers")
+                    Text("Models on Local Servers")
                     Spacer()
                     if externalSelection != nil {
                         Button("Use Built-in") {
@@ -2931,14 +2890,54 @@ private struct LlamaPane: View {
                         scanLocalServers()
                     } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Refresh local server models")
                     .disabled(scanningServers)
                     .tip("Scan loopback ports (127.0.0.1) for running local servers.")
                 }
             } footer: {
-                Text("\(LocalModelCatalog.externalServerBoundaryNote) Connect Splash 1.7.3+, mlx-serve, or LM Studio with a vision model for Photos Q&A and tool calls.")
+                Text("\(LocalModelCatalog.externalServerBoundaryNote) Choose a running server’s model for Local chat.")
+            }
+
+            Section {
+                ForEach(chatDownloads, id: \.model.name) { download in
+                    ModelRow(
+                        download: download,
+                        chosen: externalSelection == nil && download.model.name == chosenBuiltIn,
+                        best: download.model.name == best,
+                        selectable: true
+                    ) {
+                        settings.selectExternalLocal(nil)
+                        settings.answerModel = download.model.name
+                    }
+                }
+            } header: {
+                HStack(spacing: 2) {
+                    Text("Built-in Model Downloads")
+                    InfoButton("About Model", hint: bullets.joined(separator: " ")) {
+                        BulletNote("Local Models", bullets: bullets)
+                    }
+                }
+            } footer: {
+                Text("Engines: [vmlx-swift](https://github.com/osaurus-ai/vmlx-swift) (pinned 52fdb628 · RAM-only KV cache) · [nanoattention](https://github.com/justrach/nanoattention) (v0.3.4 · Zig + Metal · DFlash 2) · [llama.cpp](https://github.com/ggml-org/llama.cpp) (GGUF & prompt rewriter).")
+            }
+
+            Section {
+                LabeledContent("Thinking Depth") {
+                    Picker("Thinking Depth", selection: $settings.localReasoningEffort) {
+                        ForEach(LocalReasoningEffort.allCases) { effort in
+                            Text(effort.title).tag(effort)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            } header: {
+                Text("Reasoning Effort")
+            } footer: {
+                Text(settings.localReasoningEffort.detail)
             }
 
             Section {

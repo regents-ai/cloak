@@ -2,6 +2,12 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- Choose detected server models alongside built-in models in Chat. Local Models also puts running servers next to the built-in downloads.
+- The menu bar and Status name the Tor prompt rewriter and explain the download.
+- Refresh the Darkbloom serving list and payout rates while the window is open. Local server and NEAR model lists now show labeled Refresh controls.
+
 ## v0.6.8 (Beta) — 2026-12-04
 
 - NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply. A failed v4 request stops without switching to an older protocol.

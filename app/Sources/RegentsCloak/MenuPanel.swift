@@ -479,12 +479,21 @@ private struct MenuPanelView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.down.circle.fill")
                             .foregroundStyle(Color.accentColor)
-                        Text(download.isUnderWay ? "Downloading model…" : "Model download available…")
-                            .font(.callout.weight(.medium))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(download.isUnderWay
+                                ? "Downloading \(download.model.label)…"
+                                : "Download \(download.model.label)")
+                                .font(.callout.weight(.medium))
+                            Text("Prompt rewriter for Tor · \(DownloadSection.text(download.total))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -494,6 +503,7 @@ private struct MenuPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .hover(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHint("Opens download details in Status")
             }
 
             quickPromptField

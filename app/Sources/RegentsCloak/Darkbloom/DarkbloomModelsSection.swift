@@ -67,6 +67,11 @@ struct DarkbloomModelsSection: View {
                     .accessibilityValue(showAllModels ? "Expanded" : "Collapsed")
                 }
             }
+            if let error = mode.modelRefreshError {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             HStack(spacing: 6) {
                 Text("Model to Serve")
@@ -94,6 +99,26 @@ struct DarkbloomModelsSection: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Button {
+                    mode.refreshModels()
+                } label: {
+                    if mode.refreshingModels {
+                        HStack(spacing: 4) {
+                            Text("Refreshing…")
+                            ProgressView().controlSize(.small)
+                        }
+                    } else {
+                        HStack(spacing: 4) {
+                            Text("Refresh")
+                            Image(systemName: "arrow.clockwise")
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(mode.refreshingModels)
+                .accessibilityLabel(mode.refreshingModels ? "Refreshing model list" : "Refresh model list and payout rates")
             }
         }
     }

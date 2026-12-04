@@ -136,6 +136,8 @@ public final class DarkbloomMode {
     public private(set) var snapshot: DarkbloomSnapshot?
     /// Live per-token payout rates from `https://api.darkbloom.dev/v1/pricing`.
     public private(set) var pricing: DarkbloomPricing?
+    public private(set) var refreshingModels = false
+    public private(set) var modelRefreshError: String?
     /// Live account payout balance and settled earnings from `/control/v1/cloud`.
     public private(set) var cloudEarnings: DarkbloomCloudEarnings?
     /// Non-nil when `/control/v1/cloud` returned a refusal or error (e.g. sign-in needed).
@@ -208,6 +210,7 @@ public final class DarkbloomMode {
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var pricingTask: Task<Void, Never>?
     @ObservationIgnored private var capabilitiesTask: Task<Void, Never>?
+    @ObservationIgnored private var modelRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var earningsTask: Task<Void, Never>?
     @ObservationIgnored private var lastEarningsKey: String?
     @ObservationIgnored private var lastEarningsAt: Date?
@@ -522,6 +525,49 @@ public final class DarkbloomMode {
         }
     }
 
+    /// Reads the catalog and rates without running the serving lifecycle.
+    public func refreshModels() {
+        guard !refreshingModels else { return }
+        guard let found, let control = found.control else {
+            modelRefreshError = "Couldn’t refresh the model list. Darkbloom is disconnected."
+            return
+        }
+        refreshingModels = true
+        modelRefreshError = nil
+        pricingTask?.cancel()
+        capabilitiesTask?.cancel()
+        let previousHeartbeat = lastHeartbeat
+        modelRefreshTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    refreshingModels = false
+                    modelRefreshTask = nil
+                }
+            }
+            async let rates = parts.fetchPricing()
+            async let caps = parts.fetchCapabilities(found.binary)
+            let updated = try? await control.state()
+            let (newRates, newCaps) = await (rates, caps)
+            guard !Task.isCancelled else { return }
+            let catalogRead = updated?.protocol == 1 && updated?.version == found.version
+                && updated?.catalogError == nil
+            if catalogRead, let updated, lastHeartbeat == previousHeartbeat {
+                // A newer event may have already updated the list.
+                snapshot?.models = updated.models
+                snapshot?.memory = updated.memory
+                snapshot?.catalogError = nil
+            }
+            // The CLI also returns an empty map when it cannot read capabilities.
+            if catalogRead, !newCaps.isEmpty { requiredCapabilities = newCaps }
+            if let newRates { pricing = newRates }
+            if !catalogRead {
+                modelRefreshError = "Couldn’t refresh Darkbloom’s model list."
+            } else if newRates == nil {
+                modelRefreshError = "Couldn’t refresh Darkbloom’s payout rates."
+            }
+        }
+    }
+
     /// Fetches live account balance and settled earnings from Darkbloom's
     /// local `/control/v1/cloud` endpoint.
     public func refreshEarnings(force: Bool = false) {
@@ -573,6 +619,10 @@ public final class DarkbloomMode {
         pricingTask = nil
         capabilitiesTask?.cancel()
         capabilitiesTask = nil
+        modelRefreshTask?.cancel()
+        modelRefreshTask = nil
+        refreshingModels = false
+        modelRefreshError = nil
         earningsTask?.cancel()
         earningsTask = nil
         shownKey = nil
