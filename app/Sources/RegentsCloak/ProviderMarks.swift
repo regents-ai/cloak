@@ -388,7 +388,7 @@ struct IntegrationCardSpec: Identifiable {
         ],
         note: "Newmean PII · On-device NER",
         noteURL: URL(string: "https://huggingface.co/newmean-ai/pii-medium"),
-        summary: "Compact 12.1 MB on-device neural PII detector powering Cloak's opt-in fail-closed Privacy Shield.",
+        summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Privacy Shield.",
         pills: [.init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium")]
     )
 

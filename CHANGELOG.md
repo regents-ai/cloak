@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- NEAR replies show signature verification on the message, with details and a link to the full response.
 - Click anywhere on a Settings dropdown row to open it. Help and refresh buttons remain separate controls.
 - Choose detected server models alongside built-in models in Chat. Local Models also puts running servers next to the built-in downloads.
 - The menu bar and Status name the Tor prompt rewriter and explain the download.

@@ -37,7 +37,7 @@ public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendabl
         case .standard:
             "Blocks secrets, replaces personal details, and caps daily spend — stays fast on Local and NEAR."
         case .strict:
-            "Also routes every cloud rail (including NEAR) through Tor, requires NEAR response signatures, and auto-rewrites wording."
+            "Routes cloud requests through Tor, requires signed NEAR replies, and rewrites prompts on this Mac."
         case .paranoid:
             "Maximum anonymity: locks cloud access to zkAPI only (or Local Mac only), turns on Tor, cover traffic, clipboard guard, and read-only MCP defaults."
         }
@@ -54,7 +54,7 @@ public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendabl
         case .strict:
             [
                 "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
-                "NEAR Ed25519 response signatures required (fail-closed)",
+                "Blocks NEAR replies without a valid signature",
                 "Automatic local prompt rewriting ON (plus Neural PII if downloaded)",
             ]
         case .paranoid:

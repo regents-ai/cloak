@@ -465,16 +465,16 @@ private struct ActiveGuaranteesView: View {
             if neuralReady {
                 title = "Privacy Shield + Neural PII"
                 detail = settings.doorBlockSecrets
-                    ? "Secrets are blocked fail-closed and emails, private terms, and on-device neural PII entities are reversibly masked before leaving this Mac, then restored in answers."
+                    ? "Cloak blocks messages that contain secrets. It replaces emails, private terms, and personal details on this Mac before sending, then restores them in answers."
                     : "Emails, private terms, and on-device neural PII entities are reversibly masked before leaving this Mac, then restored in answers."
             } else if settings.doorMaskEntities {
                 title = "Privacy Shield active"
                 detail = settings.doorBlockSecrets
-                    ? "Secrets are blocked fail-closed and emails, IPs, paths, wallets, and Private Terms are reversibly masked before leaving this Mac, then restored in answers."
+                    ? "Cloak blocks messages that contain secrets. It replaces emails, IP addresses, paths, wallet addresses, and Private Terms on this Mac before sending, then restores them in answers."
                     : "Emails, IPs, paths, wallets, and Private Terms are reversibly masked before leaving this Mac, then restored in answers."
             } else {
                 title = "Secret Tripwire active"
-                detail = "Outbound cloud prompts are scanned locally and fail-closed blocked if API keys, private keys, or credentials are detected."
+                detail = "Cloak checks cloud messages on this Mac and blocks sending when it finds API keys, private keys, or other credentials."
             }
             items.append(Item(
                 id: "privacy-shield",
@@ -1155,7 +1155,16 @@ private struct TurnCard: View {
             }
             if let answer = turn.answer {
                 Pane(title: "Answer", count: nil, mark: .added) {
-                    AnswerText(text: answer)
+                    if near {
+                        NearReplyVerification(
+                            signature: turn.nearSignature ?? chat.sentCloudReceipts[turn.id]?.nearSignature,
+                            answer: answer
+                        ) {
+                            AnswerText(text: answer)
+                        }
+                    } else {
+                        AnswerText(text: answer)
+                    }
                 } accessory: {
                     HStack(spacing: 6) {
                         if let receipt = chat.sentCloudReceipts[turn.id] {
@@ -1204,32 +1213,6 @@ private struct TurnCard: View {
                                 .background(.green.opacity(0.12), in: Capsule())
                                 .tip("Cloak replaced \(masked) \(masked == 1 ? "detail" : "details") before sending and restored recognized placeholders on this Mac.")
                         }
-                        if let sig = turn.nearSignature ?? chat.sentCloudReceipts[turn.id]?.nearSignature {
-                            let badgeColor: Color = switch (sig.status, sig.kind) {
-                            case (.verified, .providerTee): .green
-                            case (.verified, .gateway): .teal
-                            default: .secondary
-                            }
-                            let badgeSymbol: String = sig.isVerified ? "checkmark.seal.fill" : "seal"
-                            let sigPill = Label(sig.badgeLabel, systemImage: badgeSymbol)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(badgeColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(badgeColor.opacity(sig.isVerified ? 0.13 : 0.08), in: Capsule())
-                            if let receipt = chat.sentCloudReceipts[turn.id] {
-                                Button {
-                                    chat.inspectingSentReceipt = receipt
-                                } label: {
-                                    sigPill
-                                }
-                                .buttonStyle(.plain)
-                                .tip(sig.tooltipDetail)
-                            } else {
-                                sigPill
-                                    .tip(sig.tooltipDetail)
-                            }
-                        }
                         if let degraded = chat.degradedPrivacyTurns[turn.id] {
                             Label("Degraded · regex-only", systemImage: "exclamationmark.shield")
                                 .font(.caption2.weight(.medium))
@@ -1261,7 +1244,13 @@ private struct TurnCard: View {
                     case .zkapi(let stop):
                         PayStopRow(stop: stop, showWallet: { chat.showingWallet = true }, dismiss: dismiss)
                     case .near(let stop):
-                        NearStopRow(stop: stop, viaTor: chat.settings.nearTor, showSettings: showNearSettings, dismiss: dismiss)
+                        let row = NearStopRow(
+                            stop: stop, viaTor: chat.settings.nearTor, showSettings: showNearSettings, dismiss: dismiss)
+                        if let failure = stop.signatureFailure {
+                            NearReplyVerification(rejected: failure) { row }
+                        } else {
+                            row
+                        }
                     case .secretBlocked(let detail):
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.shield.fill")

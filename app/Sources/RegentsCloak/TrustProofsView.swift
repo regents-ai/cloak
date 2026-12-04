@@ -170,10 +170,10 @@ struct TrustProofsSheet: View {
                     }
 
                     TrustKVRow(
-                        label: "Signature Mode",
+                        label: "Reply signatures",
                         value: settings.nearRequireSignature
-                            ? "Fail-closed (requires verified Ed25519 provider_tee / gateway signature)"
-                            : "Verify when present (forged/tampered signatures always fail closed)")
+                            ? "Cloak blocks replies without a valid signature."
+                            : "Chat warns if a signature is unavailable. Cloak blocks invalid signatures.")
                 }
             }
         }

@@ -375,11 +375,11 @@ public struct NearResponseSignature: Codable, Sendable, Equatable {
     public var tooltipDetail: String {
         switch (status, kind) {
         case (.verified, .providerTee):
-            return "Ed25519 signature from the hardware-attested model TEE matched the exact encrypted request and response SHA-256 hashes."
+            return "Cloak verified that the model’s protected server signed this encrypted request and response."
         case (.verified, .gateway):
-            return "Ed25519 signature from the hardware-attested NEAR gateway matched the exact encrypted request and response SHA-256 hashes."
+            return "Cloak verified that the NEAR gateway signed this encrypted request and response."
         case (.verified, nil), (.unavailable, _):
-            return detail ?? "NEAR did not return a response signature for this completion. Turn on Require response signature in NEAR settings to fail closed."
+            return "Cloak could open the encrypted reply but could not verify a separate response signature."
         }
     }
 
@@ -444,6 +444,11 @@ public struct NearProof: Sendable, Equatable, Decodable {
 /// Why a check or a message stopped, and whether the message may have
 /// reached NEAR.
 public struct NearStop: Error, Sendable, Equatable {
+    public enum SignatureFailure: Sendable {
+        case invalid
+        case requiredButUnavailable
+    }
+
     public enum Kind: String, Sendable, Decodable {
         /// The helper's own steps (guest/near, "Answers").
         case line, request, fetch, refused, connect, pin, send, status, reply
@@ -463,6 +468,14 @@ public struct NearStop: Error, Sendable, Equatable {
     public let sent: Bool
     /// Technical detail for the log; never the key or a message's text.
     public let text: String
+
+    /// The helper reports these reply errors before returning any answer text.
+    public var signatureFailure: SignatureFailure? {
+        guard kind == .reply else { return nil }
+        if text.hasPrefix("response signature failed verification:") { return .invalid }
+        if text.hasPrefix("required response signature unavailable:") { return .requiredButUnavailable }
+        return nil
+    }
 
     public init(kind: Kind, code: Int? = nil, sent: Bool, text: String) {
         self.kind = kind

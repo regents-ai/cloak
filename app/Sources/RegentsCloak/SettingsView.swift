@@ -2235,21 +2235,15 @@ private struct PrivateCloudPane: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 SettingsDisclosureButton(
-                                    title: "Advanced transport & verification (\(settings.nearTor ? "Tor" : "Direct") · \(settings.nearRequireSignature ? "Sig required" : "Sig verified"))",
+                                    title: "Advanced transport & verification (\(settings.nearTor ? "Tor" : "Direct"))",
                                     isExpanded: $showProviderAdvanced
                                 )
                                 if showProviderAdvanced {
                                     Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
                                         Switch("Route through Tor", isOn: $settings.nearTor)
                                     }
-                                    Row(
-                                        "Require response signature",
-                                        note: "Fail closed if NEAR does not return a verifiable Ed25519 response signature (provider_tee or gateway). Tampered signatures are always rejected."
-                                    ) {
-                                        Switch("Require response signature", isOn: $settings.nearRequireSignature)
-                                    }
-                                    Row("Encryption", note: "Authenticates your per-request reply key and every field label via XChaCha20-Poly1305 AAD. Never downgrades to v2.") {
-                                        Text("\(Near.encryptionLabel) · XChaCha20-Poly1305")
+                                    Row("Encryption", note: "Encrypts your messages and request settings for the verified NEAR model.") {
+                                        Text(Near.encryptionLabel)
                                             .foregroundStyle(.secondary)
                                     }
                                 }

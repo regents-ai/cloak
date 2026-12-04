@@ -1031,18 +1031,6 @@ struct AgentsView: View {
                 }
             }
             LabeledContent {
-                Toggle("Require NEAR response signature", isOn: $settings.nearRequireSignature)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Require NEAR response signature")
-                    Text("Fail closed if NEAR omits an Ed25519 signature (tampered signatures are always rejected).")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            LabeledContent {
                 Toggle("Cover traffic", isOn: $settings.cover)
                     .toggleStyle(.switch)
                     .labelsHidden()
@@ -1346,23 +1334,23 @@ struct AgentsView: View {
             }
             if settings.doorNeuralPII {
                 DisclosureGroup(
-                    "On inspection error: \(settings.doorNeuralPIIFailurePolicy == .block ? "Block (fail-closed)" : "Degraded (regex-only)")",
+                    "If inspection fails · \(settings.doorNeuralPIIFailurePolicy == .block ? "Block" : "Use basic checks")",
                     isExpanded: Binding(
                         get: { showNeuralPIIFailurePolicy || settings.doorNeuralPIIFailurePolicy != .block },
                         set: { showNeuralPIIFailurePolicy = $0 }
                     )
                 ) {
-                    Picker("On inspection error", selection: $settings.doorNeuralPIIFailurePolicy) {
-                        Text("Block cloud sends").tag(NeuralPIIFailurePolicy.block)
-                        Text("Degraded (regex-only)").tag(NeuralPIIFailurePolicy.allowDegradedRegexOnly)
+                    Picker("If inspection fails", selection: $settings.doorNeuralPIIFailurePolicy) {
+                        Text("Block cloud requests").tag(NeuralPIIFailurePolicy.block)
+                        Text("Use basic checks").tag(NeuralPIIFailurePolicy.allowDegradedRegexOnly)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 310)
                     Text(
                         settings.doorNeuralPIIFailurePolicy == .block
-                            ? "Fail-closed (default): cloud sends are blocked if Neural PII is unloaded or fails inference."
-                            : "Degraded opt-in: cloud sends continue with deterministic regex + Private words masking and are visibly tagged degraded-regex-only."
+                            ? "Cloak blocks cloud requests if the on-device model can’t inspect them."
+                            : "Cloak continues with pattern checks and masks your Private words."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

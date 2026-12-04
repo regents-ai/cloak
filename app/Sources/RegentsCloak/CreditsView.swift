@@ -161,7 +161,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "Newmean PII Medium",
-            summary: "Opt-in 12.1 MB on-device neural PII detector powering Cloak's fail-closed Universal Privacy Shield.",
+            summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Privacy Shield.",
             license: "Apache-2.0",
             links: [
                 .init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium"),
