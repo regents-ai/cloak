@@ -162,6 +162,14 @@ public final class ModelDownload {
         partial.values.contains { $0 > 0 }
     }
 
+    public func installedFilesMatchPins() async throws -> Bool {
+        for file in files {
+            guard Checks.isInPlace(file, in: folder),
+                  try await Checks.sha256(folder.appending(path: file.path)) == file.sha256 else { return false }
+        }
+        return true
+    }
+
     public var isUnderWay: Bool {
         switch state {
         case .downloading, .waitingForNetwork, .retrying: true

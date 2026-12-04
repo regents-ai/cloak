@@ -151,6 +151,14 @@ def main() -> None:
         "answer_models": answer_models,
         "pins": [{"part": part, "path": path, "sha256": digest(part_file(part, path))} for part, path in parts],
     }
+    voice = next((m for m in models.values() if m.get("local_voice")), None)
+    if voice is not None:
+        manifest["local_voice"] = {
+            "name": voice["name"],
+            "label": voice["label"],
+            "memory": 0,
+            "files": [file(voice, entry) for entry in voice["files"]],
+        }
     if runtime_packs_out:
         manifest["runtime_packs"] = runtime_packs_out
     (resources / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

@@ -752,7 +752,7 @@ private struct Detail: View {
             }
             .sheet(item: $chat.inspectingSentReceipt) { receipt in
                 SentCloudReceiptSheet(
-                    receipt: receipt,
+                    receipt: chat.sentCloudReceipts[receipt.turnID] ?? receipt,
                     onClose: { chat.inspectingSentReceipt = nil })
             }
             .sheet(item: $chat.pendingCloudContinuation) { pending in
@@ -1127,12 +1127,54 @@ private struct TurnCard: View {
     let rewording: Chat.Rewording?
     let showNearSettings: () -> Void
     @State private var hovering = false
+    @State private var showingRequestStatus = false
+
+    private var sentReceipt: SentCloudReceipt? { chat.sentCloudReceipts[turn.id] }
+    private var isStarting: Bool { chat.autoStarting?.conversation == conversation }
+    private var isSending: Bool { chat.sending[turn.id] != nil }
+    private var isPreparingRequest: Bool { isSending || isStarting || rewording != nil }
+    private var mayHaveBeenSent: Bool { chat.sendStops[turn.id]?.reason.mayHaveGone ?? (sentReceipt != nil) }
+
+    private var requestEye: some View {
+        let label = if sentReceipt != nil || turn.answer != nil || mayHaveBeenSent {
+            "What Cloak sent"
+        } else if isPreparingRequest {
+            "Request details"
+        } else {
+            "Review cloud request"
+        }
+        return SymbolButton(label, symbol: "eye") {
+            if let sentReceipt {
+                chat.inspectingSentReceipt = sentReceipt
+            } else if isPreparingRequest || turn.answer != nil || mayHaveBeenSent {
+                showingRequestStatus = true
+            } else {
+                chat.openCloudReview(for: turn.id, in: conversation)
+            }
+        }
+        .popover(isPresented: $showingRequestStatus) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let sentReceipt {
+                    Button("What Cloak sent") {
+                        showingRequestStatus = false
+                        chat.inspectingSentReceipt = sentReceipt
+                    }
+                } else {
+                    Text(isPreparingRequest
+                        ? "Cloak is preparing the request. Details appear when it starts sending."
+                        : "Cloak no longer has the request details for this message.")
+                }
+            }
+            .padding(12)
+            .frame(width: 255, alignment: .leading)
+        }
+    }
 
     var body: some View {
         let near = mode == .near
         let sending = chat.sending[turn.id]
         let sendStop = chat.sendStops[turn.id]
-        let shrunk = !open && turn.answer == nil
+        let shrunk = !open && turn.answer == nil && sending == nil && rewording == nil
         let notSent = rewording == nil && shrunk && sending == nil
         // A rewording in this chat keeps its own card open.
         let opens = shrunk && chat.rewording?.conversation != conversation
@@ -1180,7 +1222,7 @@ private struct TurnCard: View {
                                 } label: {
                                     Label(
                                         CloudRequestInspector.replacementPillLabel(count: receipt.replacementCount),
-                                        systemImage: "checkmark.shield"
+                                        systemImage: "eye"
                                     )
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(.green)
@@ -1194,7 +1236,7 @@ private struct TurnCard: View {
                                 Button {
                                     chat.inspectingSentReceipt = receipt
                                 } label: {
-                                    Label("What Cloak sent", systemImage: "doc.text.magnifyingglass")
+                                    Label("What Cloak sent", systemImage: "eye")
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(.secondary)
                                         .padding(.horizontal, 7)
@@ -1210,14 +1252,17 @@ private struct TurnCard: View {
                                     .foregroundStyle(.secondary)
                                     .tip("Cloak restored \(receipt.restoredPlaceholderCount) recognized \(receipt.restoredPlaceholderCount == 1 ? "placeholder" : "placeholders") locally in this reply.")
                             }
-                        } else if let masked = chat.shieldedCounts[turn.id], masked > 0 {
-                            Label(CloudRequestInspector.replacementSummary(count: masked), systemImage: "checkmark.shield")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(.green.opacity(0.12), in: Capsule())
-                                .tip("Cloak replaced \(masked) \(masked == 1 ? "detail" : "details") before sending and restored recognized placeholders on this Mac.")
+                        } else {
+                            requestEye
+                            if let masked = chat.shieldedCounts[turn.id], masked > 0 {
+                                Label(CloudRequestInspector.replacementSummary(count: masked), systemImage: "checkmark.shield")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(.green.opacity(0.12), in: Capsule())
+                                    .tip("Cloak replaced \(masked) \(masked == 1 ? "detail" : "details") before sending and restored recognized placeholders on this Mac.")
+                            }
                         }
                         if let degraded = chat.degradedPrivacyTurns[turn.id] {
                             Label("Degraded · regex-only", systemImage: "exclamationmark.shield")
@@ -1306,69 +1351,43 @@ private struct TurnCard: View {
                 }
             }
             if let rewording {
-                Progress(chat: chat, started: rewording.started)
-            } else if open {
-                if !near {
+                HStack(spacing: 12) {
+                    requestEye
+                    Progress(chat: chat, started: rewording.started)
+                }
+            } else if open || sending != nil {
+                if open && !near {
                     Lights(
                         reworded: turn.reworded.map { !Chat.isBlank($0) } ?? false,
                         routed: mode == .token ? (chat.settings.tokenTor && chat.supervisor.phase == .running) : chat.supervisor.phase == .running,
                         linkable: mode == .token)
                 }
                 HStack(spacing: 12) {
-                    if !near {
+                    if open && !near && sending == nil && !isStarting {
                         SymbolButton("Rewrite", symbol: "pencil.line") { chat.reword(turn, in: conversation) }
-                            .disabled(!chat.canReword || sending != nil)
+                            .disabled(!chat.canReword)
                     }
-                    SymbolButton("Review cloud request", symbol: "eye") {
-                        chat.openCloudReview(for: turn.id, in: conversation)
-                    }
-                    .disabled(sending != nil)
-                    .tip("Inspect destination, outgoing text, replacements, included context, and spending before sending.")
+                    requestEye
                     if let sending {
                         Busy(title: "Sending", started: sending.started)
                         if chat.veniceMode.partial[turn.id] != nil {
                             Button("Stop") { chat.veniceMode.stop(turn.id) }
                                 .controlSize(.small)
                         }
-                    } else if let autoStart = chat.autoStarting, autoStart.conversation == conversation {
+                    } else if let autoStart = chat.autoStarting, isStarting {
                         Busy(title: "Starting Cloak", started: autoStart.started)
-                    }
-                    Spacer()
-                    let isAutoStartingHere = chat.autoStarting?.conversation == conversation
-                    let block = isAutoStartingHere ? nil : (near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode))
-                    let originalBlock = (isAutoStartingHere || turn.reworded == nil) ? nil : chat.originalBlock(in: mode)
-                    if let words = originalBlock ?? block {
-                        Text(words)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    // The way on from a reason Funds or the key fixes.
-                    if near, chat.nearMode.hasKey == false {
-                        Button("Settings…", action: showNearSettings)
-                    } else if !near, !isAutoStartingHere, chat.walletBlocks(in: mode) {
-                        Button("Funds…") { chat.showingWallet = true }
-                    }
-                    // Each press of Send or Send Original Text sends, one
-                    // under way or not.
-                    HStack(spacing: 0) {
-                        Button("Send", systemImage: "arrow.up") { chat.send(turn.id, in: conversation) }
-                            .buttonStyle(RoundButtonStyle(diameter: 20))
-                            .tip("Send")
-                            .disabled(block != nil || isAutoStartingHere)
-                        if turn.reworded != nil && !chat.settings.securityProfile.enforcesPromptRewriting {
-                            SendOptions(settings: chat.settings, blocked: originalBlock != nil || isAutoStartingHere) {
-                                chat.sendOriginal(turn.id, in: conversation)
-                            }
-                        }
+                    } else if open {
+                        Spacer()
+                        sendControls(near: near, stopped: sendStop)
                     }
                 }
-            } else if let sending {
-                Busy(title: "Sending", started: sending.started)
             } else if turn.answer == nil {
-                // Only its room: the mark is drawn over the press that opens
-                // the card, so its help shows.
-                NotSent(mayHaveGone: false)
-                    .hidden()
+                // Reserve room for the controls drawn above the card-opening hit area.
+                HStack {
+                    if mayHaveBeenSent || sentReceipt != nil { requestEye }
+                    NotSent(mayHaveGone: false)
+                }
+                .hidden()
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -1386,11 +1405,48 @@ private struct TurnCard: View {
                 .disabled(!opens)
             }
             if notSent {
-                NotSent(mayHaveGone: sendStop?.reason.mayHaveGone == true)
-                    .padding(16)
+                HStack {
+                    if mayHaveBeenSent || sentReceipt != nil { requestEye }
+                    NotSent(mayHaveGone: mayHaveBeenSent)
+                }
+                .padding(16)
             }
         }
         .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder
+    private func sendControls(near: Bool, stopped: Chat.SendStop?) -> some View {
+        let block = near ? chat.nearMode.sendBlock : chat.sendBlock(turn, in: mode)
+        let originalBlock = turn.reworded == nil ? nil : chat.originalBlock(in: mode)
+        if let words = originalBlock ?? block {
+            Text(words)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        if near, chat.nearMode.hasKey == false {
+            Button("Settings…", action: showNearSettings)
+        } else if !near, chat.walletBlocks(in: mode) {
+            Button("Funds…") { chat.showingWallet = true }
+        }
+        if mayHaveBeenSent || stopped != nil {
+            Button(mayHaveBeenSent ? "Send Again" : "Retry") { chat.send(turn.id, in: conversation) }
+                .controlSize(.small)
+                .tip(mayHaveBeenSent ? "The last request may already have reached the provider. Sending again can incur another charge." : "Retry this request.")
+                .disabled(block != nil)
+        } else {
+            HStack(spacing: 0) {
+                Button("Send", systemImage: "arrow.up") { chat.send(turn.id, in: conversation) }
+                    .buttonStyle(RoundButtonStyle(diameter: 20))
+                    .tip("Send")
+                    .disabled(block != nil)
+                if turn.reworded != nil && !chat.settings.securityProfile.enforcesPromptRewriting {
+                    SendOptions(settings: chat.settings, blocked: originalBlock != nil) {
+                        chat.sendOriginal(turn.id, in: conversation)
+                    }
+                }
+            }
+        }
     }
 }
 

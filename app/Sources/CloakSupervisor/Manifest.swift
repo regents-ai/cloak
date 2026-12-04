@@ -217,6 +217,8 @@ public struct Manifest: Codable, Sendable, Equatable {
     public var model: String
     /// Every model that can answer Local Llama chats, the least memory first.
     public var answerModels: [Model]
+    /// Optional on-device voice weights. Separate from chat inference choices.
+    public var localVoice: Model?
     public var pins: [Pin]
     /// Optional SHA-256-pinned runtime packs that can be downloaded on demand
     /// instead of shipping inside the base `.dmg`.
@@ -229,13 +231,15 @@ public struct Manifest: Codable, Sendable, Equatable {
         model: String,
         answerModels: [Model],
         pins: [Pin],
-        runtimePacks: [RuntimePack] = []
+        runtimePacks: [RuntimePack] = [],
+        localVoice: Model? = nil
     ) {
         self.release = release
         self.build = build
         self.cloakMemory = cloakMemory
         self.model = model
         self.answerModels = answerModels
+        self.localVoice = localVoice
         self.pins = pins
         self.runtimePacks = runtimePacks
     }
@@ -247,6 +251,7 @@ public struct Manifest: Codable, Sendable, Equatable {
         cloakMemory = try container.decode(UInt64.self, forKey: .cloakMemory)
         model = try container.decode(String.self, forKey: .model)
         answerModels = try container.decode([Model].self, forKey: .answerModels)
+        localVoice = try container.decodeIfPresent(Model.self, forKey: .localVoice)
         pins = try container.decode([Pin].self, forKey: .pins)
         runtimePacks = try container.decodeIfPresent([RuntimePack].self, forKey: .runtimePacks) ?? []
     }

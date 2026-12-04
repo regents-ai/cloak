@@ -9,6 +9,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser", exact: "1.8.2"),
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.8.1"),
         .package(url: "https://github.com/newmean-ai/pii", revision: "6e0d1376dbced7f1173eadd1cda3cbdeb5468a46"),
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: ["TTS"]),
     ],
     targets: [
         .target(name: "CloakControl"),
@@ -30,6 +31,7 @@ let package = Package(
             name: "RegentsCloak",
             dependencies: [
                 "CloakControl", "CloakSupervisor", "CloakChat", "CloakDarkbloom", "CloakDoor",
+                .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
             ]),
         .executableTarget(

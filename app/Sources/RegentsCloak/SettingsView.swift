@@ -936,9 +936,40 @@ private struct GeneralPane: View {
             Section("Local Voice") {
                 Row(
                     "Read replies aloud automatically",
-                    note: "Speaks new answers using macOS's offline voice synthesizer. Both dictation and read-aloud run 100% on this Mac — audio never leaves this Mac."
+                    note: "Reads new answers aloud on this Mac. Dictation and read-aloud work offline."
                 ) {
                     Switch("Read replies aloud automatically", isOn: $settings.localVoiceAutoSpeak)
+                }
+                if let download = LocalVoice.modelDownload {
+                    Row(
+                        download.model.label,
+                        note: "Download this English voice from Hugging Face, then choose to use it for English replies offline."
+                    ) {
+                        if download.state == .installed {
+                            HStack {
+                                Switch("Use downloaded voice", isOn: $settings.localUseDownloadedVoice)
+                                Button("Download Again") { download.repair() }
+                                    .controlSize(.small)
+                            }
+                        } else if download.isUnderWay {
+                            Button("Pause") { download.pause() }
+                                .controlSize(.small)
+                        } else {
+                            let title = download.hasPartials ? "Continue Download" : "Download"
+                            Button("\(title) (\(DownloadSection.text(download.total)))") { download.start() }
+                                .controlSize(.small)
+                                .disabled(download.blocked != nil)
+                        }
+                    }
+                    if download.isUnderWay {
+                        ProgressView(value: Double(download.done), total: Double(max(download.total, 1))) {
+                            Text(DownloadSection.status(download.state))
+                        }
+                        .font(.caption)
+                    } else if download.state != .installed,
+                              let note = download.blocked.map(DownloadSection.text) ?? DownloadSection.note(download) {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Section("Quick Bar & Shortcuts") {

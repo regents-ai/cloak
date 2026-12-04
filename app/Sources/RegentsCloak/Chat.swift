@@ -1011,7 +1011,7 @@ final class Chat {
     /// Token Inference, no wallet, or, as the network last showed the
     /// wallet, no funds; in V, the chain at the latest block read showing
     /// the deposit closed. A V send with no deposit goes, and the payer
-    /// answers it. A send under way never turns it off.
+    /// answers it. The card hides this action while a request is under way.
     /// Whether Token Inference currently routes to Venice (`settings.payProvider == .venice`).
     /// Toggling between Venice and Boundless works both before the first message and mid-chat.
     func usesVenice(for conversation: Conversation?) -> Bool {

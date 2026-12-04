@@ -71,6 +71,7 @@ final class AppSettings {
         case doorNeuralPIIFailurePolicy
         case doorPrivateTerms
         case localVoiceAutoSpeak
+        case localUseDownloadedVoice
         case spendGuardEnabled
         case spendDailyLimitUSD
         case spendMonthlyLimitUSD
@@ -1413,6 +1414,18 @@ final class AppSettings {
         }
     }
 
+    var localUseDownloadedVoice: Bool {
+        get {
+            access(keyPath: \.localUseDownloadedVoice)
+            return defaults.bool(forKey: Key.localUseDownloadedVoice.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.localUseDownloadedVoice) {
+                defaults.set(newValue, forKey: Key.localUseDownloadedVoice.rawValue)
+            }
+        }
+    }
+
     // MARK: - Local Spend Guardrails (Deterministic, Outside the LLM)
 
     var spendGuardEnabled: Bool {
@@ -1576,6 +1589,7 @@ final class AppSettings {
             case .doorNeuralPIIFailurePolicy: withMutation(keyPath: \.doorNeuralPIIFailurePolicy, remove)
             case .doorPrivateTerms: withMutation(keyPath: \.doorPrivateTerms, remove)
             case .localVoiceAutoSpeak: withMutation(keyPath: \.localVoiceAutoSpeak, remove)
+            case .localUseDownloadedVoice: withMutation(keyPath: \.localUseDownloadedVoice, remove)
             case .spendGuardEnabled: withMutation(keyPath: \.spendGuardEnabled, remove)
             case .spendDailyLimitUSD: withMutation(keyPath: \.spendDailyLimitUSD, remove)
             case .spendMonthlyLimitUSD: withMutation(keyPath: \.spendMonthlyLimitUSD, remove)

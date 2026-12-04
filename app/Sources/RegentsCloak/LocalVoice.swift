@@ -1,6 +1,9 @@
 import AppKit
 import AVFoundation
 import CloakChat
+import CloakSupervisor
+import FluidAudio
+import NaturalLanguage
 import Observation
 import os
 import Speech
@@ -10,7 +13,7 @@ import SwiftUI
 /// - Offline dictation powered by Apple's macOS 26 `SpeechAnalyzer` +
 ///   `SpeechTranscriber` (strictly local by design — zero cloud endpoint and
 ///   never triggers Apple's legacy cloud speech recognition prompt).
-/// - Offline read-aloud powered by `AVSpeechSynthesizer` (zero network).
+/// - Offline read-aloud powered by macOS or the explicitly installed local voice.
 ///
 /// All dictation and read-aloud lifecycles share a single mutually-exclusive
 /// explicit `Phase` state machine so dictation and TTS can never overlap,
@@ -107,8 +110,27 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         case downloading(token: UUID, setupTask: Task<Void, Never>, progress: Progress)
         case listening(ListeningSession)
         case speaking(turnID: UUID, utteranceID: ObjectIdentifier)
+        case speakingWithModel(turnID: UUID, SpeechPlayback)
         case error(String, settingsPane: SettingsPane?)
     }
+
+    @MainActor
+    private final class SpeechPlayback {
+        let engine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        var task: Task<Void, Never>?
+
+        func stop() {
+            task?.cancel()
+            player.stop()
+            engine.stop()
+        }
+    }
+
+    static let modelDownload = Launch.manifest.localVoice.map {
+        ModelDownload(model: $0, manifest: Launch.manifest, layout: Launch.layout)
+    }
+    @ObservationIgnored private var supertonic: (model: Supertonic3Manager, style: Supertonic3VoiceStyle)?
 
     @ObservationIgnored private var phase: Phase = .idle
     /// Observable projection updated strictly by `transition(to:)`.
@@ -180,6 +202,8 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
             if synthesizer.isSpeaking {
                 synthesizer.stopSpeaking(at: .immediate)
             }
+        case .speakingWithModel(_, let playback):
+            playback.stop()
         }
 
         phase = next
@@ -195,7 +219,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
             state = .downloading
         case .listening:
             state = .listening
-        case .speaking(let turnID, _):
+        case .speaking(let turnID, _), .speakingWithModel(let turnID, _):
             level = 0
             state = .speaking(turnID)
         case .error(let message, let pane):
@@ -210,7 +234,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
             return current == token
         case .listening(let session):
             return session.token == token
-        case .idle, .speaking, .error:
+        case .idle, .speaking, .speakingWithModel, .error:
             return false
         }
     }
@@ -487,9 +511,15 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
             stopSpeaking()
             return
         }
+        if AppSettings.standard.localUseDownloadedVoice, Self.replyLanguage(spoken) == "en" {
+            speakWithDownloadedVoice(spoken, turnID: turnID)
+            return
+        }
         let utterance = AVSpeechUtterance(string: spoken)
-        utterance.voice = preferredOfflineVoice()
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.voice = Self.preferredOfflineVoice(for: spoken)
+        // The AVFoundation rate scale is nonlinear. This produces about 1.5×
+        // the default playback speed with the Mac's natural English voice.
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate + 0.0875)
         let utteranceID = ObjectIdentifier(utterance)
         // Tears down any active dictation or prior speech utterance first.
         transition(to: .speaking(turnID: turnID, utteranceID: utteranceID))
@@ -497,9 +527,77 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func stopSpeaking() {
-        if case .speaking = phase {
+        if speakingTurn != nil {
             transition(to: .idle)
         }
+    }
+
+    private func speakWithDownloadedVoice(_ text: String, turnID: UUID) {
+        let playback = SpeechPlayback()
+        transition(to: .speakingWithModel(turnID: turnID, playback))
+        playback.task = Task { [weak self, weak playback] in
+            guard let self, let playback, self.isCurrentPlayback(playback), !Task.isCancelled else { return }
+            do {
+                guard let download = Self.modelDownload, download.state == .installed else {
+                    transition(to: .error("Download Supertonic 3 in Local Voice settings to use it.", settingsPane: nil))
+                    return
+                }
+                let directory = Launch.layout.model(download.model)
+                let voice: (model: Supertonic3Manager, style: Supertonic3VoiceStyle)
+                if let supertonic {
+                    voice = supertonic
+                } else {
+                    guard try await download.installedFilesMatchPins() else {
+                        if isCurrentPlayback(playback) {
+                            transition(to: .error("The downloaded voice files changed. Download Supertonic 3 again in Local Voice settings.", settingsPane: nil))
+                        }
+                        return
+                    }
+                    try Task.checkCancellation()
+                    // Cloak's explicit Download button fetches the pinned files.
+                    // The synthesizer only reads that cache, even if an asset is missing.
+                    ModelHub.offlineMode = true
+                    let model = Supertonic3Manager(
+                        directory: directory, computeUnits: .cpuAndNeuralEngine, vectorEstimator: .dynamic(.int4))
+                    try await model.initialize()
+                    try Task.checkCancellation()
+                    let style = try Supertonic3VoiceStyle.load(from: directory.appending(path: "supertonic-3/voice_styles/F1.json"))
+                    voice = (model, style)
+                    supertonic = voice
+                }
+                let (samples, _) = try await voice.model.synthesize(text: text, language: "en", style: voice.style, speed: 1.5)
+                try Task.checkCancellation()
+                guard isCurrentPlayback(playback) else { return }
+                guard !samples.isEmpty,
+                      let format = AVAudioFormat(standardFormatWithSampleRate: Double(Supertonic3Constants.sampleRate), channels: 1),
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+                      let channel = buffer.floatChannelData?[0]
+                else { throw CocoaError(.fileReadCorruptFile) }
+                buffer.frameLength = AVAudioFrameCount(samples.count)
+                samples.withUnsafeBufferPointer { source in
+                    if let start = source.baseAddress { channel.update(from: start, count: source.count) }
+                }
+                playback.engine.attach(playback.player)
+                playback.engine.connect(playback.player, to: playback.engine.mainMixerNode, format: format)
+                try playback.engine.start()
+                playback.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self, weak playback] _ in
+                    Task { @MainActor in
+                        guard let self, let playback, self.isCurrentPlayback(playback) else { return }
+                        self.transition(to: .idle)
+                    }
+                }
+                playback.player.play()
+            } catch {
+                if isCurrentPlayback(playback) && !Task.isCancelled {
+                    transition(to: .error("Supertonic 3 couldn’t read this reply. Check the downloaded voice in Local Voice settings.", settingsPane: nil))
+                }
+            }
+        }
+    }
+
+    private func isCurrentPlayback(_ playback: SpeechPlayback) -> Bool {
+        if case .speakingWithModel(_, let active) = phase { return playback === active }
+        return false
     }
 
     func stopAll() {
@@ -525,20 +623,31 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
 
     // MARK: - Helpers
 
-    private func preferredOfflineVoice() -> AVSpeechSynthesisVoice? {
-        let language = Locale.current.language.languageCode?.identifier ?? "en"
+    private static func replyLanguage(_ text: String) -> String {
+        let recognized = text.count >= 40 ? NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue : nil
+        return recognized.flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
+            ?? Locale.current.language.languageCode?.identifier ?? "en"
+    }
+
+    static func preferredOfflineVoice(for text: String = "") -> AVSpeechSynthesisVoice? {
+        let locale = Locale.current
+        let localLanguage = locale.language.languageCode?.identifier ?? "en"
+        let recognized = text.count >= 40 ? NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue : nil
+        let language = recognized.flatMap { Locale.Language(identifier: $0).languageCode?.identifier } ?? localLanguage
+        let tag = language == localLanguage
+            ? locale.identifier.replacingOccurrences(of: "_", with: "-")
+            : recognized ?? language
         let matching = AVSpeechSynthesisVoice.speechVoices().filter {
-            $0.language.lowercased().hasPrefix(language.lowercased())
+            Locale.Language(identifier: $0.language).languageCode?.identifier == language
         }
-        if let premium = matching.first(where: { $0.quality == .premium }) {
-            return premium
+        for quality: AVSpeechSynthesisVoiceQuality in [.premium, .enhanced] {
+            let voices = matching.filter { $0.quality == quality }
+            if let voice = voices.first(where: { $0.language.caseInsensitiveCompare(tag) == .orderedSame }) ?? voices.first {
+                return voice
+            }
         }
-        if let enhanced = matching.first(where: { $0.quality == .enhanced }) {
-            return enhanced
-        }
-        return AVSpeechSynthesisVoice(language: Locale.current.identifier)
-            ?? matching.first
-            ?? AVSpeechSynthesisVoice(language: "en-US")
+        return AVSpeechSynthesisVoice(language: tag)
+            ?? AVSpeechSynthesisVoice(language: localLanguage)
     }
 
     private static func requestMicrophoneAuthorization() async -> Bool {

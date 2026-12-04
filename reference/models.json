@@ -1,6 +1,130 @@
 {
   "models": [
     {
+      "name": "supertonic-3-english-f1",
+      "label": "Supertonic 3 (English)",
+      "local_voice": true,
+      "repo": "FluidInference/supertonic-3-coreml",
+      "revision": "2b5b939dfa1bca362c5212dcafeb8aadde90b1bc",
+      "license": "bigscience-openrail-m",
+      "files": [
+        {
+          "path": "supertonic-3/DurationPredictor_v2.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "DurationPredictor_v2.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "d8bfa7996e1b4c0e26c9c1edc3861f28726bbd30f74d4a7519e69ef78c1b2d1c"
+        },
+        {
+          "path": "supertonic-3/DurationPredictor_v2.mlmodelc/coremldata.bin",
+          "remote_path": "DurationPredictor_v2.mlmodelc/coremldata.bin",
+          "size": 426,
+          "sha256": "f4f1630670632dd149787fb6ea4f934ab915c390a88d87a4e825ca58f041b4b2"
+        },
+        {
+          "path": "supertonic-3/DurationPredictor_v2.mlmodelc/model.mil",
+          "remote_path": "DurationPredictor_v2.mlmodelc/model.mil",
+          "size": 105229,
+          "sha256": "0c9c67236d575b2b8f0077815e0b57a30cc7d770dead3ad068fc060c68e33920"
+        },
+        {
+          "path": "supertonic-3/DurationPredictor_v2.mlmodelc/weights/weight.bin",
+          "remote_path": "DurationPredictor_v2.mlmodelc/weights/weight.bin",
+          "size": 1797952,
+          "sha256": "7f709c544087966d6b2538ac50b7a4014d6e1049e21d713cf3bc71c4c5b9307c"
+        },
+        {
+          "path": "supertonic-3/TextEncoder_v2.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "TextEncoder_v2.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "973b90afda5d837c037cef2dcbbda275f005eeeb55f2712ca6fbcfa68220f5b5"
+        },
+        {
+          "path": "supertonic-3/TextEncoder_v2.mlmodelc/coremldata.bin",
+          "remote_path": "TextEncoder_v2.mlmodelc/coremldata.bin",
+          "size": 432,
+          "sha256": "c1177e3e03cc4130e5dca18eb007f20573bf95d3938abf62ab2d3470b04cbe7f"
+        },
+        {
+          "path": "supertonic-3/TextEncoder_v2.mlmodelc/model.mil",
+          "remote_path": "TextEncoder_v2.mlmodelc/model.mil",
+          "size": 158547,
+          "sha256": "b0fd5d9a34a301221194a90aa2ba9133b34ed981209f5e6c7b89733c1491074b"
+        },
+        {
+          "path": "supertonic-3/TextEncoder_v2.mlmodelc/weights/weight.bin",
+          "remote_path": "TextEncoder_v2.mlmodelc/weights/weight.bin",
+          "size": 18022016,
+          "sha256": "7c7afa5d02426a8a363c9cef0e27ce64a5c57a67d1a59f60aac0ac58ffb9877f"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "80871af6de2b6746f402f61e8b5053b78a1b2d91df282f956d55e3af07c92e19"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/coremldata.bin",
+          "size": 634,
+          "sha256": "f204b73d4dfd278f0dcbd245976271dd968527a825f2e6f84118ba98604b6194"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/model.mil",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/model.mil",
+          "size": 396066,
+          "sha256": "3a725a465711ec7e9947e6402070c561a474cb366c7f9741cc37ba7d18c4ffb6"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/weights/weight.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/weights/weight.bin",
+          "size": 32152032,
+          "sha256": "16ec8917b2424f1004b9cd395912c74ab47ff4bc3e1712c7bf06c07a0d9729d2"
+        },
+        {
+          "path": "supertonic-3/Vocoder.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "Vocoder.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "4fe1b825137629a96dc58a1339bc4ece32041b755f99d638f21a153f2e7faed6"
+        },
+        {
+          "path": "supertonic-3/Vocoder.mlmodelc/coremldata.bin",
+          "remote_path": "Vocoder.mlmodelc/coremldata.bin",
+          "size": 388,
+          "sha256": "dbf54fc98879ee1c9a213452e16d09367f3c34ad489b175bcae7ef5f74f8d121"
+        },
+        {
+          "path": "supertonic-3/Vocoder.mlmodelc/model.mil",
+          "remote_path": "Vocoder.mlmodelc/model.mil",
+          "size": 75626,
+          "sha256": "5f57d6b16a4ee7237e046a423c265aa2c487857eb0003bba1c89fa66e577353f"
+        },
+        {
+          "path": "supertonic-3/Vocoder.mlmodelc/weights/weight.bin",
+          "remote_path": "Vocoder.mlmodelc/weights/weight.bin",
+          "size": 50672512,
+          "sha256": "b45e4c17a45cc4de30dcedae9f662548aa35f8f9763632c342b8bbef3089fcee"
+        },
+        {
+          "path": "supertonic-3/tts.json",
+          "remote_path": "tts.json",
+          "size": 8253,
+          "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09"
+        },
+        {
+          "path": "supertonic-3/unicode_indexer.json",
+          "remote_path": "unicode_indexer.json",
+          "size": 277676,
+          "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f"
+        },
+        {
+          "path": "supertonic-3/voice_styles/F1.json",
+          "remote_path": "voice_styles/F1.json",
+          "size": 292046,
+          "sha256": "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2"
+        }
+      ]
+    },
+    {
       "name": "reference",
       "role": "The captured reference rewriter (spec S18). Runs only on suitable high-memory hardware for comparison; never ships.",
       "repo": "Qwen/Qwen3.8-Flash-Next",

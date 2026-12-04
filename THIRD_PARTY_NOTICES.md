@@ -20,6 +20,8 @@ Regents Cloak integrates with and bundles the following upstream projects, open-
 
 ## Bundled Open-Source Software & Licenses
 
+**FluidAudio 0.18.5** powers the optional Supertonic 3 read-aloud voice. [Source and Apache-2.0 license](https://github.com/FluidInference/FluidAudio/tree/84f3724aa6fd7b53cb90360270acdf0276665fb4).
+
 ### 1. llama.cpp (`b12858`)
 - **Source:** https://github.com/ggml-org/llama.cpp
 - **License:** MIT License
@@ -254,6 +256,8 @@ SOFTWARE.
 ## Optional Downloaded Open-Weight Local Models
 
 Local model weights are downloaded directly from HuggingFace on user request and verified by SHA-256 against `reference/models.json`.
+
+The optional **Supertonic 3** English voice is by Supertone, with Core ML conversion by FluidInference. [Model source and OpenRAIL-M license](https://huggingface.co/FluidInference/supertonic-3-coreml/tree/2b5b939dfa1bca362c5212dcafeb8aadde90b1bc).
 
 | Model | Maintainer / Quantizer | Repository | License |
 |---|---|---|---|
