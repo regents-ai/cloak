@@ -58,7 +58,7 @@ struct ChatView: View {
             guard flags == .command, let key = event.charactersIgnoringModifiers else { return false }
             switch key {
             case "n" where chat.isOpen:
-                chat.newConversation()
+                chat.newConversation(choosingModel: true)
                 return true
             case "1":
                 chat.selectMode(.llama)
@@ -142,7 +142,7 @@ private struct Sidebar: View {
         }
         VStack(spacing: 0) {
             Button {
-                chat.newConversation()
+                chat.newConversation(choosingModel: true)
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: "square.and.pencil")
@@ -3343,11 +3343,10 @@ let torSymbol = "point.3.connected.trianglepath.dotted"
 /// `Venice · ...`, `Boundless · ...`, `zkAPI · ...`) and groups This Mac, Cloud providers, and
 /// optional task suggestions cleanly inside one popover.
 private struct TitlebarModePill: View {
-    let chat: Chat
+    @Bindable var chat: Chat
     let kind: Chat.Kind
     let showLlamaSettings: () -> Void
     let showNearSettings: () -> Void
-    @State private var showingPicker = false
     @State private var localServerModels: [DiscoveredLocalModel]?
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -3407,7 +3406,7 @@ private struct TitlebarModePill: View {
                 selected: kind == .llama
             ) {
                 if kind != .llama { chat.selectMode(.llama) }
-                showingPicker = false
+                chat.showingModelPicker = false
             }
             .help(saved.displayName)
         }
@@ -3421,7 +3420,7 @@ private struct TitlebarModePill: View {
             ) {
                 chat.settings.selectExternalLocal(model)
                 if kind != .llama { chat.selectMode(.llama) }
-                showingPicker = false
+                chat.showingModelPicker = false
             }
             .help(model.displayName)
         }
@@ -3436,8 +3435,7 @@ private struct TitlebarModePill: View {
 
     var body: some View {
         Button {
-            if !showingPicker { localServerModels = nil }
-            showingPicker.toggle()
+            chat.showingModelPicker.toggle()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbol)
@@ -3457,7 +3455,7 @@ private struct TitlebarModePill: View {
             }
             .padding(.horizontal, 4)
         }
-        .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
+        .popover(isPresented: $chat.showingModelPicker, arrowEdge: .bottom) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if hasTurnsLocked {
@@ -3542,7 +3540,7 @@ private struct TitlebarModePill: View {
                                 if kind != .llama {
                                     chat.selectMode(.llama)
                                 }
-                                showingPicker = false
+                                chat.showingModelPicker = false
                                 if dl.state != .installed {
                                     showLlamaSettings()
                                 }
@@ -3585,7 +3583,7 @@ private struct TitlebarModePill: View {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
                                     chat.selectPayProvider(.boundless)
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                 }
                             }
                             if profile.allowsNear {
@@ -3599,7 +3597,7 @@ private struct TitlebarModePill: View {
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.near)
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                 }
                             }
                             if profile.allowsTokenInference {
@@ -3613,7 +3611,7 @@ private struct TitlebarModePill: View {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
                                     chat.selectPayProvider(.venice)
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                 }
                             }
                             if profile.allowsZkAPI {
@@ -3626,7 +3624,7 @@ private struct TitlebarModePill: View {
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.v)
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                 }
                             }
                         }
@@ -3650,7 +3648,7 @@ private struct TitlebarModePill: View {
                                     selected: false
                                 ) {
                                     chat.applySmartPrivate(preset)
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                 }
                             }
                         }
@@ -3659,20 +3657,20 @@ private struct TitlebarModePill: View {
                     Divider()
                     HStack(spacing: 12) {
                         Button("Local Models…") {
-                            showingPicker = false
+                            chat.showingModelPicker = false
                             showLlamaSettings()
                         }
                         .buttonStyle(.link)
                         if chat.settings.securityProfile.allowsAnyCloud {
                             if kind == .near {
                                 Button("NEAR Settings…") {
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                     showNearSettings()
                                 }
                                 .buttonStyle(.link)
                             } else if kind != .llama {
                                 Button("Funds…") {
-                                    showingPicker = false
+                                    chat.showingModelPicker = false
                                     chat.showingWallet = true
                                 }
                                 .buttonStyle(.link)
@@ -3680,7 +3678,7 @@ private struct TitlebarModePill: View {
                         }
                         Spacer()
                         Button("Tour") {
-                            showingPicker = false
+                            chat.showingModelPicker = false
                             chat.showingTour = true
                         }
                         .buttonStyle(.link)
@@ -3693,6 +3691,7 @@ private struct TitlebarModePill: View {
             .frame(width: 348)
             .frame(maxHeight: 620)
             .task {
+                localServerModels = nil
                 let models = await LocalServerDiscovery.discover()
                 if !Task.isCancelled { localServerModels = models }
             }

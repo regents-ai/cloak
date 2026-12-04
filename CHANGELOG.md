@@ -6,6 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 ## v0.6.9 (Beta) — 2026-12-04
 
+- New Chat opens the model picker, including when you press Command-N.
 - NEAR replies show signature verification on the message, with details and a link to the full response.
 - Click anywhere on a Settings dropdown row to open it. Help and refresh buttons remain separate controls.
 - Choose detected server models alongside built-in models in Chat. Local Models also puts running servers next to the built-in downloads.

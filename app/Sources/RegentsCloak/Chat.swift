@@ -381,6 +381,8 @@ final class Chat {
     @ObservationIgnored var onAnswerArrived: ((UUID) -> Void)?
     /// The Funds sheet is shown, for the conversation in front.
     var showingWallet = false
+    var showingModelPicker = false
+    private var chooseModelWhenOpened = false
     /// The 3-step hardware-aware Welcome Tour sheet is shown.
     var showingTour = false
     /// Step to open the Welcome Tour on (`0` by default; `1` when opened from Local Agent Box).
@@ -1212,8 +1214,12 @@ final class Chat {
             self.conversations = conversations.sorted { $0.created > $1.created }
             self.unreadable = unreadable
             access = .open(store)
-            newConversation()
-            selection = self.conversations.first?.id
+            let chooseModel = chooseModelWhenOpened
+            chooseModelWhenOpened = false
+            newConversation(choosingModel: chooseModel)
+            if !chooseModel {
+                selection = self.conversations.first?.id
+            }
             wallet.deposits = DepositStore(folder: wallet.folder, key: key)
             await wallet.find()
         } catch {
@@ -1225,8 +1231,11 @@ final class Chat {
     /// Shows the empty conversation, made if there is none. It is saved with
     /// its first turn. One whose first message is being reworded is not
     /// empty for this.
-    func newConversation() {
-        guard isOpen else { return }
+    func newConversation(choosingModel: Bool = false) {
+        guard isOpen else {
+            if choosingModel { chooseModelWhenOpened = true }
+            return
+        }
         if let empty = conversations.first(where: {
             $0.turns.isEmpty && $0.id != rewording?.conversation && $0.id != autoStarting?.conversation
         }) {
@@ -1236,6 +1245,7 @@ final class Chat {
             conversations.insert(conversation, at: 0)
             selection = conversation.id
         }
+        if choosingModel { showingModelPicker = true }
     }
 
     /// The quick prompt's Return: a new V chat whose box holds `text`, as if

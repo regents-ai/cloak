@@ -1095,8 +1095,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 conversations.kind = resolved
             }
-        } else if conversations.isOpen {
-            conversations.newConversation()
+        } else {
+            conversations.newConversation(choosingModel: true)
         }
         showChat()
         publishWidgetSnapshot()
