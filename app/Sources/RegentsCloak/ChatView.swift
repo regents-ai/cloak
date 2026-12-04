@@ -1644,7 +1644,7 @@ private struct LlamaCard: View {
                                     .background(Color.primary.opacity(0.06), in: Capsule())
                             }
                             .buttonStyle(.plain)
-                            .tip("Open a linked cloud chat (NEAR E2EE v3 or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
+                            .tip("Open a linked cloud chat (NEAR \(Near.encryptionLabel) or another allowed provider) and review the exact outgoing request before sending. Local files and memory stay on this Mac.")
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                     }

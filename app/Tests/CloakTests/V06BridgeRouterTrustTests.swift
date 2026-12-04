@@ -303,7 +303,7 @@ struct V06BridgeRouterTrustTests {
             providerName: "NEAR AI",
             modelName: "Qwen/Qwen3.8-27B",
             destination: "NEAR · Qwen3.8-27B",
-            transport: "Direct HTTPS · hardware-attested NEAR enclave · E2EE v3",
+            transport: "Direct HTTPS · hardware-attested NEAR enclave · E2EE v4",
             outgoingText: "Draft an email to [PERSON_1] at [EMAIL_1] about Project Orion.",
             wireMessages: [
                 CloudWireMessage(index: 0, role: "user", content: "Draft an email to [PERSON_1] at [EMAIL_1] about Project Orion."),

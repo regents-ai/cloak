@@ -1637,7 +1637,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .local: "On this Mac (Local · $0)"
-        case .near: "NEAR · Hardware TEE (E2EE v3)"
+        case .near: "NEAR · Hardware TEE (\(Near.encryptionLabel))"
         case .venice: "Venice · Base USDC / Key"
         case .tempo: "Boundless · Tempo USDC.e"
         case .zkapi: "zkAPI · Unlinkable ETH"
@@ -1647,7 +1647,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     var shortTitle: String {
         switch self {
         case .local: "On this Mac"
-        case .near: "NEAR (E2EE v3)"
+        case .near: "NEAR (\(Near.encryptionLabel))"
         case .venice: "Venice · Base"
         case .tempo: "Boundless · Tempo"
         case .zkapi: "zkAPI"

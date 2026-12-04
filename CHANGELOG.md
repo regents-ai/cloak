@@ -2,6 +2,10 @@
 
 All notable changes to Cloak are documented in this file.
 
+## Unreleased
+
+- NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply. A failed v4 request stops without switching to an older protocol.
+
 ## v0.6.7 (Beta) — 2026-12-03
 
 - The Mac disk image opens with a continuous midnight-blue and purple gradient, a narrow glass seam, and a lavender arrow pointing from Cloak to Applications.

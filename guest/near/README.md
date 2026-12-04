@@ -256,65 +256,43 @@ missing, malformed or false is refused.
   proof it was sent under passed.
 - **The request.** `POST /v1/chat/completions` with the key as a Bearer
   token, `X-Signing-Algo: ed25519`, `X-Client-Pub-Key`, `X-Model-Pub-Key`
-  (the key the proof checked), `X-Encryption-Version: 2`,
-  `X-Encrypt-All-Fields: true`, `x-no-aliasing: true` and
-  `Accept-Encoding: identity`. Replies are not streamed: a request with
+  (the key the proof checked), `X-Encryption-Version: 4`,
+  `x-no-aliasing: true` and `Accept-Encoding: identity`. Replies are not streamed: a request with
   `stream: true` is refused.
 - **The key.** It is used only in the Authorization header. It is never
   kept or logged, and if NEAR's answer quotes it back, it is replaced in the
   whole answer before the answer's start goes into a `Stop`, so no part of
   it is left where the start is cut.
-- **Reply key.** A new one for every request, never kept.
+- **Reply identity.** A fresh Ed25519 public key identifies each request.
+  The client also uses a fresh request nonce and X25519 ephemeral key.
 
 ## What is encrypted
 
-NEAR's end-to-end encryption, version 2, in all-fields mode, as NEAR's guide
-documents it: each field is sealed on its own with X25519 against the
-model's key, HKDF-SHA256 and XChaCha20-Poly1305. Sealed for the model key
-the proof checked:
+The v4 request seals the whole normalized chat JSON, including messages,
+roles, tools, and generation settings. The outer body carries the model,
+`stream: false`, and `encrypted_request`. An X25519 exchange with the
+attested model key supplies the shared secret. HKDF-SHA256 and
+XChaCha20-Poly1305 protect the padded request. The envelope authenticates
+the reply public key, endpoint, model and stream flag, and includes a
+timestamp and unique request nonce for the proxy's replay check.
 
-- in each message: the content (a list of parts goes as its JSON), the
-  name, `reasoning_content`, `reasoning`, `refusal`, and each tool call's
-  function name and arguments. Text that happens to read as a JSON list goes
-  as one text part, because NEAR's model server reads opened content that
-  parses as a list as a list of parts;
-- in each tool: its name, description and parameters (as their JSON);
-- the function name in an object `tool_choice`.
+The model derives a reply key from the request secret and a fresh response
+salt. Cloak accepts the complete authenticated JSON in `encrypted_response`
+and ignores outer routing and billing fields. If it verifies a receipt, it
+uses the authenticated reply's ID and checks the signature over the exact
+encrypted request and response bytes.
 
-In the reply, each choice's content, `reasoning_content`, `reasoning`,
-`refusal` and each tool call's function name and arguments are opened with
-the request's reply key. A field that does not open refuses the whole reply;
-nothing is passed on in plain text.
-
-Refused before anything is fetched, because NEAR's encryption would leave
-them in plain text: any request field outside the messages, the tools, the
-tool choice and the plain settings below (for example `response_format`,
-`user`, `metadata`, `functions` or `logprobs`); any other message field
-(such as `audio`); and tools other than functions, which have NEAR run a
-tool itself. Refused in a reply: log probabilities, audio and the old
-`function_call`, none of which the request can ask for.
-
-NEAR's SDK, in all four of its languages, sends only version 3, which also
-ties each sealed field to its place in the request and to the reply key.
-Version 2 is not deprecated: NEAR's guide and its model server's
-compatibility notes still describe it, and NEAR's gateway takes versions 1
-to 3.
+Cloak still limits the helper to non-streaming chat and function tools.
+Failed requests or replies stop without a protocol downgrade.
 
 ## What NEAR's gateway still sees
 
-From the research, section 4.5:
-
-- the account and key;
-- the model, `X-Model-Pub-Key` and `X-Client-Pub-Key`;
-- how many messages there are, their roles, and tool call ids;
-- every field's length: a sealed field is its text plus 72 bytes, in hex;
-- the settings sent in plain: `temperature`, `top_p`, `max_tokens`,
-  `max_completion_tokens`, `n`, `seed`, `stop` (whose sequences are text),
-  `presence_penalty`, `frequency_penalty`, `parallel_tool_calls` and
-  `stream`;
-- usage counts, response ids, finish reasons and timing;
-- the Tor exit's address, or on the direct route the Mac's internet
-  address.
+- the account and its API key;
+- the model, stream flag, model public key and client public key;
+- the padded message sizes and timing;
+- the response ID, model and the routing and usage fields the proxy
+  exposes for billing;
+- the Tor exit's address or the Mac's internet address on the direct route.
 
 ## What Intel sees
 
@@ -360,13 +338,9 @@ a proof for the model is kept within its age.
 - **Where the images came from.** The pins are what NEAR's servers presented
   on 19 November 2026; NEAR publishes no signed list of expected values, and
   no container signatures are checked.
-- **Who wrote a reply.** Version 2 replies are not tied to their sender:
-  anyone who sees `X-Client-Pub-Key`, NEAR's gateway included, can seal a
-  reply for it. NEAR's response signatures would tie a reply to the model,
-  and they are not checked yet.
-- **Streaming.** Refused for now. Real replies did open on 19 November 2026,
-  for `z-ai/glm-5.3-flash` and `Qwen/Qwen3.8-27B` in all-fields mode, with
-  the build before the GPU check; none has been sent since it was added.
+- **Streaming.** Cloak requests complete replies. The protocol can
+  authenticate streamed chunks and their terminal events, which this
+  helper does not use.
 - Also not checked: the OHTTP key's signature (Cloak will not use OHTTP), and
   NEAR's key service, which decides which machines get the model's key.
 
@@ -560,15 +534,11 @@ The gate checks:
   closes every connection: both answers say the line stopped while
   fetching the proof, with `sent` false, and neither standard output nor
   standard error holds the key or the message's words.
-- `src/gate.rs`: NEAR's published version 2 vectors open, do not open with
-  one byte changed, and what this crate seals for NEAR's key opens with
-  NEAR's secret. A stand-in for NEAR's gateway on this machine (a SOCKS5
-  proxy, then a TLS server with a certificate from an authority made for the
-  check alone, in `tests/fixtures/stand-in`) opens every sealed field of a
-  request with the model's key and checks the headers; its sealed reply
-  comes back in plain text; a reply with a changed or a plain field is
-  refused; and a certificate key other than the pinned one is refused before
-  any request byte reaches it.
+- `src/gate.rs`: matches NEAR's published v4 Ed25519 request and reply
+  vector. The offline gateway exercises the SOCKS and TLS path, opens the
+  complete request, and returns a sealed response and a wire-byte receipt.
+  Cloak refuses changed or truncated ciphertext, unencrypted replies,
+  invalid padding and replies bound to another request nonce.
 
 The probe is for development. It takes exactly one route: `--socks
 HOST:PORT` (Tor's SOCKS5 port, one circuit for NEAR and one for Intel) or
@@ -584,11 +554,10 @@ and `--proof-age SECONDS` (0 when not given) is the proof age it keeps a
 passed proof for; for each request it says how long it took and how long
 before the reply its proof passed.
 
-No code is copied from NEAR, Intel, NVIDIA or anywhere else. NEAR's
-MIT-licensed `inference-sdk` and its model server's source
-(`inference-proxy`, which carries no licence file) were read; the SDK's
-published version 2 vectors are copied, with its MIT licence, into
-`tests/fixtures/near-inference-sdk`.
+[NEAR AI proxy's v4 wire specification](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
+defines the encryption used here. The Ed25519 known-answer data in
+`tests/fixtures/near-inference-sdk/e2ee-v4-ed25519.json` records its upstream
+revision and source digest.
 NEAR's `cloud-api` (PolyForm Strict) was read, to learn how its gateway
 builds Intel's evidence; nothing is copied from it. Intel's
 `trustauthority-client-for-go` and its token documentation, and NVIDIA's

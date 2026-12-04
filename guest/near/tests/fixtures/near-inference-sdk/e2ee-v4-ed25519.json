@@ -1,0 +1,34 @@
+{
+  "model_public_key_hex": "d759793bbc13a2819a827c76adb6fba8a49aee007f49f2d0992d99b825ad2c48",
+  "canonical_reply_public_key_hex": "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242",
+  "endpoint_path": "/v1/chat/completions",
+  "model": "zai-org/GLM-5.1-FP8",
+  "unix_secs": 1796050000,
+  "request_nonce_hex": "00112233445566778899aabbccddeeff",
+  "source": "https://github.com/nearai/inference-proxy/blob/71ab6d13564af960efd860eee5af53e2d7fb8e3f/tests/fixtures/e2ee-v4.json",
+  "source_sha256": "abaa9f06069c0cb9a79f7f9c7256b164d3f4bde18c14009205fe9ce541723210",
+  "request_json": "{\"model\":\"zai-org/GLM-5.1-FP8\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello E2EE v4\"}],\"stream\":false,\"temperature\":0.2}",
+  "request_ciphertext_hex": "219e4d800da968d2a5fcb009c784f4746c7138edb9ee4844b739e830b05cf424a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7e774a86f7d88284bac76702316b41e2b7d61fb6b5f8ac82e60712e8b88a9e678211a3cd0b0915d4ffc1d04abda76d082eda543ccca864a66e73397d42b148ba5181dbce508aa455bce55baa2add76e2ca6406d45d476f1ebd95753ff669b386ccfb633621075f94139ac24f3a2cfe22a84820f092c33295ceda8c22db63ad955d7585a180eb03c6ae3bc5ecec94482e7475a9d976a9341440bda20347489ca049a0e57e540dc310664eace90d3863a991269f0d003a005c7eb7fb4a867930c03c692023c70e13deb101f27a1abd330745a3b877453253df4cd9c6d0f46e1b0889d8d4e5d12776118d98b57bd6e0001be8baa5a4bfde8dd8fcc91517d90b0a3320f03a4e838b614ecd5c21bfd8b570792",
+  "response_json": {
+    "id": "chatcmpl-v4-vec",
+    "object": "chat.completion",
+    "created": 1796050001,
+    "model": "zai-org/GLM-5.1-FP8",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Paris"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 10,
+      "completion_tokens": 2,
+      "total_tokens": 12
+    }
+  },
+  "response_ciphertext_hex": "ffeeddccbbaa99887766554433221100c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7535564eb4b9a721607eccc31a03ef5a427e2df3aabad3292c17ca847c66bc77becc4a2932303c0322fef12078bfc1e171d1f34b766ffc3c73ebdbe978545f32152940ab3ae3cbb78512402ab1e8759727e2bdb7857d886657fbaeb57480a2611595099ea5c102796cb89d62eecee4bb23dce93e9a4eb36c85a862bca48e802bee859996339c2b0eee428d45e90ab2f1a77398343fc80885f934d7da3b1715e3e5b582b22db5bda9254c8f54a14e36b424f678734865c00338dc67c4cf4b7a374dd368e29818196eb6d2a3ee46433637432ce276cbf6e82018ad1c9d382e480b7ef41420a64b02a6f57a2427fe5e9810cb6d4701f8639b85ee1f7134be70e672c7f2d1c1777c53424a76394ed64b8b05f5fa974c1ec85303c519210f72916651e9e9096abb664e76bb6c872123d37be0aef6c66c9ec945591652dc27b6e507a9f50228b527a478442d56cfde57160a74a"
+}

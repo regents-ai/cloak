@@ -526,11 +526,10 @@ public enum NearKeychain {
 public actor Near {
     /// The one model, on NEAR AI Cloud.
     public static let model = "Qwen/Qwen3.8-27B"
-    /// E2EE wire protocol version enforced by `cloak-near` (`X-Encryption-Version: 3`,
-    /// authenticating canonical reply public key + field label via AEAD AAD; never downgraded).
-    public static let encryptionVersion = 3
+    /// Wire protocol version used by the bundled `cloak-near` helper.
+    public static let encryptionVersion = 4
     /// Human-readable E2EE protocol badge.
-    public static let encryptionLabel = "E2EE v3"
+    public static var encryptionLabel: String { "E2EE v\(encryptionVersion)" }
 
     /// Concise display name derived from `model` (e.g. "Qwen3.8-27B").
     public static var displayModel: String {
@@ -669,16 +668,15 @@ public actor Near {
         "n", "seed", "stop", "presence_penalty", "frequency_penalty", "parallel_tool_calls",
         "messages", "tools", "tool_choice",
     ]
-    /// Per-message keys covered by `cloak-near`'s strict E2EE sealing (`seal_message`).
+    /// Per-message keys permitted by `cloak-near`'s chat schema.
     private nonisolated static let allowedMessageKeys: Set<String> = [
         "role", "tool_call_id", "content", "name", "reasoning_content", "reasoning", "refusal", "tool_calls",
     ]
 
     /// Normalizes an OpenAI `/v1/chat/completions` JSON request body into the exact
-    /// E2EE-covered schema accepted by `cloak-near` (`guest/near/src/chat.rs`), stripping
-    /// uncovered client extensions (e.g. `top_k`, `stream_options`, `metadata`, `user`,
-    /// `reasoning_effort`, non-function tools, or `cache_control`) so Connected Apps
-    /// (Claude Code, Codex, Grok Build, OpenCode, Goose) never fail strict E2EE sealing.
+    /// Chat schema accepted by `cloak-near` (`guest/near/src/chat.rs`). Drops unsupported
+    /// client extensions such as `stream_options`, `metadata`, and non-function tools
+    /// before the helper encrypts the normalized JSON.
     ///
     /// Preserves the requested `model` when it is in `allowedModels` (a verified NEAR
     /// Confidential TEE model); maps unknown/foreign client model names (e.g.
@@ -777,7 +775,7 @@ public actor Near {
     }
 
     /// Sends a raw OpenAI `/v1/chat/completions` JSON payload through `cloak-near`
-    /// with Intel TDX + NVIDIA GPU attestation verification, E2EE v3 encryption,
+    /// with Intel TDX + NVIDIA GPU attestation verification, E2EE v4 encryption,
     /// and Ed25519 response signature verification, returning the raw OpenAI
     /// completion JSON (used by `CloakDoor` Connected Apps).
     public func complete(

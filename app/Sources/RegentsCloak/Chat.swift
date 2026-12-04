@@ -1824,7 +1824,7 @@ final class Chat {
             hadEarlierTurns: source.turns.count > 1)
     }
 
-    /// Creates a brand-new linked cloud conversation (defaulting to NEAR E2EE v3 when allowed)
+    /// Creates a brand-new linked cloud conversation (defaulting to NEAR E2EE v4 when allowed)
     /// containing ONLY the explicitly chosen prompt text, selects it, and immediately opens
     /// **Review cloud request** so nothing leaves this Mac before review.
     func confirmCloudContinuation(

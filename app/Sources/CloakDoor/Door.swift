@@ -326,7 +326,7 @@ public final class Door {
         public var title: String {
             switch self {
             case .local: "On this Mac (Local · $0)"
-            case .near: "NEAR · Hardware TEE (E2EE v3)"
+            case .near: "NEAR · Hardware TEE (\(Near.encryptionLabel))"
             case .venice: "Venice · Base USDC / Key"
             case .tempo: "Boundless · Tempo USDC.e"
             case .zkapi: "zkAPI · Unlinkable ETH"
@@ -336,7 +336,7 @@ public final class Door {
         public var shortTitle: String {
             switch self {
             case .local: "On this Mac"
-            case .near: "NEAR (E2EE v3)"
+            case .near: "NEAR (\(Near.encryptionLabel))"
             case .venice: "Venice"
             case .tempo: "Boundless"
             case .zkapi: "zkAPI"
@@ -1727,7 +1727,7 @@ public final class Door {
         let messages: [[UInt8]]
         let rewrittenLocally: Bool
         if route == .local || route == .near {
-            // Local stays 100% on-device; NEAR sends E2EE v3 to a verified TEE enclave.
+            // NEAR sends the encrypted request to the enclave checked by its proof.
             // Both still pass through Privacy Shield below.
             identity = route == .local ? "local" : "near"
             messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }

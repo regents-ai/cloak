@@ -169,7 +169,7 @@ pub struct Measurements {
 /// `mr-kms`). `MRCONFIGID` is still verified against `app_compose` on the
 /// quote and matched against Intel Trust Authority's gateway token, rather
 /// than statically pinned, because NEAR rotates `nearaidev/cloud-api`
-/// containers daily while prompts remain E2EE v2 encrypted to the strictly
+/// containers daily while requests remain encrypted to the strictly
 /// compose-pinned model enclave. Every value is hex in the pins file.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

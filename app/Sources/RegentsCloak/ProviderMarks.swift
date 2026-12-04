@@ -424,7 +424,7 @@ struct IntegrationCardSpec: Identifiable {
         ],
         note: "Hardware TEE",
         noteURL: URL(string: "https://cloud.near.ai"),
-        summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with E2EE v3 encryption and optional Trace Commons export.",
+        summary: "Hardware-attested Intel TDX + NVIDIA GPU enclaves with end-to-end encryption and optional Trace Commons export.",
         pills: [
             .init("NEAR AI Cloud", "https://cloud.near.ai"),
             .init("Gateway", "https://gateway.near.ai"),

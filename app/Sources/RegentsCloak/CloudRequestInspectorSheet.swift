@@ -490,7 +490,7 @@ struct SentCloudReceiptSheet: View {
 }
 
 /// Explicit "Try a cloud model…" continuation sheet opened from a local answer.
-/// Defaults to NEAR AI Gateway (E2EE v3) when permitted by Allowed connections,
+/// Defaults to NEAR AI Gateway (E2EE v4) when permitted by Allowed connections,
 /// keeps the original local conversation strictly local-locked, and routes directly
 /// into **Review cloud request** so nothing leaves this Mac unreviewed.
 struct CloudContinuationSheet: View {

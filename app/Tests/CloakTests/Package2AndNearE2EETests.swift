@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 import Testing
 
-@Suite("Package 2 Connected Apps & NEAR E2EE v3 Continuation")
+@Suite("Package 2 Connected Apps & NEAR E2EE v4 Continuation")
 struct Package2AndNearE2EETests {
 
     @Test("Per-app routing, project private terms, What Cloak sent receipts, and policy persistence")
@@ -108,7 +108,7 @@ struct Package2AndNearE2EETests {
         #expect((localResp as? HTTPURLResponse)?.statusCode == 200)
         #expect(String(decoding: localData, as: UTF8.self).contains("local:qwen-local"))
 
-        // 2. Claude Code hits NEAR E2EE v3 with Project Alpha's private term masked & restored.
+        // 2. Claude Code hits NEAR E2EE v4 with Project Alpha's private term masked & restored.
         var reqNear = URLRequest(url: URL(string: "\(door.baseURL)/v1/chat/completions")!)
         reqNear.httpMethod = "POST"
         reqNear.setValue("Bearer \(passNear)", forHTTPHeaderField: "Authorization")
@@ -127,14 +127,14 @@ struct Package2AndNearE2EETests {
         #expect(await hits.localCalls == 1)
         #expect(await hits.nearCalls == 1)
 
-        // Confirm immutable "What Cloak sent" receipt captured destination, E2EE v3, replacements, and restoration.
+        // Confirm immutable "What Cloak sent" receipt captured destination, E2EE v4, replacements, and restoration.
         let nearRequest = try #require(door.requests.first { $0.route == .near })
         #expect(nearRequest.destination == "NEAR · Qwen3.8-27B")
         #expect(nearRequest.projectName == "Project Alpha")
         #expect(nearRequest.restoredPlaceholderCount == 1)
         let receipt = try #require(nearRequest.sentReceipt)
         #expect(receipt.destination == "NEAR · Qwen3.8-27B")
-        #expect(receipt.transport.contains("E2EE v3"))
+        #expect(receipt.transport.contains("E2EE v4"))
         #expect(receipt.replacementCount >= 1)
         #expect(receipt.replacements.contains(where: { $0.original == "CedarRelay" }))
         #expect(receipt.restoredPlaceholderCount == 1)
@@ -336,10 +336,10 @@ struct Package2AndNearE2EETests {
         }
     }
 
-    @Test("NEAR E2EE v3 constants and linked cloud continuation isolate local files, memory, and prior turns")
-    func nearE2EEv3AndLinkedContinuation() throws {
-        #expect(Near.encryptionVersion == 3)
-        #expect(Near.encryptionLabel == "E2EE v3")
+    @Test("NEAR E2EE v4 constants and linked cloud continuation isolate local files, memory, and prior turns")
+    func nearE2EEv4AndLinkedContinuation() throws {
+        #expect(Near.encryptionVersion == 4)
+        #expect(Near.encryptionLabel == "E2EE v4")
 
         let turn1 = Turn(original: "Secret local note from USER.md", reworded: nil, answer: "Local reply 1")
         let attachment = AttachedFile(name: "board-deck.pdf", kind: "PDF", detail: "12 pages · 3 tables")
