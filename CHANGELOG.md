@@ -4,8 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+## v0.6.11 (Beta) — 2026-12-04
+
 - Inspect a cloud request while Cloak waits for its reply. Send disappears during dispatch, and a failed attempt offers a clearly labeled retry.
-- Read replies aloud faster. Download and select Supertonic 3 in Local Voice settings for optional offline English read-aloud.
+- Read replies aloud faster. Download and select the optional 169 MB Supertonic 3 English voice in Local Voice settings for offline read-aloud.
 
 ## v0.6.10 (Beta) — 2026-12-04
 

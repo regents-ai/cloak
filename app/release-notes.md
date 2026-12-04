@@ -1,4 +1,4 @@
-Cloak 0.6.10 Beta for Mac
+Cloak 0.6.11 Beta for Mac
 
-- Use the Models button in Chat to choose another model from your current provider.
-- Changing a cloud model after a conversation has started opens a fresh chat and keeps earlier messages in their original chat. Changing a local model keeps the current chat and stays on the selected server.
+- Click the eye in Chat to see what Cloak sent while waiting for a cloud reply. The send arrow disappears while a request is active. A failed request has a labeled retry.
+- Read replies aloud faster. In Settings → General → Preferences → Local Voice, download and select the optional 169 MB Supertonic 3 English voice to use it offline.

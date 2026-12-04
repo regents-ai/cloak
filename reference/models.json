@@ -57,28 +57,76 @@
           "sha256": "7c7afa5d02426a8a363c9cef0e27ce64a5c57a67d1a59f60aac0ac58ffb9877f"
         },
         {
-          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/analytics/coremldata.bin",
-          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/analytics/coremldata.bin",
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/analytics/coremldata.bin",
           "size": 243,
-          "sha256": "80871af6de2b6746f402f61e8b5053b78a1b2d91df282f956d55e3af07c92e19"
+          "sha256": "d86b6a6763b342d1e4921ea055e6dfbad082f76643d1a403cce66d2aa2974a2c"
         },
         {
-          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/coremldata.bin",
-          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/coremldata.bin",
-          "size": 634,
-          "sha256": "f204b73d4dfd278f0dcbd245976271dd968527a825f2e6f84118ba98604b6194"
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/coremldata.bin",
+          "size": 553,
+          "sha256": "2e3b78de95e365609e870fe6af76c5f5e87c1a6787871cf3954d445af085f85f"
         },
         {
-          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/model.mil",
-          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/model.mil",
-          "size": 396066,
-          "sha256": "3a725a465711ec7e9947e6402070c561a474cb366c7f9741cc37ba7d18c4ffb6"
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/model.mil",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/model.mil",
+          "size": 373376,
+          "sha256": "889e69177fea30c276cbff98e752275fddb2a80085a5b30db128b20cad8773a7"
         },
         {
-          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/weights/weight.bin",
-          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_int4.mlmodelc/weights/weight.bin",
-          "size": 32152032,
-          "sha256": "16ec8917b2424f1004b9cd395912c74ab47ff4bc3e1712c7bf06c07a0d9729d2"
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/weights/weight.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L128_int4.mlmodelc/weights/weight.bin",
+          "size": 32166112,
+          "sha256": "c6173731642fd2eb40f759a970d4cdea459c0368cc37a29d0b4c1d19fd1ca90a"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "80775fe9f4b06a17dd7ac9454daf62181ac260df24f4e197bd1a9914d0ba24db"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/coremldata.bin",
+          "size": 553,
+          "sha256": "7cb6db0a28a0efa6e50248f9ecdb07b4ae8a7e078873eadb2a87f476a310d758"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/model.mil",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/model.mil",
+          "size": 373595,
+          "sha256": "750a25ff6939e27506348a62b8ef14e34495356fb73ba4925f1f7be8d6b953fe"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/weights/weight.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L256_int4.mlmodelc/weights/weight.bin",
+          "size": 32167200,
+          "sha256": "e9574dcce25fd7d3f4a68b2257f74fea5227ccd9e6843d53f0e9f5476aa8dc87"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/analytics/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/analytics/coremldata.bin",
+          "size": 243,
+          "sha256": "439f6850aff99365baae7651e0859e65fde08280fbb6ddb18a7d6fc5cc905d31"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/coremldata.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/coremldata.bin",
+          "size": 553,
+          "sha256": "d8f370e473dafa80fdb00ba827eb87b46b123e5fab8c7c41f7e014140c4d9fce"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/model.mil",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/model.mil",
+          "size": 373595,
+          "sha256": "9173a49f4489ac5317e750cc565a4919786052375031284c4216a55fc523c621"
+        },
+        {
+          "path": "supertonic-3/VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/weights/weight.bin",
+          "remote_path": "VectorEstimatorVariants/VectorEstimator_v2_L512_int4.mlmodelc/weights/weight.bin",
+          "size": 32168224,
+          "sha256": "75621d8dcab2fb486fcf7424bf44f472c84f55fdabe5b9b9a5fa781447c7a860"
         },
         {
           "path": "supertonic-3/Vocoder.mlmodelc/analytics/coremldata.bin",

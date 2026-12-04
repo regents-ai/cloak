@@ -504,7 +504,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         }
     }
 
-    /// Reads `text` aloud strictly on-device using macOS's `AVSpeechSynthesizer`.
+    /// Reads `text` aloud on the Mac with the selected offline voice.
     func speak(_ text: String, turnID: UUID) {
         let spoken = VoiceText.spoken(from: text)
         guard !spoken.isEmpty else {
@@ -557,8 +557,9 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
                     // Cloak's explicit Download button fetches the pinned files.
                     // The synthesizer only reads that cache, even if an asset is missing.
                     ModelHub.offlineMode = true
+                    // The fixed-size estimator pads short utterances for Core ML.
                     let model = Supertonic3Manager(
-                        directory: directory, computeUnits: .cpuAndNeuralEngine, vectorEstimator: .dynamic(.int4))
+                        directory: directory, computeUnits: .cpuAndNeuralEngine, vectorEstimator: .aneBucketed(.int4))
                     try await model.initialize()
                     try Task.checkCancellation()
                     let style = try Supertonic3VoiceStyle.load(from: directory.appending(path: "supertonic-3/voice_styles/F1.json"))
@@ -589,6 +590,8 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
                 playback.player.play()
             } catch {
                 if isCurrentPlayback(playback) && !Task.isCancelled {
+                    let failure = error as NSError
+                    logger.error("Offline voice playback failed (\(failure.domain, privacy: .public), \(failure.code, privacy: .public)).")
                     transition(to: .error("Supertonic 3 couldn’t read this reply. Check the downloaded voice in Local Voice settings.", settingsPane: nil))
                 }
             }
