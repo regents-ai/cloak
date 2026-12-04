@@ -168,7 +168,7 @@ export function ChatView({
         label: "NEAR TEE",
         enabled: routeAllowedInProfile("near", state.securityProfile),
         tooltip: routeAllowedInProfile("near", state.securityProfile)
-          ? "Confidential Intel TDX + GPU enclave (E2EE v3)"
+          ? "Confidential Intel TDX + GPU enclave (E2EE v4)"
           : "Disabled by current Security Profile",
       },
       {
@@ -331,7 +331,7 @@ export function ChatView({
     }
     if (route === "near") {
       return [
-        { label: "Encryption", value: "NEAR E2EE v3 per-field AEAD", ok: true },
+        { label: "Encryption", value: "NEAR E2EE v4 whole-request encryption", ok: true },
         {
           label: "Attestation",
           value: fw.nearRequireSignature

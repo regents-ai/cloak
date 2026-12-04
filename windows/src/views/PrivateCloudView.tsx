@@ -645,8 +645,8 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="NEAR AI · Confidential TEE"
-        rail="Intel TDX + NVIDIA GPU enclave · E2EE v3 · Ed25519 signatures"
-        summary="Per-field AEAD encryption (`X-Encryption-Version: 3`) verified against preflight Intel/GPU attestation keys before prompts leave this PC."
+        rail="Intel TDX + NVIDIA GPU enclave · E2EE v4 · Ed25519 signatures"
+        summary="Cloak verifies the model key before encrypting the complete request. It accepts only an authenticated reply."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
             {creds?.hasNearKey ? (

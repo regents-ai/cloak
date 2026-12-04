@@ -2190,7 +2190,7 @@ async fn send_chat_turn(
                 .near_api_key()
                 .map(str::to_string);
 
-            let mut g = vec!["NEAR E2EE v3 per-field AEAD".to_string()];
+            let mut g = vec!["NEAR E2EE v4 whole-request encryption".to_string()];
             if fw.near_tor {
                 g.push("Tor routing enforced".to_string());
             } else {
@@ -2272,7 +2272,7 @@ async fn send_chat_turn(
                 ),
                 (Some(_), Err(err)) => (
                     format!(
-                        "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v3 TEE chats.",
+                        "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v4 TEE chats.",
                         err.message
                     ),
                     None,

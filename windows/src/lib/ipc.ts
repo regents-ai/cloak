@@ -422,9 +422,9 @@ class BrowserMockBackend {
         entitiesMasked: 3,
         secretKinds: [],
         costMicroUsd: 240_000,
-        summary: "Masked 3 personal details · NEAR E2EE v3",
+        summary: "Masked 3 personal details · NEAR E2EE v4",
         destinationHost: "cloud-api.near.ai (Intel TDX + GPU TEE)",
-        privacyMode: "NEAR E2EE v3 · Direct TEE",
+        privacyMode: "NEAR E2EE v4 · Direct TEE",
         signatureStatus: "Model TEE signed (Ed25519)",
         redactedWirePreview:
           "Refactor [PATH_1]\\src\\billing.rs for [ORG_1] and verify contact [EMAIL_1].",
@@ -1001,7 +1001,7 @@ class BrowserMockBackend {
     const guarantees = isLocal
       ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
       : request.route === "near"
-        ? ["NEAR E2EE v3 per-field AEAD", "Model TEE signed (Ed25519)"]
+        ? ["NEAR E2EE v4 whole-request encryption", "Model TEE signed (Ed25519)"]
         : request.route === "zkapi"
           ? [
               "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",

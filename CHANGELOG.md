@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply.
+
 - In the internal Windows build, download **Qwen3 4B** in Local Models to use **Library → Ask local model**. Cloak returns original passages from the approved folder. With the SmolLM2 starter, Library shows text matches. The bundled Nanocode session uses memory and ends when access changes.
 - **Draft a recipe with NEAR** previews the outgoing message and asks for approval. Saved recipes can run offline on the selected collection.
 

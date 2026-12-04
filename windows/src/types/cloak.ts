@@ -615,7 +615,7 @@ export const DOOR_ROUTE_META: Record<
   near: {
     label: "NEAR TEE",
     shortLabel: "NEAR TEE",
-    note: "Intel TDX + GPU enclave · E2EE v3 · Ed25519 signatures",
+    note: "Intel TDX + GPU enclave · E2EE v4 · Ed25519 signatures",
   },
   venice: {
     label: "Direct Venice",
