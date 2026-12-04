@@ -2,7 +2,7 @@
 
 All notable changes to Cloak are documented in this file.
 
-## Unreleased
+## v0.6.8 (Beta) — 2026-12-04
 
 - NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply. A failed v4 request stops without switching to an older protocol.
 
