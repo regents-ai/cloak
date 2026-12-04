@@ -850,7 +850,7 @@ final class Chat {
         case .near:
             return resolvedNearModelID(for: conversation)
         case .token:
-            if usesVenice(for: conversation) {
+            if activeProviderName(for: mode, conversation: conversation) == "Venice" {
                 if let pinnedID = conversation?.venice?.model {
                     if let live = veniceMode.models?.first(where: { $0.id == pinnedID }) {
                         return "\(live.name) (\(live.id))"
@@ -1276,6 +1276,14 @@ final class Chat {
             newConversation()
         }
         kind = mode
+    }
+
+    /// Keep earlier turns in their original chat when changing a cloud model.
+    /// An existing Boundless agent stays an agent even if plain chats use Venice.
+    func startChatForModelChange(in mode: Kind) {
+        let usesAgent = selected.map(isAgent) ?? agentOn
+        selectMode(mode)
+        agentOn = usesAgent
     }
 
     /// Deletes whichever non-empty or unreadable thread is currently selected

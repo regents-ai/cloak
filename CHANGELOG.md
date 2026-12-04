@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Change models from the Chat toolbar while staying with the current provider.
+
 ## v0.6.9 (Beta) — 2026-12-04
 
 - New Chat opens the model picker, including when you press Command-N.

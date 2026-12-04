@@ -704,6 +704,12 @@ private struct Detail: View {
                         showNearSettings: showNearSettings)
                 }
                 .preferredVisibilityPriority(high: true)
+                if chat.isModeAllowed(kind) {
+                    ToolbarItem(placement: .navigation) {
+                        ChatProviderModelPicker(chat: chat, kind: kind, showLlamaSettings: showLlamaSettings)
+                    }
+                    .preferredVisibilityPriority(high: true)
+                }
                 if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
                     ToolbarItem {
                         WalletButton(chat: chat, v: kind == .v)
@@ -3361,7 +3367,7 @@ private struct TitlebarModePill: View {
         case .near:
             "NEAR"
         case .token:
-            chat.usesVenice(for: chat.selected) ? "Venice" : "Boundless"
+            chat.activeProviderName(for: kind, conversation: chat.selected) ?? "Boundless"
         case .v:
             "zkAPI"
         }
@@ -3572,13 +3578,14 @@ private struct TitlebarModePill: View {
                             .padding(.vertical, 4)
                         } else {
                             // Equal alphabetical peer rows for all four Private Cloud partners
+                            let activeProvider = chat.activeProviderName(for: kind, conversation: chat.selected)
                             if profile.allowsTokenInference {
                                 RoutePickerRow(
                                     symbol: "arrow.triangle.branch",
                                     tint: .orange,
                                     title: "Boundless · \(Chat.shortModelName(chat.wallet.model))",
                                     subtitle: "Local rewrite · Tempo USDC.e\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
-                                    selected: kind == .token && !chat.usesVenice(for: chat.selected)
+                                    selected: activeProvider == "Boundless"
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
@@ -3606,7 +3613,7 @@ private struct TitlebarModePill: View {
                                     tint: .orange,
                                     title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
                                     subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice API key" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : " · Direct HTTPS")",
-                                    selected: kind == .token && chat.usesVenice(for: chat.selected)
+                                    selected: activeProvider == "Venice"
                                 ) {
                                     chat.agentOn = false
                                     chat.selectMode(.token)
@@ -3700,7 +3707,7 @@ private struct TitlebarModePill: View {
     }
 }
 
-private struct RoutePickerRow: View {
+struct RoutePickerRow: View {
     let symbol: String
     let tint: Color
     let title: String
