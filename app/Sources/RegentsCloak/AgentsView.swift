@@ -493,15 +493,11 @@ struct AgentsView: View {
 
     @ViewBuilder
     private var defaultDestinationRows: some View {
-        LabeledContent("Default route") {
-            let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
-            Picker("Default route", selection: $settings.doorPayment) {
-                ForEach(allowedRails) { rail in
-                    Text(rail.title).tag(rail)
-                }
+        let allowedRails = DoorPayment.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+        SettingsMenuRow("Default route", value: settings.doorPayment.title, selection: $settings.doorPayment) {
+            ForEach(allowedRails) { rail in
+                Text(rail.title).tag(rail)
             }
-            .labelsHidden()
-            .frame(maxWidth: 260)
         }
         if settings.securityProfile != .privateCloud {
             Label(
@@ -992,25 +988,22 @@ struct AgentsView: View {
         if settings.doorMaskEntities {
             neuralPIIRow
         }
-        LabeledContent {
-            Picker("Rewrite wording", selection: $settings.promptRewriting) {
+        VStack(alignment: .leading, spacing: 2) {
+            SettingsMenuRow(
+                "Rewrite wording", value: settings.promptRewriting.title,
+                selection: $settings.promptRewriting
+            ) {
                 ForEach(PromptRewriting.allCases.filter { !settings.securityProfile.enforcesPromptRewriting || $0 != .off }) {
                     Text($0.title).tag($0)
                 }
             }
-            .labelsHidden()
-            .frame(maxWidth: 200)
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Rewrite wording")
-                Text(
-                    settings.securityProfile.enforcesPromptRewriting
-                        ? "Locked ON under zkAPI only. Rephrases prompts locally to reduce stylometric fingerprints."
-                        : "Rephrases prompts locally while preserving code, paths, URLs, and meaning."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
+            Text(
+                settings.securityProfile.enforcesPromptRewriting
+                    ? "Locked ON under zkAPI only. Rephrases prompts locally to reduce stylometric fingerprints."
+                    : "Rephrases prompts locally while preserving code, paths, URLs, and meaning."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         if settings.securityProfile.allowsAnyCloud {
             LabeledContent {

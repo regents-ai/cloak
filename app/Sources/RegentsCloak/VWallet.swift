@@ -931,7 +931,9 @@ private struct ModelSection: View {
                 let chosenHold = Self.hold(chosen.cap)
                 let help =
                     "Prices per million tokens: in | out. Up to \(chosenHold) is temporarily held from your deposit while a turn runs; only actual tokens are spent and the rest stays in your deposit."
-                Picker("Model", selection: Binding(get: { model }, set: { settings.vModel = $0 })) {
+                SettingsMenuRow("Model",
+                                value: modelLabel(chosen, prices: prices),
+                                selection: Binding(get: { model }, set: { settings.vModel = $0 })) {
                     if !recommended.isEmpty {
                         Section("Recommended") {
                             ForEach(recommended) { item in
@@ -991,15 +993,23 @@ private struct ModelSection: View {
         let holdText = Self.hold(item.cap)
         if let price = prices[item.id]?.perMillion {
             let input = Self.price(price.input), output = Self.price(price.output)
-            Text("\(item.id): \(input) | \(output) · \(holdText) hold")
+            Text(modelLabel(item, prices: prices))
                 // Read aloud, a bar says nothing of which side is which.
                 .accessibilityLabel("\(item.id), \(input) in, \(output) out, \(holdText) temporary hold")
                 .tag(item.id)
         } else {
-            Text("\(item.id) · \(holdText) hold")
+            Text(modelLabel(item, prices: prices))
                 .accessibilityLabel("\(item.id), \(holdText) temporary hold")
                 .tag(item.id)
         }
+    }
+
+    private func modelLabel(_ item: PayModel, prices: [String: PayPrice]) -> String {
+        let holdText = Self.hold(item.cap)
+        if let price = prices[item.id]?.perMillion {
+            return "\(item.id): \(Self.price(price.input)) | \(Self.price(price.output)) · \(holdText) hold"
+        }
+        return "\(item.id) · \(holdText) hold"
     }
 
     @ViewBuilder

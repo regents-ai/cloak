@@ -462,17 +462,15 @@ private struct DarkbloomResourceLimitsSection: View {
                         .monospacedDigit()
                 }
 
-                LabeledContent("Idle After") {
-                    Picker("Idle After", selection: $settings.servingIdleAfterMinutes) {
-                        ForEach(Self.idleMinutesOptions, id: \.self) { mins in
-                            Text("\(mins) min").tag(mins)
-                        }
+                SettingsMenuRow(
+                    "Idle After", value: "\(settings.servingIdleAfterMinutes) min",
+                    selection: $settings.servingIdleAfterMinutes
+                ) {
+                    ForEach(Self.idleMinutesOptions, id: \.self) { mins in
+                        Text("\(mins) min").tag(mins)
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .frame(width: 110)
-                    .onChange(of: settings.servingIdleAfterMinutes) { _, _ in mode.evaluateQoS() }
                 }
+                .onChange(of: settings.servingIdleAfterMinutes) { _, _ in mode.evaluateQoS() }
 
                 LabeledContent("Max Compute") {
                     Picker("Idle Compute", selection: $settings.servingIdleComputePercent) {

@@ -1018,11 +1018,10 @@ struct VeniceFundsSections: View {
                             settings.veniceModel = VeniceChoice(id: model.id, name: model.name, tier: model.tier)
                         }
                     })
-                Picker("Model", selection: selectedID) {
+                let selectedLabel = offered.first { $0.id == selectedID.wrappedValue }.map(modelLabel)
+                SettingsMenuRow("Model", value: selectedLabel ?? selectedID.wrappedValue, selection: selectedID) {
                     ForEach(offered) { model in
-                        let inPrice = model.input.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
-                        let outPrice = model.output.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
-                        Text("\(model.name) [\(model.tier.name)] · \(inPrice) | \(outPrice)")
+                        Text(modelLabel(model))
                             .tag(model.id)
                     }
                 }
@@ -1049,6 +1048,12 @@ struct VeniceFundsSections: View {
             Text("Powered by [Venice AI](https://venice.ai) ([Docs](https://docs.venice.ai) · [GitHub](https://github.com/veniceai)).")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func modelLabel(_ model: VeniceModel) -> String {
+        let inPrice = model.input.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        let outPrice = model.output.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        return "\(model.name) [\(model.tier.name)] · \(inPrice) | \(outPrice)"
     }
 
     private func prepareTopUp() {
@@ -1641,9 +1646,12 @@ private struct Models: View {
 
     var body: some View {
         let models = (wallet.look?.models ?? []).sorted { $0.pricing.output < $1.pricing.output }
+        let selectedLabel = models.first { $0.id == wallet.model }.map {
+            "\($0.id): \($0.pricing.input.price) | \($0.pricing.output.price)"
+        }
         Section {
-            Picker("Model", selection: $wallet.model) {
-                if !models.contains(where: { $0.id == wallet.model }) {
+            SettingsMenuRow("Model", value: selectedLabel ?? wallet.model, selection: $wallet.model) {
+                if selectedLabel == nil {
                     Text(wallet.model).tag(wallet.model)
                 }
                 ForEach(models) { model in

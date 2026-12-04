@@ -1599,7 +1599,7 @@ private struct ProjectProfileEditorSheet: View {
             Form {
                 Section("Basics") {
                     TextField("Project name", text: $name, prompt: Text("e.g. Acme Client Audit"))
-                    Picker("Preferred route", selection: $route) {
+                    SettingsMenuRow("Preferred route", value: route.title, selection: $route) {
                         ForEach(ProjectProfile.RoutePreference.allCases) { option in
                             Text(option.title).tag(option)
                         }
@@ -2189,35 +2189,37 @@ private struct PrivateCloudPane: View {
                                 Text("Cloak keeps chats end-to-end encrypted and uploads nothing itself. Add the folder as Exported traces in [NEAR AI Gateway](https://gateway.near.ai) ([Trace Commons](https://github.com/TraceCommons/trace-commons)).")
                             }
                             Section {
-                                Row("Model", note: "Confidential TEE models on NEAR's hardware-attested GPU fleet. Incognito third-party models are excluded.") {
-                                    HStack(spacing: 6) {
-                                        Picker("NEAR model", selection: $settings.nearModel) {
-                                            ForEach(nearMode.standardModels) { model in
+                                HStack(spacing: 6) {
+                                    SettingsMenuRow(
+                                        "Model",
+                                        value: nearMode.selectedModel.name,
+                                        selection: $settings.nearModel,
+                                        note: "Confidential TEE models on NEAR's hardware-attested GPU fleet. Incognito third-party models are excluded."
+                                    ) {
+                                        ForEach(nearMode.standardModels) { model in
+                                            Text(model.name).tag(model.id)
+                                        }
+                                        if !nearMode.redTeamModels.isEmpty {
+                                            Divider()
+                                            ForEach(nearMode.redTeamModels) { model in
                                                 Text(model.name).tag(model.id)
                                             }
-                                            if !nearMode.redTeamModels.isEmpty {
-                                                Divider()
-                                                ForEach(nearMode.redTeamModels) { model in
-                                                    Text(model.name).tag(model.id)
-                                                }
-                                            }
                                         }
-                                        .labelsHidden()
-                                        .frame(maxWidth: 230)
+                                    }
 
-                                        if nearMode.loadingModels {
-                                            ProgressView()
-                                                .controlSize(.small)
-                                        } else {
-                                            Button {
-                                                Task { await nearMode.refreshModels(force: true) }
-                                            } label: {
-                                                Label("Refresh", systemImage: "arrow.clockwise")
-                                            }
+                                    if nearMode.loadingModels {
+                                        ProgressView()
                                             .controlSize(.small)
-                                            .accessibilityLabel("Refresh NEAR models")
-                                            .disabled(nearMode.route == nil)
+                                    } else {
+                                        Button {
+                                            Task { await nearMode.refreshModels(force: true) }
+                                        } label: {
+                                            Label("Refresh", systemImage: "arrow.clockwise")
                                         }
+                                        .buttonStyle(.borderless)
+                                        .controlSize(.small)
+                                        .accessibilityLabel("Refresh NEAR models")
+                                        .disabled(nearMode.route == nil)
                                     }
                                 }
                                 if !nearMode.selectedModel.compactSummary.isEmpty {
@@ -2232,10 +2234,11 @@ private struct PrivateCloudPane: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
-                                DisclosureGroup(
-                                    "Advanced transport & verification (\(settings.nearTor ? "Tor" : "Direct") · \(settings.nearRequireSignature ? "Sig required" : "Sig verified"))",
+                                SettingsDisclosureButton(
+                                    title: "Advanced transport & verification (\(settings.nearTor ? "Tor" : "Direct") · \(settings.nearRequireSignature ? "Sig required" : "Sig verified"))",
                                     isExpanded: $showProviderAdvanced
-                                ) {
+                                )
+                                if showProviderAdvanced {
                                     Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
                                         Switch("Route through Tor", isOn: $settings.nearTor)
                                     }
@@ -3594,18 +3597,18 @@ private struct AdvancedPane: View {
                 Text("Cover Traffic")
             }
             Section("Privacy & Memory") {
-                Row("Free memory", note: "Unloads the local model after idle time to free RAM.") {
-                    Picker("Free memory", selection: $settings.freeMemory) {
-                        ForEach(FreeMemory.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
+                SettingsMenuRow(
+                    "Free memory", value: settings.freeMemory.title, selection: $settings.freeMemory,
+                    note: "Unloads the local model after idle time to free RAM."
+                ) {
+                    ForEach(FreeMemory.allCases) { Text($0.title).tag($0) }
                 }
-                Row("NEAR hardware check", note: "How long a verified enclave proof stays valid before re-checking.") {
-                    Picker("NEAR hardware check", selection: $settings.proofFreshness) {
-                        ForEach(ProofFreshness.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .disabled(!settings.securityProfile.allowsNear)
+                SettingsMenuRow(
+                    "NEAR hardware check", value: settings.proofFreshness.title, selection: $settings.proofFreshness,
+                    note: "How long a verified enclave proof stays valid before re-checking.",
+                    enabled: settings.securityProfile.allowsNear
+                ) {
+                    ForEach(ProofFreshness.allCases) { Text($0.title).tag($0) }
                 }
                 Row("Show all Venice tiers", note: "Adds Venice Anonymous models (third-party providers) alongside Private and TEE models.") {
                     Switch("Show all Venice tiers", isOn: $settings.veniceAllTiers)
