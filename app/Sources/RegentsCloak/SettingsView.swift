@@ -2242,7 +2242,10 @@ private struct PrivateCloudPane: View {
                                     Row("Route through Tor", note: "Hides your IP from NEAR and Intel via Tor (~30s hardware check).") {
                                         Switch("Route through Tor", isOn: $settings.nearTor)
                                     }
-                                    Row("Encryption", note: "Encrypts your messages and request settings for the verified NEAR model.") {
+                                    Row(
+                                        "Encryption",
+                                        note: "Cloak encrypts your whole request on this Mac, including your messages and request settings. Only the protected NEAR model servers holding the verified key can open it. NEAR encrypts the whole reply, and Cloak checks and opens it on this Mac."
+                                    ) {
                                         Text(Near.encryptionLabel)
                                             .foregroundStyle(.secondary)
                                     }
