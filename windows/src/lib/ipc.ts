@@ -1953,7 +1953,7 @@ class BrowserMockBackend {
   quoteChainBridge(request: BridgeQuoteRequestDto): BridgeQuoteDto {
     if (this.state.securityProfile !== "privateCloud") {
       throw new Error(
-        "Cross-rail bridging is disabled unless Where AI can run is set to Cloud allowed."
+        "Bridging needs Allowed connections set to Cloud allowed."
       );
     }
     if (request.origin === request.destination) {

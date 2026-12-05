@@ -826,7 +826,7 @@ export function PrivateCloudView({
       <ProviderCard
         title="Venice"
         rail="Venice API key · zero-retention"
-        summary="Venice does not keep your prompts. Your daily and monthly spending limits apply."
+        summary="Venice says it does not keep your prompts."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
             {creds?.hasVeniceKey ? (

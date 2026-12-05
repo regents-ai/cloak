@@ -85,7 +85,7 @@ export function GeneralView({
         </div>
 
         <SegmentedControl<SecurityProfile>
-          ariaLabel="Where AI can run"
+          ariaLabel="Allowed connections"
           value={state.securityProfile}
           onChange={(next) => {
             void onSelectProfile(next);

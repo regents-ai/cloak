@@ -591,7 +591,7 @@ export function LocalModelsView({
                 className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"
               >
                 <Square aria-hidden="true" className="h-3 w-3" />
-                Stop llama-server
+                Stop Model
               </button>
             )}
           </div>

@@ -249,7 +249,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
 
     // A chat keeps the provider it started with, so the cloud turn needs an empty chat.
     await button("General").click();
-    const profiles = getPage().getByRole("radiogroup", { name: "Where AI can run" });
+    const profiles = getPage().getByRole("radiogroup", { name: "Allowed connections" });
     const previousProfile = await profiles.getByRole("radio", { checked: true }).innerText();
     await profiles.getByRole("radio", { name: "Cloud allowed", exact: true }).click();
     await profiles.getByRole("radio", { name: "Cloud allowed", checked: true }).waitFor();

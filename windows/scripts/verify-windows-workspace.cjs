@@ -413,8 +413,8 @@ async function run(exe, proofDir) {
     await page().locator("#chat-composer").waitFor();
     record("Ctrl+, opened General, Ctrl+/ opened the welcome tour, Escape closed it and Ctrl+1 opened Chat");
     await button("Local Models").click();
-    await button("Stop llama-server").click();
-    await button("Stop llama-server").waitFor({state:"hidden"});
+    await button("Stop Model").click();
+    await button("Stop Model").waitFor({state:"hidden"});
     await button("Download Qwen3 4B").click();
     await button("Start Qwen3 4B").waitFor({timeout:480000});
     await button("Start Qwen3 4B").click();
