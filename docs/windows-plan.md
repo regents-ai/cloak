@@ -126,8 +126,9 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 34. `inspect_cloakvault(sourcePath: string, passphrase: string) -> VaultInspectResultDto` (`version`, `exportedAt`, `entries: VaultWalletDto[]`)
 35. `import_cloakvault(sourcePath: string, passphrase: string) -> VaultImportResultDto` (`importedCount`, `skippedDuplicates`, `wallets: VaultWalletDto[]`)
 
-### Updated ChatTurnRequest / ChatTurnResponse Fields (Additive, Backwards-Compatible)
+### ChatTurnRequest / ChatTurnResponse Fields
 - `ChatTurnRequest`: adds optional `useRag?: boolean` (defaults to `true` when RAG folders are attached).
+- `ChatTurnRequest`: requires `history: ChatHistoryMessage[]` (`role: "user" | "assistant"`, `content: string`), the conversation's earlier answered messages, oldest first; Quick Bar and saved-page questions send `[]`. The back end keeps the newest messages within 24,000 characters (`MAX_CHAT_HISTORY_CHARS`), dropping whole messages from the oldest, and sends them between the notes and the new prompt. The secret scan covers them with the prompt and notes, so a secret in an earlier message blocks a cloud turn before sending; Scrub & Send scrubs them too.
 - `ChatTurnResponse`: adds optional `citations?: RagCitationDto[]` (`relativePath`, `citation`, `snippet`) and `attestationSummary?: string | null` (populated on live NEAR TEE turns).
 
 ---
@@ -185,3 +186,17 @@ In **General → Windows updates**, select **Check for updates**, then **Install
 For a release, Authenticode-sign and timestamp the final setup file first. On the release Mac, run `uv run windows/scripts/sign-update.py --tag <windows-release-tag> --output <staged-feed.json> <final-setup.exe>` on those exact bytes. The optional MSI can be passed alongside the setup. This writes detached signatures and the feed, including installer hashes. The Windows update signing identity is stored in the release Mac's login Keychain, service `sh.regents.cloak.windows.updates`, account `release`. Back up that identity through the release owner's secure backup process. Its public key is in the Tauri configuration.
 
 Upload the signed installer to the Windows draft release, verify that exact download on a clean Windows account, then publish the prerelease and its staged feed at `windows/beta-update.json` on main. The separate updater QA kit uses a disposable signing identity and a loopback feed. Only release installers go on the download page.
+
+## Parity with Mac 0.6.11
+
+| # | Gap | Status |
+| --- | --- | --- |
+| 1 | Chat remembers earlier messages; provider locks on the first message | Done in this change |
+| 2 | Replies rendered as Markdown, with a copy button | Open |
+| 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Open |
+| 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Open |
+| 5 | Inspect what was sent while waiting for a cloud reply; Send hidden while a request is active; labelled retry after a failure (Mac 0.6.11) | Open |
+| 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Open |
+| 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |
+| 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
+| 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Open |

@@ -49,15 +49,15 @@ use uuid::Uuid;
 use crate::contract::{
     ActivityEntryDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
-    ChatTurnRequest, ChatTurnResponse, ConnectedAppDto, CreatedAppResponse, DetectedCodingTool,
-    DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel, FirewallPreset,
-    FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto,
-    ManagedLlamaStatusDto, ModelDownloadProgressEvent, NearAttestationResultDto,
-    Phase3RuntimeStatusDto, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto,
-    ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
-    TripwireDecision, TripwirePromptEvent, VaultExportResultDto, VaultImportResultDto,
-    VaultInspectResultDto, VaultWalletDto, VaultWalletKind, VeniceConnectionCheckDto, WireOutcome,
-    normalize_bridge_status, parse_network_id,
+    ChatHistoryMessage, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto, CreatedAppResponse,
+    DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
+    FirewallPreset, FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto,
+    GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
+    NearAttestationResultDto, Phase3RuntimeStatusDto, ProviderCredentialsStatusDto, RagCitationDto,
+    RagFolderDto, RagHitDto, ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch,
+    SpendSnapshot, TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
+    VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
+    VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
 };
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
@@ -70,6 +70,8 @@ const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
 const MAX_RAG_CONTEXT_CHARS: usize = 4_000;
+/// Maximum characters of earlier conversation messages sent with a Chat turn.
+const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -1983,20 +1985,14 @@ async fn send_chat_turn(
     };
 
     let fw = &cfg.firewall_snapshot;
-    let combined_for_scan = match &rag_context {
-        Some(ctx) => format!("{trimmed}\n\n{ctx}"),
-        None => trimmed.to_string(),
-    };
+    let history = recent_history(&request.history);
+    let combined_for_scan = chat_scan_text(trimmed, rag_context.as_deref(), history);
     let scrub = scrub_with_cloak_core(&combined_for_scan, fw.mask_entities, &cfg.private_words);
     let now = Utc::now().to_rfc3339();
     let turn_id = Uuid::new_v4().to_string();
 
     // 4. Fail-closed Secret Tripwire for cloud routes when Block secrets is ON.
-    if request.route != DoorRoute::Local
-        && fw.block_secrets
-        && scrub.secret_count > 0
-        && !request.allow_scrub_and_send
-    {
+    if blocks_before_send(&request, fw.block_secrets, scrub.secret_count) {
         let kinds_joined = scrub.secret_kinds.join(", ");
         let reason = format!(
             "Blocked before leaving this PC: detected {} ({kinds_joined}). Scrub secrets or switch to Local AI.",
@@ -2074,8 +2070,7 @@ async fn send_chat_turn(
             &runtime,
             &cfg,
             &request.model,
-            trimmed,
-            rag_context.as_deref(),
+            &chat_messages(rag_context.as_deref(), history, trimmed),
             scrub.secret_count,
         )
         .await;
@@ -2126,24 +2121,12 @@ async fn send_chat_turn(
     }
 
     // 6. Prepare scrubbed + alias-protected OpenAI request payload for cloud rails.
-    let prompt_for_cloud = if request.allow_scrub_and_send && scrub.secret_count > 0 {
-        PrivacyShield::scrub_secrets(trimmed).0
-    } else {
-        trimmed.to_string()
-    };
-    let rag_for_cloud = rag_context.as_deref().map(|ctx| {
-        if request.allow_scrub_and_send && scrub.secret_count > 0 {
-            PrivacyShield::scrub_secrets(ctx).0
-        } else {
-            ctx.to_string()
-        }
-    });
-
-    let mut messages = Vec::new();
-    if let Some(ctx) = rag_for_cloud {
-        messages.push(json!({ "role": "system", "content": ctx }));
-    }
-    messages.push(json!({ "role": "user", "content": prompt_for_cloud }));
+    let messages = cloud_chat_messages(
+        rag_context.as_deref(),
+        history,
+        trimmed,
+        request.allow_scrub_and_send && scrub.secret_count > 0,
+    );
 
     let requested_model = if request.model.trim().is_empty() || request.model == "cloak-local" {
         match request.route {
@@ -2595,12 +2578,76 @@ fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The newest earlier messages whose text fits `MAX_CHAT_HISTORY_CHARS`, oldest first.
+/// Older messages are dropped whole; none is ever cut.
+fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
+    let mut used = 0;
+    let kept = history
+        .iter()
+        .rev()
+        .take_while(|message| {
+            used += message.content.chars().count();
+            used <= MAX_CHAT_HISTORY_CHARS
+        })
+        .count();
+    &history[history.len() - kept..]
+}
+
+/// Everything a Chat turn would send, joined for the secret scan: the prompt,
+/// the attached notes and every earlier message.
+fn chat_scan_text(prompt: &str, notes: Option<&str>, history: &[ChatHistoryMessage]) -> String {
+    std::iter::once(prompt)
+        .chain(notes)
+        .chain(history.iter().map(|message| message.content.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Whether the secret scan stops a turn before a single byte leaves this PC.
+fn blocks_before_send(request: &ChatTurnRequest, block_secrets: bool, secret_count: u32) -> bool {
+    request.route != DoorRoute::Local
+        && block_secrets
+        && secret_count > 0
+        && !request.allow_scrub_and_send
+}
+
+/// Messages for the model: the attached notes, the earlier messages, then the new prompt.
+fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
+    let notes = notes.map(|ctx| json!({ "role": "system", "content": ctx }));
+    let earlier = history
+        .iter()
+        .map(|message| json!({ "role": message.role, "content": message.content }));
+    let prompt = json!({ "role": "user", "content": prompt });
+    notes.into_iter().chain(earlier).chain([prompt]).collect()
+}
+
+/// Messages for a cloud rail. After Scrub & Send, secrets are replaced in the
+/// notes, every earlier message and the prompt.
+fn cloud_chat_messages(
+    notes: Option<&str>,
+    history: &[ChatHistoryMessage],
+    prompt: &str,
+    scrub_secrets: bool,
+) -> Vec<Value> {
+    if !scrub_secrets {
+        return chat_messages(notes, history, prompt);
+    }
+    let scrub = |text: &str| PrivacyShield::scrub_secrets(text).0;
+    let history: Vec<ChatHistoryMessage> = history
+        .iter()
+        .map(|message| ChatHistoryMessage {
+            role: message.role,
+            content: scrub(&message.content),
+        })
+        .collect();
+    chat_messages(notes.map(scrub).as_deref(), &history, &scrub(prompt))
+}
+
 async fn dispatch_local_loopback(
     runtime: &CloakRuntime,
     cfg: &CloakConfig,
     requested_model: &str,
-    prompt: &str,
-    rag_context: Option<&str>,
+    messages: &[Value],
     local_secret_count: u32,
 ) -> (String, String, Vec<String>) {
     let managed = runtime.managed_llama.status();
@@ -2648,12 +2695,6 @@ async fn dispatch_local_loopback(
     if let Some((kind, base_url, model)) = target
         && let Ok(client) = LocalLoopbackClient::new(&base_url)
     {
-        let mut messages = Vec::new();
-        if let Some(ctx) = rag_context {
-            messages.push(json!({ "role": "system", "content": ctx }));
-        }
-        messages.push(json!({ "role": "user", "content": prompt }));
-
         let body = serde_json::to_vec(&json!({
             "model": model,
             "messages": messages,
@@ -3884,7 +3925,7 @@ impl Drop for TempDirGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::FirewallSettingsSnapshot;
+    use crate::contract::{ChatRole, FirewallSettingsSnapshot};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -4105,6 +4146,65 @@ mod tests {
 
         rt.shutdown_door_server().await;
         assert!(!rt.door_running());
+    }
+
+    const LEAKED_SECRET: &str = "sk-proj-9999888877776666555544443333";
+
+    fn cloud_turn_with_secret_in_history(allow_scrub_and_send: bool) -> ChatTurnRequest {
+        ChatTurnRequest {
+            route: DoorRoute::Near,
+            model: "Qwen/Qwen3.8-27B".to_string(),
+            prompt: "Which key did I mention earlier?".to_string(),
+            history: vec![
+                ChatHistoryMessage {
+                    role: ChatRole::User,
+                    content: format!("Deploy the release with {LEAKED_SECRET}"),
+                },
+                ChatHistoryMessage {
+                    role: ChatRole::Assistant,
+                    content: "The release is deployed.".to_string(),
+                },
+            ],
+            allow_scrub_and_send,
+            use_rag: Some(false),
+        }
+    }
+
+    #[test]
+    fn secret_in_earlier_messages_blocks_cloud_turn_before_send() {
+        let request = cloud_turn_with_secret_in_history(false);
+        let history = recent_history(&request.history);
+        assert_eq!(history.len(), 2);
+
+        let scan = scrub_with_cloak_core(&chat_scan_text(&request.prompt, None, history), true, "");
+        assert!(scan.secret_count > 0);
+        assert!(blocks_before_send(&request, true, scan.secret_count));
+    }
+
+    #[test]
+    fn scrub_and_send_removes_secrets_from_earlier_messages() {
+        let request = cloud_turn_with_secret_in_history(true);
+        let history = recent_history(&request.history);
+        let scan = scrub_with_cloak_core(&chat_scan_text(&request.prompt, None, history), true, "");
+        assert!(scan.secret_count > 0);
+        assert!(!blocks_before_send(&request, true, scan.secret_count));
+
+        let messages = cloud_chat_messages(
+            None,
+            history,
+            &request.prompt,
+            request.allow_scrub_and_send && scan.secret_count > 0,
+        );
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+        assert_eq!(messages[1]["content"], "The release is deployed.");
+        assert_eq!(messages[2]["content"], request.prompt.as_str());
+
+        let wire = serde_json::to_string(&messages).unwrap();
+        assert!(!wire.contains(LEAKED_SECRET));
     }
 
     #[test]

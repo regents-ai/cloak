@@ -16,6 +16,7 @@ import {
   formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
+  type ChatHistoryMessage,
   type ChatTurnResponse,
   type DiscoveredLocalServerDto,
   type DoorRoute,
@@ -94,6 +95,19 @@ interface ModelChoice {
   serverBaseUrl?: string | null;
 }
 
+/** Answered exchanges the model sees again. Blocked or unanswered prompts stay out. */
+function earlierMessages(messages: ChatMessage[]): ChatHistoryMessage[] {
+  return messages.flatMap((msg, i): ChatHistoryMessage[] => {
+    const reply = messages[i + 1];
+    return msg.role === "user" && reply?.role === "assistant" && !reply.blocked
+      ? [
+          { role: "user", content: msg.text },
+          { role: "assistant", content: reply.text },
+        ]
+      : [];
+  });
+}
+
 export function ChatView({
   history,
   state,
@@ -109,13 +123,20 @@ export function ChatView({
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
 
-  const [route, setRoute] = useState<DoorRoute>(() => {
+  const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => {
     const def = state.defaultRoute;
     if (!routeAllowedInProfile(def, state.securityProfile)) return "local";
     if (def === "zkapi" && !zkapiReady) return "local";
     if (def === "tempo" && !tempoAvailable) return "local";
     return def;
   });
+  const { messages } = history;
+  // A chat keeps the provider it started with, also after saved history loads.
+  // The picker only chooses the provider for an empty chat.
+  const chatStarted = messages.length > 0;
+  const route = messages[0]?.route ?? pickedRoute;
+  // A cloud chat also keeps its model. Local AI can change model mid-chat.
+  const chatModel = route === "local" ? undefined : messages[0]?.model;
 
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>({
     local: state.defaultModel,
@@ -127,7 +148,6 @@ export function ChatView({
   const [useRag, setUseRag] = useState(true);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
-  const { messages } = history;
   const [confirmClear, setConfirmClear] = useState(false);
   const [sending, setSending] = useState(false);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
@@ -142,12 +162,12 @@ export function ChatView({
   }, [state.defaultModel]);
 
   useEffect(() => {
-    if (!routeAllowedInProfile(route, state.securityProfile)) {
-      setRoute("local");
-    } else if (route === "zkapi" && !zkapiReady) {
-      setRoute("local");
+    if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) {
+      setPickedRoute("local");
+    } else if (pickedRoute === "zkapi" && !zkapiReady) {
+      setPickedRoute("local");
     }
-  }, [route, state.securityProfile, zkapiReady]);
+  }, [pickedRoute, state.securityProfile, zkapiReady]);
 
   const chatModes = useMemo(() => {
     const modes: Array<{
@@ -210,6 +230,9 @@ export function ChatView({
   }, [state.securityProfile, tempoAvailable, zkapiReady]);
 
   const modelChoices = useMemo<ModelChoice[]>(() => {
+    if (chatModel !== undefined) {
+      return [{ key: `${route}::${chatModel}`, label: chatModel, model: chatModel }];
+    }
     if (route === "near") {
       return NEAR_MODELS.map((m) => ({ key: `near::${m}`, label: m, model: m }));
     }
@@ -251,7 +274,7 @@ export function ChatView({
       });
     }
     return list;
-  }, [route, localServers, state.defaultModel]);
+  }, [route, chatModel, localServers, state.defaultModel]);
 
   const activeModel = useMemo(() => {
     const picked = selectedModels[route];
@@ -408,6 +431,7 @@ export function ChatView({
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const trimmed = prompt.trim();
     if (!trimmed || sending || history.busy) return;
+    const earlier = earlierMessages(messages);
     const turn = history.beginTurn();
     setSending(true);
     setError(null);
@@ -429,6 +453,7 @@ export function ChatView({
         route,
         model: activeModel,
         prompt: trimmed,
+        history: earlier,
         allowScrubAndSend,
         useRag: ragFolders.length > 0 ? useRag : false,
       });
@@ -481,14 +506,15 @@ export function ChatView({
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
           {chatModes.map((m) => {
             const selected = route === m.route;
+            const locked = chatStarted && !selected;
             return (
               <button
                 key={m.route}
                 type="button"
-                disabled={!m.enabled}
+                disabled={!m.enabled || locked}
                 aria-pressed={selected}
-                title={m.tooltip}
-                onClick={() => m.enabled && setRoute(m.route)}
+                title={locked ? "Clear chat to switch" : m.tooltip}
+                onClick={() => setPickedRoute(m.route)}
                 className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
                 style={
                   selected
@@ -535,6 +561,8 @@ export function ChatView({
           <select
             id="chat-model-select"
             value={activeModel}
+            disabled={chatModel !== undefined}
+            title={chatModel === undefined ? undefined : "Clear chat to change model"}
             onChange={(e) => void handleModelChange(e.target.value)}
             className="cloak-input max-w-[260px] py-1 text-[12px]"
           >

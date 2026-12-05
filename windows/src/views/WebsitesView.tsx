@@ -91,7 +91,7 @@ function PageQuestion({ model, page }: { model: string; page: Page }) {
     setBusy(true); setError(""); setAnswer("");
     try {
       const reply = await cloakIpc.sendChatTurn({
-        route: "local", model, useRag: false,
+        route: "local", model, useRag: false, history: [],
         prompt: `Answer the question using this saved page as reference material.\n\nQuestion: ${prompt.trim()}\n\nSaved page: ${page.title}\n${page.text}`,
       });
       if (reply.blocked) setError(reply.blockReason || "The local model could not answer.");

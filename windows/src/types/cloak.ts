@@ -162,10 +162,16 @@ export interface ScrubPreviewResult {
   entityCount: number;
 }
 
+export interface ChatHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface ChatTurnRequest {
   route: DoorRoute;
   model: string;
   prompt: string;
+  history: ChatHistoryMessage[];
   allowScrubAndSend?: boolean;
   useRag?: boolean;
 }

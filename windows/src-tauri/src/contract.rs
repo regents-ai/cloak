@@ -704,6 +704,22 @@ pub struct ScrubPreviewResult {
     pub entity_count: u32,
 }
 
+/// Speaker of an earlier message in a Chat conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+/// An earlier message of the conversation, sent with each new Chat turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatHistoryMessage {
+    pub role: ChatRole,
+    pub content: String,
+}
+
 /// Input payload for `send_chat_turn`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -711,6 +727,8 @@ pub struct ChatTurnRequest {
     pub route: DoorRoute,
     pub model: String,
     pub prompt: String,
+    /// Earlier messages of this conversation, oldest first.
+    pub history: Vec<ChatHistoryMessage>,
     #[serde(default)]
     pub allow_scrub_and_send: bool,
     #[serde(default)]

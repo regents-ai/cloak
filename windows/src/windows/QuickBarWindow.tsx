@@ -116,6 +116,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
         route,
         model,
         prompt: trimmed,
+        history: [],
         allowScrubAndSend: false,
       });
       setReply(response);

@@ -951,7 +951,12 @@ class BrowserMockBackend {
 
   sendChatTurn(request: ChatTurnRequest): ChatTurnResponse {
     const fw = this.state.firewallSnapshot;
-    const scrub = browserScrub(request.prompt, fw.maskEntities, this.state.privateWords);
+    const scrub = browserScrub(
+      [request.prompt, ...request.history.map((m) => m.content)].join("\n\n"),
+      fw.maskEntities,
+      this.state.privateWords,
+    );
+    const earlier = `Received ${request.history.length} earlier message${request.history.length === 1 ? "" : "s"} from this chat.`;
     const id = `turn-${Date.now()}`;
     const timestamp = new Date().toISOString();
 
@@ -1062,8 +1067,8 @@ class BrowserMockBackend {
       route: request.route,
       model: request.model,
       reply: isLocal
-        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.`
-        : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"`,
+        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.`
+        : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`,
       blocked: false,
       blockReason: null,
       secretsDetected: scrub.secretCount,
