@@ -27,6 +27,7 @@ import type {
   ManagedLlamaStatusDto,
   ModelDownloadProgressEvent,
   NearAttestationResultDto,
+  NearSignature,
   Phase3RuntimeStatusDto,
   ProviderCredentialsStatusDto,
   RagCitationDto,
@@ -34,6 +35,7 @@ import type {
   RagHitDto,
   ScrubPreviewResult,
   SecurityProfile,
+  SentRequest,
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
@@ -50,6 +52,7 @@ import type { ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
 export const EVENT_MODEL_DOWNLOAD_PROGRESS = "cloak://model-download-progress";
+export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
 
 declare global {
   interface Window {
@@ -261,6 +264,33 @@ function browserScrub(
   return { scrubbed, secretCount, secretKinds, entityCount };
 }
 
+/** Where each route sends a turn, as the back end names it. */
+const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
+  local: "127.0.0.1 (Local loopback AI)",
+  near: "cloud-api.near.ai (Intel TDX + GPU TEE)",
+  venice: "api.venice.ai (Zero-retention)",
+  tempo: "api.boundless.computer (Tempo MPP)",
+  zkapi: "zkapi.regents.sh (Tor + 1-time ZK key)",
+};
+
+/** How each route pays for a turn, as the back end words it. */
+const PREVIEW_SPENDING: Record<DoorRoute, [string, string]> = {
+  local: ["None", "Answered on this PC."],
+  near: ["NEAR API key", "Billed to your configured NEAR AI account."],
+  venice: ["Venice API key", "Billed to your configured Venice key."],
+  tempo: ["Tempo USDC.e wallet (Boundless)", "Paid per request from your local Tempo deposit."],
+  zkapi: ["Ethereum ETH deposit (zkAPI)", "Fresh one-time ZK ticket per turn from your zkAPI deposit."],
+};
+
+/** A verified NEAR model signature, shaped like a real one. */
+const PREVIEW_NEAR_SIGNED = {
+  completion: "chatcmpl-7f3a9c2e41b84d0a",
+  algorithm: "ed25519",
+  signerKey: "4c1f9e2ab37d58c06e94b1a2f7d3c85e09b6a4d2e1f8c7b3a5d9e0f2c4b6a8d1",
+  requestHash: "9b2e4f61c0a8d3e7b5f1a9c2d4e6f8a0b3c5d7e9f1a2b4c6d8e0f3a5b7c9d1e2",
+  responseHash: "e3d1c9b7a5f3e1d9c7b5a3f1e9d7c5b3a1f9e7d5c3b1a9f7e5d3c1b9a7f5e3d2",
+};
+
 /** Every kind of formatting a reply can carry, shown in the preview's Local AI answer. */
 const PREVIEW_FORMATTING = [
   "## Formatting",
@@ -308,6 +338,7 @@ class BrowserMockBackend {
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
+  private outgoingListeners = new Set<(sent: SentRequest) => void>();
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
@@ -457,7 +488,7 @@ class BrowserMockBackend {
         summary: "Masked 3 personal details · NEAR E2EE v4",
         destinationHost: "cloud-api.near.ai (Intel TDX + GPU TEE)",
         privacyMode: "NEAR E2EE v4 · Direct TEE",
-        signatureStatus: "Model TEE signed (Ed25519)",
+        signatureStatus: "Model signature verified",
         redactedWirePreview:
           "Refactor [PATH_1]\\src\\billing.rs for [ORG_1] and verify contact [EMAIL_1].",
       },
@@ -743,6 +774,11 @@ class BrowserMockBackend {
     return () => this.downloadListeners.delete(cb);
   }
 
+  subscribeChatOutgoing(cb: (sent: SentRequest) => void): UnlistenFn {
+    this.outgoingListeners.add(cb);
+    return () => this.outgoingListeners.delete(cb);
+  }
+
   getAppState(): AppStateSnapshot {
     return structuredClone(this.state);
   }
@@ -1010,7 +1046,7 @@ class BrowserMockBackend {
     }
   }
 
-  sendChatTurn(request: ChatTurnRequest): ChatTurnResponse {
+  async sendChatTurn(request: ChatTurnRequest): Promise<ChatTurnResponse> {
     const fw = this.state.firewallSnapshot;
     const scrub = browserScrub(
       [request.prompt, ...request.history.map((m) => m.content)].join("\n\n"),
@@ -1018,7 +1054,7 @@ class BrowserMockBackend {
       this.state.privateWords,
     );
     const earlier = `Received ${request.history.length} earlier message${request.history.length === 1 ? "" : "s"} from this chat.`;
-    const id = `turn-${Date.now()}`;
+    const id = request.turnId;
     const timestamp = new Date().toISOString();
 
     if (
@@ -1056,7 +1092,8 @@ class BrowserMockBackend {
         secretKinds: scrub.secretKinds,
         entitiesMasked: scrub.entityCount,
         costMicroUsd: 0,
-        signatureStatus: null,
+        nearSignature: null,
+        sentRequest: null,
         guarantees: ["0 bytes sent to cloud", "Raw secret never logged or persisted"],
         timestamp,
         failure: null,
@@ -1065,41 +1102,100 @@ class BrowserMockBackend {
 
     // Preview failures: Direct Venice without a saved key stops before sending; with a
     // key while Tor routing is on and Tor is stopped, the request fails after it goes out.
-    if (request.route === "venice") {
-      const failure: ChatTurnFailure | null = !this.credentialsStatus.hasVeniceKey
-        ? "notSent"
-        : fw.tokenTor && this.phase3Status.torState !== "running"
-          ? "mayHaveSent"
-          : null;
-      if (failure) {
-        return {
-          id,
-          route: request.route,
-          model: request.model,
-          reply:
-            failure === "notSent"
-              ? `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`
-              : "Direct Venice request failed: Tor stopped before Venice answered.\n\nVerify your Venice API key or Tor setting in Private Cloud.",
-          blocked: false,
-          blockReason: null,
-          secretsDetected: scrub.secretCount,
-          secretKinds: scrub.secretKinds,
-          entitiesMasked: scrub.entityCount,
-          costMicroUsd: 0,
-          signatureStatus: null,
-          guarantees: [fw.tokenTor ? "Tor SOCKS5 routing enforced" : "Direct HTTPS zero-retention rail"],
-          timestamp,
-          failure,
-        };
-      }
+    const veniceFailure: ChatTurnFailure | null =
+      request.route !== "venice"
+        ? null
+        : !this.credentialsStatus.hasVeniceKey
+          ? "notSent"
+          : fw.tokenTor && this.phase3Status.torState !== "running"
+            ? "mayHaveSent"
+            : null;
+    const veniceGuarantees = [fw.tokenTor ? "Tor SOCKS5 routing enforced" : "Direct HTTPS zero-retention rail"];
+    if (veniceFailure === "notSent") {
+      return {
+        id,
+        route: request.route,
+        model: request.model,
+        reply: `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`,
+        blocked: false,
+        blockReason: null,
+        secretsDetected: scrub.secretCount,
+        secretKinds: scrub.secretKinds,
+        entitiesMasked: scrub.entityCount,
+        costMicroUsd: 0,
+        nearSignature: null,
+        sentRequest: null,
+        guarantees: veniceGuarantees,
+        timestamp,
+        failure: veniceFailure,
+      };
     }
 
+    // Cloud turns announce what they send after 300 ms; every turn answers after 1.5 s.
     const isLocal = request.route === "local";
+    const sentRequest = isLocal ? null : this.sentRequestFor(request, scrub);
+    if (sentRequest) {
+      setTimeout(() => this.outgoingListeners.forEach((cb) => cb(structuredClone(sentRequest))), 300);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    if (veniceFailure === "mayHaveSent") {
+      return {
+        id,
+        route: request.route,
+        model: request.model,
+        reply: "Direct Venice request failed: Tor stopped before Venice answered.\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+        blocked: false,
+        blockReason: null,
+        secretsDetected: scrub.secretCount,
+        secretKinds: scrub.secretKinds,
+        entitiesMasked: scrub.entityCount,
+        costMicroUsd: 0,
+        nearSignature: null,
+        sentRequest,
+        guarantees: veniceGuarantees,
+        timestamp,
+        failure: veniceFailure,
+      };
+    }
+
+    // Typing "signature unavailable" or "signature invalid" previews those NEAR results.
+    const prompt = request.prompt.toLowerCase();
+    const nearSignature: NearSignature | null =
+      request.route !== "near"
+        ? null
+        : prompt.includes("signature invalid")
+          ? { state: "invalidBlocked" }
+          : prompt.includes("signature unavailable")
+            ? fw.nearRequireSignature
+              ? { state: "unavailableBlocked" }
+              : { state: "unavailable", completion: "chatcmpl-7f3a9c2e41b84d0a" }
+            : { state: "modelVerified", ...PREVIEW_NEAR_SIGNED };
+    if (nearSignature?.state === "invalidBlocked" || nearSignature?.state === "unavailableBlocked") {
+      return {
+        id,
+        route: request.route,
+        model: request.model,
+        reply: "Cloak blocked this NEAR reply before showing it.",
+        blocked: false,
+        blockReason: null,
+        secretsDetected: scrub.secretCount,
+        secretKinds: scrub.secretKinds,
+        entitiesMasked: scrub.entityCount,
+        costMicroUsd: 0,
+        nearSignature,
+        sentRequest,
+        guarantees: ["NEAR E2EE v4 whole-request encryption"],
+        timestamp,
+        failure: "mayHaveSent",
+      };
+    }
+
     const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
     const guarantees = isLocal
       ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
       : request.route === "near"
-        ? ["NEAR E2EE v4 whole-request encryption", "Model TEE signed (Ed25519)"]
+        ? ["NEAR E2EE v4 whole-request encryption"]
         : request.route === "zkapi"
           ? [
               "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",
@@ -1133,7 +1229,12 @@ class BrowserMockBackend {
         : `Sent via ${request.route.toUpperCase()} · ${scrub.entityCount} detail(s) masked`,
       destinationHost: isLocal ? "127.0.0.1 (Local llama.cpp)" : request.route,
       privacyMode: guarantees.join(" · "),
-      signatureStatus: request.route === "near" ? "Model TEE signed (Ed25519)" : null,
+      signatureStatus:
+        nearSignature?.state === "modelVerified"
+          ? "Model signature verified"
+          : nearSignature
+            ? "Signature unavailable"
+            : null,
       redactedWirePreview: scrub.scrubbed.slice(0, 220),
     });
     this.recompute();
@@ -1152,7 +1253,7 @@ class BrowserMockBackend {
 
     const attestationSummary =
       request.route === "near"
-        ? "Intel TDX (4 servers · 8 GPUs) · X25519MLKEM768 · Ed25519 verified"
+        ? "NEAR TEE verified (4 server(s), 8 GPU(s) · PQ-TLS)"
         : null;
 
     return {
@@ -1169,11 +1270,35 @@ class BrowserMockBackend {
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,
       costMicroUsd: cost,
-      signatureStatus: request.route === "near" ? "Model TEE signed (Ed25519)" : null,
+      nearSignature,
+      sentRequest,
       guarantees,
       timestamp,
       citations,
       attestationSummary,
+    };
+  }
+
+  private sentRequestFor(request: ChatTurnRequest, scrub: ScrubPreviewResult): SentRequest {
+    const fw = this.state.firewallSnapshot;
+    const scrubSecrets = Boolean(request.allowScrubAndSend) && scrub.secretCount > 0;
+    const [spendingMethod, spendingDetail] = PREVIEW_SPENDING[request.route];
+    return {
+      turnId: request.turnId,
+      sentAt: new Date().toISOString(),
+      route: request.route,
+      model: request.model,
+      destination: PREVIEW_DESTINATIONS[request.route],
+      viaTor: request.route === "near" ? fw.nearTor : request.route === "zkapi" || fw.tokenTor,
+      message: browserScrub(request.prompt, fw.maskEntities, this.state.privateWords).scrubbed,
+      maskedCount: scrub.entityCount,
+      maskedKinds: [],
+      secretsScrubbed: scrubSecrets ? scrub.secretCount : 0,
+      secretKinds: scrubSecrets ? scrub.secretKinds : [],
+      earlierMessages: request.history.length,
+      noteFiles: [],
+      spendingMethod,
+      spendingDetail,
     };
   }
 
@@ -1857,7 +1982,11 @@ export const cloakIpc = {
   sendChatTurn: (request: ChatTurnRequest): Promise<ChatTurnResponse> =>
     isTauriRuntime()
       ? invoke("send_chat_turn", { request })
-      : Promise.resolve(mock.sendChatTurn(request)),
+      : mock.sendChatTurn(request),
+
+  /** Saves a receipt where the person picks; the start of its digest, or null when cancelled. */
+  exportChatReceipt: (request: SentRequest, signature: NearSignature | null): Promise<string | null> =>
+    invoke("export_chat_receipt", { request, signature }),
 
   readChats: (): Promise<SavedChats> =>
     isTauriRuntime() ? invoke("read_chats") : Promise.resolve(mock.readChats()),
@@ -2110,6 +2239,13 @@ export const cloakIpc = {
       );
     }
     return mock.subscribeState(handler);
+  },
+
+  onChatOutgoing: async (handler: (sent: SentRequest) => void): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<SentRequest>(EVENT_CHAT_OUTGOING, (event) => handler(event.payload));
+    }
+    return mock.subscribeChatOutgoing(handler);
   },
 
   onTripwirePrompt: async (

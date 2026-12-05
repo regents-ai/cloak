@@ -12,7 +12,8 @@ pub mod zkapi;
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DEFAULT_VENICE_BASE_URL,
-    NearAttestationProof, NearCompletionResult, NearSidecarClient, VeniceClient,
+    NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,
+    NearSidecarClient, NearSignatureBlock, NearSigner, VeniceClient,
     VeniceModelsResult, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer,
     parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
 };

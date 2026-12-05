@@ -168,6 +168,8 @@ export interface ChatHistoryMessage {
 }
 
 export interface ChatTurnRequest {
+  /** Made here; the turn's one id, on its outgoing event and its response. */
+  turnId: string;
   route: DoorRoute;
   model: string;
   prompt: string;
@@ -197,11 +199,52 @@ export interface ChatTurnResponse {
   secretKinds: string[];
   entitiesMasked: number;
   costMicroUsd: number;
-  signatureStatus: string | null;
+  /** The NEAR response signature result; null off NEAR or when nothing came back. */
+  nearSignature: NearSignature | null;
+  /** What went to the provider; null when nothing left this PC. */
+  sentRequest: SentRequest | null;
   guarantees: string[];
   timestamp: string;
   citations?: RagCitationDto[];
   attestationSummary?: string | null;
+}
+
+/** The details of a NEAR response signature Cloak verified. */
+export interface NearSigned {
+  completion: string;
+  algorithm: string;
+  signerKey: string;
+  requestHash: string;
+  responseHash: string;
+}
+
+/** The NEAR response signature result on one reply. */
+export type NearSignature =
+  | ({ state: "modelVerified" } & NearSigned)
+  | ({ state: "gatewayVerified" } & NearSigned)
+  | { state: "unavailable"; completion: string | null }
+  | { state: "invalidBlocked" }
+  | { state: "unavailableBlocked" };
+
+/** What a cloud turn handed to its provider (`cloak://chat-outgoing`). */
+export interface SentRequest {
+  turnId: string;
+  sentAt: string;
+  route: DoorRoute;
+  model: string;
+  destination: string;
+  viaTor: boolean;
+  /** The new message exactly as the provider receives it. */
+  message: string;
+  maskedCount: number;
+  maskedKinds: string[];
+  secretsScrubbed: number;
+  secretKinds: string[];
+  earlierMessages: number;
+  /** Local notes sent with the message, by file. */
+  noteFiles: string[];
+  spendingMethod: string;
+  spendingDetail: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -21,6 +21,8 @@ All notable changes to Cloak are documented in this file.
 - Delete a Windows chat from its row or from the top of the chat. It is removed from the PC straight away.
 - Windows chat shows replies with headings, lists, tables, quotes, math, and code blocks with a copy button. Links and images show as text with their address and never open.
 - When a Windows chat request fails, Cloak says so, tells you whether your message may have reached the provider, and offers to ask again without repeating your message. Failed replies are not saved or sent back to the model.
+- While a Windows cloud chat waits for its reply, it shows how long the message has been sending. Press the eye to see exactly what Cloak sent, then save a receipt if you want one.
+- Windows NEAR replies show whether NEAR's signature was verified: a blue edge when it was, a red dashed edge when it was not. Press the line to read the full response and its signed details.
 - Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** and chats you start from then on reopen after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 

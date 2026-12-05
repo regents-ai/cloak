@@ -218,6 +218,23 @@ impl DoorRoute {
             Self::Zkapi => "zkapi.regents.sh (Tor + 1-time ZK key)",
         }
     }
+
+    /// How a turn on this route is paid for, and in what detail.
+    pub fn spending(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Local => ("None", "Answered on this PC."),
+            Self::Near => ("NEAR API key", "Billed to your configured NEAR AI account."),
+            Self::Venice => ("Venice API key", "Billed to your configured Venice key."),
+            Self::Tempo => (
+                "Tempo USDC.e wallet (Boundless)",
+                "Paid per request from your local Tempo deposit.",
+            ),
+            Self::Zkapi => (
+                "Ethereum ETH deposit (zkAPI)",
+                "Fresh one-time ZK ticket per turn from your zkAPI deposit.",
+            ),
+        }
+    }
 }
 
 /// Complete snapshot of every underlying toggle governed by `FirewallLevel`.
@@ -724,6 +741,8 @@ pub struct ChatHistoryMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatTurnRequest {
+    /// Made by the front end; the turn's one id, on its events and its response.
+    pub turn_id: uuid::Uuid,
     pub route: DoorRoute,
     pub model: String,
     pub prompt: String,
@@ -780,13 +799,116 @@ pub struct ChatTurnResponse {
     pub secret_kinds: Vec<String>,
     pub entities_masked: u32,
     pub cost_micro_usd: u64,
-    pub signature_status: Option<String>,
+    /// The NEAR response signature result; `None` off NEAR or when nothing came back.
+    pub near_signature: Option<NearSignatureDto>,
+    /// What went to the provider; `None` when nothing left this PC.
+    pub sent_request: Option<SentRequestDto>,
     pub guarantees: Vec<String>,
     pub timestamp: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub citations: Option<Vec<RagCitationDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attestation_summary: Option<String>,
+}
+
+/// The details of a NEAR response signature Cloak verified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearSignedDto {
+    pub completion: String,
+    pub algorithm: String,
+    pub signer_key: String,
+    pub request_hash: String,
+    pub response_hash: String,
+}
+
+/// The NEAR response signature result on one Chat reply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum NearSignatureDto {
+    ModelVerified(NearSignedDto),
+    GatewayVerified(NearSignedDto),
+    Unavailable { completion: Option<String> },
+    /// The signature did not match the reply, so the reply was blocked.
+    InvalidBlocked,
+    /// Firewall rules require a verified signature and none came, so the reply was blocked.
+    UnavailableBlocked,
+}
+
+impl NearSignatureDto {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::ModelVerified(_) => "Model signature verified",
+            Self::GatewayVerified(_) => "Gateway signature verified",
+            Self::Unavailable { .. } => "Signature unavailable",
+            Self::InvalidBlocked => "Invalid signature · reply blocked",
+            Self::UnavailableBlocked => "Signature unavailable · reply blocked",
+        }
+    }
+}
+
+impl From<cloak_door::NearResponseSignature> for NearSignatureDto {
+    fn from(signature: cloak_door::NearResponseSignature) -> Self {
+        match signature {
+            cloak_door::NearResponseSignature::Verified {
+                kind,
+                chat_id,
+                signing_algo,
+                signing_address,
+                request_hash,
+                response_hash,
+            } => {
+                let signed = NearSignedDto {
+                    completion: chat_id,
+                    algorithm: signing_algo,
+                    signer_key: signing_address,
+                    request_hash,
+                    response_hash,
+                };
+                match kind {
+                    cloak_door::NearSigner::ModelServer => Self::ModelVerified(signed),
+                    cloak_door::NearSigner::Gateway => Self::GatewayVerified(signed),
+                }
+            }
+            cloak_door::NearResponseSignature::Unavailable { chat_id, .. } => {
+                Self::Unavailable { completion: chat_id }
+            }
+        }
+    }
+}
+
+impl From<cloak_door::NearSignatureBlock> for NearSignatureDto {
+    fn from(block: cloak_door::NearSignatureBlock) -> Self {
+        match block {
+            cloak_door::NearSignatureBlock::Invalid => Self::InvalidBlocked,
+            cloak_door::NearSignatureBlock::RequiredButUnavailable => Self::UnavailableBlocked,
+        }
+    }
+}
+
+/// What a cloud Chat turn handed to its provider, sent on `cloak://chat-outgoing`
+/// just before the request goes out and kept on the turn's response. Never holds
+/// a key, a header, or a detail Cloak replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentRequestDto {
+    pub turn_id: String,
+    pub sent_at: String,
+    pub route: DoorRoute,
+    pub model: String,
+    pub destination: String,
+    pub via_tor: bool,
+    /// The new message exactly as the provider receives it.
+    pub message: String,
+    pub masked_count: u32,
+    pub masked_kinds: Vec<String>,
+    pub secrets_scrubbed: u32,
+    pub secret_kinds: Vec<String>,
+    pub earlier_messages: u32,
+    /// Local notes sent with the message, by file.
+    pub note_files: Vec<String>,
+    pub spending_method: String,
+    pub spending_detail: String,
 }
 
 /// Payload emitted to the non-activating Tripwire HUD window (`cloak://tripwire-prompt`).

@@ -80,7 +80,7 @@ All JSON uses `camelCase` field names and exact raw values matching macOS `v0.6.
 14. `remove_connected_app(appId: string) -> boolean`
 15. `list_recent_activity() -> ActivityEntryDto[]` (redacted "What Cloak blocked or sent" receipts)
 16. `scrub_preview(text: string, maskEntities: boolean) -> ScrubPreviewResult` (`scrubbed`, `secretCount`, `secretKinds`, `entityCount`)
-17. `send_chat_turn(request: ChatTurnRequest) -> ChatTurnResponse` (supports `local` / `near` / `venice` with Privacy Shield pre-check)
+17. `send_chat_turn(request: ChatTurnRequest) -> ChatTurnResponse` (supports `local` / `near` / `venice` with Privacy Shield pre-check; emits `cloak://chat-outgoing` with the turn's `SentRequestDto` just before a cloud request goes to its provider)
 18. `toggle_quick_bar() -> ()` / `preview_tripwire_hud() -> ()`
 
 ### Fail-Closed Invariants (Identical to macOS `v0.6.3`)
@@ -127,10 +127,16 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 35. `import_cloakvault(sourcePath: string, passphrase: string) -> VaultImportResultDto` (`importedCount`, `skippedDuplicates`, `wallets: VaultWalletDto[]`)
 
 ### ChatTurnRequest / ChatTurnResponse Fields
+- `ChatTurnRequest`: requires `turnId: string`, a UUID made on screen for the turn. The response `id` and the `cloak://chat-outgoing` record carry it, so both land in the chat that asked.
 - `ChatTurnRequest`: adds optional `useRag?: boolean` (defaults to `true` when RAG folders are attached).
 - `ChatTurnRequest`: requires `history: ChatHistoryMessage[]` (`role: "user" | "assistant"`, `content: string`), the conversation's earlier answered messages, oldest first; Quick Bar and saved-page questions send `[]`. The back end keeps the newest messages within 24,000 characters (`MAX_CHAT_HISTORY_CHARS`), dropping whole messages from the oldest, and sends them between the notes and the new prompt. The secret scan covers them with the prompt and notes, so a secret in an earlier message blocks a cloud turn before sending; Scrub & Send scrubs them too.
 - `ChatTurnResponse`: adds optional `citations?: RagCitationDto[]` (`relativePath`, `citation`, `snippet`) and `attestationSummary?: string | null` (populated on live NEAR TEE turns).
-- `ChatTurnResponse`: requires `failure: "notSent" | "mayHaveSent" | null`. `null` means an answer, or a blocked turn (`blocked: true`). `"notSent"` means Cloak stopped before contacting the provider: no key, no wallet, sidecar or VM not available, Tor not running, or no local server answered. `"mayHaveSent"` means the request went out and the provider returned an error or an empty completion. On a failure, `reply` says what went wrong; Chat shows it as a notice with a retry, never saves it, and never sends it back as history.
+- `ChatTurnResponse`: requires `failure: "notSent" | "mayHaveSent" | null`. `null` means an answer, or a blocked turn (`blocked: true`). `"notSent"` means Cloak stopped before contacting the provider: no key, no wallet, sidecar or VM not available, Tor not running, no local server answered, or the NEAR helper stopped before it sent the request. `"mayHaveSent"` means the request went out and the provider returned an error or an empty completion, or Cloak refused the NEAR reply. On a failure, `reply` says what went wrong; Chat shows it as a notice with a retry, never saves it, and never sends it back as history.
+- `ChatTurnResponse`: requires `nearSignature: NearSignatureDto | null`, the NEAR response signature result. `state` is `"modelVerified"` or `"gatewayVerified"` (with `completion`, `algorithm`, `signerKey`, `requestHash`, `responseHash`), `"unavailable"` (with `completion: string | null`), `"invalidBlocked"` or `"unavailableBlocked"`. The two blocked states come with `failure: "mayHaveSent"`: the helper refused the reply and Chat shows a notice. `ActivityEntryDto.signatureStatus` keeps the result's title as text.
+- `ChatTurnResponse`: requires `sentRequest: SentRequestDto | null`, the record `cloak://chat-outgoing` carried: `turnId`, `sentAt`, `route`, `model`, `destination`, `viaTor`, `message` (the new message exactly as the provider receives it, after secret scrubbing and masking), `maskedCount`, `maskedKinds`, `secretsScrubbed`, `secretKinds`, `earlierMessages`, `noteFiles`, `spendingMethod`, `spendingDetail`. It is `null` for local, blocked and `"notSent"` turns, and never holds a key, a header or unmasked text.
+
+### Chat receipts (`camelCase` JSON)
+57. `export_chat_receipt(request: SentRequestDto, signature: NearSignatureDto | null) -> string | null` (asks where to save, then writes an owner-only JSON receipt in the Mac's format: a SHA-256 of the outgoing message instead of its text, the spending and the signature result, with a SHA-256 over the canonical bundle; returns the first 10 characters of that digest, or `null` when cancelled)
 
 ---
 
@@ -205,8 +211,8 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 2 | Replies rendered as Markdown with a copy control on code blocks; failed requests shown as failures with retry | Done in this change |
 | 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Done in this change: chat list beside the transcript, New Chat or Ctrl+N moves to the model list, each chat can be deleted |
 | 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Done in this change: another provider or cloud model opens a new chat; Local AI changes model in place |
-| 5 | Inspect what was sent while waiting for a cloud reply, with a running timer on the send (Mac 0.6.11) | Open |
-| 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Open |
+| 5 | Inspect what was sent while waiting for a cloud reply, with a running timer on the send (Mac 0.6.11) | Done in this change: Preparing, then Sending with a timer and an eye that opens what Cloak sent; the eye stays on the reply, which can export a receipt |
+| 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Done in this change: a blue or red line and edge on each NEAR reply opens the result, the full response and its signed hashes |
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |
 | 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
 | 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Open |

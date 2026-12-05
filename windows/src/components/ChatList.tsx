@@ -74,7 +74,7 @@ export function ChatList({
                   className="min-w-0 flex-1 py-1.5 pl-2.5 text-left cursor-pointer"
                 >
                   <span className="block truncate text-[12.5px]">{title}</span>
-                  {!chat.stored && !chat.sending && (
+                  {!chat.stored && chat.pending === null && (
                     <span
                       className="block text-[10.5px]"
                       style={{ color: "var(--text-muted)" }}

@@ -114,6 +114,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           ? state?.defaultModel ?? "Inkling 2 Mini (2.6 bpw GGUF)"
           : "Qwen/Qwen3.8-27B";
       const response = await cloakIpc.sendChatTurn({
+        turnId: crypto.randomUUID(),
         route,
         model,
         prompt: trimmed,

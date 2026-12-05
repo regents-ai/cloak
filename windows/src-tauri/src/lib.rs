@@ -42,6 +42,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use thiserror::Error;
 use uuid::Uuid;
@@ -53,9 +54,10 @@ use crate::contract::{
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
     DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
-    NearAttestationResultDto, Phase3RuntimeStatusDto, ProviderCredentialsStatusDto, RagCitationDto,
-    RagFolderDto, RagHitDto, ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch,
-    SpendSnapshot, TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
+    NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
+    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ScrubPreviewResult,
+    SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
+    TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
     VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
 };
@@ -66,6 +68,8 @@ const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
 const EVENT_TRIPWIRE_PROMPT: &str = "cloak://tripwire-prompt";
 /// Event emitted during GGUF model download & SHA-256 verification.
 const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
+/// Event emitted with a cloud Chat turn's `SentRequestDto` just before it goes to the provider.
+const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -1989,7 +1993,7 @@ async fn send_chat_turn(
     let combined_for_scan = chat_scan_text(trimmed, rag_context.as_deref(), history);
     let scrub = scrub_with_cloak_core(&combined_for_scan, fw.mask_entities, &cfg.private_words);
     let now = Utc::now().to_rfc3339();
-    let turn_id = Uuid::new_v4().to_string();
+    let turn_id = request.turn_id.to_string();
 
     // 4. Fail-closed Secret Tripwire for cloud routes when Block secrets is ON.
     if blocks_before_send(&request, fw.block_secrets, scrub.secret_count) {
@@ -2054,7 +2058,8 @@ async fn send_chat_turn(
             secret_kinds: scrub.secret_kinds,
             entities_masked: scrub.entity_count,
             cost_micro_usd: 0,
-            signature_status: None,
+            near_signature: None,
+            sent_request: None,
             guarantees: vec![
                 "0 bytes sent to cloud".to_string(),
                 "Raw secret never logged or persisted".to_string(),
@@ -2123,7 +2128,8 @@ async fn send_chat_turn(
             secret_kinds: scrub.secret_kinds,
             entities_masked: 0,
             cost_micro_usd: 0,
-            signature_status: None,
+            near_signature: None,
+            sent_request: None,
             guarantees,
             timestamp: now,
             citations,
@@ -2132,12 +2138,8 @@ async fn send_chat_turn(
     }
 
     // 6. Prepare scrubbed + alias-protected OpenAI request payload for cloud rails.
-    let messages = cloud_chat_messages(
-        rag_context.as_deref(),
-        history,
-        trimmed,
-        request.allow_scrub_and_send && scrub.secret_count > 0,
-    );
+    let scrub_secrets = request.allow_scrub_and_send && scrub.secret_count > 0;
+    let messages = cloud_chat_messages(rag_context.as_deref(), history, trimmed, scrub_secrets);
 
     let requested_model = if request.model.trim().is_empty() || request.model == "cloak-local" {
         match request.route {
@@ -2171,6 +2173,47 @@ async fn send_chat_turn(
                 other => AppError::InvalidInput(other.to_string()),
             })?;
 
+    // What the provider receives, shown to the person while the turn waits. It is
+    // emitted just before each rail's request leaves this PC, and never for a turn
+    // that stops before then.
+    let (spending_method, spending_detail) = request.route.spending();
+    let mut note_files: Vec<String> = Vec::new();
+    for hit in &rag_hits {
+        if !note_files.contains(&hit.relative_path) {
+            note_files.push(hit.relative_path.clone());
+        }
+    }
+    let sent_request = SentRequestDto {
+        turn_id: turn_id.clone(),
+        sent_at: Utc::now().to_rfc3339(),
+        route: request.route,
+        model: requested_model.clone(),
+        destination: request.route.destination_host().to_string(),
+        via_tor: match request.route {
+            DoorRoute::Near => fw.near_tor,
+            DoorRoute::Zkapi => true,
+            _ => fw.token_tor,
+        },
+        message: protected_prompt(&protected.data).ok_or_else(|| {
+            AppError::InvalidInput("Could not read the outgoing message.".to_string())
+        })?,
+        masked_count: protected.masked_count as u32,
+        masked_kinds: masked_kinds(&redaction_map),
+        secrets_scrubbed: if scrub_secrets { scrub.secret_count } else { 0 },
+        secret_kinds: if scrub_secrets {
+            scrub.secret_kinds.clone()
+        } else {
+            Vec::new()
+        },
+        earlier_messages: history.len() as u32,
+        note_files,
+        spending_method: spending_method.to_string(),
+        spending_detail: spending_detail.to_string(),
+    };
+    let announce_sending = || {
+        let _ = app.emit(EVENT_CHAT_OUTGOING, &sent_request);
+    };
+
     // 7. Live cloud rail dispatch (NEAR TEE, Direct Venice, Boundless Tempo MPP, zkAPI MicroVM).
     let managed_tor_socks = runtime.tor_manager.socks_addr();
     let cloud = match request.route {
@@ -2198,6 +2241,7 @@ async fn send_chat_turn(
             match (near_key, NearSidecarClient::discover()) {
                 (Some(key), Ok(client)) => {
                     let client = client.with_tor_socks_override(managed_tor_socks);
+                    announce_sending();
                     match client
                         .ask(
                             &requested_model,
@@ -2222,9 +2266,6 @@ async fn send_chat_turn(
                             let answer = extract_assistant_text(&restored_bytes);
                             let att = res.proof.summary();
                             g.push(att.clone());
-                            if let Some(ref sig) = res.signature_status {
-                                g.push(format!("Ed25519 signature: {sig}"));
-                            }
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
@@ -2232,20 +2273,39 @@ async fn send_chat_turn(
                                 "NEAR TEE",
                                 &requested_model,
                                 answer,
-                                res.signature_status,
+                                Some(NearSignatureDto::from(res.signature)),
                                 Some(att),
                                 g,
                             )
                         }
-                        Err(err) => CloudReply::failed(
-                            ChatTurnFailure::MayHaveSent,
-                            format!(
-                                "NEAR TEE request stopped before completing: {}\n\nCheck your NEAR API key, model name (`{}`), or Tor setting in Private Cloud.",
-                                err.message, requested_model
-                            ),
-                            g,
-                            format!("NEAR TEE error ({})", err.code),
-                        ),
+                        Err(stop) => {
+                            let failure = if stop.sent {
+                                ChatTurnFailure::MayHaveSent
+                            } else {
+                                ChatTurnFailure::NotSent
+                            };
+                            match stop.signature_block {
+                                Some(block) => CloudReply {
+                                    near_signature: Some(NearSignatureDto::from(block)),
+                                    ..CloudReply::failed(
+                                        failure,
+                                        "Cloak blocked this NEAR reply before showing it."
+                                            .to_string(),
+                                        g,
+                                        "NEAR TEE reply blocked by its signature check".to_string(),
+                                    )
+                                },
+                                None => CloudReply::failed(
+                                    failure,
+                                    format!(
+                                        "NEAR TEE request stopped before completing: {}\n\nCheck your NEAR API key, model name (`{}`), or Tor setting in Private Cloud.",
+                                        stop.failure.message, requested_model
+                                    ),
+                                    g,
+                                    format!("NEAR TEE error ({})", stop.failure.code),
+                                ),
+                            }
+                        }
                     }
                 }
                 (None, _) => CloudReply::failed(
@@ -2292,6 +2352,7 @@ async fn send_chat_turn(
                 Some(key) => {
                     let client = VeniceClient::new(fw.token_tor)
                         .with_tor_socks_override(managed_tor_socks);
+                    announce_sending();
                     match client.chat_completions(&key, &protected.data).await {
                         Ok(raw_reply) => {
                             let (restored_bytes, restored_count) = if shield_policy.mask_entities {
@@ -2385,6 +2446,7 @@ async fn send_chat_turn(
                         let deposit_path = runtime.tempo_deposit_path();
                         let attribute = fw.boundless_attribution
                             && profile.allows_boundless_attribution();
+                        announce_sending();
                         match sender
                             .boundless_chat_completion(
                                 key,
@@ -2464,36 +2526,40 @@ async fn send_chat_turn(
             }
 
             match runtime.current_zkapi_client() {
-                Some(zkapi) => match zkapi.chat_completion(&protected.data, None).await {
-                    Ok(raw_reply) => {
-                        let (restored_bytes, restored_count) = if shield_policy.mask_entities {
-                            PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
-                        } else {
-                            (raw_reply, 0)
-                        };
-                        let answer = extract_assistant_text(&restored_bytes);
-                        if restored_count > 0 {
-                            g.push(format!("{restored_count} alias(es) restored locally"));
+                Some(zkapi) => {
+                    announce_sending();
+                    match zkapi.chat_completion(&protected.data, None).await {
+                        Ok(raw_reply) => {
+                            let (restored_bytes, restored_count) = if shield_policy.mask_entities
+                            {
+                                PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
+                            } else {
+                                (raw_reply, 0)
+                            };
+                            let answer = extract_assistant_text(&restored_bytes);
+                            if restored_count > 0 {
+                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            }
+                            CloudReply::completed(
+                                "zkAPI sealed VM",
+                                &requested_model,
+                                answer,
+                                None,
+                                None,
+                                g,
+                            )
                         }
-                        CloudReply::completed(
-                            "zkAPI sealed VM",
-                            &requested_model,
-                            answer,
-                            None,
-                            None,
+                        Err(err) => CloudReply::failed(
+                            ChatTurnFailure::MayHaveSent,
+                            format!(
+                                "zkAPI sealed MicroVM request failed: {}\n\nVerify Tor is bootstrapped (100%) and your sealed Ethereum zkAPI deposit is funded in **Private Cloud**.",
+                                err.message
+                            ),
                             g,
-                        )
-                    }
-                    Err(err) => CloudReply::failed(
-                        ChatTurnFailure::MayHaveSent,
-                        format!(
-                            "zkAPI sealed MicroVM request failed: {}\n\nVerify Tor is bootstrapped (100%) and your sealed Ethereum zkAPI deposit is funded in **Private Cloud**.",
-                            err.message
+                            format!("zkAPI error ({})", err.code),
                         ),
-                        g,
-                        format!("zkAPI error ({})", err.code),
-                    ),
-                },
+                    }
+                }
                 None => {
                     let p3 = runtime.phase3_runtime_status();
                     CloudReply::failed(
@@ -2531,7 +2597,10 @@ async fn send_chat_turn(
         summary: cloud.activity_summary,
         destination_host: request.route.destination_host().to_string(),
         privacy_mode: cloud.guarantees.join(" · "),
-        signature_status: cloud.signature_status.clone(),
+        signature_status: cloud
+            .near_signature
+            .as_ref()
+            .map(|signature| signature.title().to_string()),
         redacted_wire_preview: truncate_preview(&scrub.scrubbed, 260),
     });
 
@@ -2550,7 +2619,8 @@ async fn send_chat_turn(
         secret_kinds: scrub.secret_kinds,
         entities_masked: protected.masked_count as u32,
         cost_micro_usd: 0,
-        signature_status: cloud.signature_status,
+        near_signature: cloud.near_signature,
+        sent_request: (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request),
         guarantees: cloud.guarantees,
         timestamp: now,
         citations,
@@ -2561,7 +2631,7 @@ async fn send_chat_turn(
 /// What a cloud rail produced for one Chat turn.
 struct CloudReply {
     reply: String,
-    signature_status: Option<String>,
+    near_signature: Option<NearSignatureDto>,
     attestation_summary: Option<String>,
     guarantees: Vec<String>,
     activity_summary: String,
@@ -2575,7 +2645,7 @@ impl CloudReply {
         rail: &str,
         model: &str,
         answer: Option<String>,
-        signature_status: Option<String>,
+        near_signature: Option<NearSignatureDto>,
         attestation_summary: Option<String>,
         guarantees: Vec<String>,
     ) -> Self {
@@ -2587,7 +2657,7 @@ impl CloudReply {
             },
             reply: answer
                 .unwrap_or_else(|| format!("{rail} returned an empty completion payload.")),
-            signature_status,
+            near_signature,
             attestation_summary,
             guarantees,
             failure,
@@ -2603,7 +2673,7 @@ impl CloudReply {
     ) -> Self {
         Self {
             reply,
-            signature_status: None,
+            near_signature: None,
             attestation_summary: None,
             guarantees,
             activity_summary,
@@ -2620,6 +2690,105 @@ struct LocalReply {
     failure: Option<ChatTurnFailure>,
 }
 
+/// Saves a redacted receipt of one cloud Chat turn where the person picks, in the
+/// Mac's receipt format: a digest of the outgoing message, never its text.
+/// Returns the start of the receipt's digest, or `None` when the person cancels.
+#[tauri::command]
+async fn export_chat_receipt(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    request: SentRequestDto,
+    signature: Option<NearSignatureDto>,
+) -> Result<Option<String>, AppError> {
+    let verified = |kind: &str, signed: NearSignedDto| {
+        json!({
+            "kind": kind,
+            "verified": true,
+            "signingAlgo": signed.algorithm,
+            "signingAddress": signed.signer_key,
+            "requestHash": signed.request_hash,
+            "responseHash": signed.response_hash,
+            "chatId": signed.completion,
+        })
+    };
+    let mut entry = json!({
+        "receiptID": request.turn_id,
+        "sentAt": request.sent_at,
+        "providerName": request.route.display_name(),
+        "modelName": request.model,
+        "destination": request.destination,
+        "transport": if request.via_tor { "Tor" } else { "Direct HTTPS" },
+        "replacementCount": request.masked_count,
+        "replacedKinds": request.masked_kinds,
+        "outgoingTextSHA256": sha256_hex(request.message.as_bytes()),
+        "priorTurnCount": request.earlier_messages / 2,
+        "spendingMethod": request.spending_method,
+        "spendingDetail": request.spending_detail,
+    });
+    if let Some(signature) = signature {
+        entry["nearSignature"] = match signature {
+            NearSignatureDto::ModelVerified(signed) => verified("provider_tee", signed),
+            NearSignatureDto::GatewayVerified(signed) => verified("gateway", signed),
+            NearSignatureDto::Unavailable {
+                completion: Some(chat_id),
+            } => json!({ "kind": "unverified", "verified": false, "chatId": chat_id }),
+            NearSignatureDto::Unavailable { completion: None }
+            | NearSignatureDto::InvalidBlocked
+            | NearSignatureDto::UnavailableBlocked => {
+                json!({ "kind": "unverified", "verified": false })
+            }
+        };
+    }
+    // serde_json keeps object keys sorted, so this is the Mac's canonical payload.
+    let mut bundle = json!({
+        "schemaVersion": 1,
+        "exportedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "build": {
+            "release": app.package_info().version.to_string(),
+            "securityProfile": runtime.door_state.config().security_profile().title(),
+        },
+        "entries": [entry],
+    });
+    let digest = sha256_hex(&serde_json::to_vec(&bundle).map_err(|e| AppError::Storage(e.to_string()))?);
+    bundle["redactionPolicy"] = json!(
+        "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted."
+    );
+    bundle["bundleSHA256"] = json!(digest);
+    let bytes = serde_json::to_vec_pretty(&bundle).map_err(|e| AppError::Storage(e.to_string()))?;
+    let file_name = format!(
+        "cloak-receipt-{}.json",
+        request.turn_id.chars().take(8).collect::<String>().to_lowercase()
+    );
+
+    tokio::task::spawn_blocking(move || {
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Export receipt")
+            .set_file_name(file_name)
+            .add_filter("Receipt", &["json"]);
+        let Some(path) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = path
+            .into_path()
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        storage::write_owner_only_atomically(&path, &bytes)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+        Ok(Some(digest.chars().take(10).collect()))
+    })
+    .await
+    .map_err(|_| AppError::Storage("Saving the receipt was interrupted.".to_string()))?
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
     let val = serde_json::from_slice::<Value>(openai_reply_bytes).ok()?;
     val.get("choices")?
@@ -2629,6 +2798,32 @@ fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
         .get("content")?
         .as_str()
         .map(str::to_string)
+}
+
+/// The new message as the provider receives it: the last message of the protected body.
+fn protected_prompt(protected_body: &[u8]) -> Option<String> {
+    let body = serde_json::from_slice::<Value>(protected_body).ok()?;
+    body.get("messages")?
+        .as_array()?
+        .last()?
+        .get("content")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The kinds of detail Privacy Shield replaced, read from its `[KIND_N]` aliases.
+fn masked_kinds(redaction_map: &RedactionMap) -> Vec<String> {
+    let mut kinds: Vec<String> = redaction_map
+        .aliases()
+        .keys()
+        .filter_map(|alias| {
+            let (kind, _) = alias.strip_prefix('[')?.strip_suffix(']')?.rsplit_once('_')?;
+            Some(kind.to_string())
+        })
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
 }
 
 /// The newest earlier messages whose text fits `MAX_CHAT_HISTORY_CHARS`, oldest first.
@@ -3906,6 +4101,7 @@ pub fn run() {
             list_recent_activity,
             scrub_preview,
             send_chat_turn,
+            export_chat_receipt,
             discover_local_servers,
             set_local_server,
             workspace_voice::list_voice_notes,
@@ -4218,6 +4414,7 @@ mod tests {
 
     fn cloud_turn_with_secret_in_history(allow_scrub_and_send: bool) -> ChatTurnRequest {
         ChatTurnRequest {
+            turn_id: Uuid::new_v4(),
             route: DoorRoute::Near,
             model: "Qwen/Qwen3.8-27B".to_string(),
             prompt: "Which key did I mention earlier?".to_string(),

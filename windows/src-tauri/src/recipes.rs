@@ -1,6 +1,6 @@
 use super::{
     ActivityEntryDto, CloakConfig, CloakRuntime, DEFAULT_NEAR_MODEL, DoorRoute, NearSidecarClient,
-    PrivacyShield, RedactionMap, extract_assistant_text,
+    NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -224,7 +224,7 @@ pub async fn recipe_send(
     let result = tokio::select! {
         biased;
         _ = review.revoked.changed() => return Err("Settings changed. The request stopped.".into()),
-        r = client.ask(&review.model, &key, &review.wire, tor.is_some(),600,false,cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| e.message)?
+        r = client.ask(&review.model, &key, &review.wire, tor.is_some(),600,false,cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| e.failure.message)?
     };
     if *review.revoked.borrow() || runtime.door_state.config() != cfg {
         return Err("Settings changed while drafting.".into());
@@ -243,7 +243,7 @@ pub async fn recipe_send(
         summary: "Sent the reviewed recipe brief to NEAR.".into(),
         destination_host: DoorRoute::Near.destination_host().into(),
         privacy_mode: result.proof.summary(),
-        signature_status: result.signature_status,
+        signature_status: Some(NearSignatureDto::from(result.signature).title().to_string()),
         redacted_wire_preview: "One reviewed message. No Library sources attached.".into(),
     });
     let (reply, _) = PrivacyShield::restore_completion_json(&result.reply_bytes, &review.aliases);

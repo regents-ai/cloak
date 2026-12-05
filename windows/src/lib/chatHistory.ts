@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { ChatTurnFailure, ChatTurnRequest, DoorRoute, RagCitationDto } from "../types/cloak";
+import type {
+  ChatTurnFailure,
+  ChatTurnRequest,
+  DoorRoute,
+  NearSignature,
+  RagCitationDto,
+  SentRequest,
+} from "../types/cloak";
 import { cloakIpc } from "./ipc";
 
 /** What a failed turn needs to ask the same question again. */
@@ -22,7 +29,10 @@ export interface ChatMessage {
   secretKinds?: string[];
   entitiesMasked?: number;
   costMicroUsd?: number;
-  signatureStatus?: string | null;
+  /** The NEAR response signature result, on NEAR replies and blocked NEAR notices. */
+  nearSignature?: NearSignature;
+  /** What Cloak sent for this reply. */
+  sentRequest?: SentRequest;
   attestationSummary?: string | null;
   citations?: RagCitationDto[];
   guarantees?: string[];
@@ -50,8 +60,18 @@ export interface Chat extends SavedChat {
   stored: boolean;
   /** A turn was sent here while saving was off, so the chat stays in memory until Cloak closes. */
   memoryOnly: boolean;
-  /** A request is waiting for its reply. */
-  sending: boolean;
+  /** The request waiting for its reply, if any. */
+  pending: PendingTurn | null;
+}
+
+/** A turn sent from a chat and not yet answered. */
+export interface PendingTurn {
+  turnId: string;
+  route: DoorRoute;
+  /** Milliseconds since the epoch. */
+  started: number;
+  /** What Cloak is sending, once a cloud request starts going out. */
+  sentRequest?: SentRequest;
 }
 
 interface Chats {
@@ -83,7 +103,7 @@ function openEmpty(chats: Chats): Chats {
     unreadable: false,
     stored: false,
     memoryOnly: false,
-    sending: false,
+    pending: null,
   };
   return { ...chats, list: [chat, ...chats.list], openId: chat.id };
 }
@@ -129,12 +149,29 @@ export function useChatHistory() {
       commit(s => openEmpty({
         ...s,
         saving: saved.saving,
-        list: saved.chats.map(chat => ({ ...chat, stored: true, memoryOnly: false, sending: false })),
+        list: saved.chats.map(chat => ({ ...chat, stored: true, memoryOnly: false, pending: null })),
       }));
     }).catch(() => {
       if (current) setError("Cloak couldn’t open saved chat history. New messages will stay in memory.");
     }).finally(() => { if (current) commit(s => ({ ...s, busy: false })); });
     return () => { current = false; };
+  }, []);
+
+  // A cloud request's details reach the chat that is waiting on that turn.
+  useEffect(() => {
+    let current = true;
+    let stop = () => {};
+    void cloakIpc.onChatOutgoing(sent => {
+      const waiting = latest.current.list.find(c => c.pending?.turnId === sent.turnId);
+      if (waiting) updateChat(waiting.id, c => (c.pending ? { ...c, pending: { ...c.pending, sentRequest: sent } } : c));
+    }).then(unlisten => {
+      if (current) stop = unlisten;
+      else unlisten();
+    });
+    return () => {
+      current = false;
+      stop();
+    };
   }, []);
 
   /** Writes the chat with its first saved message, while saving is on. */
@@ -150,9 +187,10 @@ export function useChatHistory() {
   // A reply lands in the chat it was asked in, and only a turn sent while
   // saving is on is saved. Once the chat is deleted, both stop. A chat that
   // took a turn while saving was off is never saved in part.
-  function beginTurn(chatId: string) {
+  function beginTurn(chatId: string, turnId: string, route: DoorRoute) {
     const saving = latest.current.saving;
-    updateChat(chatId, c => ({ ...c, sending: true, memoryOnly: c.memoryOnly || !saving }));
+    const pending: PendingTurn = { turnId, route, started: Date.now() };
+    updateChat(chatId, c => ({ ...c, pending, memoryOnly: c.memoryOnly || !saving }));
     return {
       show(message: ChatMessage) {
         updateChat(chatId, c => ({ ...c, messages: [...c.messages, message] }));
@@ -166,7 +204,7 @@ export function useChatHistory() {
         }
       },
       end() {
-        updateChat(chatId, c => ({ ...c, sending: false }));
+        updateChat(chatId, c => ({ ...c, pending: null }));
       },
     };
   }
@@ -192,7 +230,7 @@ export function useChatHistory() {
       await write(() => cloakIpc.deleteChat(id));
       return true;
     } catch {
-      commit(s => ({ ...s, list: [...s.list, { ...chat, sending: false }].sort((a, b) => b.created - a.created) }));
+      commit(s => ({ ...s, list: [...s.list, { ...chat, pending: null }].sort((a, b) => b.created - a.created) }));
       setError("Cloak couldn’t delete this chat. Try again.");
       return false;
     }

@@ -29,6 +29,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
 
 cloak-core = { path = "../../core/crates/cloak-core" }
 cloak-door = { path = "../../core/crates/cloak-door" }
@@ -36,9 +37,6 @@ tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
-
-[dev-dependencies]
-sha2 = "0.10"
 
 [profile.release]
 panic = "abort"

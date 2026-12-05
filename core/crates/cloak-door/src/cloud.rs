@@ -154,9 +154,94 @@ impl NearAttestationProof {
 pub struct NearCompletionResult {
     pub proof: NearAttestationProof,
     pub reply_bytes: Vec<u8>,
-    pub signature_status: Option<String>,
-    pub signature_kind: Option<String>,
-    pub signature_detail: Option<String>,
+    pub signature: NearResponseSignature,
+}
+
+/// Which attested NEAR identity signed the exact encrypted request and response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum NearSigner {
+    #[serde(rename = "provider_tee")]
+    ModelServer,
+    #[serde(rename = "gateway")]
+    Gateway,
+}
+
+/// `cloak-near`'s verdict on an answered reply's separate response signature.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum NearResponseSignature {
+    Verified {
+        kind: NearSigner,
+        chat_id: String,
+        signing_algo: String,
+        signing_address: String,
+        request_hash: String,
+        response_hash: String,
+    },
+    Unavailable {
+        chat_id: Option<String>,
+        detail: String,
+    },
+}
+
+/// Why a NEAR `ask` stopped without a reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearAskStop {
+    pub failure: DoorFailure,
+    /// The request may have reached NEAR; false only when nothing left this device.
+    pub sent: bool,
+    /// NEAR replied, but `cloak-near` refused the reply over its response signature.
+    pub signature_block: Option<NearSignatureBlock>,
+}
+
+/// A NEAR reply refused over its response signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearSignatureBlock {
+    /// The signature did not match the reply.
+    Invalid,
+    /// The firewall policy requires a verified signature, and none was available.
+    RequiredButUnavailable,
+}
+
+impl From<NearAskStop> for DoorFailure {
+    fn from(stop: NearAskStop) -> Self {
+        stop.failure
+    }
+}
+
+/// How `cloak-near` words the two signature refusals (`Stop::Reply` in `guest/near`).
+const SIGNATURE_INVALID_STOP: &str =
+    "the reply was refused: response signature failed verification:";
+const SIGNATURE_REQUIRED_STOP: &str =
+    "the reply was refused: required response signature unavailable:";
+
+/// A helper exchange that broke before an answer, and whether the request line
+/// had reached the helper (after which it may have reached NEAR).
+struct HelperBroke {
+    failure: DoorFailure,
+    delivered: bool,
+}
+
+impl From<HelperBroke> for DoorFailure {
+    fn from(broke: HelperBroke) -> Self {
+        broke.failure
+    }
+}
+
+fn not_sent(failure: DoorFailure) -> NearAskStop {
+    NearAskStop {
+        failure,
+        sent: false,
+        signature_block: None,
+    }
+}
+
+fn may_have_sent(failure: DoorFailure) -> NearAskStop {
+    NearAskStop {
+        failure,
+        sent: true,
+        signature_block: None,
+    }
 }
 
 /// Subprocess client speaking `guest/near`'s exact single-line JSON protocol
@@ -238,17 +323,17 @@ impl NearSidecarClient {
         proof_age_secs: u64,
         require_pq: bool,
         require_signature: bool,
-    ) -> Result<NearCompletionResult, DoorFailure> {
+    ) -> Result<NearCompletionResult, NearAskStop> {
         if api_key.trim().is_empty() {
-            return Err(DoorFailure::new(
+            return Err(not_sent(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "near_api_key_missing",
                 "NEAR API key is not configured. Add your NEAR key in Settings → Private Cloud.",
-            ));
+            )));
         }
         let body_val: Value = serde_json::from_slice(openai_body)
-            .map_err(|_| DoorFailure::invalid("NEAR chat body must be valid JSON."))?;
-        let route = self.build_route_json(use_tor)?;
+            .map_err(|_| not_sent(DoorFailure::invalid("NEAR chat body must be valid JSON.")))?;
+        let route = self.build_route_json(use_tor).map_err(not_sent)?;
         let req = json!({
             "request": "ask",
             "model": model,
@@ -259,7 +344,11 @@ impl NearSidecarClient {
             "require_pq": require_pq,
             "require_signature": require_signature,
         });
-        let answer = self.invoke_once(&req).await?;
+        let answer = self.invoke_once(&req).await.map_err(|broke| NearAskStop {
+            failure: broke.failure,
+            sent: broke.delivered,
+            signature_block: None,
+        })?;
         parse_near_ask_answer(&answer)
     }
 
@@ -287,9 +376,16 @@ impl NearSidecarClient {
         }))
     }
 
-    async fn invoke_once(&self, request: &Value) -> Result<Value, DoorFailure> {
-        let mut line = serde_json::to_vec(request)
-            .map_err(|_| DoorFailure::invalid("Failed to serialize NEAR sidecar request."))?;
+    async fn invoke_once(&self, request: &Value) -> Result<Value, HelperBroke> {
+        let undelivered = |failure| HelperBroke {
+            failure,
+            delivered: false,
+        };
+        let mut line = serde_json::to_vec(request).map_err(|_| {
+            undelivered(DoorFailure::invalid(
+                "Failed to serialize NEAR sidecar request.",
+            ))
+        })?;
         line.push(b'\n');
 
         let mut child = Command::new(&self.sidecar_path)
@@ -299,29 +395,30 @@ impl NearSidecarClient {
             .kill_on_drop(true)
             .spawn()
             .map_err(|err| {
-                DoorFailure::new(
+                undelivered(DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "near_sidecar_spawn_failed",
                     format!("Could not start cloak-near helper: {err}"),
-                )
+                ))
             })?;
 
         let mut stdin = child.stdin.take().ok_or_else(|| {
-            DoorFailure::new(
+            undelivered(DoorFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "near_sidecar_io",
                 "Failed to open stdin pipe to cloak-near.",
-            )
+            ))
         })?;
         let stdout = child.stdout.take().ok_or_else(|| {
-            DoorFailure::new(
+            undelivered(DoorFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "near_sidecar_io",
                 "Failed to open stdout pipe from cloak-near.",
-            )
+            ))
         })?;
 
-        let io_fut = async move {
+        let mut delivered = false;
+        let io_fut = async {
             stdin.write_all(&line).await.map_err(|e| {
                 DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
@@ -337,6 +434,7 @@ impl NearSidecarClient {
                 )
             })?;
             drop(stdin);
+            delivered = true;
 
             let mut reader = BufReader::new(stdout);
             let mut resp_line = String::new();
@@ -359,15 +457,16 @@ impl NearSidecarClient {
                 .map_err(|_| DoorFailure::invalid_upstream())
         };
 
-        tokio::time::timeout(SIDECAR_TIMEOUT, io_fut)
+        let outcome = tokio::time::timeout(SIDECAR_TIMEOUT, io_fut)
             .await
-            .map_err(|_| {
-                DoorFailure::new(
+            .unwrap_or_else(|_| {
+                Err(DoorFailure::new(
                     StatusCode::GATEWAY_TIMEOUT,
                     "near_timed_out",
                     "NEAR attestation or inference timed out.",
-                )
-            })?
+                ))
+            });
+        outcome.map_err(|failure| HelperBroke { failure, delivered })
     }
 }
 
@@ -467,45 +566,47 @@ pub fn parse_near_check_answer(val: &Value) -> Result<NearAttestationProof, Door
     }
 }
 
-pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, DoorFailure> {
+#[derive(Deserialize)]
+struct WireReplied {
+    proof: WireProofLine,
+    reply: Value,
+    signature: NearResponseSignature,
+}
+
+/// Reads an `ask` answer. A reply means the request reached NEAR, so anything
+/// unreadable counts as possibly sent; a stop carries the helper's own `sent`.
+pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, NearAskStop> {
     match val.get("answer").and_then(Value::as_str) {
         Some("replied") => {
-            let proof_val = val
-                .get("proof")
-                .cloned()
-                .ok_or_else(DoorFailure::invalid_upstream)?;
-            let wire: WireProofLine =
-                serde_json::from_value(proof_val).map_err(|_| DoorFailure::invalid_upstream())?;
-            let reply_val = val
-                .get("reply")
-                .ok_or_else(DoorFailure::invalid_upstream)?;
-            let reply_bytes =
-                serde_json::to_vec(reply_val).map_err(|_| DoorFailure::invalid_upstream())?;
-
-            let sig = val.get("signature").and_then(Value::as_object);
-            let signature_status = sig
-                .and_then(|s| s.get("status"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let signature_kind = sig
-                .and_then(|s| s.get("kind"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let signature_detail = sig
-                .and_then(|s| s.get("detail"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-
+            let replied: WireReplied = serde_json::from_value(val.clone())
+                .map_err(|_| may_have_sent(DoorFailure::invalid_upstream()))?;
+            let reply_bytes = serde_json::to_vec(&replied.reply)
+                .map_err(|_| may_have_sent(DoorFailure::invalid_upstream()))?;
             Ok(NearCompletionResult {
-                proof: NearAttestationProof::from(wire),
+                proof: NearAttestationProof::from(replied.proof),
                 reply_bytes,
-                signature_status,
-                signature_kind,
-                signature_detail,
+                signature: replied.signature,
             })
         }
-        Some("stopped") => Err(parse_stopped_failure(val)),
-        _ => Err(DoorFailure::invalid_upstream()),
+        Some("stopped") => {
+            let Some(sent) = val.get("sent").and_then(Value::as_bool) else {
+                return Err(may_have_sent(DoorFailure::invalid_upstream()));
+            };
+            let text = val.get("text").and_then(Value::as_str).unwrap_or_default();
+            let signature_block = if text.starts_with(SIGNATURE_INVALID_STOP) {
+                Some(NearSignatureBlock::Invalid)
+            } else if text.starts_with(SIGNATURE_REQUIRED_STOP) {
+                Some(NearSignatureBlock::RequiredButUnavailable)
+            } else {
+                None
+            };
+            Err(NearAskStop {
+                failure: parse_stopped_failure(val),
+                sent,
+                signature_block,
+            })
+        }
+        _ => Err(may_have_sent(DoorFailure::invalid_upstream())),
     }
 }
 
@@ -1102,8 +1203,23 @@ mod tests {
             }
         });
         let completion = parse_near_ask_answer(&replied).unwrap();
-        assert_eq!(completion.signature_status.as_deref(), Some("verified"));
-        assert_eq!(completion.signature_kind.as_deref(), Some("provider_tee"));
+        assert!(matches!(
+            completion.signature,
+            NearResponseSignature::Verified {
+                kind: NearSigner::ModelServer,
+                ..
+            }
+        ));
+
+        let tampered = json!({
+            "answer": "stopped",
+            "sent": true,
+            "stop": "reply",
+            "text": "the reply was refused: response signature failed verification: wrong signer"
+        });
+        let stop = parse_near_ask_answer(&tampered).unwrap_err();
+        assert!(stop.sent);
+        assert_eq!(stop.signature_block, Some(NearSignatureBlock::Invalid));
 
         let stopped = json!({
             "answer": "stopped",
@@ -1279,7 +1395,10 @@ esac
             )
             .await
             .unwrap();
-        assert_eq!(res.signature_status.as_deref(), Some("verified"));
+        assert!(matches!(
+            res.signature,
+            NearResponseSignature::Verified { .. }
+        ));
         assert!(String::from_utf8_lossy(&res.reply_bytes).contains("Attested reply"));
 
         // Tor requested with unreachable / invalid override fails closed with tor_down!

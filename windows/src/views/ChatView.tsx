@@ -33,6 +33,7 @@ import { isEmptyChat, type ChatFailure, type ChatHistory, type ChatMessage, type
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
+import { PendingTurnRow, SentButton, SentDialog, SignatureLine, signatureBorder } from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
 
 interface ChatViewProps {
@@ -132,6 +133,7 @@ function FailedReply({
   busy,
   onRetry,
   onDismiss,
+  onShowSent,
 }: {
   msg: ChatMessage;
   failure: ChatFailure;
@@ -139,6 +141,7 @@ function FailedReply({
   busy: boolean;
   onRetry: (failure: ChatFailure) => void;
   onDismiss: () => void;
+  onShowSent: () => void;
 }) {
   const charged = msg.route !== "local" && failure.kind === "mayHaveSent";
   return (
@@ -147,18 +150,22 @@ function FailedReply({
       className="mr-6 rounded-[9px] p-3.5 space-y-2"
       style={{
         background: "var(--status-amber-bg)",
-        border: "1px solid var(--status-amber-border)",
+        border: msg.nearSignature ? signatureBorder(msg.nearSignature) : "1px solid var(--status-amber-border)",
       }}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
         <span className="font-semibold">
           {DOOR_ROUTE_META[msg.route].label} · {msg.model}
         </span>
-        <StatusPill tone="amber" icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}>
-          Not answered
-        </StatusPill>
+        <div className="flex items-center gap-1.5">
+          {msg.sentRequest && <SentButton onClick={onShowSent} />}
+          <StatusPill tone="amber" icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}>
+            Not answered
+          </StatusPill>
+        </div>
       </div>
       <AnswerText text={msg.text} />
+      {msg.nearSignature && <SignatureLine signature={msg.nearSignature} />}
       <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
         {sentLine(msg.route, failure.kind)}
       </p>
@@ -210,7 +217,8 @@ export function ChatView({
     return def;
   });
   const chat = history.openChat;
-  const { messages, sending } = chat;
+  const { messages } = chat;
+  const sending = chat.pending !== null;
   // A chat keeps the provider it started with, also after saved history loads.
   // The picker only chooses the provider for an empty chat; in a started chat
   // another provider or cloud model opens the empty chat instead.
@@ -230,6 +238,8 @@ export function ChatView({
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
+  /** The turn whose sent request is open. */
+  const [sentFor, setSentFor] = useState<string | null>(null);
   const [modelFocus, setModelFocus] = useState(0);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
@@ -412,6 +422,11 @@ export function ChatView({
   };
 
   const closeDelete = useCallback(() => setDeleting(null), []);
+  const closeSent = useCallback(() => setSentFor(null), []);
+  // The dialog follows its turn from waiting to the reply that answers it.
+  const sentReply = sentFor === null ? undefined : messages.find((m) => m.sentRequest?.turnId === sentFor);
+  const sentShown =
+    sentReply?.sentRequest ?? (chat.pending?.turnId === sentFor ? chat.pending.sentRequest : undefined);
 
   const deleteChat = async () => {
     if (deleting === null) return;
@@ -438,7 +453,7 @@ export function ChatView({
   useEffect(() => {
     // "nearest" scrolls the transcript only, never the area around it.
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [chat.id, messages.length]);
+  }, [chat.id, messages.length, sending]);
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
@@ -558,13 +573,15 @@ export function ChatView({
     before: ChatMessage[],
     fresh: boolean,
   ) => {
-    const turn = history.beginTurn(chatId);
+    const turnId = crypto.randomUUID();
+    const turn = history.beginTurn(chatId, turnId, resend.route);
     setError(null);
     if (fresh) turn.show(question);
 
     try {
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn({
         ...resend,
+        turnId,
         history: earlierMessages(before),
         useRag: ragFolders.length > 0 ? useRag : false,
       });
@@ -579,7 +596,8 @@ export function ChatView({
         secretKinds: resp.secretKinds,
         entitiesMasked: resp.entitiesMasked,
         costMicroUsd: resp.costMicroUsd,
-        signatureStatus: resp.signatureStatus,
+        nearSignature: resp.nearSignature ?? undefined,
+        sentRequest: resp.sentRequest ?? undefined,
         attestationSummary: resp.attestationSummary,
         citations: resp.citations,
         guarantees: resp.guarantees,
@@ -787,6 +805,7 @@ export function ChatView({
                       busy={sending || history.busy}
                       onRetry={(failure) => void retry(msg.id, failure)}
                       onDismiss={() => history.dismiss(chat.id, msg.id)}
+                      onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)}
                     />
                   ) : (
                     <article
@@ -808,7 +827,9 @@ export function ChatView({
                               }
                             : {
                                 background: "var(--bg-card)",
-                                border: "1px solid var(--border-hairline)",
+                                border: msg.nearSignature
+                                  ? signatureBorder(msg.nearSignature)
+                                  : "1px solid var(--border-hairline)",
                               }
                       }
                     >
@@ -818,6 +839,9 @@ export function ChatView({
                         </span>
                         {msg.role === "assistant" && (
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {msg.sentRequest && (
+                              <SentButton onClick={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
+                            )}
                             {msg.blocked ? (
                               <StatusPill
                                 tone="red"
@@ -830,7 +854,7 @@ export function ChatView({
                                 tone="green"
                                 icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
                               >
-                                {msg.route === "local" ? "On-device" : msg.signatureStatus ?? "Scrubbed"}
+                                {msg.route === "local" ? "On-device" : "Scrubbed"}
                               </StatusPill>
                             )}
                             {msg.costMicroUsd !== undefined && msg.costMicroUsd > 0 && (
@@ -852,6 +876,8 @@ export function ChatView({
                       ) : (
                         <AnswerText text={msg.text} />
                       )}
+
+                      {msg.nearSignature && <SignatureLine signature={msg.nearSignature} answer={msg.text} />}
 
                       {msg.attestationSummary && (
                         <div
@@ -960,6 +986,13 @@ export function ChatView({
                       )}
                     </article>
                   ))}
+                  {chat.pending && (
+                    <PendingTurnRow
+                      key={chat.pending.turnId}
+                      pending={chat.pending}
+                      onShowSent={() => setSentFor(chat.pending?.turnId ?? null)}
+                    />
+                  )}
                   <div ref={endRef} />
                 </>
               )}
@@ -1214,6 +1247,14 @@ export function ChatView({
           </button>
         </div>
       </Modal>
+
+      <SentDialog
+        key={sentFor}
+        request={sentShown}
+        signature={sentReply?.nearSignature}
+        waiting={sentReply === undefined}
+        onClose={closeSent}
+      />
     </div>
   );
 }
