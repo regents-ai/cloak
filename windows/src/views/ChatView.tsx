@@ -595,7 +595,7 @@ export function ChatView({
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     const ctrlOnly = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
-    if (ctrlOnly && e.key.toLowerCase() === "n" && deleting === null) {
+    if (ctrlOnly && e.key.toLowerCase() === "n" && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       startNewChat();
     } else if (ctrlOnly && e.key === "." && stoppable) {

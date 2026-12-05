@@ -1430,7 +1430,7 @@ export function PrivateCloudView({
             <input
               id="wallet-label-input"
               type="text"
-              autoFocus
+              data-autofocus
               value={newWalletLabel}
               onChange={(e) => setNewWalletLabel(e.target.value)}
               placeholder="e.g. Workstation Base Wallet"

@@ -311,7 +311,9 @@ export function StatusPill({
 }
 
 /**
- * Accessible modal dialog with Escape close, focus restoration, and overscroll containment.
+ * A modal dialog. The browser keeps the keyboard inside it and switches off the screen behind;
+ * Escape, the close button and a press outside close it, and focus returns to where it was.
+ * A field marked `data-autofocus` takes the keyboard when the dialog opens.
  */
 export function Modal({
   open,
@@ -329,72 +331,65 @@ export function Modal({
   maxWidth?: string;
 }) {
   const titleId = useId();
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    const prevFocused = document.activeElement as HTMLElement | null;
-    containerRef.current?.focus();
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      prevFocused?.focus();
-    };
-  }, [open, onClose]);
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialog.open) dialog.showModal();
+    (dialog.querySelector<HTMLElement>("[data-autofocus]") ?? dialog).focus();
+    return () => opener?.focus();
+  }, [open]);
 
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(10, 10, 10, 0.45)", backdropFilter: "blur(3px)" }}
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClose={onClose}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        // A press on the dimmed area lands on the dialog element, outside its box.
+        const box = e.currentTarget.getBoundingClientRect();
+        const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
+        if (outside) onClose();
+      }}
+      className={`m-auto w-[calc(100vw-2rem)] ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5 backdrop:bg-[rgba(10,10,10,0.45)] backdrop:backdrop-blur-[3px]`}
+      style={{
+        background: "var(--bg-card)",
+        color: "var(--text-primary)",
+        border: "1px solid var(--border-strong)",
+        boxShadow: "var(--shadow-float)",
       }}
     >
-      <div
-        ref={containerRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className={`w-full ${maxWidth} max-h-[85vh] overflow-y-auto overscroll-contain rounded-[12px] p-5`}
-        style={{
-          background: "var(--bg-card)",
-          border: "1px solid var(--border-strong)",
-          boxShadow: "var(--shadow-float)",
-        }}
-      >
-        <div className="flex items-start justify-between gap-3 pb-3" style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-          <div className="min-w-0">
-            <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">
-              {title}
-            </h2>
-            {subtitle && (
-              <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                {subtitle}
-              </p>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer"
-            style={{ color: "var(--text-secondary)", background: "var(--bg-hover)" }}
-          >
-            <X aria-hidden="true" className="h-4 w-4" />
-          </button>
+      <div className="flex items-start justify-between gap-3 pb-3" style={{ borderBottom: "1px solid var(--border-hairline)" }}>
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-[15px] font-semibold tracking-tight">
+            {title}
+          </h2>
+          {subtitle && (
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {subtitle}
+            </p>
+          )}
         </div>
-        <div className="pt-4">{children}</div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close dialog"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] cursor-pointer"
+          style={{ color: "var(--text-secondary)", background: "var(--bg-hover)" }}
+        >
+          <X aria-hidden="true" className="h-4 w-4" />
+        </button>
       </div>
-    </div>
+      <div className="pt-4">{children}</div>
+    </dialog>
   );
 }

@@ -1141,7 +1141,7 @@ export function LocalModelsView({
             <input
               id="manual-rag-path"
               type="text"
-              autoFocus
+              data-autofocus
               value={manualFolderPath}
               onChange={(e) => setManualFolderPath(e.target.value)}
               placeholder="C:\Users\you\Documents\ObsidianVault"
