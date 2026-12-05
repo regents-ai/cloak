@@ -187,7 +187,7 @@ export function BridgeModal({
   return (
     <Modal
       open={open}
-      title="Bridge to other chains"
+      title="Bridge"
       subtitle="Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH."
       onClose={onClose}
       maxWidth="max-w-[620px]"
@@ -207,7 +207,7 @@ export function BridgeModal({
             style={{ color: "var(--status-amber)" }}
           />
           <p>
-            Cross-rail bridging is disabled unless <strong>Where AI can run</strong> is set to{" "}
+            Bridging needs <strong>Allowed connections</strong> set to{" "}
             <strong>Cloud allowed</strong> in General.
           </p>
         </div>
@@ -345,13 +345,13 @@ export function BridgeModal({
                     setQuote(null);
                   }}
                 />
-                <span>Send to custom 0x recipient address</span>
+                <span>Send to another address</span>
               </label>
 
               {useCustomRecipient ? (
                 <input
                   type="text"
-                  aria-label="Custom 0x recipient address"
+                  aria-label="Recipient address"
                   value={customRecipient}
                   onChange={(e) => {
                     setCustomRecipient(e.target.value);
@@ -364,7 +364,7 @@ export function BridgeModal({
                 <p className="text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
                   Destination ({destMeta.shortLabel}):{" "}
                   <code className="font-mono-cloak">
-                    {destChainRow?.address ?? "Default Cloak self-custodial wallet"}
+                    {destChainRow?.address ?? "Your Cloak wallet"}
                   </code>
                 </p>
               )}
@@ -380,12 +380,12 @@ export function BridgeModal({
                   aria-hidden="true"
                   className={`h-3.5 w-3.5 ${quoting ? "animate-spin" : ""}`}
                 />
-                {quoting ? "Fetching Quote…" : "Get Live Quote"}
+                {quoting ? "Fetching Quote…" : "Get Quote"}
               </button>
             </div>
           </form>
 
-          {/* Live Quote Review Card */}
+          {/* Quote Card */}
           {quote && (
             <div
               className="rounded-[9px] p-4 space-y-3"
@@ -395,7 +395,7 @@ export function BridgeModal({
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-[13.5px] font-semibold">Live Quote Review</h3>
+                <h3 className="text-[13.5px] font-semibold">Quote</h3>
                 <div className="flex items-center gap-1.5">
                   {quote.gaslessPermit && (
                     <StatusPill
@@ -425,13 +425,13 @@ export function BridgeModal({
                 />
                 <QuoteCell label="Relay fee" value={quote.feeUsd} />
                 <QuoteCell
-                  label="Arrival ETA"
+                  label="Estimated arrival"
                   value={`~${quote.etaSeconds} seconds`}
                 />
               </dl>
 
               <p className="text-[11.5px] font-mono-cloak truncate" style={{ color: "var(--text-muted)" }}>
-                Solver deposit: {quote.depositAddress}
+                Deposit address: {quote.depositAddress}
               </p>
 
               <div
@@ -499,7 +499,7 @@ export function BridgeModal({
           {/* Recent Bridge Transfers */}
           {records.length > 0 && (
             <div className="space-y-2 pt-1">
-              <h3 className="text-[12.5px] font-semibold">Recent Bridge Transfers</h3>
+              <h3 className="text-[12.5px] font-semibold">Transfers</h3>
               <div
                 className="divide-y rounded-[8px]"
                 style={{

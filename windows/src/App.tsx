@@ -228,13 +228,13 @@ function MainShell() {
   const handleSelectProfile = async (profile: SecurityProfile) => {
     const next = await cloakIpc.setSecurityProfile(profile);
     setState(next);
-    announce(`Where AI can run set to ${SECURITY_PROFILE_META[profile].title}`);
+    announce(`Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`);
   };
 
   const handleApplyPreset = async (preset: FirewallPreset) => {
     const next = await cloakIpc.applyFirewallPreset(preset);
     setState(next);
-    announce(`Cloak Firewall preset applied: ${preset}`);
+    announce(`Cloak Firewall set to ${preset}`);
   };
 
   const handleUpdateRule = async (patch: FirewallRulePatch) => {
@@ -459,7 +459,9 @@ function MainShell() {
                       : "var(--status-red)",
                 }}
               />
-              <span>{state.doorPaused ? "Gateway paused" : "Gateway live"}</span>
+              <span>
+                {state.doorPaused ? "Apps paused" : state.doorRunning ? "Apps ready" : "Apps stopped"}
+              </span>
             </span>
             <code
               className="font-mono-cloak tabular-nums text-[10.5px]"

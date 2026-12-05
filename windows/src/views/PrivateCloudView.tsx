@@ -165,7 +165,7 @@ export function PrivateCloudView({
         ? await cloakIpc.stopTorDaemon()
         : await cloakIpc.startTorDaemon();
       onPhase3StatusUpdated(next);
-      onAnnounce(isRunning ? "Tor daemon stopped" : next.torSummary);
+      onAnnounce(isRunning ? "Tor stopped" : next.torSummary);
     } catch (err) {
       setPhase3Error(String(err));
     } finally {
@@ -182,7 +182,7 @@ export function PrivateCloudView({
         ? await cloakIpc.stopZkapiVm()
         : await cloakIpc.startZkapiVm();
       onPhase3StatusUpdated(next);
-      onAnnounce(isRunning ? "Sealed zkAPI microVM stopped" : next.vmSummary);
+      onAnnounce(isRunning ? "Sealed VM stopped" : next.vmSummary);
     } catch (err) {
       setPhase3Error(String(err));
     } finally {
@@ -202,7 +202,7 @@ export function PrivateCloudView({
       setCreds(updated);
       onCredentialsUpdated(updated);
       setNearKeyDraft("");
-      onAnnounce("Saved NEAR AI key encrypted at rest");
+      onAnnounce("Saved NEAR AI key");
     } catch (err) {
       setNearError(String(err));
     } finally {
@@ -252,7 +252,7 @@ export function PrivateCloudView({
       setCreds(updated);
       onCredentialsUpdated(updated);
       setVeniceKeyDraft("");
-      onAnnounce("Saved Venice API key encrypted at rest");
+      onAnnounce("Saved Venice API key");
     } catch (err) {
       setVeniceError(String(err));
     } finally {
@@ -342,7 +342,7 @@ export function PrivateCloudView({
       return;
     }
     if (!exportPath.trim()) {
-      setExportError("Choose a destination path for the .cloakvault file.");
+      setExportError("Choose where to save the backup.");
       return;
     }
     setExportBusy(true);
@@ -374,7 +374,7 @@ export function PrivateCloudView({
     setImportError(null);
     setImportResult(null);
     if (!importPath.trim()) {
-      setImportError("Select or enter a .cloakvault file path.");
+      setImportError("Choose a backup file.");
       return;
     }
     if (!importPass) {
@@ -431,40 +431,40 @@ export function PrivateCloudView({
       : [
           {
             id: "os",
-            label: "Windows 11 / 10 Pro+ OS",
+            label: "Windows version",
             ok: preflight.osSupported,
             detail: preflight.osVersion,
           },
           {
             id: "vmcompute",
-            label: "Virtual Machine Platform (vmcompute)",
+            label: "Virtual Machine Platform",
             ok: preflight.vmComputeAvailable && preflight.computeCoreDllFound,
             detail: preflight.vmComputeAvailable
-              ? "HCS computecore.dll & vmcompute ready"
-              : "Enable VirtualMachinePlatform / Hyper-V",
+              ? "Turned on"
+              : "Turn on Virtual Machine Platform or Hyper-V",
           },
           {
             id: "guest",
-            label: "x86_64 Sealed Linux Image + initrd.gz",
+            label: "VM files",
             ok: preflight.guestKernelFound && preflight.guestInitrdFound,
             detail:
               preflight.guestKernelFound && preflight.guestInitrdFound
-                ? "Kernel & initramfs present"
-                : "Stage x86_64 guest Image & initrd.gz",
+                ? "Installed"
+                : "Not found",
           },
           {
             id: "disk",
-            label: "LUKS2 payment-disk.vhdx",
+            label: "Payment disk",
             ok: preflight.paymentDiskFound,
             detail: preflight.paymentDiskFound
-              ? "Encrypted SCSI payment disk ready"
-              : "Will initialize on first boot",
+              ? "Encrypted and ready"
+              : "Not created yet",
           },
           {
             id: "nicless",
-            label: "Zero Virtual NICs (AF_HYPERV only)",
+            label: "No network card",
             ok: preflight.niclessGuaranteed,
-            detail: "Zero NetworkAdapters · all egress proxied over Tor vsock",
+            detail: "All VM traffic goes over Tor",
           },
         ]
     : [];
@@ -473,9 +473,6 @@ export function PrivateCloudView({
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">Private Cloud</h1>
-        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          Per-chain balances, cross-rail bridging, encrypted credentials, NEAR TEE attestation, and Phase 3 Tor / Hyper-V sealed <code className="font-mono-cloak">zkAPI</code> controls.
-        </p>
       </header>
 
       {profile === "localOnly" && (
@@ -498,7 +495,7 @@ export function PrivateCloudView({
                 Private Cloud is disabled with the &lsquo;Local PC only&rsquo; security profile
               </p>
               <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Zero cloud inference requests, attestations, or wallet RPC reads can leave this PC until you change Where AI can run in General.
+                All cloud inference providers (Boundless, NEAR AI, Venice, and zkAPI) and cloud wallets are disabled.
               </p>
             </div>
           </div>
@@ -636,11 +633,11 @@ export function PrivateCloudView({
       )}
 
       {/* ================================================================
-          1. NEAR AI · Confidential TEE
+          1. NEAR AI
          ================================================================ */}
       <ProviderCard
-        title="NEAR AI · Confidential TEE"
-        rail="Intel TDX + NVIDIA GPU enclave · E2EE v4 · Ed25519 signatures"
+        title="NEAR AI"
+        rail="NEAR AI Cloud API key · hardware TEE"
         summary="Cloak verifies the model key before encrypting the complete request. It accepts only an authenticated reply."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -655,7 +652,7 @@ export function PrivateCloudView({
               tone={creds?.nearSidecarAvailable ? "green" : "amber"}
               icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
             >
-              {creds?.nearSidecarAvailable ? "cloak-near ready" : "Sidecar missing"}
+              {creds?.nearSidecarAvailable ? "Helper ready" : "Helper missing"}
             </StatusPill>
           </div>
         }
@@ -665,18 +662,18 @@ export function PrivateCloudView({
           <div className="space-y-3">
             {creds?.nearSidecarPath && (
               <p className="font-mono-cloak text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                Sidecar: {creds.nearSidecarPath}
+                Helper: {creds.nearSidecarPath}
               </p>
             )}
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[12.5px] font-medium">Route NEAR AI through Tor</p>
+                <p className="text-[12.5px] font-medium">Tor for NEAR AI</p>
                 <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Hides your IP from NEAR and Intel attestation endpoints ({creds?.torSocksAvailable ? `Tor ${creds.torSocksAddr ?? "127.0.0.1:9050"}` : "requires tor.exe"}).
+                  Hides your IP from NEAR and Intel attestation servers ({creds?.torSocksAvailable ? "Tor ready" : "needs Tor"}).
                 </p>
               </div>
               <Switch
-                label="Route NEAR AI through Tor"
+                label="Tor for NEAR AI"
                 disabled={profile !== "privateCloud"}
                 checked={fw.nearTor}
                 onChange={(nearTor) => void onUpdateRule({ nearTor })}
@@ -684,9 +681,9 @@ export function PrivateCloudView({
             </div>
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[12.5px] font-medium">Require Ed25519 response signature</p>
+                <p className="text-[12.5px] font-medium">Require NEAR response signature</p>
                 <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Fail closed if NEAR omits a signed response receipt (tampered signatures always fail closed).
+                  Blocks NEAR replies that arrive unsigned. Replies with a bad signature are always blocked.
                 </p>
               </div>
               <Switch
@@ -704,7 +701,7 @@ export function PrivateCloudView({
         {/* NEAR API Key Form */}
         <form onSubmit={(e) => void handleSaveNearKey(e)} className="space-y-2">
           <label htmlFor="near-api-key-input" className="text-[12.5px] font-medium block">
-            NEAR AI API key (stored encrypted via DPAPI · never shown again)
+            NEAR AI API key
           </label>
           <div className="flex flex-wrap gap-2">
             <input
@@ -715,8 +712,8 @@ export function PrivateCloudView({
               onChange={(e) => setNearKeyDraft(e.target.value)}
               placeholder={
                 creds?.hasNearKey
-                  ? "Encrypted key saved — enter new key to replace"
-                  : "Paste NEAR AI Cloud API key…"
+                  ? "Saved encrypted. Paste a new key to replace it"
+                  : "Paste key. Saved encrypted and never shown again"
               }
               className="cloak-input flex-1 min-w-[220px]"
             />
@@ -740,14 +737,14 @@ export function PrivateCloudView({
           </div>
         </form>
 
-        {/* Verify TEE Attestation */}
+        {/* Verify NEAR */}
         <div
           className="flex flex-wrap items-center justify-between gap-2 pt-2"
           style={{ borderTop: "1px solid var(--border-hairline)" }}
         >
           <div className="flex flex-wrap items-center gap-2">
             <label htmlFor="near-attest-model" className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Attestation model
+              Model
             </label>
             <select
               id="near-attest-model"
@@ -772,7 +769,7 @@ export function PrivateCloudView({
               aria-hidden="true"
               className={`h-3.5 w-3.5 ${verifyingNear ? "animate-spin" : ""}`}
             />
-            {verifyingNear ? "Verifying TEE…" : "Verify TEE Attestation"}
+            {verifyingNear ? "Verifying…" : "Verify Now"}
           </button>
         </div>
 
@@ -797,20 +794,20 @@ export function PrivateCloudView({
                   tone="green"
                   icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
                 >
-                  {nearProof.tlsKeyExchange ?? "X25519MLKEM768"} · Hybrid PQC
+                  {nearProof.tlsKeyExchange ?? "X25519MLKEM768"} · Quantum-resistant
                 </StatusPill>
               )}
             </div>
             <dl className="grid gap-2 sm:grid-cols-4 tabular-nums">
-              <ProofStat label="Intel TDX servers" value={String(nearProof.modelServers)} />
-              <ProofStat label="Attested GPUs" value={String(nearProof.gpus)} />
+              <ProofStat label="Verified servers" value={String(nearProof.modelServers)} />
+              <ProofStat label="Verified GPUs" value={String(nearProof.gpus)} />
               <ProofStat
                 label="Model key"
                 value={nearProof.modelKeyFingerprint ?? "Unavailable"}
                 mono
               />
               <ProofStat
-                label="TLS session"
+                label="Connection"
                 value={
                   [nearProof.tlsProtocol, nearProof.tlsKeyExchange]
                     .filter(Boolean)
@@ -824,12 +821,12 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
-          2. Direct Venice
+          2. Venice
          ================================================================ */}
       <ProviderCard
-        title="Direct Venice"
-        rail="API key · Zero-retention"
-        summary="Private zero-retention inference backed by `cloak-door::cloud` and deterministic SpendGuard daily/monthly caps."
+        title="Venice"
+        rail="Venice API key · zero-retention"
+        summary="Venice does not keep your prompts. Your daily and monthly spending limits apply."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
             {creds?.hasVeniceKey ? (
@@ -841,11 +838,11 @@ export function PrivateCloudView({
             )}
             {profile === "privateCloud" ? (
               <StatusPill tone="green" icon={<Cloud aria-hidden="true" className="h-3 w-3" />}>
-                {fw.tokenTor ? "Tor ON" : "Direct HTTPS"}
+                {fw.tokenTor ? "Tor on" : "Tor off"}
               </StatusPill>
             ) : (
               <StatusPill tone="neutral" icon={<Slash aria-hidden="true" className="h-3 w-3" />}>
-                Blocked by profile
+                Not allowed
               </StatusPill>
             )}
           </div>
@@ -855,13 +852,13 @@ export function PrivateCloudView({
         advancedContent={
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-[12.5px] font-medium">Route Venice &amp; Boundless through Tor</p>
+              <p className="text-[12.5px] font-medium">Tor for Boundless &amp; Venice</p>
               <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Routes token-funded cloud requests over bundled `tor.exe` (`socks5h://`) to decouple your IP address.
+                Hides your IP from Boundless and Venice (off uses faster direct HTTPS).
               </p>
             </div>
             <Switch
-              label="Route Venice and Boundless through Tor"
+              label="Tor for Boundless & Venice"
               disabled={profile !== "privateCloud"}
               checked={fw.tokenTor}
               onChange={(tokenTor) => void onUpdateRule({ tokenTor })}
@@ -871,7 +868,7 @@ export function PrivateCloudView({
       >
         <form onSubmit={(e) => void handleSaveVeniceKey(e)} className="space-y-2">
           <label htmlFor="venice-api-key-input" className="text-[12.5px] font-medium block">
-            Venice API key (stored encrypted via DPAPI · never shown again)
+            Venice API key
           </label>
           <div className="flex flex-wrap gap-2">
             <input
@@ -882,8 +879,8 @@ export function PrivateCloudView({
               onChange={(e) => setVeniceKeyDraft(e.target.value)}
               placeholder={
                 creds?.hasVeniceKey
-                  ? "Encrypted key saved — enter new key to replace"
-                  : "Paste Venice API key…"
+                  ? "Saved encrypted. Paste a new key to replace it"
+                  : "Paste key. Saved encrypted and never shown again"
               }
               className="cloak-input flex-1 min-w-[220px]"
             />
@@ -914,7 +911,7 @@ export function PrivateCloudView({
                 aria-hidden="true"
                 className={`h-3.5 w-3.5 ${testingVenice ? "animate-spin" : ""}`}
               />
-              {testingVenice ? "Testing…" : "Test Venice Key"}
+              {testingVenice ? "Testing…" : "Test Key"}
             </button>
           </div>
         </form>
@@ -937,7 +934,7 @@ export function PrivateCloudView({
               <span className="font-semibold">{veniceCheck.summary}</span>
               <div className="flex items-center gap-2 tabular-nums">
                 <StatusPill tone={veniceCheck.viaTor ? "green" : "neutral"}>
-                  {veniceCheck.viaTor ? "Tor" : "Direct HTTPS"}
+                  {veniceCheck.viaTor ? "Tor on" : "Tor off"}
                 </StatusPill>
                 {veniceCheck.ok && (
                   <span style={{ color: "var(--text-secondary)" }}>
@@ -967,12 +964,12 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
-          3. zkAPI · Anonymous Inference (Phase 3 Tor + Hyper-V Control Panel)
+          3. zkAPI
          ================================================================ */}
       <ProviderCard
-        title="zkAPI · Anonymous Inference"
-        rail="Ethereum ETH deposit · Fresh 1-time ZK keys over Tor · Windows HCS / Hyper-V NIC-less MicroVM"
-        summary="Boots a sealed x86_64 Linux guest with zero virtual NICs over AF_HYPERV vsock (8012/8020/8021/9050) and LUKS2 payment-disk isolation."
+        title="zkAPI"
+        rail="Ethereum Mainnet ETH · unlinkable ZK proofs"
+        summary="Runs in a sealed virtual machine on this PC with no network card of its own. All its traffic goes over Tor, and its payment disk is encrypted."
         status={
           phase3Status?.zkapiReady ? (
             <StatusPill tone="green" icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}>
@@ -982,7 +979,7 @@ export function PrivateCloudView({
             <StatusPill tone="amber" icon={<Lock aria-hidden="true" className="h-3 w-3" />}>
               {phase3Status?.vmState === "running"
                 ? "VM running · zkAPI unavailable"
-                : "Sealed VM Stopped"}
+                : "VM stopped"}
             </StatusPill>
           )
         }
@@ -992,18 +989,18 @@ export function PrivateCloudView({
           <div className="space-y-3">
             {phase3Status?.torBinaryPath && (
               <p className="font-mono-cloak text-[11.5px] truncate" style={{ color: "var(--text-muted)" }}>
-                Tor binary: {phase3Status.torBinaryPath}
+                Tor: {phase3Status.torBinaryPath}
               </p>
             )}
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[12.5px] font-medium">Cover traffic over Tor</p>
+                <p className="text-[12.5px] font-medium">Cover traffic</p>
                 <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Always locked ON for zkAPI routes ({phase3Status?.coverTargetCount ?? 0} targets loaded from <code className="font-mono-cloak">reference/cover.json</code>).
+                  Fetches random public pages over Tor to blur prompt timing. Always on for zkAPI ({phase3Status?.coverTargetCount ?? 0} pages loaded).
                 </p>
               </div>
               <Switch
-                label="Cover traffic over Tor"
+                label="Cover traffic"
                 disabled={profile !== "privateCloud"}
                 checked={fw.cover}
                 onChange={(cover) => void onUpdateRule({ cover })}
@@ -1012,7 +1009,7 @@ export function PrivateCloudView({
           </div>
         }
       >
-        {/* Tor Expert Bundle Control */}
+        {/* Tor */}
         <div
           className="rounded-[8px] p-3.5 space-y-2.5"
           style={{
@@ -1022,7 +1019,7 @@ export function PrivateCloudView({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[13px] font-semibold">Tor Daemon (`tor.exe`)</span>
+              <span className="text-[13px] font-semibold">Tor</span>
               <StatusPill
                 tone={
                   phase3Status?.torState === "running"
@@ -1033,19 +1030,11 @@ export function PrivateCloudView({
                 }
               >
                 {phase3Status?.torState === "running"
-                  ? `Bootstrapped ${phase3Status.torBootstrapPercent}%`
+                  ? "Connected"
                   : phase3Status?.torState === "bootstrapping"
-                    ? `Bootstrapping ${phase3Status.torBootstrapPercent}%`
+                    ? `Connecting ${phase3Status.torBootstrapPercent}%`
                     : "Stopped"}
               </StatusPill>
-              {phase3Status?.torSocksAddr && (
-                <code
-                  className="font-mono-cloak tabular-nums text-[11px]"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  SOCKS5 {phase3Status.torSocksAddr}
-                </code>
-              )}
             </div>
 
             <button
@@ -1072,13 +1061,13 @@ export function PrivateCloudView({
             </button>
           </div>
 
-          {/* Bootstrap Progress Bar */}
+          {/* Connection Progress Bar */}
           <div className="space-y-1">
             <div
               className="h-[5px] w-full overflow-hidden rounded-full"
               style={{ background: "var(--bg-hover)" }}
               role="progressbar"
-              aria-label="Tor bootstrap progress"
+              aria-label="Tor connection progress"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={phase3Status?.torBootstrapPercent ?? 0}
@@ -1097,13 +1086,13 @@ export function PrivateCloudView({
               </span>
               <span className="inline-flex items-center gap-1 font-medium" style={{ color: "var(--status-green)" }}>
                 <Lock aria-hidden="true" className="h-3 w-3" />
-                Cover Traffic Locked ON ({phase3Status?.coverTargetCount ?? 0} targets)
+                Cover traffic always on ({phase3Status?.coverTargetCount ?? 0} pages)
               </span>
             </div>
           </div>
         </div>
 
-        {/* Windows HCS / Hyper-V Sealed MicroVM Preflight & Controls */}
+        {/* Sealed VM */}
         <div
           className="rounded-[8px] p-3.5 space-y-3"
           style={{
@@ -1114,10 +1103,10 @@ export function PrivateCloudView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-[13px] font-semibold">
-                Windows HCS / Hyper-V Sealed MicroVM
+                Sealed VM
               </p>
               <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                {phase3Status?.vmSummary ?? "Probing Windows Hyper-V preflight…"}
+                {phase3Status?.vmSummary ?? "Checking this PC…"}
               </p>
             </div>
 
@@ -1187,7 +1176,7 @@ export function PrivateCloudView({
           {preflight && !preflight.ready && preflight.remediationPowershell && (
             <div className="space-y-1.5">
               <p className="text-[11.5px] font-medium" style={{ color: "var(--status-amber)" }}>
-                Run in Administrator PowerShell to enable Windows Hyper-V / Virtual Machine Platform:
+                To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:
               </p>
               <CopySnippet
                 value={preflight.remediationPowershell}
@@ -1206,19 +1195,19 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
-          4. Boundless Tempo
+          4. Boundless
          ================================================================ */}
       <ProviderCard
-        title="Boundless · Tempo Rail"
-        rail="Tempo USDC.e · MPP pay-per-prompt · Cross-rail Relay.link bridge"
-        summary="Locally ABI-encoded TIP-20 payments paying gas in USDC.e with zero arbitrary calldata signing via `cloak-sender`."
+        title="Boundless"
+        rail="Tempo USDC.e · MPP pay-per-prompt"
+        summary="Pays per prompt in USDC.e on Tempo, with gas paid in USDC.e too. Cloak builds each payment on this PC and signs only those payments."
         status={
           creds?.senderSidecarAvailable ? (
             <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>
-              cloak-sender ready
+              Helper ready
             </StatusPill>
           ) : (
-            <StatusPill tone="neutral">Sidecar optional</StatusPill>
+            <StatusPill tone="neutral">Helper not installed</StatusPill>
           )
         }
         advancedOpen={Boolean(openAdvanced.boundless)}
@@ -1227,14 +1216,14 @@ export function PrivateCloudView({
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-[12.5px] font-medium">
-                Opt-in Boundless attribution (<code className="font-mono-cloak">User-Agent: Cloak</code>)
+                Boundless attribution
               </p>
               <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Strictly off by default and hard-blocked under Local PC only and zkAPI only.
+                Off by default. Tells Boundless your requests come from Cloak. Never sent to other providers, and always off under Local PC only and zkAPI only.
               </p>
             </div>
             <Switch
-              label="Send User-Agent Cloak to Boundless"
+              label="Boundless attribution"
               disabled={profile !== "privateCloud"}
               checked={fw.boundlessAttribution}
               onChange={(boundlessAttribution) =>
@@ -1246,19 +1235,13 @@ export function PrivateCloudView({
       />
 
       {/* ================================================================
-          5. Encrypted .cloakvault Wallets & Portable Backup
+          5. Wallets and backup
          ================================================================ */}
       <section aria-labelledby="vault-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Windows ↔ macOS Portable Format · PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305
-            </p>
-            <h2 id="vault-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Encrypted <code className="font-mono-cloak">.cloakvault</code> Wallets &amp; Backup
+            <h2 id="vault-heading" className="text-[15px] font-semibold tracking-tight">
+              Wallets
             </h2>
           </div>
 
@@ -1285,7 +1268,7 @@ export function PrivateCloudView({
               className="cloak-btn-secondary inline-flex items-center gap-1.5"
             >
               <Download aria-hidden="true" className="h-3.5 w-3.5" />
-              Export .cloakvault…
+              Export Backup…
             </button>
             <button
               type="button"
@@ -1298,13 +1281,13 @@ export function PrivateCloudView({
               className="cloak-btn-secondary inline-flex items-center gap-1.5"
             >
               <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-              Import .cloakvault…
+              Import Backup…
             </button>
           </div>
         </div>
 
         <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-          Self-custodial secp256k1 wallets stay encrypted on this PC under Windows DPAPI. Private keys are structurally omitted from logs, config files, and UI reads.
+          Your wallets stay on this PC, encrypted to your Windows account. Private keys never appear in logs, settings files or on screen.
         </p>
 
         {wallets.length === 0 ? (
@@ -1316,7 +1299,7 @@ export function PrivateCloudView({
               color: "var(--text-secondary)",
             }}
           >
-            No local wallets created yet. Create a wallet or import an existing <code className="font-mono-cloak">.cloakvault</code> exported from macOS or Windows.
+            No wallets yet. Create one, or import a backup from Regents Cloak on Mac or Windows.
           </div>
         ) : (
           <div
@@ -1401,14 +1384,14 @@ export function PrivateCloudView({
 
       <Modal
         open={showCreateWallet}
-        title="Create self-custodial wallet"
-        subtitle="Generates a fresh secp256k1 EVM keypair encrypted immediately via Windows DPAPI."
+        title="New Wallet"
+        subtitle="Creates a new wallet, encrypted to your Windows account right away."
         onClose={() => setShowCreateWallet(false)}
       >
         <form onSubmit={(e) => void handleCreateWallet(e)} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="wallet-kind-select" className="text-[13px] font-medium block">
-              Payment rail
+              Network
             </label>
             <select
               id="wallet-kind-select"
@@ -1459,8 +1442,8 @@ export function PrivateCloudView({
 
       <Modal
         open={showExportModal}
-        title="Export encrypted .cloakvault backup"
-        subtitle="Interoperable byte-for-byte with Regents Cloak on macOS (PBKDF2-HMAC-SHA512 600k + ChaCha20-Poly1305)."
+        title="Export Backup"
+        subtitle="Opens in Regents Cloak on Mac or Windows. Cloak cannot recover a forgotten passphrase."
         onClose={() => setShowExportModal(false)}
       >
         {exportResult ? (
@@ -1477,7 +1460,7 @@ export function PrivateCloudView({
                 Path: {exportResult.path}
               </p>
               <p className="font-mono-cloak text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                SHA-256 prefix: {exportResult.sha256Prefix} · {exportResult.entryCount} wallet(s)
+                Fingerprint: {exportResult.sha256Prefix} · {exportResult.entryCount} wallet(s)
               </p>
             </div>
             <div className="flex justify-end">
@@ -1558,7 +1541,7 @@ export function PrivateCloudView({
                 Cancel
               </button>
               <button type="submit" disabled={exportBusy} className="cloak-btn-primary">
-                {exportBusy ? "Encrypting…" : "Export .cloakvault"}
+                {exportBusy ? "Encrypting…" : "Export Backup"}
               </button>
             </div>
           </form>
@@ -1567,8 +1550,8 @@ export function PrivateCloudView({
 
       <Modal
         open={showImportModal}
-        title="Import encrypted .cloakvault backup"
-        subtitle="Inspects the encrypted archive locally before importing wallets into Windows DPAPI storage."
+        title="Import Backup"
+        subtitle="Checked on this PC before any wallet is added."
         onClose={() => setShowImportModal(false)}
       >
         {importResult ? (
@@ -1604,7 +1587,7 @@ export function PrivateCloudView({
             <form onSubmit={(e) => void handleInspectVault(e)} className="space-y-3.5">
               <div className="space-y-1.5">
                 <label htmlFor="import-vault-path" className="text-[13px] font-medium block">
-                  Backup file (.cloakvault)
+                  Backup file
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1678,7 +1661,7 @@ export function PrivateCloudView({
               >
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="font-semibold">
-                    Verified .cloakvault v{inspectResult.version} · {inspectResult.entries.length} wallet(s)
+                    Backup checked · {inspectResult.entries.length} wallet(s)
                   </span>
                   <span style={{ color: "var(--text-muted)" }}>
                     Exported {formatRelativeTime(inspectResult.exportedAt)}
@@ -1794,7 +1777,7 @@ function ProviderCard({
       </p>
       {children}
       <Disclosure
-        title="Advanced transport & verification"
+        title="Advanced"
         open={advancedOpen}
         onToggle={onToggleAdvanced}
       >
