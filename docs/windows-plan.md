@@ -102,7 +102,7 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 2. **`cloak-core::credentials`** — Encrypted at-rest provider credential & self-custodial EVM wallet store backed by `SecretStore` (Windows DPAPI / Unix AEAD). Generates real secp256k1 EVM keypairs (`k256` + `tiny-keccak` Keccak-256 checksummed addresses) and seals/opens portable `.cloakvault` files interoperable Mac ↔ Windows. Plaintext API keys and wallet private keys NEVER appear in `config.json`, logs, or IPC read DTOs.
 3. **`cloak-door::cloud`** — Real `CompositeUpstreamAdapter` shared by both `CloakDoor` (`127.0.0.1:8742`) and in-app Chat:
    - `DoorRoute::Local` → `LocalLoopbackClient` + live `discover_loopback_servers` (`127.0.0.1` only: Ollama, LM Studio, `llama-server`, Splash, Jan)
-   - `DoorRoute::Near` → Live `cloak-near` subprocess helper (`models`, `check`, `ask` with E2EE v3 + Intel TDX / GPU attestation + Ed25519 signature verification; supports Direct + Windows `tor_tcp` `127.0.0.1:<port>`)
+   - `DoorRoute::Near` → Live `cloak-near` subprocess helper (`models`, `check`, `ask` with E2EE v4 + Intel TDX / GPU attestation + Ed25519 signature verification; supports Direct + Windows `tor_tcp` `127.0.0.1:<port>`)
    - `DoorRoute::Venice` → Live Direct Venice HTTPS / Tor (`socks5h://127.0.0.1:<port>`) client (`https://api.venice.ai/api/v1/models` and `/chat/completions`, strict header allowlist, zero redirects)
    - `DoorRoute::Tempo` → `cloak-sender` sidecar discovery & Windows loopback transport seam
 4. **`cloak-cli`** — Adds `cloak rag index/search` and `cloak vault export/inspect`.
@@ -136,7 +136,7 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 - `ChatTurnResponse`: requires `sentRequest: SentRequestDto | null`, the record `cloak://chat-outgoing` carried: `turnId`, `sentAt`, `route`, `model`, `destination`, `viaTor`, `message` (the new message exactly as the provider receives it, after secret scrubbing and masking), `maskedCount`, `maskedKinds`, `secretsScrubbed`, `secretKinds`, `earlierMessages`, `noteFiles`, `spendingMethod`, `spendingDetail`. It is `null` for local, blocked and `"notSent"` turns, and never holds a key, a header or unmasked text.
 
 ### Chat receipts (`camelCase` JSON)
-57. `export_chat_receipt(request: SentRequestDto, signature: NearSignatureDto | null) -> string | null` (asks where to save, then writes an owner-only JSON receipt in the Mac's format: a SHA-256 of the outgoing message instead of its text, the spending and the signature result, with a SHA-256 over the canonical bundle; returns the first 10 characters of that digest, or `null` when cancelled)
+57. `export_chat_receipt(request: SentRequestDto, signature: NearSignatureDto | null) -> string | null` (asks where to save, then writes an owner-only JSON receipt laid out like the Mac's, with only the fields Windows has: a SHA-256 of the outgoing message instead of its text, the spending and the signature result, with a SHA-256 over the canonical bundle. It leaves out the Mac's local-rewriting, restored-placeholder, attestation and code-signing fields, so the Mac app cannot load it; returns the first 10 characters of that digest, or `null` when cancelled)
 
 ---
 

@@ -19,6 +19,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const confirmation = () => getPage().getByRole("dialog");
   const newChat = () => chatList().getByRole("button", { name: /^New Chat/ });
   const composer = () => getPage().getByRole("textbox", { name: "Message prompt" });
+  const sentRecord = () => getPage().getByRole("button", { name: "What Cloak sent", exact: true });
   const makePrompt = () => "Reference " + randomUUID() + ". Name one color in a single word.";
 
   async function checkSwitch(checked) {
@@ -74,6 +75,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await newLocalChat();
     await send(ephemeral);
     assert.deepEqual(stored(), { saving: false, chats: [], blobs: [] });
+    assert.equal(await sentRecord().count(), 0, "A local turn offered a record of something sent.");
     await chatRow(ephemeral).getByText("Not saved", { exact: true }).waitFor();
     proof.checks.push("Saving starts off. A local turn is marked Not saved and writes nothing to this PC.");
 
@@ -180,6 +182,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await button("Test Block").click();
     await replies().last().getByText("Blocked before send", { exact: true }).waitFor();
     await button("Sending…").waitFor({ state: "hidden" });
+    assert.equal(await sentRecord().count(), 0, "A blocked turn offered a record of something sent.");
     assert.equal(stored().chats.length, 2, "A refused turn created a saved chat.");
     assert.equal(stored().blobs.length, 4, "A refused turn was saved to chat history.");
     await button("General").click();

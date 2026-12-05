@@ -2185,7 +2185,7 @@ async fn send_chat_turn(
     }
     let sent_request = SentRequestDto {
         turn_id: turn_id.clone(),
-        sent_at: Utc::now().to_rfc3339(),
+        sent_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         route: request.route,
         model: requested_model.clone(),
         destination: request.route.destination_host().to_string(),
@@ -2691,7 +2691,7 @@ struct LocalReply {
 }
 
 /// Saves a redacted receipt of one cloud Chat turn where the person picks, in the
-/// Mac's receipt format: a digest of the outgoing message, never its text.
+/// Mac's receipt layout: a digest of the outgoing message, never its text.
 /// Returns the start of the receipt's digest, or `None` when the person cancels.
 #[tauri::command]
 async fn export_chat_receipt(
