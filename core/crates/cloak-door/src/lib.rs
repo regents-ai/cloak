@@ -1,6 +1,7 @@
 //! Regents Cloak localhost-only (`127.0.0.1`) dual-protocol OpenAI + Anthropic gateway.
 
 pub mod anthropic;
+pub mod chat_stream;
 pub mod cloud;
 pub mod error;
 pub mod llama_runtime;
@@ -10,6 +11,7 @@ pub mod server;
 pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
+pub use chat_stream::ChatStreamError;
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DEFAULT_VENICE_BASE_URL,
     NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,
@@ -38,6 +40,7 @@ pub use server::{
 };
 pub use zkapi::{
     PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,
-    PayAsk, PayCallPayload, PayEvent, PayFrameClient, PayHeldEvent, PayRequestPayload, PayStream,
-    PayStreamOpener, PayViewPayload, ZkApiClient, read_pay_frame, write_pay_frame,
+    PayAsk, PayCallPayload, PayConnection, PayEvent, PayFrameClient, PayHeldEvent,
+    PayRequestPayload, PayStream, PayStreamOpener, PayViewPayload, ZkApiClient, read_pay_frame,
+    write_pay_frame,
 };

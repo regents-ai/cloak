@@ -6,6 +6,8 @@ use serde_json::Value;
 use thiserror::Error;
 use url::{Host, Url};
 
+use crate::chat_stream::{ChatStreamError, read_chat_stream};
+
 /// Strictly validates that `raw_url` is plain HTTP targeting ONLY loopback
 /// (`127.0.0.1`, `localhost`, or `[::1]`) with no credentials/userinfo.
 /// Fail-closed: rejects HTTPS, remote IPs, RFC1918 LAN IPs, and malformed URLs.
@@ -45,6 +47,8 @@ pub enum LocalServerError {
     Unreachable(String),
     #[error("Local server returned HTTP {0}.")]
     InvalidStatus(u16),
+    #[error("Local server reply failed: {0}")]
+    Stream(#[from] ChatStreamError),
 }
 
 /// Loopback-only HTTP client for local OpenAI-compatible inference servers
@@ -101,6 +105,27 @@ impl LocalLoopbackClient {
     }
 
     pub async fn chat_completions(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
+        self.post_chat(body)
+            .await?
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| LocalServerError::Unreachable(e.to_string()))
+    }
+
+    /// Asks for a streamed reply (`body` sets `"stream": true`), hands each
+    /// piece of its text to `on_text` as it arrives, and returns the whole text.
+    /// Dropping the future closes the connection, which ends the reply.
+    pub async fn stream_chat_completions(
+        &self,
+        body: &[u8],
+        on_text: impl FnMut(&str),
+    ) -> Result<String, LocalServerError> {
+        let resp = self.post_chat(body).await?;
+        Ok(read_chat_stream(resp, on_text).await?)
+    }
+
+    async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> {
         if !is_loopback_url(&self.base_url) {
             return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone()));
         }
@@ -116,10 +141,7 @@ impl LocalLoopbackClient {
         if !resp.status().is_success() {
             return Err(LocalServerError::InvalidStatus(resp.status().as_u16()));
         }
-        resp.bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| LocalServerError::Unreachable(e.to_string()))
+        Ok(resp)
     }
 }
 

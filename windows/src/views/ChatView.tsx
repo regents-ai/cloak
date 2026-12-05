@@ -151,7 +151,7 @@ function sentLine(route: DoorRoute, failure: ChatTurnFailure): string {
   return `Your message may have reached ${DOOR_ROUTE_META[route].label}. Sending again may be charged twice.`;
 }
 
-/** A turn that ended without an answer. It is never saved and never sent back to the model. */
+/** A turn that ended without an answer, or that the person stopped. It is never saved and never sent back to the model. */
 function FailedReply({
   msg,
   failure,
@@ -172,7 +172,7 @@ function FailedReply({
   const charged = msg.route !== "local" && failure.kind === "mayHaveSent";
   return (
     <article
-      aria-label="Failed request"
+      aria-label={failure.stopped ? "Stopped request" : "Failed request"}
       className="mr-6 rounded-[9px] p-3.5 space-y-2"
       style={{
         background: "var(--status-amber-bg)",
@@ -186,11 +186,11 @@ function FailedReply({
         <div className="flex items-center gap-1.5">
           {msg.sentRequest && <SentButton onClick={onShowSent} />}
           <StatusPill tone="amber" icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}>
-            Not answered
+            {failure.stopped ? "Stopped" : "Not answered"}
           </StatusPill>
         </div>
       </div>
-      <AnswerText text={msg.text} />
+      {msg.text !== "" && <AnswerText text={msg.text} />}
       {msg.nearSignature && <SignatureLine signature={msg.nearSignature} />}
       <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
         {sentLine(msg.route, failure.kind)}
@@ -265,6 +265,8 @@ export function ChatView({
   /** A turn waits for Venice's or zkAPI's model list before it goes out. */
   const [readingModels, setReadingModels] = useState(false);
   const sending = chat.pending !== null || readingModels;
+  /** Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo payment runs to its end. */
+  const stoppable = chat.pending !== null && chat.pending.route !== "tempo";
   // A chat keeps the provider it started with, also after saved history loads.
   // The picker only chooses the provider for an empty chat; in a started chat
   // another provider or cloud model opens the empty chat instead.
@@ -559,10 +561,21 @@ export function ChatView({
     if (modelFocus > 0) modelSelectRef.current?.focus();
   }, [modelFocus]);
 
+  const stopTurn = () => {
+    if (!chat.pending || !stoppable) return;
+    const chatId = chat.id;
+    cloakIpc.stopChatTurn(chat.pending.turnId).catch((err) => setError({ chat: chatId, text: String(err) }));
+  };
+
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === "n" && deleting === null) {
+    const ctrlOnly = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    if (ctrlOnly && e.key.toLowerCase() === "n" && deleting === null) {
       e.preventDefault();
       startNewChat();
+    } else if (ctrlOnly && e.key === "." && stoppable) {
+      // Ctrl+. stops, as Command-period does on the Mac.
+      e.preventDefault();
+      stopTurn();
     }
   });
 
@@ -625,7 +638,7 @@ export function ChatView({
   useEffect(() => {
     // "nearest" scrolls the transcript only, never the area around it.
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [chat.id, messages.length, sending]);
+  }, [chat.id, messages.length, sending, chat.pending?.text]);
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
@@ -746,17 +759,20 @@ export function ChatView({
     fresh: boolean,
   ) => {
     const turnId = crypto.randomUUID();
-    const turn = history.beginTurn(chatId, turnId, resend.route);
+    const turn = history.beginTurn(chatId, turnId, resend.route, resend.model);
     setError(null);
     if (fresh) turn.show(question);
 
     try {
-      const resp: ChatTurnResponse = await cloakIpc.sendChatTurn({
-        ...resend,
-        turnId,
-        history: earlierMessages(before),
-        useRag: ragFolders.length > 0 ? useRag : false,
-      });
+      const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
+        {
+          ...resend,
+          turnId,
+          history: earlierMessages(before),
+          useRag: ragFolders.length > 0 ? useRag : false,
+        },
+        turn.write,
+      );
 
       const reply: ChatMessage = {
         id: resp.id,
@@ -773,9 +789,9 @@ export function ChatView({
         attestationSummary: resp.attestationSummary,
         citations: resp.citations,
         guarantees: resp.guarantees,
-        failure: resp.failure ? { kind: resp.failure, question, resend } : undefined,
+        failure: resp.failure ? { kind: resp.failure, stopped: resp.stopped, question, resend } : undefined,
       };
-      turn.show(reply);
+      turn.answer(reply);
       if (!resp.blocked && !resp.failure) onReplyArrived(chatId, reply);
       // The firewall verdict covers the full request, including attached notes.
       // Keep a refused cloud exchange entirely in memory. Any other question is
@@ -787,6 +803,8 @@ export function ChatView({
       await onRefreshState();
       if (resp.blocked) {
         onAnnounce("Secret blocked before cloud dispatch");
+      } else if (resp.stopped) {
+        onAnnounce("Stopped");
       } else if (resp.failure) {
         onAnnounce("Request failed");
       }
@@ -1220,6 +1238,19 @@ export function ChatView({
                       )}
                     </article>
                   ))}
+                  {chat.pending && chat.pending.text !== "" && (
+                    <article
+                      aria-label="Assistant reply"
+                      aria-busy="true"
+                      className="mr-6 rounded-[9px] p-3.5 space-y-2"
+                      style={{ background: "var(--bg-card)", border: "1px solid var(--border-hairline)" }}
+                    >
+                      <div className="text-[11.5px] font-semibold">
+                        {DOOR_ROUTE_META[chat.pending.route].label} · {chat.pending.model}
+                      </div>
+                      <AnswerText text={chat.pending.text} />
+                    </article>
+                  )}
                   {chat.pending && (
                     <PendingTurnRow
                       key={chat.pending.turnId}
@@ -1371,14 +1402,26 @@ export function ChatView({
                       Scrub &amp; Send
                     </button>
                   )}
-                  <button
-                    type="submit"
-                    disabled={sending || history.busy || !prompt.trim()}
-                    className="cloak-btn-primary inline-flex items-center gap-1.5"
-                  >
-                    <Send aria-hidden="true" className="h-3.5 w-3.5" />
-                    {sending ? "Sending…" : hasCloudSecrets ? "Test Block" : "Send"}
-                  </button>
+                  {stoppable ? (
+                    <button
+                      type="button"
+                      title="Stop (Ctrl+.)"
+                      onClick={stopTurn}
+                      className="cloak-btn-primary inline-flex items-center gap-1.5"
+                    >
+                      <CircleStop aria-hidden="true" className="h-3.5 w-3.5" />
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={sending || history.busy || !prompt.trim()}
+                      className="cloak-btn-primary inline-flex items-center gap-1.5"
+                    >
+                      <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                      {sending ? "Sending…" : hasCloudSecrets ? "Test Block" : "Send"}
+                    </button>
+                  )}
                 </div>
               </div>
             </form>

@@ -221,6 +221,8 @@ export interface ChatTurnResponse {
   blocked: boolean;
   blockReason: string | null;
   failure: ChatTurnFailure | null;
+  /** The person stopped the turn; `failure` then says whether its request had gone out. */
+  stopped: boolean;
   secretsDetected: number;
   secretKinds: string[];
   entitiesMasked: number;

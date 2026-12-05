@@ -15,6 +15,8 @@ export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "a
 /** Why a reply failed, and the question to ask again. */
 export interface ChatFailure {
   kind: ChatTurnFailure;
+  /** The person stopped it. */
+  stopped: boolean;
   question: ChatMessage;
   resend: ChatResend;
 }
@@ -68,10 +70,13 @@ export interface Chat extends SavedChat {
 export interface PendingTurn {
   turnId: string;
   route: DoorRoute;
+  model: string;
   /** Milliseconds since the epoch. */
   started: number;
   /** What Cloak is sending, once a cloud request starts going out. */
   sentRequest?: SentRequest;
+  /** The reply as written so far. */
+  text: string;
 }
 
 interface Chats {
@@ -187,13 +192,27 @@ export function useChatHistory() {
   // A reply lands in the chat it was asked in, and only a turn sent while
   // saving is on is saved. Once the chat is deleted, both stop. A chat that
   // took a turn while saving was off is never saved in part.
-  function beginTurn(chatId: string, turnId: string, route: DoorRoute) {
+  function beginTurn(chatId: string, turnId: string, route: DoorRoute, model: string) {
     const saving = latest.current.saving;
-    const pending: PendingTurn = { turnId, route, started: Date.now() };
+    const pending: PendingTurn = { turnId, route, model, started: Date.now(), text: "" };
     updateChat(chatId, c => ({ ...c, pending, memoryOnly: c.memoryOnly || !saving }));
     return {
       show(message: ChatMessage) {
         updateChat(chatId, c => ({ ...c, messages: [...c.messages, message] }));
+      },
+      /** Adds a piece of the reply as it is written. */
+      write(piece: string) {
+        updateChat(chatId, c =>
+          c.pending?.turnId === turnId ? { ...c, pending: { ...c.pending, text: c.pending.text + piece } } : c,
+        );
+      },
+      /** Shows the turn's whole result in place of the reply written so far. */
+      answer(message: ChatMessage) {
+        updateChat(chatId, c => ({
+          ...c,
+          messages: [...c.messages, message],
+          pending: c.pending?.turnId === turnId ? { ...c.pending, text: "" } : c.pending,
+        }));
       },
       async save(message: ChatMessage) {
         if (!saving) return;

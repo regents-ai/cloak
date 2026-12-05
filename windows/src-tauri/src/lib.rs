@@ -25,8 +25,8 @@ use cloak_core::{
     CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation, EncryptedCredentialStore,
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
-    ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, TorManager,
-    WalletKind, default_models_dir, delete_model_files, download_model_files,
+    ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
+    TorManager, WalletKind, default_models_dir, delete_model_files, download_model_files,
     find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
@@ -40,6 +40,7 @@ use cloak_door::{
 use serde_json::{Value, json};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow,
+    ipc::Channel,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -47,6 +48,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use thiserror::Error;
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::contract::{
@@ -157,6 +159,8 @@ pub struct CloakRuntime {
     ui_activity: Mutex<Vec<ActivityEntryDto>>,
     active_tripwire: Mutex<Option<TripwirePromptEvent>>,
     workspace_runs: recipes::WorkspaceRuns,
+    /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
+    chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
 }
 
 impl CloakRuntime {
@@ -297,6 +301,7 @@ impl CloakRuntime {
             ui_activity: Mutex::new(Vec::new()),
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
+            chat_turns: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1459,16 +1464,23 @@ impl CloakRuntime {
         if vm.zkapi_ready {
             let supervisor = Arc::clone(&self.hyperv_supervisor);
             let opener: cloak_door::PayStreamOpener = Arc::new(move || {
+                let vsock_error = |e: String| {
+                    cloak_door::DoorFailure::new(
+                        cloak_door::DoorFailure::connected_apps_paused().status,
+                        "zkapi_vsock_error",
+                        format!("AF_HYPERV connect(port 8021) failed: {e}"),
+                    )
+                };
                 let stream = supervisor
                     .connect_vsock_port(cloak_core::VSOCK_PORT_PAY)
-                    .map_err(|e| {
-                        cloak_door::DoorFailure::new(
-                            cloak_door::DoorFailure::connected_apps_paused().status,
-                            "zkapi_vsock_error",
-                            format!("AF_HYPERV connect(port 8021) failed: {e}"),
-                        )
-                    })?;
-                Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+                    .map_err(|e| vsock_error(e.to_string()))?;
+                let peer = stream.try_clone().map_err(|e| vsock_error(e.to_string()))?;
+                Ok(cloak_door::PayConnection {
+                    stream: Box::new(stream),
+                    hang_up: Box::new(move || {
+                        let _ = peer.shutdown(std::net::Shutdown::Both);
+                    }),
+                })
             });
             self.set_zkapi_client(Some(Arc::new(ZkApiClient::with_opener(opener))));
         } else {
@@ -2049,11 +2061,76 @@ async fn scrub_preview(
     Ok(runtime.scrub_text(&text, mask_entities))
 }
 
+/// Answers one Chat turn. Reply text that arrives in pieces goes to `on_reply`
+/// as it comes; the response is the turn's whole result. Until it returns,
+/// `stop_chat_turn` with the same turn id ends the request.
 #[tauri::command]
 async fn send_chat_turn(
     request: ChatTurnRequest,
+    on_reply: Channel<String>,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ChatTurnResponse, AppError> {
+    let turn = request.turn_id;
+    let (stop, stopped) = watch::channel(false);
+    runtime
+        .chat_turns
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .insert(turn, stop);
+    let response = answer_chat_turn(request, &on_reply, stopped, &app, &runtime).await;
+    runtime
+        .chat_turns
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .remove(&turn);
+    response
+}
+
+/// Stops a Chat turn while it is being answered: its request is dropped, which
+/// closes the connection to the provider (or ends the NEAR helper, or hangs up
+/// on `cloak-pay`). A turn that has already ended, or a Boundless Tempo turn
+/// whose payment exchange is under way, is left as it is.
+#[tauri::command]
+async fn stop_chat_turn(
+    turn_id: Uuid,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    if let Some(stop) = runtime
+        .chat_turns
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .get(&turn_id)
+    {
+        stop.send_replace(true);
+    }
+    Ok(())
+}
+
+/// Resolves once the person stops the turn.
+async fn stop_pressed(mut stopped: watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stopped| *stopped).await;
+}
+
+/// `work`'s result, or `None` when the person stops the turn first. A stop
+/// that has already come leaves `work` unstarted; a later one drops it.
+async fn unless_stopped<T>(
+    stopped: &watch::Receiver<bool>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = stop_pressed(stopped.clone()) => None,
+        done = work => Some(done),
+    }
+}
+
+async fn answer_chat_turn(
+    request: ChatTurnRequest,
+    on_reply: &Channel<String>,
+    stopped: watch::Receiver<bool>,
+    app: &AppHandle,
+    runtime: &Arc<CloakRuntime>,
 ) -> Result<ChatTurnResponse, AppError> {
     let trimmed = request.prompt.trim();
     if trimmed.is_empty() {
@@ -2080,7 +2157,7 @@ async fn send_chat_turn(
     // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device).
     let use_rag = request.use_rag.unwrap_or(true);
     let rag_hits = if use_rag {
-        let rt_rag = Arc::clone(&runtime);
+        let rt_rag = Arc::clone(runtime);
         let q = trimmed.to_string();
         tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
             .await
@@ -2156,11 +2233,11 @@ async fn send_chat_turn(
                 can_reroute_local: true,
                 timeout_seconds: 8,
             };
-            let _ = present_tripwire_hud(&app, &runtime, prompt_event);
+            let _ = present_tripwire_hud(app, runtime, prompt_event);
         }
 
         let snapshot = runtime.snapshot();
-        sync_tray_and_emit(&app, &snapshot);
+        sync_tray_and_emit(app, &snapshot);
 
         return Ok(ChatTurnResponse {
             id: turn_id,
@@ -2170,6 +2247,7 @@ async fn send_chat_turn(
             blocked: true,
             block_reason: Some(reason),
             failure: None,
+            stopped: false,
             secrets_detected: scrub.secret_count,
             secret_kinds: scrub.secret_kinds,
             entities_masked: scrub.entity_count,
@@ -2188,19 +2266,26 @@ async fn send_chat_turn(
 
     // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
     if request.route == DoorRoute::Local {
+        let messages = chat_messages(rag_context.as_deref(), history, trimmed);
+        let answering = dispatch_local_loopback(
+            runtime,
+            &cfg,
+            &request.model,
+            &messages,
+            scrub.secret_count,
+            |piece| {
+                let _ = on_reply.send(piece.to_string());
+            },
+        );
         let LocalReply {
             reply,
             model: used_model,
             mut guarantees,
             failure,
-        } = dispatch_local_loopback(
-            &runtime,
-            &cfg,
-            &request.model,
-            &chat_messages(rag_context.as_deref(), history, trimmed),
-            scrub.secret_count,
-        )
-        .await;
+            stopped: local_stopped,
+        } = unless_stopped(&stopped, answering)
+            .await
+            .unwrap_or_else(|| LocalReply::stopped(&request.model));
         if let Some(ref cites) = citations {
             guarantees.push(format!("{} local citation(s)", cites.len()));
         }
@@ -2216,9 +2301,10 @@ async fn send_chat_turn(
             entities_masked: 0,
             secret_kinds: Vec::new(),
             cost_micro_usd: 0,
-            summary: match failure {
-                None => "Answered locally on this PC · $0.00",
-                Some(_) => "Local AI did not answer",
+            summary: match (local_stopped, failure) {
+                (true, _) => "Stopped before Local AI finished",
+                (false, None) => "Answered locally on this PC · $0.00",
+                (false, Some(_)) => "Local AI did not answer",
             }
             .to_string(),
             destination_host: DoorRoute::Local.destination_host().to_string(),
@@ -2230,7 +2316,7 @@ async fn send_chat_turn(
         });
 
         let snapshot = runtime.snapshot();
-        sync_tray_and_emit(&app, &snapshot);
+        sync_tray_and_emit(app, &snapshot);
 
         return Ok(ChatTurnResponse {
             id: turn_id,
@@ -2240,6 +2326,7 @@ async fn send_chat_turn(
             blocked: false,
             block_reason: None,
             failure,
+            stopped: local_stopped,
             secrets_detected: scrub.secret_count,
             secret_kinds: scrub.secret_kinds,
             entities_masked: 0,
@@ -2259,10 +2346,12 @@ async fn send_chat_turn(
 
     let requested_model = request.model.clone();
 
+    // Venice's reply streams in as it is written. NEAR's helper and the zkAPI
+    // VM answer whole, and so does Boundless Tempo's payment exchange.
     let raw_openai_body = serde_json::to_vec(&json!({
         "model": requested_model,
         "messages": messages,
-        "stream": false
+        "stream": request.route == DoorRoute::Venice
     }))
     .map_err(|e| AppError::InvalidInput(format!("Could not encode chat payload: {e}")))?;
 
@@ -2318,9 +2407,13 @@ async fn send_chat_turn(
         spending_method: spending_method.to_string(),
         spending_detail: spending_detail.to_string(),
     };
+    let sent = AtomicBool::new(false);
     let announce_sending = || {
+        sent.store(true, Ordering::SeqCst);
         let _ = app.emit(EVENT_CHAT_OUTGOING, &sent_request);
     };
+    let stopped_reply =
+        |rail: &str, guarantees| CloudReply::stopped(rail, sent.load(Ordering::SeqCst), guarantees);
 
     // 7. Live cloud rail dispatch (NEAR TEE, Direct Venice, Boundless Tempo MPP, zkAPI MicroVM).
     let managed_tor_socks = runtime.tor_manager.socks_addr();
@@ -2349,20 +2442,23 @@ async fn send_chat_turn(
             match (near_key, NearSidecarClient::discover()) {
                 (Some(key), Ok(client)) => {
                     let client = client.with_tor_socks_override(managed_tor_socks);
-                    announce_sending();
-                    match client
-                        .ask(
-                            &requested_model,
-                            &key,
-                            &protected.data,
-                            fw.near_tor,
-                            600,
-                            false,
-                            fw.near_require_signature,
-                        )
-                        .await
-                    {
-                        Ok(res) => {
+                    let asked = unless_stopped(&stopped, async {
+                        announce_sending();
+                        client
+                            .ask(
+                                &requested_model,
+                                &key,
+                                &protected.data,
+                                fw.near_tor,
+                                600,
+                                false,
+                                fw.near_require_signature,
+                            )
+                            .await
+                    });
+                    match asked.await {
+                        None => stopped_reply("NEAR TEE", g),
+                        Some(Ok(res)) => {
                             let (restored_bytes, restored_count) = if shield_policy.mask_entities {
                                 PrivacyShield::restore_completion_json(
                                     &res.reply_bytes,
@@ -2386,7 +2482,7 @@ async fn send_chat_turn(
                                 g,
                             )
                         }
-                        Err(stop) => {
+                        Some(Err(stop)) => {
                             let failure = if stop.sent {
                                 ChatTurnFailure::MayHaveSent
                             } else {
@@ -2460,28 +2556,46 @@ async fn send_chat_turn(
                 Some(key) => {
                     let client = VeniceClient::new(fw.token_tor)
                         .with_tor_socks_override(managed_tor_socks);
-                    announce_sending();
-                    match client.chat_completions(&key, &protected.data).await {
-                        Ok(raw_reply) => {
-                            let (restored_bytes, restored_count) = if shield_policy.mask_entities {
-                                PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
+                    let restore = shield_policy.mask_entities;
+                    // Pieces are shown restored; one that ends inside a masked
+                    // name waits until the name is whole.
+                    let mut shown = StreamingUnscrubber::new(redaction_map.clone());
+                    let asked = unless_stopped(&stopped, async {
+                        announce_sending();
+                        client
+                            .stream_chat_completions(&key, &protected.data, |piece| {
+                                let safe = if restore {
+                                    shown.push(piece)
+                                } else {
+                                    piece.to_string()
+                                };
+                                if !safe.is_empty() {
+                                    let _ = on_reply.send(safe);
+                                }
+                            })
+                            .await
+                    });
+                    match asked.await {
+                        None => stopped_reply("Direct Venice", g),
+                        Some(Ok(raw_text)) => {
+                            let (answer, restored_count) = if restore {
+                                redaction_map.restore_counting(&raw_text)
                             } else {
-                                (raw_reply, 0)
+                                (raw_text, 0)
                             };
-                            let answer = extract_assistant_text(&restored_bytes);
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
                             CloudReply::completed(
                                 "Direct Venice",
                                 &requested_model,
-                                answer,
+                                Some(answer).filter(|text| !text.trim().is_empty()),
                                 None,
                                 None,
                                 g,
                             )
                         }
-                        Err(err) => CloudReply::failed(
+                        Some(Err(err)) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
                             format!(
                                 "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
@@ -2634,9 +2748,16 @@ async fn send_chat_turn(
             }
 
             match runtime.current_zkapi_client() {
+                Some(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                 Some(zkapi) => {
                     announce_sending();
-                    match zkapi.chat_completion(&protected.data, None).await {
+                    // A stop hangs up on cloak-pay, which cancels the request
+                    // unspent while it waits, is held, or has not asked for its key.
+                    match zkapi
+                        .chat_completion(&protected.data, None, stop_pressed(stopped.clone()))
+                        .await
+                    {
+                        Err(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                         Ok(raw_reply) => {
                             let (restored_bytes, restored_count) = if shield_policy.mask_entities
                             {
@@ -2713,7 +2834,7 @@ async fn send_chat_turn(
     });
 
     let snapshot = runtime.snapshot();
-    sync_tray_and_emit(&app, &snapshot);
+    sync_tray_and_emit(app, &snapshot);
 
     Ok(ChatTurnResponse {
         id: turn_id,
@@ -2723,6 +2844,7 @@ async fn send_chat_turn(
         blocked: false,
         block_reason: None,
         failure: cloud.failure,
+        stopped: cloud.stopped,
         secrets_detected: scrub.secret_count,
         secret_kinds: scrub.secret_kinds,
         entities_masked: protected.masked_count as u32,
@@ -2744,6 +2866,7 @@ struct CloudReply {
     guarantees: Vec<String>,
     activity_summary: String,
     failure: Option<ChatTurnFailure>,
+    stopped: bool,
 }
 
 impl CloudReply {
@@ -2769,6 +2892,7 @@ impl CloudReply {
             attestation_summary,
             guarantees,
             failure,
+            stopped: false,
         }
     }
 
@@ -2786,6 +2910,25 @@ impl CloudReply {
             guarantees,
             activity_summary,
             failure: Some(failure),
+            stopped: false,
+        }
+    }
+
+    /// A turn the person stopped before `rail` answered, in the Mac's words.
+    /// Once its request was on its way, it may have reached the provider.
+    fn stopped(rail: &str, sent: bool, guarantees: Vec<String>) -> Self {
+        Self {
+            reply: "You stopped this message.".to_string(),
+            near_signature: None,
+            attestation_summary: None,
+            guarantees,
+            activity_summary: format!("Stopped before {rail} answered"),
+            failure: Some(if sent {
+                ChatTurnFailure::MayHaveSent
+            } else {
+                ChatTurnFailure::NotSent
+            }),
+            stopped: true,
         }
     }
 }
@@ -2796,6 +2939,24 @@ struct LocalReply {
     model: String,
     guarantees: Vec<String>,
     failure: Option<ChatTurnFailure>,
+    stopped: bool,
+}
+
+impl LocalReply {
+    /// A turn the person stopped before the local model finished. As on the
+    /// Mac, nothing of the partial reply is kept.
+    fn stopped(model: &str) -> Self {
+        Self {
+            reply: String::new(),
+            model: model.to_string(),
+            guarantees: vec![
+                "100% on-device (0 bytes left this PC)".to_string(),
+                "$0.00 spend".to_string(),
+            ],
+            failure: Some(ChatTurnFailure::MayHaveSent),
+            stopped: true,
+        }
+    }
 }
 
 /// Saves a redacted receipt of one cloud Chat turn where the person picks, in the
@@ -2999,12 +3160,15 @@ fn cloud_chat_messages(
     chat_messages(notes.map(scrub).as_deref(), &history, &scrub(prompt))
 }
 
+/// Asks the local model on 127.0.0.1, handing each piece of its reply to
+/// `on_text` as it is written.
 async fn dispatch_local_loopback(
     runtime: &CloakRuntime,
     cfg: &CloakConfig,
     requested_model: &str,
     messages: &[Value],
     local_secret_count: u32,
+    on_text: impl FnMut(&str),
 ) -> LocalReply {
     let managed = runtime.managed_llama.status();
     let mut target: Option<(String, String, String)> = if managed.running
@@ -3054,7 +3218,7 @@ async fn dispatch_local_loopback(
         let body = serde_json::to_vec(&json!({
             "model": model,
             "messages": messages,
-            "stream": false
+            "stream": true
         }))
         .unwrap_or_default();
         let guarantees = vec![
@@ -3063,15 +3227,16 @@ async fn dispatch_local_loopback(
             "$0.00 spend".to_string(),
         ];
 
-        return match client.chat_completions(&body).await {
-            Ok(resp_bytes) => {
-                let answer = extract_assistant_text(&resp_bytes);
+        return match client.stream_chat_completions(&body, on_text).await {
+            Ok(text) => {
+                let answer = Some(text).filter(|text| !text.trim().is_empty());
                 LocalReply {
                     failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
                     reply: answer
                         .unwrap_or_else(|| format!("{kind} returned an empty completion payload.")),
                     model,
                     guarantees,
+                    stopped: false,
                 }
             }
             Err(err) => LocalReply {
@@ -3079,6 +3244,7 @@ async fn dispatch_local_loopback(
                 model,
                 guarantees,
                 failure: Some(ChatTurnFailure::MayHaveSent),
+                stopped: false,
             },
         };
     }
@@ -3100,6 +3266,7 @@ async fn dispatch_local_loopback(
             "$0.00 spend".to_string(),
         ],
         failure: Some(ChatTurnFailure::NotSent),
+        stopped: false,
     }
 }
 
@@ -4442,6 +4609,7 @@ pub fn run() {
             list_recent_activity,
             scrub_preview,
             send_chat_turn,
+            stop_chat_turn,
             export_chat_receipt,
             discover_local_servers,
             set_local_server,

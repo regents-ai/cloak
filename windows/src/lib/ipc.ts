@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
@@ -48,7 +48,7 @@ import type {
   VeniceConnectionCheckDto,
   WireOutcome,
 } from "../types/cloak";
-import { routeAllowedInProfile } from "../types/cloak";
+import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
 
@@ -267,6 +267,22 @@ function browserScrub(
   return { scrubbed, secretCount, secretKinds, entityCount };
 }
 
+/** Waits `ms`, ending early when `stop` fires: true if the wait ran its course. */
+function waitUnlessStopped(ms: number, stop: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (stop.aborted) return resolve(false);
+    const stopped = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      stop.removeEventListener("abort", stopped);
+      resolve(true);
+    }, ms);
+    stop.addEventListener("abort", stopped, { once: true });
+  });
+}
+
 /** Where each route sends a turn, as the back end names it. */
 const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
   local: "127.0.0.1 (Local loopback AI)",
@@ -389,6 +405,8 @@ class BrowserMockBackend {
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
   private outgoingListeners = new Set<(sent: SentRequest) => void>();
+  /** Chat turns being answered, by turn id. */
+  private chatStops = new Map<string, AbortController>();
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
@@ -1160,7 +1178,26 @@ class BrowserMockBackend {
     }
   }
 
-  async sendChatTurn(request: ChatTurnRequest): Promise<ChatTurnResponse> {
+  async sendChatTurn(request: ChatTurnRequest, onReply: (piece: string) => void): Promise<ChatTurnResponse> {
+    const stop = new AbortController();
+    // Every turn but a Boundless Tempo one can be stopped, as in the app.
+    if (request.route !== "tempo") this.chatStops.set(request.turnId, stop);
+    try {
+      return await this.answerChatTurn(request, onReply, stop.signal);
+    } finally {
+      this.chatStops.delete(request.turnId);
+    }
+  }
+
+  stopChatTurn(turnId: string): void {
+    this.chatStops.get(turnId)?.abort();
+  }
+
+  private async answerChatTurn(
+    request: ChatTurnRequest,
+    onReply: (piece: string) => void,
+    stop: AbortSignal,
+  ): Promise<ChatTurnResponse> {
     const fw = this.state.firewallSnapshot;
     const scrub = browserScrub(
       [request.prompt, ...request.history.map((m) => m.content)].join("\n\n"),
@@ -1211,6 +1248,7 @@ class BrowserMockBackend {
         guarantees: ["0 bytes sent to cloud", "Raw secret never logged or persisted"],
         timestamp,
         failure: null,
+        stopped: false,
       };
     }
 
@@ -1242,16 +1280,39 @@ class BrowserMockBackend {
         guarantees: veniceGuarantees,
         timestamp,
         failure: veniceFailure,
+        stopped: false,
       };
     }
 
-    // Cloud turns announce what they send after 300 ms; every turn answers after 1.5 s.
     const isLocal = request.route === "local";
-    const sentRequest = isLocal ? null : this.sentRequestFor(request, scrub);
-    if (sentRequest) {
-      setTimeout(() => this.outgoingListeners.forEach((cb) => cb(structuredClone(sentRequest))), 300);
+    const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
+    const guarantees = isLocal
+      ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
+      : request.route === "near"
+        ? ["NEAR E2EE v4 whole-request encryption"]
+        : request.route === "zkapi"
+          ? [
+              "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",
+              "Fresh 1-time ZK key over Tor + Cover Traffic",
+            ]
+          : request.route === "tempo"
+            ? [
+                "Boundless Tempo USDC.e (MPP pay-per-prompt)",
+                fw.tokenTor ? "Routed over Tor" : "Direct HTTPS",
+              ]
+            : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
+
+    // A turn starts after 300 ms, a cloud one announcing what it sends. Local AI
+    // and Venice then write their reply in pieces; the others answer whole.
+    if (!(await waitUnlessStopped(300, stop))) {
+      return this.stoppedTurn(request, scrub, null, guarantees, timestamp);
     }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const sentRequest = isLocal ? null : this.sentRequestFor(request, scrub);
+    if (sentRequest) this.outgoingListeners.forEach((cb) => cb(structuredClone(sentRequest)));
+    const streams = isLocal || request.route === "venice";
+    if (!(await waitUnlessStopped(streams ? 600 : 1200, stop))) {
+      return this.stoppedTurn(request, scrub, sentRequest, guarantees, timestamp);
+    }
 
     if (veniceFailure === "mayHaveSent") {
       return {
@@ -1270,6 +1331,7 @@ class BrowserMockBackend {
         guarantees: veniceGuarantees,
         timestamp,
         failure: veniceFailure,
+        stopped: false,
       };
     }
 
@@ -1299,28 +1361,39 @@ class BrowserMockBackend {
         costMicroUsd: 0,
         nearSignature,
         sentRequest,
-        guarantees: ["NEAR E2EE v4 whole-request encryption"],
+        guarantees,
         timestamp,
         failure: "mayHaveSent",
+        stopped: false,
       };
     }
 
-    const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
-    const guarantees = isLocal
-      ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
-      : request.route === "near"
-        ? ["NEAR E2EE v4 whole-request encryption"]
-        : request.route === "zkapi"
-          ? [
-              "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",
-              "Fresh 1-time ZK key over Tor + Cover Traffic",
-            ]
-          : request.route === "tempo"
-            ? [
-                "Boundless Tempo USDC.e (MPP pay-per-prompt)",
-                fw.tokenTor ? "Routed over Tor" : "Direct HTTPS",
-              ]
-            : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
+    const citations: RagCitationDto[] | undefined =
+      isLocal && request.useRag !== false && this.ragFolders.length > 0
+        ? [
+            {
+              relativePath: "Architecture/Windows-Security.md",
+              citation: "L14-L38",
+              snippet:
+                "All API keys and self-custodial wallets are encrypted at rest via Windows DPAPI and owner-only DACL.",
+            },
+          ]
+        : undefined;
+
+    const reply = isLocal
+      ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`
+      : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`;
+
+    // Four words every 35 ms, until the reply is whole or the turn is stopped.
+    if (streams) {
+      const words = reply.match(/\S+\s*|\s+/g) ?? [];
+      for (let i = 0; i < words.length; i += 4) {
+        onReply(words.slice(i, i + 4).join(""));
+        if (!(await waitUnlessStopped(35, stop))) {
+          return this.stoppedTurn(request, scrub, sentRequest, guarantees, timestamp);
+        }
+      }
+    }
 
     if (cost > 0) {
       this.state.spendSnapshot.spentTodayMicroUsd += cost;
@@ -1353,18 +1426,6 @@ class BrowserMockBackend {
     });
     this.recompute();
 
-    const citations: RagCitationDto[] | undefined =
-      isLocal && request.useRag !== false && this.ragFolders.length > 0
-        ? [
-            {
-              relativePath: "Architecture/Windows-Security.md",
-              citation: "L14-L38",
-              snippet:
-                "All API keys and self-custodial wallets are encrypted at rest via Windows DPAPI and owner-only DACL.",
-            },
-          ]
-        : undefined;
-
     const attestationSummary =
       request.route === "near"
         ? "NEAR TEE verified (4 server(s), 8 GPU(s) · PQ-TLS)"
@@ -1374,12 +1435,11 @@ class BrowserMockBackend {
       id,
       route: request.route,
       model: request.model,
-      reply: isLocal
-        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`
-        : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`,
+      reply,
       blocked: false,
       blockReason: null,
       failure: null,
+      stopped: false,
       secretsDetected: scrub.secretCount,
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,
@@ -1390,6 +1450,54 @@ class BrowserMockBackend {
       timestamp,
       citations,
       attestationSummary,
+    };
+  }
+
+  /** A turn the person stopped. Once its request went out, it may have reached the provider. */
+  private stoppedTurn(
+    request: ChatTurnRequest,
+    scrub: ScrubPreviewResult,
+    sentRequest: SentRequest | null,
+    guarantees: string[],
+    timestamp: string,
+  ): ChatTurnResponse {
+    const isLocal = request.route === "local";
+    this.activity.unshift({
+      id: request.turnId,
+      timestamp,
+      appName: "Cloak Chat",
+      route: request.route,
+      model: request.model,
+      status: scrub.secretCount > 0 || scrub.entityCount > 0 ? "scrubbed" : "allowed",
+      secretsBlocked: scrub.secretCount,
+      entitiesMasked: scrub.entityCount,
+      secretKinds: scrub.secretKinds,
+      costMicroUsd: 0,
+      summary: `Stopped before ${DOOR_ROUTE_META[request.route].label} ${isLocal ? "finished" : "answered"}`,
+      destinationHost: isLocal ? "127.0.0.1 (Local llama.cpp)" : request.route,
+      privacyMode: guarantees.join(" · "),
+      signatureStatus: null,
+      redactedWirePreview: scrub.scrubbed.slice(0, 220),
+    });
+    this.recompute();
+    return {
+      id: request.turnId,
+      route: request.route,
+      model: request.model,
+      // As on the Mac, a stopped local reply keeps none of its text.
+      reply: isLocal ? "" : "You stopped this message.",
+      blocked: false,
+      blockReason: null,
+      failure: isLocal || sentRequest ? "mayHaveSent" : "notSent",
+      stopped: true,
+      secretsDetected: scrub.secretCount,
+      secretKinds: scrub.secretKinds,
+      entitiesMasked: scrub.entityCount,
+      costMicroUsd: 0,
+      nearSignature: null,
+      sentRequest,
+      guarantees,
+      timestamp,
     };
   }
 
@@ -2148,10 +2256,19 @@ export const cloakIpc = {
       ? invoke("scrub_preview", { text, maskEntities })
       : Promise.resolve(mock.scrubPreview(text, maskEntities)),
 
-  sendChatTurn: (request: ChatTurnRequest): Promise<ChatTurnResponse> =>
+  /** Answers one turn, handing `onReply` each piece of reply text as it is written. */
+  sendChatTurn: (request: ChatTurnRequest, onReply: (piece: string) => void): Promise<ChatTurnResponse> => {
+    if (!isTauriRuntime()) return mock.sendChatTurn(request, onReply);
+    const pieces = new Channel<string>();
+    pieces.onmessage = onReply;
+    return invoke("send_chat_turn", { request, onReply: pieces });
+  },
+
+  /** Stops a turn while it is being answered; one that has ended is left as it is. */
+  stopChatTurn: (turnId: string): Promise<void> =>
     isTauriRuntime()
-      ? invoke("send_chat_turn", { request })
-      : mock.sendChatTurn(request),
+      ? invoke("stop_chat_turn", { turnId })
+      : Promise.resolve(mock.stopChatTurn(turnId)),
 
   /** Saves a receipt where the person picks; the start of its digest, or null when cancelled. */
   exportChatReceipt: (request: SentRequest, signature: NearSignature | null): Promise<string | null> =>

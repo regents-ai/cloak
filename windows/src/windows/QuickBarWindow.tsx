@@ -117,7 +117,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
         prompt: trimmed,
         history: [],
         allowScrubAndSend: false,
-      });
+      }, () => undefined);
       setReply(response);
     } finally {
       setSending(false);

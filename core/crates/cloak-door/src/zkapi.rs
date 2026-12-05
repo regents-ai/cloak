@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -268,7 +268,53 @@ pub fn write_pay_frame<W: Write + ?Sized>(writer: &mut W, kind: u8, payload: &[u
 pub trait PayStream: Read + Write + Send {}
 impl<T: Read + Write + Send> PayStream for T {}
 
-pub type PayStreamOpener = Arc<dyn Fn() -> Result<Box<dyn PayStream>, DoorFailure> + Send + Sync>;
+/// One open connection to `cloak-pay`, and how to hang it up from another thread.
+pub struct PayConnection {
+    pub stream: Box<dyn PayStream>,
+    /// Closes the connection both ways. `cloak-pay` then cancels what it was
+    /// asked: a request waiting for its turn leaves the queue, and one in the
+    /// API ends before its key is asked for, if it has not been
+    /// (`guest/pay/zz_cloak_pay.go`, `serve`).
+    pub hang_up: Box<dyn FnOnce() + Send>,
+}
+
+pub type PayStreamOpener = Arc<dyn Fn() -> Result<PayConnection, DoorFailure> + Send + Sync>;
+
+/// A connection the caller may stop: hung up when the stop comes, or as soon
+/// as it opens if the stop came first, so a stopped request is never sent.
+#[derive(Default)]
+struct PayLine {
+    stopped: bool,
+    hang_up: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl PayLine {
+    /// Keeps an opened connection's hang-up; false, once hung up, if the caller
+    /// has already stopped.
+    fn opened(&mut self, hang_up: Box<dyn FnOnce() + Send>) -> bool {
+        if self.stopped {
+            hang_up();
+            return false;
+        }
+        self.hang_up = Some(hang_up);
+        true
+    }
+
+    fn stop(&mut self) {
+        self.stopped = true;
+        if let Some(hang_up) = self.hang_up.take() {
+            hang_up();
+        }
+    }
+}
+
+fn stopped_failure() -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::REQUEST_TIMEOUT,
+        "request_stopped",
+        "The zkAPI request was stopped before it finished.",
+    )
+}
 
 /// High-level async client communicating with `cloak-pay` inside the sealed MicroVM.
 #[derive(Clone)]
@@ -299,16 +345,31 @@ impl ZkApiClient {
             })?;
             let _ = stream.set_read_timeout(Some(PAY_ANSWER_TIMEOUT));
             let _ = stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT));
-            Ok(Box::new(stream) as Box<dyn PayStream>)
+            let peer = stream.try_clone().map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "zkapi_unreachable",
+                    format!("Could not hold the cloak-pay connection on {addr}: {e}"),
+                )
+            })?;
+            Ok(PayConnection {
+                stream: Box::new(stream),
+                hang_up: Box::new(move || {
+                    let _ = peer.shutdown(Shutdown::Both);
+                }),
+            })
         });
         Ok(Self { opener })
     }
 
     /// Sends an anonymous zkAPI chat completion (`'R'` frame) over the sealed VM channel.
+    /// When `stop` resolves first, the connection is hung up, so `cloak-pay`
+    /// cancels the request, and the answer is a `request_stopped` failure.
     pub async fn chat_completion(
         &self,
         openai_body: &[u8],
         identity: Option<&str>,
+        stop: impl Future<Output = ()>,
     ) -> Result<Vec<u8>, DoorFailure> {
         let body_str = std::str::from_utf8(openai_body)
             .map_err(|_| DoorFailure::invalid("zkAPI chat body must be valid UTF-8 JSON."))?
@@ -325,7 +386,7 @@ impl ZkApiClient {
         })
         .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI request frame."))?;
 
-        let answer = self.exchange(PayAsk::Request, payload, |_| {}).await?;
+        let answer = self.exchange(PayAsk::Request, payload, |_| {}, stop).await?;
         if answer.status == 200 {
             Ok(answer.body.into_bytes())
         } else {
@@ -339,7 +400,9 @@ impl ZkApiClient {
             chain: include_chain,
         })
         .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI view frame."))?;
-        let answer = self.exchange(PayAsk::View, payload, |_| {}).await?;
+        let answer = self
+            .exchange(PayAsk::View, payload, |_| {}, std::future::pending())
+            .await?;
         if answer.status != 200 {
             return Err(PayFrameClient::map_error_answer(answer.status, &answer.body));
         }
@@ -359,7 +422,8 @@ impl ZkApiClient {
             body: body.to_string(),
         })
         .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI call frame."))?;
-        self.exchange(PayAsk::Call, payload, |_| {}).await
+        self.exchange(PayAsk::Call, payload, |_| {}, std::future::pending())
+            .await
     }
 
     /// Fetches available zkAPI models (`'C'` `GET /v1/models`).
@@ -372,28 +436,51 @@ impl ZkApiClient {
         }
     }
 
+    /// One frame's exchange on its own connection. The exchange starts only
+    /// once polled, so a stop that has already come sends nothing; a later one
+    /// hangs up, and the exchange's thread ends on the closed connection.
     async fn exchange<F>(
         &self,
         ask: PayAsk,
         payload: Vec<u8>,
         on_held: F,
+        stop: impl Future<Output = ()>,
     ) -> Result<PayAnswerPayload, DoorFailure>
     where
         F: FnMut(PayHeldEvent) + Send + 'static,
     {
         let opener = Arc::clone(&self.opener);
-        tokio::task::spawn_blocking(move || {
-            let mut stream = opener()?;
-            PayFrameClient::exchange_stream(&mut *stream, ask, &payload, on_held)
-        })
-        .await
-        .map_err(|_| {
-            DoorFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "zkapi_task_failed",
-                "zkAPI worker task failed.",
-            )
-        })?
+        let line = Arc::new(Mutex::new(PayLine::default()));
+        let thread_line = Arc::clone(&line);
+        let exchange = async move {
+            tokio::task::spawn_blocking(move || {
+                let PayConnection { mut stream, hang_up } = opener()?;
+                let open = thread_line
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .opened(hang_up);
+                if !open {
+                    return Err(stopped_failure());
+                }
+                PayFrameClient::exchange_stream(&mut *stream, ask, &payload, on_held)
+            })
+            .await
+            .map_err(|_| {
+                DoorFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "zkapi_task_failed",
+                    "zkAPI worker task failed.",
+                )
+            })?
+        };
+        tokio::select! {
+            biased;
+            () = stop => {
+                line.lock().unwrap_or_else(PoisonError::into_inner).stop();
+                Err(stopped_failure())
+            }
+            finished = exchange => finished,
+        }
     }
 }
 
@@ -407,7 +494,6 @@ fn fresh_64_hex_identity() -> String {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::Mutex;
 
     fn spawn_mock_pay_server<H>(handler: H) -> SocketAddr
     where
@@ -468,7 +554,11 @@ mod tests {
 
         let client = ZkApiClient::connect_tcp(addr).unwrap();
         let completion = client
-            .chat_completion(br#"{"model":"zk-model","messages":[]}"#, None)
+            .chat_completion(
+                br#"{"model":"zk-model","messages":[]}"#,
+                None,
+                std::future::pending(),
+            )
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&completion).contains("anon ok"));
@@ -479,6 +569,85 @@ mod tests {
         let models_err = client.list_models().await.unwrap_err();
         assert_eq!(models_err.status, StatusCode::PAYMENT_REQUIRED);
         assert_eq!(models_err.code, "funding_required");
+    }
+
+    /// A paid request stopped while `cloak-pay` holds it: the connection is
+    /// hung up, which is how `cloak-pay` learns to cancel it unspent.
+    #[tokio::test]
+    async fn a_stopped_request_hangs_up_on_cloak_pay() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (asked_tx, asked_rx) = tokio::sync::oneshot::channel::<()>();
+        let (hung_up_tx, hung_up_rx) = std::sync::mpsc::channel::<bool>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (kind, _) = read_pay_frame(&mut stream).unwrap().unwrap();
+            assert_eq!(kind, b'R');
+            write_pay_frame(&mut stream, PAY_FRAME_HELD, br#"{"held":true}"#).unwrap();
+            let _ = asked_tx.send(());
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut byte = [0u8; 1];
+            let _ = hung_up_tx.send(matches!(stream.read(&mut byte), Ok(0)));
+        });
+
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, None, async {
+                let _ = asked_rx.await;
+            }),
+        )
+        .await
+        .expect("a stop ends the request at once")
+        .unwrap_err();
+        assert_eq!(stopped.code, "request_stopped");
+        assert_eq!(hung_up_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
+
+    /// A paid request stopped while its connection is still opening never
+    /// reaches `cloak-pay`: the connection is hung up before a frame is written.
+    #[tokio::test]
+    async fn a_request_stopped_while_connecting_is_never_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (frameless_tx, frameless_rx) = std::sync::mpsc::channel::<bool>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = frameless_tx.send(matches!(read_pay_frame(&mut stream), Ok(None)));
+        });
+
+        let (opening_tx, opening_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let opening_tx = Mutex::new(Some(opening_tx));
+        let release_rx = Mutex::new(release_rx);
+        let client = ZkApiClient::with_opener(Arc::new(move || {
+            if let Some(opening) = opening_tx.lock().unwrap().take() {
+                let _ = opening.send(());
+            }
+            release_rx.lock().unwrap().recv().unwrap();
+            let stream = TcpStream::connect(addr).unwrap();
+            let peer = stream.try_clone().unwrap();
+            Ok(PayConnection {
+                stream: Box::new(stream),
+                hang_up: Box::new(move || {
+                    let _ = peer.shutdown(Shutdown::Both);
+                }),
+            })
+        }));
+
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, None, async {
+                let _ = opening_rx.await;
+            }),
+        )
+        .await
+        .expect("a stop ends the request at once")
+        .unwrap_err();
+        assert_eq!(stopped.code, "request_stopped");
+
+        release_tx.send(()).unwrap();
+        assert_eq!(frameless_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 
     #[test]

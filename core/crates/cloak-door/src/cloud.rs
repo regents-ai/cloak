@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use crate::chat_stream::read_chat_stream;
 use crate::error::DoorFailure;
 use crate::sender::SenderSidecarClient;
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
@@ -771,6 +772,35 @@ impl VeniceClient {
         api_key: &str,
         openai_body: &[u8],
     ) -> Result<Vec<u8>, DoorFailure> {
+        let resp = self.post_chat(api_key, openai_body).await?;
+        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Asks for a streamed reply (`openai_body` sets `"stream": true`), hands
+    /// each piece of its text to `on_text` as it arrives, and returns the whole
+    /// text. Dropping the future closes the connection, which ends the reply.
+    pub async fn stream_chat_completions(
+        &self,
+        api_key: &str,
+        openai_body: &[u8],
+        on_text: impl FnMut(&str),
+    ) -> Result<String, DoorFailure> {
+        let resp = self.post_chat(api_key, openai_body).await?;
+        read_chat_stream(resp, on_text).await.map_err(|err| {
+            DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "venice_stream_failed",
+                format!("Venice's reply did not finish: {err}"),
+            )
+        })
+    }
+
+    async fn post_chat(
+        &self,
+        api_key: &str,
+        openai_body: &[u8],
+    ) -> Result<reqwest::Response, DoorFailure> {
         let key = api_key.trim();
         if key.is_empty() {
             return Err(DoorFailure::new(
@@ -796,11 +826,10 @@ impl VeniceClient {
                 )
             })?;
         let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
         if !status.is_success() {
             return Err(map_venice_http_error(status));
         }
-        Ok(bytes.to_vec())
+        Ok(resp)
     }
 }
 
@@ -1154,7 +1183,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::Zkapi => {
                     if let Some(zkapi) = self.current_zkapi_client() {
-                        return zkapi.chat_completion(&openai_body, None).await;
+                        return zkapi
+                            .chat_completion(&openai_body, None, std::future::pending())
+                            .await;
                     }
                     Err(DoorFailure::new(
                         StatusCode::SERVICE_UNAVAILABLE,

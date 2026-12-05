@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -111,8 +111,11 @@ function dollarMath(markdown: string): string {
     .join("\n");
 }
 
-/** One reply rendered as Markdown. Text stays selectable; nothing in it opens or loads. */
-export function AnswerText({ text }: { text: string }) {
+/**
+ * One reply rendered as Markdown. Text stays selectable; nothing in it opens or loads.
+ * A reply renders again only when its text changes, so one being written leaves the others alone.
+ */
+export const AnswerText = memo(function AnswerText({ text }: { text: string }) {
   return (
     <div className="answer-text">
       <Markdown
@@ -125,4 +128,4 @@ export function AnswerText({ text }: { text: string }) {
       </Markdown>
     </div>
   );
-}
+});

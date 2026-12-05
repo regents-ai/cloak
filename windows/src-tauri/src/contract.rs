@@ -838,6 +838,9 @@ pub struct ChatTurnResponse {
     pub block_reason: Option<String>,
     /// Set when the turn failed; `None` for an answer or a blocked turn.
     pub failure: Option<ChatTurnFailure>,
+    /// The person stopped the turn (`stop_chat_turn`); `failure` then says
+    /// whether its request had gone out.
+    pub stopped: bool,
     pub secrets_detected: u32,
     pub secret_kinds: Vec<String>,
     pub entities_masked: u32,
