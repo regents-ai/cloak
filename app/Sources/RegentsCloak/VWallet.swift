@@ -464,6 +464,9 @@ private struct Held: View {
         }
         .task {
             notifPermission = await ExpiryNotificationPermission.check()
+            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
+                notifPermission = await ExpiryNotificationPermission.check()
+            }
         }
     }
 }

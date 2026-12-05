@@ -17,9 +17,18 @@ core privacy, isolation, and payment state machines, checked with
 | `CloakDoorFailClosed.tla` | `CloakDoor/Door.swift`, `PrivacyShield.swift` | `NoSecretLeakOrSpend`, `NoRawFallbackOnRewriterError`, `NeuralPiiFailClosed`, `NoAliasRestoreInToolArgs` | `CloakDoorUnsafeFallback`, `CloakDoorUnsafeNeuralPii`, `CloakDoorUnsafeToolAlias` |
 | `ZkApiExpiryGuard.tla` | `CloakChat/ExpiryGuard.swift`, `Payer.swift` | `NoGasShortfallFreeze`, `NoWithdrawWhileTurnActive`, `NoActiveEscrowWhenWithdrawn` | `ZkApiExpiryGuardUnsafeGas`, `ZkApiExpiryGuardUnsafeBusy` |
 | `TempoChannel.tla` | `guest/sender`, `mpp 0.20.0` | `WithinDeposit`, `SingleSettlement`, `GracePeriodRespected`, `NoSpendAfterClose` | `TempoChannelUnsafeGrace`, `TempoChannelUnsafeSpend` |
+| `SessionHistoryIsolation.tla` | `guest/runner`, `cloak-session-guard.ts` | `NoRawSecretInSessionStore`, `NoEncodedRedactionBypass` | `SessionHistoryUnsafeDiskWrite`, `SessionHistoryUnsafeToolRead` |
+
+## Containment Policies (`OpenShell Z3`)
+
+Checked with `openshell-prover` against `formal/policies/cloak-guest-boundary.yaml` (mapping design boundaries from `guest/image/init`, `guest/runner/main.go`, and `reference/wrapper/sandbox`):
+
+- Verified (`exit=0`, `within_boundary`): `cloak-guest-candidate-valid.yaml`
+- Verified rejections (`exit=1`, `exceeds_boundary`): `cloak-guest-candidate-unsafe-egress.yaml` (network), `cloak-guest-candidate-unsafe-l4-exfil.yaml` (network), `cloak-guest-candidate-unsafe-root.yaml` (process)
+- Unsupported by `openshell-prover` (`exit=3`, `unresolved_filesystem_path`): `cloak-guest-candidate-unsafe-fs-wrapper.yaml`, `cloak-guest-candidate-unsafe-fs-paydisk.yaml`
 
 ## Run
 
 ```sh
-./formal/check.sh
+./formal/check.sh --require-prover
 ```

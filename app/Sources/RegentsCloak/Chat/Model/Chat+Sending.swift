@@ -242,6 +242,9 @@ extension Chat {
     ) {
         if case .failure(let reason) = result {
             logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .private)")
+            if !reason.mayHaveGone {
+                sentCloudReceipts.removeValue(forKey: turn)
+            }
             if Self.shouldRotateTorIdentity(for: reason) {
                 identities[id] = Self.newIdentity()
             }

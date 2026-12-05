@@ -160,8 +160,22 @@ public struct CloudReceiptBundle: Codable, Equatable, Sendable {
     }
 }
 
-/// Builds, serializes, and atomically writes `0o600` redacted audit bundles.
+/// Builds, serializes, verifies, and atomically writes `0o600` redacted audit bundles.
 public enum CloudReceiptBundleExporter {
+    public struct VerificationResult: Equatable, Sendable {
+        public let bundle: CloudReceiptBundle
+        public let digestMatches: Bool
+        public let unsupportedSchemaVersion: Bool
+
+        public var isValid: Bool {
+            digestMatches && !unsupportedSchemaVersion
+        }
+
+        public var verifiedNearSignatureCount: Int {
+            bundle.entries.filter { $0.nearSignature?.verified == true }.count
+        }
+    }
+
     public static func makeBundle(
         receipts: [SentCloudReceipt],
         build: CloudReceiptBundle.BuildPosture,
@@ -187,6 +201,21 @@ public enum CloudReceiptBundleExporter {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         return try encoder.encode(bundle)
+    }
+
+    public static func decodeAndVerify(data: Data) throws -> VerificationResult {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let bundle = try decoder.decode(CloudReceiptBundle.self, from: data)
+        return VerificationResult(
+            bundle: bundle,
+            digestMatches: bundle.hasValidIntegrityDigest,
+            unsupportedSchemaVersion: bundle.schemaVersion != 1)
+    }
+
+    public static func verifyFile(at url: URL) throws -> VerificationResult {
+        let data = try Data(contentsOf: url)
+        return try decodeAndVerify(data: data)
     }
 
     public static func saveOwnerOnly(_ bundle: CloudReceiptBundle, to url: URL) throws {
@@ -226,7 +255,7 @@ public enum CloudReceiptBundleExporter {
     }
 }
 
-/// Reviewed summary of Cloak's formal state-machine and containment specs in `formal/`.
+/// Reviewed summary of Cloak's design-time formal state-machine and containment specs in `formal/`.
 public enum FormalVerificationCatalog {
     public struct SpecItem: Identifiable, Equatable, Sendable {
         public let id: String
@@ -236,8 +265,15 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
+    public static let tlaConfigCount = 16
+    public static let z3EvaluatedCount = 4
+    public static let z3UnsupportedCount = 2
+
+    public static let z3SummaryNote =
+        "4 OpenShell Z3 checks pass in repo CI (1 valid boundary, 3 network/root rejections); 2 filesystem path checks currently report unsupported in openshell-prover."
+
     public static let scopeDisclaimer =
-        "Bounded TLA+ model checking and Z3 SMT policy proofs verify the stated safety invariants inside each specification's bounds. They do not prove the entire Swift/Rust/Linux implementation bug-free or replace an independent security audit."
+        "These Everystate TLA+ and OpenShell Z3 specs are verified in the repository's formal/ suite at build/review time, not executed inside the Mac app at runtime. Bounded checks verify stated invariants inside each spec's model bounds; they do not prove the Swift/Rust/Linux code bug-free or replace a security audit."
 
     public static let stateMachines: [SpecItem] = [
         SpecItem(
@@ -281,7 +317,7 @@ public enum FormalVerificationCatalog {
             id: "SessionHistoryIsolation",
             name: "SessionHistoryIsolation.tla",
             engine: "Everystate TLA+",
-            mappedCode: "cloak-session-guard.ts · guest/runner",
+            mappedCode: "guest/runner · cloak-session-guard.ts",
             invariants: ["NoRawSecretInSessionStore", "NoEncodedRedactionBypass"]
         ),
     ]
@@ -289,15 +325,15 @@ public enum FormalVerificationCatalog {
     public static let containmentPolicies: [SpecItem] = [
         SpecItem(
             id: "GuestBoundaryZ3",
-            name: "cloak-guest-boundary.yaml (6 Z3 SMT proofs)",
+            name: "cloak-guest-boundary.yaml (4 Z3 checks · 2 fs unsupported)",
             engine: "OpenShell Z3 SMT",
-            mappedCode: "guest/init · Linux VM isolation boundary",
+            mappedCode: "guest/image/init · guest/runner/main.go · reference/wrapper/sandbox",
             invariants: [
-                "NoDirectL4Exfiltration",
-                "NoUnauthorizedEgress",
-                "NonRootGuestExecution",
-                "PayDiskFilesystemIsolation",
-                "WrapperBoundaryPreserved",
+                "ValidCandidateWithinBoundary",
+                "UnsafeEgressExceedsBoundary",
+                "UnsafeL4ExfilExceedsBoundary",
+                "UnsafeRootExceedsBoundary",
+                "FilesystemChecksUnsupportedInProver",
             ]
         ),
     ]

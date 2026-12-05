@@ -361,11 +361,13 @@ struct DetailsView: View {
                     }
                 }
                 LabeledContent("Apple Signature") {
-                    if let cdHash = v.cdHash {
-                        HStack(spacing: 6) {
-                            if let team = v.teamID {
-                                StatusPill("Team \(team)", team == ReleaseVerification.expectedTeamID ? .ready : .attention)
-                            }
+                    HStack(spacing: 6) {
+                        StatusPill(
+                            v.signaturePosture.pillTitle,
+                            v.signaturePosture.isTrustedDeveloperID
+                                ? .ready
+                                : (v.signaturePosture.isSignedAndValid ? .attention : .blocked))
+                        if let cdHash = v.cdHash {
                             Text(cdHash)
                                 .font(.caption.monospaced())
                                 .textSelection(.enabled)
@@ -375,8 +377,6 @@ struct DetailsView: View {
                             CopyButton("Copy signature hash", side: 26, text: cdHash)
                                 .overhanging()
                         }
-                    } else {
-                        StatusPill("Unsigned", .off)
                     }
                 }
                 LabeledContent("Release Key") {

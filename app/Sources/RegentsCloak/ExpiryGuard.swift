@@ -11,9 +11,23 @@ enum ExpiryNotificationPermission: Equatable, Sendable {
     case unavailable
 
     @MainActor
+    static var lastError: String? {
+        Notifier.shared.lastError
+    }
+
+    @MainActor
     static func check() async -> ExpiryNotificationPermission {
         await Notifier.shared.refresh()
         return current
+    }
+
+    @MainActor
+    static func pendingReminderCount(for expiry: Date?) async -> Int {
+        guard let expiry else { return 0 }
+        let expected = Set(ExpiryGuard.reminders(for: expiry, now: .now).map(\.id))
+        guard !expected.isEmpty else { return 0 }
+        let pending = await Notifier.shared.pendingIdentifiers()
+        return expected.intersection(pending).count
     }
 
     /// Asks for permission (from the Enable Alerts press) and schedules the
@@ -22,19 +36,31 @@ enum ExpiryNotificationPermission: Equatable, Sendable {
     static func requestAndSchedule(for expiry: Date?) async -> ExpiryNotificationPermission {
         await Notifier.shared.ask()
         if current == .authorized {
-            ExpiryReminders.schedule(ExpiryGuard.reminders(for: expiry, now: .now))
+            await ExpiryReminders.scheduleAndAwait(ExpiryGuard.reminders(for: expiry, now: .now))
         }
         return current
     }
 
     @MainActor
-    static func sendTestAlert() async -> Bool {
-        await Notifier.shared.ask()
-        guard current == .authorized else { return false }
-        Notifier.shared.post(
-            id: "sh.regents.cloak.expiry.test", title: "Cloak expiry alerts are on",
+    static func schedule(for expiry: Date?) async -> Int {
+        await ExpiryReminders.scheduleAndAwait(ExpiryGuard.reminders(for: expiry, now: .now))
+        return await pendingReminderCount(for: expiry)
+    }
+
+    @MainActor
+    static func sendTestAlert() async -> (ok: Bool, error: String?) {
+        await Notifier.shared.refresh()
+        if current == .notDetermined || current == .unavailable {
+            await Notifier.shared.ask()
+        }
+        guard current == .authorized else {
+            return (false, Notifier.shared.lastError ?? "Notifications aren't enabled in System Settings.")
+        }
+        let error = await Notifier.shared.deliver(
+            id: "sh.regents.cloak.expiry.test",
+            title: "Cloak expiry alerts are on",
             body: "You'll be told 10, 5, 2 and 1 day before a deposit reaches its 30-day limit.")
-        return true
+        return (error == nil, error)
     }
 
     @MainActor
@@ -56,15 +82,22 @@ enum ExpiryNotificationPermission: Equatable, Sendable {
 /// The deposit's expiry reminders, scheduled through `Notifier`.
 @MainActor
 private enum ExpiryReminders {
+    private static var scheduleTask: Task<Void, Never>?
+
     /// Replaces the reminders scheduled with `reminders`.
     static func schedule(_ reminders: [ExpiryReminder]) {
+        scheduleTask?.cancel()
+        scheduleTask = Task { await scheduleAndAwait(reminders) }
+    }
+
+    static func scheduleAndAwait(_ reminders: [ExpiryReminder]) async {
         Notifier.shared.removePending(ExpiryGuard.notificationIDs)
         guard !reminders.isEmpty else { return }
-        Task {
-            await askForDeposit()
-            for item in reminders {
-                Notifier.shared.post(id: item.id, title: item.title, body: item.body, at: item.fireAt)
-            }
+        await askForDeposit()
+        guard !Task.isCancelled else { return }
+        for item in reminders {
+            guard !Task.isCancelled else { return }
+            await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt)
         }
     }
 

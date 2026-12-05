@@ -450,21 +450,23 @@ struct SentCloudReceiptSheet: View {
     }
 
     private func exportSingleReceipt() {
-        let panel = NSSavePanel()
-        panel.title = "Export Receipt"
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "cloak-receipt-\(receipt.turnID.uuidString.prefix(8).lowercased()).json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let bundle = CloudReceiptBundleExporter.makeBundle(
-            receipts: [receipt],
-            build: CloudReceiptBundle.BuildPosture(
-                release: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
-                securityProfile: AppSettings.standard.securityProfile.title))
-        do {
-            try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: url)
-            exportedStatus = "Saved. Fingerprint \(bundle.bundleSHA256.prefix(10))…"
-        } catch {
-            exportedStatus = "Export failed"
+        Task {
+            let panel = NSSavePanel()
+            panel.title = "Export Receipt"
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = "cloak-receipt-\(receipt.turnID.uuidString.prefix(8).lowercased()).json"
+            guard await panel.presentAsync() == .OK, let url = panel.url else { return }
+            let bundle = CloudReceiptBundleExporter.makeBundle(
+                receipts: [receipt],
+                build: CloudReceiptBundle.BuildPosture(
+                    release: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
+                    securityProfile: AppSettings.standard.securityProfile.title))
+            do {
+                try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: url)
+                exportedStatus = "Saved. Fingerprint \(bundle.bundleSHA256.prefix(10))…"
+            } catch {
+                exportedStatus = "Export failed"
+            }
         }
     }
 

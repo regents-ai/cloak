@@ -21,6 +21,9 @@ final class Notifier {
     /// macOS's answer, read at launch (`start`), on each `refresh` and after `ask`.
     private(set) var permission = Permission.undecided
 
+    /// Last notification registration or delivery error reported by macOS, if any.
+    private(set) var lastError: String?
+
     /// Runs when a notice is pressed, with the chat it is about, if any.
     @ObservationIgnored var onOpen: ((UUID?) -> Void)?
 
@@ -45,27 +48,54 @@ final class Notifier {
             permission = .unavailable
             return
         }
-        permission =
-            switch await center.notificationSettings().authorizationStatus {
-            case .authorized, .provisional, .ephemeral: .allowed
-            case .denied: .refused
-            case .notDetermined: .undecided
-            @unknown default: .undecided
-            }
+        let status = await center.notificationSettings().authorizationStatus
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            lastError = nil
+            permission = .allowed
+        case .denied:
+            lastError = nil
+            permission = .refused
+        case .notDetermined:
+            permission = lastError == nil ? .undecided : .unavailable
+        @unknown default:
+            permission = .undecided
+        }
     }
 
     /// Asks macOS to allow notices: from a press, or for a deposit that can
     /// expire (`ExpiryReminders`).
     func ask() async {
-        guard let center else { return }
-        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+        guard let center else {
+            permission = .unavailable
+            lastError = "Notifications require an app bundle identifier."
+            return
+        }
+        do {
+            _ = try await center.requestAuthorization(options: [.alert, .sound])
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+            logger.error("could not ask for notice permission: \(String(describing: error), privacy: .public)")
+        }
         await refresh()
     }
 
+    /// Pending notification identifiers currently registered with macOS.
+    func pendingIdentifiers() async -> Set<String> {
+        guard let center else { return [] }
+        return Set(await center.pendingNotificationRequests().map(\.identifier))
+    }
+
     /// Posts a notice now, or schedules it for `date`, while notices are
-    /// allowed. Pressing it opens `chat`'s conversation when one is named.
-    func post(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil) {
-        guard let center else { return }
+    /// allowed. Returns `nil` once accepted by macOS, or the error string.
+    @discardableResult
+    func deliver(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil) async -> String? {
+        guard let center else { return "Notifications require an app bundle identifier." }
+        await refresh()
+        guard permission == .allowed else {
+            return lastError ?? "Notifications aren't enabled in System Settings."
+        }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -76,15 +106,22 @@ final class Notifier {
                 dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: $0), repeats: false)
         }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
-        Task { [logger] in
-            await refresh()
-            guard permission == .allowed else { return }
-            do {
-                try await center.add(request)
-            } catch {
-                logger.error("could not post a notice: \(String(describing: error), privacy: .public)")
-            }
+        do {
+            try await center.add(request)
+            lastError = nil
+            return nil
+        } catch {
+            let message = error.localizedDescription
+            lastError = message
+            logger.error("could not post a notice: \(String(describing: error), privacy: .public)")
+            return message
         }
+    }
+
+    /// Posts a notice now, or schedules it for `date`, while notices are
+    /// allowed. Pressing it opens `chat`'s conversation when one is named.
+    func post(id: String, title: String, body: String = "", chat: UUID? = nil, at date: Date? = nil) {
+        Task { _ = await deliver(id: id, title: title, body: body, chat: chat, at: date) }
     }
 
     func removePending(_ ids: [String]) {

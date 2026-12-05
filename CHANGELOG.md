@@ -23,6 +23,7 @@ All notable changes to Cloak are documented in this file.
 - Cloak starts faster: its own start-up work drops from about 200 ms to about 125 ms. Opening Settings and the Local Models list no longer waits on macOS for the login-item state or free disk space.
 - Fixed "Today: Today: $0.00" in the menu bar panel, buttons that led nowhere, and several ways Cloak could quit on unexpected data.
 - Fixed blocked NEAR AI signature errors so invalid or missing required signatures display the blocked signature warning instead of a generic reply error.
+- Improved Trust & Proofs across all five checks: **Check Now** runs a fresh NEAR hardware and TLS check with a **Start Tor** action when Tor is stopped; **Release** validates local code signatures, surfaces ad-hoc builds instead of omitting a badge, hashes bundled binaries against `manifest.json`, and fixes release verification commands; **Formal Proofs** clearly separates repo-checked TLA+/Z3 specs (including unsupported OpenShell filesystem checks) from live safeguards on this Mac; **Expiry Alerts** reports macOS notification registration or delivery errors instead of failing silently and verifies scheduled reminder counts against macOS; and **Receipts** clears unsent pre-dispatch errors, lists session receipts inline, uses non-blocking save/open sheets, and lets you verify an exported bundle's SHA-256 integrity from disk.
 
 ## v0.6.11 (Beta) — 2026-12-04
 

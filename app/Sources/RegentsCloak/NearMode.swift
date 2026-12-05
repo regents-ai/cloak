@@ -192,11 +192,12 @@ final class NearMode {
     }
 
     /// Checks NEAR's hardware for `model` (defaulting to the selected NEAR model)
-    /// on the route now, or finds a check that passed within the freshness chosen.
-    /// Sends nothing to the model.
-    func check(model: String? = nil) async {
+    /// on the route now, using `settings.proofFreshness` unless `fresh` forces an
+    /// immediate live hardware & TLS check. Sends nothing to the model.
+    func check(model: String? = nil, fresh: Bool = false) async {
         guard let route else { return }
         let targetModel = model ?? selectedModelID
+        let proofAge: ProofFreshness = fresh ? .everyMessage : settings.proofFreshness
         checkGeneration += 1
         let generation = checkGeneration
         if checking == nil { checking = .now }
@@ -206,7 +207,7 @@ final class NearMode {
             if checks == 0 { checking = nil }
         }
         do throws(NearStop) {
-            let verified = try await near.check(model: targetModel, route: route, proofAge: settings.proofFreshness)
+            let verified = try await near.check(model: targetModel, route: route, proofAge: proofAge)
             guard generation == checkGeneration, !Task.isCancelled else { return }
             proofsByModel[targetModel] = verified
             recordCryptoSession(from: verified, route: route)
