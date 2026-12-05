@@ -21,7 +21,7 @@ All notable changes to Cloak are documented in this file.
 - Delete a Windows chat from its row or from the top of the chat. It is removed from the PC straight away.
 - Windows chat shows replies with headings, lists, tables, quotes, math, and code blocks with a copy button. Links and images show as text with their address and never open.
 - When a Windows chat request fails, Cloak says so, tells you whether your message may have reached the provider, and offers to ask again without repeating your message. Failed replies are not saved or sent back to the model.
-- Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** to reopen new messages after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
+- Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** and chats you start from then on reopen after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.

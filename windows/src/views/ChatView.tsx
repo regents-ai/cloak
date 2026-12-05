@@ -638,7 +638,6 @@ export function ChatView({
         chats={history.chats.filter((c) => !isEmptyChat(c))}
         openId={chat.id}
         newChatOpen={isEmptyChat(chat)}
-        saving={history.saving}
         busy={history.busy}
         onNewChat={startNewChat}
         onSelect={history.select}

@@ -371,6 +371,20 @@ async function run(exe, proofDir) {
     await page().getByRole("status").filter({hasText:"SmolLM2 uses Library text search. Showing matching passages."}).waitFor();
     await page().getByRole("button",{name:/Elm\.md/i}).first().waitFor();
     record("The starter model showed ordinary Library text matches and identified how to enable model selection");
+    const starterModel = "SmolLM2 360M Instruct";
+    async function ensureLocalModel() {
+      await button("Local Models").click();
+      const start = button("Start " + starterModel);
+      const serving = page().getByText("Serving", {exact:true}).first();
+      await start.or(serving).first().waitFor();
+      if (await start.isVisible()) await start.click();
+      await serving.waitFor({timeout:120000});
+    }
+    await require("./verify-win11-history.cjs").verifyHistory({
+      getPage: page, proofDir, ensureLocalModel,
+      restart: async () => { await current.close(); current = await launchInstalled(exe); },
+    });
+    record("Chat kept several saved chats across restarts, protected by Windows, and recovered a failed turn");
     await button("Local Models").click();
     await button("Stop llama-server").click();
     await button("Stop llama-server").waitFor({state:"hidden"});

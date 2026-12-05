@@ -48,6 +48,8 @@ export interface SavedChats {
 export interface Chat extends SavedChat {
   /** Written to this PC, so its new turns are saved. */
   stored: boolean;
+  /** A turn was sent here while saving was off, so the chat stays in memory until Cloak closes. */
+  memoryOnly: boolean;
   /** A request is waiting for its reply. */
   sending: boolean;
 }
@@ -80,6 +82,7 @@ function openEmpty(chats: Chats): Chats {
     messages: [],
     unreadable: false,
     stored: false,
+    memoryOnly: false,
     sending: false,
   };
   return { ...chats, list: [chat, ...chats.list], openId: chat.id };
@@ -126,7 +129,7 @@ export function useChatHistory() {
       commit(s => openEmpty({
         ...s,
         saving: saved.saving,
-        list: saved.chats.map(chat => ({ ...chat, stored: true, sending: false })),
+        list: saved.chats.map(chat => ({ ...chat, stored: true, memoryOnly: false, sending: false })),
       }));
     }).catch(() => {
       if (current) setError("Cloak couldn’t open saved chat history. New messages will stay in memory.");
@@ -137,7 +140,7 @@ export function useChatHistory() {
   /** Writes the chat with its first saved message, while saving is on. */
   async function keep(chatId: string): Promise<boolean> {
     const chat = find(chatId);
-    if (!chat || !latest.current.saving) return false;
+    if (!chat || chat.memoryOnly || !latest.current.saving) return false;
     if (chat.stored) return true;
     const kept = await write(() => cloakIpc.createChat(chat.id, chat.created));
     if (kept) updateChat(chatId, c => ({ ...c, stored: true }));
@@ -145,10 +148,11 @@ export function useChatHistory() {
   }
 
   // A reply lands in the chat it was asked in, and only a turn sent while
-  // saving is on is saved. Once the chat is deleted, both stop.
+  // saving is on is saved. Once the chat is deleted, both stop. A chat that
+  // took a turn while saving was off is never saved in part.
   function beginTurn(chatId: string) {
     const saving = latest.current.saving;
-    updateChat(chatId, c => ({ ...c, sending: true }));
+    updateChat(chatId, c => ({ ...c, sending: true, memoryOnly: c.memoryOnly || !saving }));
     return {
       show(message: ChatMessage) {
         updateChat(chatId, c => ({ ...c, messages: [...c.messages, message] }));

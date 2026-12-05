@@ -6,7 +6,6 @@ export function ChatList({
   chats,
   openId,
   newChatOpen,
-  saving,
   busy,
   onNewChat,
   onSelect,
@@ -15,7 +14,6 @@ export function ChatList({
   chats: Chat[];
   openId: string;
   newChatOpen: boolean;
-  saving: boolean;
   busy: boolean;
   onNewChat: () => void;
   onSelect: (id: string) => void;
@@ -76,8 +74,12 @@ export function ChatList({
                   className="min-w-0 flex-1 py-1.5 pl-2.5 text-left cursor-pointer"
                 >
                   <span className="block truncate text-[12.5px]">{title}</span>
-                  {!saving && (
-                    <span className="block text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {!chat.stored && !chat.sending && (
+                    <span
+                      className="block text-[10.5px]"
+                      style={{ color: "var(--text-muted)" }}
+                      title="This chat is gone when Cloak closes"
+                    >
                       Not saved
                     </span>
                   )}

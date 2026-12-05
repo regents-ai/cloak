@@ -211,3 +211,5 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
 | 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Open |
 | 10 | Math in replies (LaTeX) | Done in this change |
+
+The Windows 11 job checks Chat in the installed app: `windows/scripts/verify-windows-workspace.cjs` runs `windows/scripts/verify-win11-history.cjs` while the starter model is serving. It covers saving off, two saved chats across restarts, Windows protection of each message, deleting one chat, a failed turn asked again, and a blocked private key. It does not prove that the model used earlier messages.
