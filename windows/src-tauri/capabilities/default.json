@@ -16,7 +16,17 @@
     "clipboard-manager:allow-write-text",
     "dialog:allow-open",
     "dialog:allow-save",
-    "opener:allow-open-url",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://regents.sh/patchbay/cloak" },
+        { "url": "https://regents.sh/docs/cloak/wallets" },
+        { "url": "https://regents.sh/cloak" },
+        { "url": "https://x.com/regents_sh" },
+        { "url": "https://github.com/regents-ai/cloak" },
+        { "url": "mailto:build@regents.sh?subject=*" }
+      ]
+    },
     "global-shortcut:allow-is-registered"
   ]
 }

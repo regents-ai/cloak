@@ -74,6 +74,9 @@ interface ChatViewProps {
   onOpenGeneral: () => void;
   onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
+  /** A keyboard shortcut's new chat: on a provider, or `null` for New Chat. */
+  openRequest: { route: DoorRoute | null } | null;
+  onOpenRequestHandled: () => void;
 }
 
 /** Each cloud provider's models as it last listed them; `null` until a list reads. */
@@ -249,6 +252,8 @@ export function ChatView({
   onOpenGeneral,
   onOpenPrivateCloud,
   onAnnounce,
+  openRequest,
+  onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
@@ -558,6 +563,16 @@ export function ChatView({
   useEffect(() => {
     if (modelFocus > 0) modelSelectRef.current?.focus();
   }, [modelFocus]);
+
+  const onOpenRequest = useEffectEvent((request: { route: DoorRoute | null }) => {
+    if (request.route === null) startNewChat();
+    else openNewChat(request.route);
+    onOpenRequestHandled();
+  });
+
+  useEffect(() => {
+    if (openRequest) onOpenRequest(openRequest);
+  }, [openRequest]);
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === "n" && deleting === null) {

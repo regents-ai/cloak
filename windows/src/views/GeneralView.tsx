@@ -1,4 +1,6 @@
+import { lazy, Suspense, useCallback, useState } from "react";
 import WindowsUpdates from "../components/WindowsUpdates";
+import { Feedback } from "../components/Feedback";
 import {
   CheckCircle2,
   Command,
@@ -18,6 +20,8 @@ import {
 } from "../types/cloak";
 import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
+const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
+
 interface GeneralViewProps {
   state: AppStateSnapshot;
   launchAtLogin: boolean;
@@ -31,6 +35,8 @@ interface GeneralViewProps {
   onOpenAppsFirewall: () => void;
   onOpenQuickBar: () => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
+  onOpenTour: () => void;
+  onAnnounce: (msg: string) => void;
 }
 
 export function GeneralView({
@@ -46,7 +52,11 @@ export function GeneralView({
   onOpenAppsFirewall,
   onOpenQuickBar,
   onPreviewTripwire,
+  onOpenTour,
+  onAnnounce,
 }: GeneralViewProps) {
+  const [creditsOpen, setCreditsOpen] = useState(false);
+  const closeCredits = useCallback(() => setCreditsOpen(false), []);
   const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;
@@ -366,6 +376,35 @@ export function GeneralView({
         </div>
       </section>
       <WindowsUpdates />
+
+      <section aria-labelledby="about-heading" className="cloak-card">
+        <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">
+          About
+        </h2>
+        <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-3">
+          <p className="text-[13.5px] font-medium">Welcome Tour</p>
+          <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>
+            Open Tour…
+          </button>
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <p className="text-[13.5px] font-medium">Credits &amp; Licenses</p>
+          <button type="button" className="cloak-btn-secondary" onClick={() => setCreditsOpen(true)}>
+            Open Credits…
+          </button>
+        </div>
+      </section>
+
+      <Feedback onAnnounce={onAnnounce} />
+
+      {creditsOpen && (
+        <Suspense fallback={<p role="status">Opening Credits…</p>}>
+          <CreditsDialog onClose={closeCredits} />
+        </Suspense>
+      )}
     </div>
   );
 }
