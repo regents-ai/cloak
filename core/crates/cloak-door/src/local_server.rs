@@ -122,7 +122,7 @@ impl LocalLoopbackClient {
         on_text: impl FnMut(&str),
     ) -> Result<String, LocalServerError> {
         let resp = self.post_chat(body).await?;
-        Ok(read_chat_stream(resp, on_text).await?)
+        Ok(read_chat_stream(resp, on_text).await?.text)
     }
 
     async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> {

@@ -1,16 +1,48 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  ChatAttachment,
   ChatTurnFailure,
   ChatTurnRequest,
   DoorRoute,
   NearSignature,
   RagCitationDto,
   SentRequest,
+  TokenCounts,
 } from "../types/cloak";
 import { cloakIpc } from "./ipc";
 
 /** What a failed turn needs to ask the same question again. */
-export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend">;
+export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend" | "attachments">;
+
+/** A file attached to a sent message, as saved: its name, never its text. */
+export interface SentAttachment {
+  id: string;
+  name: string;
+  /** Only the first part of the file was sent. */
+  truncated: boolean;
+}
+
+// Sent files' text, by id, held in memory only and cleared when Cloak closes, as on the Mac.
+const attachmentTexts = new Map<string, ChatAttachment>();
+
+/** Holds a sent file's text in memory and returns what is saved of it. */
+export function holdAttachment(file: ChatAttachment): SentAttachment {
+  const id = crypto.randomUUID();
+  attachmentTexts.set(id, file);
+  return { id, name: file.name, truncated: file.truncated };
+}
+
+/** A sent file with its text, while Cloak still holds it. */
+export function heldAttachment(id: string): ChatAttachment | undefined {
+  return attachmentTexts.get(id);
+}
+
+/** Lets go of the text of every file sent in `chats`. */
+function forgetAttachments(chats: Chat[]) {
+  for (const chat of chats) {
+    for (const message of chat.messages) message.attachments?.forEach((file) => attachmentTexts.delete(file.id));
+  }
+}
 
 /** Why a reply failed, and the question to ask again. */
 export interface ChatFailure {
@@ -38,6 +70,12 @@ export interface ChatMessage {
   attestationSummary?: string | null;
   citations?: RagCitationDto[];
   guarantees?: string[];
+  /** The files attached to a message. */
+  attachments?: SentAttachment[];
+  /** What the provider counted for a reply. */
+  tokens?: TokenCounts;
+  /** Placeholders Cloak put back into a reply on this PC. */
+  restoredCount?: number;
   /** Set only on a failed reply, which is never saved. */
   failure?: ChatFailure;
 }
@@ -247,6 +285,7 @@ export function useChatHistory() {
     commit(s => keepOnly(s, c => c.id !== id));
     try {
       await write(() => cloakIpc.deleteChat(id));
+      forgetAttachments([chat]);
       return true;
     } catch {
       commit(s => ({ ...s, list: [...s.list, { ...chat, pending: null }].sort((a, b) => b.created - a.created) }));
@@ -260,6 +299,7 @@ export function useChatHistory() {
     commit(s => ({ ...s, busy: true }));
     try {
       await write(() => cloakIpc.setChatSaving(saving));
+      if (!saving) forgetAttachments(latest.current.list.filter(c => c.stored));
       commit(s => (saving ? { ...s, saving } : keepOnly({ ...s, saving }, c => !c.stored)));
       setError("");
       return true;

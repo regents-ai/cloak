@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   BookOpen,
   CheckCircle2,
@@ -6,20 +7,25 @@ import {
   CircleStop,
   Cpu,
   Eraser,
+  Hash,
   Lock,
+  Paperclip,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
   TriangleAlert,
+  Undo2,
   Volume2,
+  X,
 } from "lucide-react";
 import {
   DOOR_ROUTE_META,
   formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
+  type ChatAttachment,
   type ChatHistoryMessage,
   type ChatTurnFailure,
   type ChatTurnResponse,
@@ -30,8 +36,9 @@ import {
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
   type ScrubPreviewResult,
+  type TokenCounts,
 } from "../types/cloak";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import {
   BOUNDLESS_DEFAULT_MODEL,
@@ -55,7 +62,16 @@ import {
   type VeniceModel,
   type ZkapiModel,
 } from "../lib/models";
-import { isEmptyChat, type ChatFailure, type ChatHistory, type ChatMessage, type ChatResend } from "../lib/chatHistory";
+import {
+  heldAttachment,
+  holdAttachment,
+  isEmptyChat,
+  type ChatFailure,
+  type ChatHistory,
+  type ChatMessage,
+  type ChatResend,
+} from "../lib/chatHistory";
+import { AttachmentChip } from "../components/ChatAttachments";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
@@ -74,10 +90,19 @@ interface ChatViewProps {
   onOpenGeneral: () => void;
   onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
-  /** A keyboard shortcut's new chat: on a provider, or `null` for New Chat. */
-  openRequest: { route: DoorRoute | null } | null;
+  openRequest: ChatOpenRequest | null;
   onOpenRequestHandled: () => void;
 }
+
+/** A new chat to open: a keyboard shortcut's, on a provider or `null` for New Chat, or the Quick Bar's, with its text. */
+export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind: "compose"; text: string };
+
+/** Shown when files are dropped on a cloud chat, which never takes them (`ChatView.swift:2583`). */
+const CLOUD_DROP_NOTICE =
+  "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
+
+/** A message sent with files and no words asks for this, as on the Mac. */
+const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
 
 /** Each cloud provider's models as it last listed them; `null` until a list reads. */
 interface ModelLists {
@@ -130,17 +155,41 @@ interface ModelPicker {
   note: string | null;
 }
 
-/** Answered exchanges the model sees again. Blocked, failed or unanswered prompts stay out. */
+/** The files sent with `msg` whose text Cloak still holds. */
+function heldFiles(msg: ChatMessage): ChatAttachment[] {
+  return (msg.attachments ?? []).flatMap((file) => heldAttachment(file.id) ?? []);
+}
+
+/**
+ * Answered exchanges the model sees again, with the files sent in them while
+ * Cloak still holds their text. Blocked, failed or unanswered prompts stay out.
+ */
 function earlierMessages(messages: ChatMessage[]): ChatHistoryMessage[] {
   return messages.flatMap((msg, i): ChatHistoryMessage[] => {
     const reply = messages[i + 1];
     return msg.role === "user" && reply?.role === "assistant" && !reply.blocked && !reply.failure
       ? [
-          { role: "user", content: msg.text },
-          { role: "assistant", content: reply.text },
+          { role: "user", content: msg.text, attachments: heldFiles(msg) },
+          { role: "assistant", content: reply.text, attachments: [] },
         ]
       : [];
   });
+}
+
+/** What the provider counted for a reply, in its title's tip, as "1,204 tokens in, 356 out" (`ChatView.swift:2205`). */
+function TokenMark({ tokens }: { tokens: TokenCounts }) {
+  const words = `${tokens.input.toLocaleString()} ${tokens.input === 1 ? "token" : "tokens"} in, ${tokens.output.toLocaleString()} out`;
+  return (
+    <span
+      role="img"
+      aria-label={`Tokens: ${words}`}
+      title={words}
+      className="inline-flex h-6 w-6 shrink-0 items-center justify-center"
+      style={{ color: "var(--text-muted)" }}
+    >
+      <Hash aria-hidden="true" className="h-3.5 w-3.5" />
+    </span>
+  );
 }
 
 function retryLabel(route: DoorRoute, failure: ChatTurnFailure): string {
@@ -302,6 +351,25 @@ export function ChatView({
   const readingId = useReading();
   /** The chat screen is showing, so a new reply may be read aloud on its own. */
   const onScreen = useRef(false);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
+  /** Messages sent from this screen; each one starts the next message's files afresh. */
+  const [sentCount, setSentCount] = useState(0);
+  // Files read for the next message belong to the chat, provider and message
+  // they were attached for. Another chat or provider, or sending, starts with
+  // none, and files still being read then are dropped, as on the Mac (`Chat.swift:685`).
+  const draftKey = `${chat.id}:${route}:${sentCount}`;
+  const [drafts, setDrafts] = useState<{ key: string; files: ChatAttachment[]; notice: string | null }>({
+    key: draftKey,
+    files: [],
+    notice: null,
+  });
+  if (drafts.key !== draftKey) setDrafts({ key: draftKey, files: [], notice: null });
+  const draftFiles = drafts.files;
+  const draftNotice = drafts.notice;
+  /** Files being read on this PC. */
+  const [attaching, setAttaching] = useState(0);
+  /** Files are being dragged over the message box. */
+  const [dropping, setDropping] = useState(false);
 
   // Reading stops when another chat opens or the chat screen closes.
   useEffect(() => stopReading, [chat.id]);
@@ -583,11 +651,91 @@ export function ChatView({
     cloakIpc.stopChatTurn(chat.pending.turnId).catch((err) => setError({ chat: chatId, text: String(err) }));
   };
 
-  const onOpenRequest = useEffectEvent((request: { route: DoorRoute | null }) => {
-    if (request.route === null) startNewChat();
+  /** The Quick Bar's Open in Chat: a new chat with its text in the message box (`QuickPrompt.swift:776`). */
+  const composeNewChat = (text: string) => {
+    history.newChat();
+    setPrompt((draft) => (draft.trim() === "" ? text : `${draft}\n\n${text}`));
+    composerRef.current?.focus();
+  };
+
+  const onOpenRequest = useEffectEvent((request: ChatOpenRequest) => {
+    if (request.kind === "compose") composeNewChat(request.text);
+    else if (request.route === null) startNewChat();
     else openNewChat(request.route);
     onOpenRequestHandled();
   });
+
+  /** Read files join the next message; one with the same name replaces the one there (`Chat.swift:695`). */
+  const onAttached = useEffectEvent((key: string, files: ChatAttachment[], errors: string[]) => {
+    if (key !== draftKey) return;
+    setDrafts((d) => ({
+      key,
+      files: [...d.files.filter((f) => !files.some((file) => file.name === f.name)), ...files],
+      notice: errors.length > 0 ? errors.join(" ") : null,
+    }));
+  });
+
+  /** Reads `paths` on this PC for the next message. */
+  const attachFiles = async (paths: string[]) => {
+    if (paths.length === 0) return;
+    const key = draftKey;
+    setAttaching((n) => n + 1);
+    const read = await Promise.allSettled(paths.map((path) => cloakIpc.readChatAttachment(path)));
+    setAttaching((n) => n - 1);
+    onAttached(
+      key,
+      read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
+      read.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : [])),
+    );
+  };
+
+  const pickFiles = async () => {
+    try {
+      await attachFiles(await pickAttachmentFiles());
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    }
+  };
+
+  const removeDraft = (name: string) => {
+    setDrafts((d) => ({ ...d, files: d.files.filter((f) => f.name !== name) }));
+  };
+
+  /** Files dragged onto the message box: a Local AI chat reads them, a cloud chat says why it can't (`ChatView.swift:2579`). */
+  const onDragDrop = useEffectEvent((event: DragDropEvent) => {
+    if (event.type === "leave") {
+      setDropping(false);
+      return;
+    }
+    const ratio = window.devicePixelRatio;
+    const under = document.elementFromPoint(event.position.x / ratio, event.position.y / ratio);
+    const onComposer = under !== null && composerFormRef.current?.contains(under) === true;
+    if (event.type !== "drop") {
+      setDropping(onComposer && route === "local");
+      return;
+    }
+    setDropping(false);
+    if (!onComposer) return;
+    if (route === "local") void attachFiles(event.paths);
+    else setDrafts((d) => ({ ...d, notice: CLOUD_DROP_NOTICE }));
+  });
+
+  // Files dropped on the window reach the page through Tauri, never as an HTML drop.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let current = true;
+    let stop = () => {};
+    void getCurrentWebview()
+      .onDragDropEvent((event) => onDragDrop(event.payload))
+      .then((unlisten) => {
+        if (current) stop = unlisten;
+        else unlisten();
+      });
+    return () => {
+      current = false;
+      stop();
+    };
+  }, []);
 
   useEffect(() => {
     if (openRequest) onOpenRequest(openRequest);
@@ -810,6 +958,8 @@ export function ChatView({
         secretKinds: resp.secretKinds,
         entitiesMasked: resp.entitiesMasked,
         costMicroUsd: resp.costMicroUsd,
+        tokens: resp.tokens ?? undefined,
+        restoredCount: resp.restoredCount,
         nearSignature: resp.nearSignature ?? undefined,
         sentRequest: resp.sentRequest ?? undefined,
         attestationSummary: resp.attestationSummary,
@@ -860,7 +1010,8 @@ export function ChatView({
   };
 
   const sendTurn = async (allowScrubAndSend: boolean) => {
-    const trimmed = prompt.trim();
+    const files = draftFiles;
+    const trimmed = prompt.trim() || (files.length > 0 ? ATTACHMENTS_ONLY_PROMPT : "");
     if (!trimmed || sending || history.busy) return;
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
@@ -878,10 +1029,18 @@ export function ChatView({
       text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
       route,
       model,
+      attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
     };
     setPrompt("");
     setPreview(null);
-    await ask(chat.id, { route, model, prompt: trimmed, allowScrubAndSend }, question, messages, true);
+    setSentCount((n) => n + 1);
+    await ask(
+      chat.id,
+      { route, model, prompt: trimmed, allowScrubAndSend, attachments: files },
+      question,
+      messages,
+      true,
+    );
   };
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
@@ -1110,6 +1269,16 @@ export function ChatView({
                             {msg.sentRequest && (
                               <SentButton onClick={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
                             )}
+                            {msg.restoredCount !== undefined && msg.restoredCount > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 font-medium"
+                                style={{ color: "var(--text-muted)" }}
+                                title={`Cloak restored ${msg.restoredCount} recognized ${msg.restoredCount === 1 ? "placeholder" : "placeholders"} on this PC in this reply.`}
+                              >
+                                <Undo2 aria-hidden="true" className="h-3 w-3" />
+                                Names restored
+                              </span>
+                            )}
                             {!msg.blocked && (
                               <ReadAloudButton
                                 reading={readingId === msg.id}
@@ -1143,6 +1312,7 @@ export function ChatView({
                                 {formatMicroUsd(msg.costMicroUsd)}
                               </span>
                             )}
+                            {msg.tokens && <TokenMark tokens={msg.tokens} />}
                           </div>
                         )}
                       </div>
@@ -1153,6 +1323,19 @@ export function ChatView({
                         </p>
                       ) : (
                         <AnswerText text={msg.text} />
+                      )}
+
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.attachments.map((file) => (
+                            <AttachmentChip
+                              key={file.id}
+                              name={file.name}
+                              truncated={file.truncated}
+                              file={heldAttachment(file.id)}
+                            />
+                          ))}
+                        </div>
                       )}
 
                       {msg.nearSignature && <SignatureLine signature={msg.nearSignature} answer={msg.text} />}
@@ -1357,12 +1540,60 @@ export function ChatView({
             )}
 
             <form
+              ref={composerFormRef}
               onSubmit={(e) => {
                 e.preventDefault();
                 void sendTurn(false);
               }}
-              className="cloak-card p-3 space-y-2.5"
+              className="cloak-card relative p-3 space-y-2.5"
+              style={dropping ? { borderColor: "var(--status-blue)", boxShadow: "0 0 0 1px var(--status-blue)" } : undefined}
             >
+              {dropping && (
+                <div
+                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[10px]"
+                  style={{ background: "color-mix(in srgb, var(--bg-card) 85%, transparent)" }}
+                >
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
+                    style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)" }}
+                  >
+                    <Paperclip aria-hidden="true" className="h-3.5 w-3.5" />
+                    Drop files to attach
+                  </span>
+                </div>
+              )}
+              {draftFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {draftFiles.map((file) => (
+                    <AttachmentChip
+                      key={file.name}
+                      name={file.name}
+                      truncated={file.truncated}
+                      file={file}
+                      onRemove={() => removeDraft(file.name)}
+                    />
+                  ))}
+                </div>
+              )}
+              {draftNotice !== null && (
+                <div
+                  role="status"
+                  className="flex items-start justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px]"
+                  style={{ background: "var(--status-amber-bg)", border: "1px solid var(--status-amber-border)" }}
+                >
+                  <span>{draftNotice}</span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    title="Dismiss"
+                    onClick={() => setDrafts((d) => ({ ...d, notice: null }))}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <label htmlFor="chat-composer" className="sr-only">
                 Message prompt
               </label>
@@ -1387,6 +1618,22 @@ export function ChatView({
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  {route === "local" && (
+                    <button
+                      type="button"
+                      onClick={() => void pickFiles()}
+                      title="Attach text or code files, or drop them on the message box."
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+                      style={{
+                        background: "var(--bg-card-subtle)",
+                        border: "1px solid var(--border-hairline)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <Paperclip aria-hidden="true" className="h-3.5 w-3.5" />
+                      {attaching > 0 ? "Reading…" : "Attach"}
+                    </button>
+                  )}
                   {ragFolders.length > 0 && (
                     <button
                       type="button"
@@ -1442,7 +1689,7 @@ export function ChatView({
                   ) : (
                     <button
                       type="submit"
-                      disabled={sending || history.busy || !prompt.trim()}
+                      disabled={sending || history.busy || (!prompt.trim() && draftFiles.length === 0)}
                       className="cloak-btn-primary inline-flex items-center gap-1.5"
                     >
                       <Send aria-hidden="true" className="h-3.5 w-3.5" />

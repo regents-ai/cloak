@@ -2,10 +2,38 @@
 //! events arrive: Venice's, and every OpenAI-compatible server's on this PC.
 //! It reads as the Mac's `Venice.read` does: the text of each chunk's
 //! `delta.content`, up to `[DONE]`, which must follow a finish reason of
-//! `stop` or `length`.
+//! `stop` or `length`, and keeps the last `usage` a chunk reports.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+
+/// What a provider counted for one reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl Tokens {
+    /// The counts in an OpenAI-shaped `usage`, as the Mac reads them
+    /// (`CloakChat/Near.swift:835`); `None` when it has none, or one that
+    /// does not read.
+    pub fn from_usage(usage: &Value) -> Option<Self> {
+        Some(Self {
+            input: usage.get("prompt_tokens")?.as_u64()?,
+            output: usage.get("completion_tokens")?.as_u64()?,
+        })
+    }
+}
+
+/// A streamed reply read to `[DONE]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamedReply {
+    pub text: String,
+    /// What the provider counted, when a chunk reported it.
+    pub tokens: Option<Tokens>,
+}
 
 /// Why a streamed reply ended without a whole answer.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -19,11 +47,11 @@ pub enum ChatStreamError {
 }
 
 /// Reads `response`'s body to `[DONE]`, handing each piece of reply text to
-/// `on_text` as it arrives, and returns the whole text.
+/// `on_text` as it arrives, and returns the whole reply.
 pub(crate) async fn read_chat_stream(
     mut response: reqwest::Response,
     mut on_text: impl FnMut(&str),
-) -> Result<String, ChatStreamError> {
+) -> Result<StreamedReply, ChatStreamError> {
     let mut stream = ChatStream::default();
     while let Some(bytes) = response
         .chunk()
@@ -39,7 +67,10 @@ pub(crate) async fn read_chat_stream(
         }
     }
     if stream.done {
-        Ok(stream.text)
+        Ok(StreamedReply {
+            text: stream.text,
+            tokens: stream.tokens,
+        })
     } else {
         Err(ChatStreamError::Unfinished)
     }
@@ -53,6 +84,7 @@ struct ChatStream {
     data: Vec<String>,
     text: String,
     finish: Option<String>,
+    tokens: Option<Tokens>,
     done: bool,
 }
 
@@ -124,6 +156,9 @@ impl ChatStream {
                 self.finish = Some(reason.to_string());
             }
         }
+        if let Some(tokens) = chunk.get("usage").and_then(Tokens::from_usage) {
+            self.tokens = Some(tokens);
+        }
         self.text.push_str(&piece);
         Ok(piece)
     }
@@ -150,7 +185,9 @@ mod tests {
     #[tokio::test]
     async fn a_streamed_reply_reads_to_done() {
         let mut shown = String::new();
-        let text = read_chat_stream(response(REPLY), |piece| shown.push_str(piece)).await;
+        let text = read_chat_stream(response(REPLY), |piece| shown.push_str(piece))
+            .await
+            .map(|reply| reply.text);
         assert_eq!(text, Ok("Grüß dich".to_string()));
         assert_eq!(shown, "Grüß dich");
     }

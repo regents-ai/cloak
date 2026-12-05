@@ -774,12 +774,25 @@ pub enum ChatRole {
     Assistant,
 }
 
+/// A text file attached to a Chat message, read on this PC
+/// (`read_chat_attachment`). Its text goes only to a Local AI chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAttachment {
+    pub name: String,
+    pub text: String,
+    /// Only the first part of the file is kept.
+    pub truncated: bool,
+}
+
 /// An earlier message of the conversation, sent with each new Chat turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistoryMessage {
     pub role: ChatRole,
     pub content: String,
+    /// The files attached to it whose text Cloak still holds.
+    pub attachments: Vec<ChatAttachment>,
 }
 
 /// Input payload for `send_chat_turn`.
@@ -793,6 +806,8 @@ pub struct ChatTurnRequest {
     pub prompt: String,
     /// Earlier messages of this conversation, oldest first.
     pub history: Vec<ChatHistoryMessage>,
+    /// Files attached to this message.
+    pub attachments: Vec<ChatAttachment>,
     #[serde(default)]
     pub allow_scrub_and_send: bool,
     #[serde(default)]
@@ -847,6 +862,10 @@ pub struct ChatTurnResponse {
     pub secret_kinds: Vec<String>,
     pub entities_masked: u32,
     pub cost_micro_usd: u64,
+    /// What the provider counted for the reply; `None` when it reported nothing.
+    pub tokens: Option<cloak_door::Tokens>,
+    /// Placeholders Cloak put back into the reply on this PC.
+    pub restored_count: u32,
     /// The NEAR response signature result; `None` off NEAR or when nothing came back.
     pub near_signature: Option<NearSignatureDto>,
     /// What went to the provider; `None` when nothing left this PC.

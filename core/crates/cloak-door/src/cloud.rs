@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::chat_stream::read_chat_stream;
+use crate::chat_stream::{StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
 use crate::sender::SenderSidecarClient;
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
@@ -779,13 +779,14 @@ impl VeniceClient {
 
     /// Asks for a streamed reply (`openai_body` sets `"stream": true`), hands
     /// each piece of its text to `on_text` as it arrives, and returns the whole
-    /// text. Dropping the future closes the connection, which ends the reply.
+    /// reply with the usage Venice ends every stream with. Dropping the future
+    /// closes the connection, which ends the reply.
     pub async fn stream_chat_completions(
         &self,
         api_key: &str,
         openai_body: &[u8],
         on_text: impl FnMut(&str),
-    ) -> Result<String, DoorFailure> {
+    ) -> Result<StreamedReply, DoorFailure> {
         let resp = self.post_chat(api_key, openai_body).await?;
         read_chat_stream(resp, on_text).await.map_err(|err| {
             DoorFailure::new(

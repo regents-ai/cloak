@@ -7,6 +7,7 @@ mod workspace_voice;
 mod workspace_translation;
 mod workspace_media;
 mod read_aloud;
+mod attachments;
 pub mod contract;
 mod websites;
 
@@ -33,8 +34,8 @@ use cloak_core::{
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
     LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
-    NearSidecarClient, SenderSidecarClient, ValidatedBridgeExecution, VeniceClient, ZkApiClient,
-    discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
+    NearSidecarClient, SenderSidecarClient, Tokens, ValidatedBridgeExecution, VeniceClient,
+    ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
     locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
@@ -54,7 +55,8 @@ use uuid::Uuid;
 use crate::contract::{
     ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
-    ChatHistoryMessage, ChatTurnFailure, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto,
+    ChatAttachment, ChatHistoryMessage, ChatTurnFailure, ChatTurnRequest, ChatTurnResponse,
+    ConnectedAppDto,
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
     DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
@@ -74,6 +76,8 @@ const EVENT_TRIPWIRE_PROMPT: &str = "cloak://tripwire-prompt";
 const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 /// Event emitted with a cloud Chat turn's `SentRequestDto` just before it goes to the provider.
 const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
+/// Event emitted to the main window with text the Quick Bar opens in Chat (`open_chat_with_draft`).
+const EVENT_CHAT_COMPOSE: &str = "cloak://chat-compose";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -2161,6 +2165,12 @@ async fn answer_chat_turn(
     if let Some(refusal) = profile.route_refusal(core_route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
+    // Attached files stay on this PC: only Local AI reads them, as on the Mac.
+    if !attachments_stay_local(&request) {
+        return Err(AppError::InvalidInput(
+            "Attached files stay on this PC. Use them in a Local AI chat.".to_string(),
+        ));
+    }
 
     // 2. Fail-closed SpendLedger corruption gate on paid cloud rails.
     let spend_snap = runtime.door_state.spend_snapshot();
@@ -2199,7 +2209,8 @@ async fn answer_chat_turn(
 
     let fw = &cfg.firewall_snapshot;
     let history = recent_history(&request.history);
-    let combined_for_scan = chat_scan_text(trimmed, rag_context.as_deref(), history);
+    let combined_for_scan =
+        chat_scan_text(trimmed, &request.attachments, rag_context.as_deref(), history);
     let scrub = scrub_with_cloak_core(&combined_for_scan, fw.mask_entities, &cfg.private_words);
     let now = Utc::now().to_rfc3339();
     let turn_id = request.turn_id.to_string();
@@ -2268,6 +2279,8 @@ async fn answer_chat_turn(
             secret_kinds: scrub.secret_kinds,
             entities_masked: scrub.entity_count,
             cost_micro_usd: 0,
+            tokens: None,
+            restored_count: 0,
             near_signature: None,
             sent_request: None,
             guarantees: vec![
@@ -2282,7 +2295,8 @@ async fn answer_chat_turn(
 
     // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
     if request.route == DoorRoute::Local {
-        let messages = chat_messages(rag_context.as_deref(), history, trimmed);
+        let prompt = with_attachments(trimmed, &request.attachments);
+        let messages = chat_messages(rag_context.as_deref(), history, &prompt);
         let answering = dispatch_local_loopback(
             runtime,
             &cfg,
@@ -2347,6 +2361,8 @@ async fn answer_chat_turn(
             secret_kinds: scrub.secret_kinds,
             entities_masked: 0,
             cost_micro_usd: 0,
+            tokens: None,
+            restored_count: 0,
             near_signature: None,
             sent_request: None,
             guarantees,
@@ -2475,6 +2491,7 @@ async fn answer_chat_turn(
                     match asked.await {
                         None => stopped_reply("NEAR TEE", g),
                         Some(Ok(res)) => {
+                            let tokens = completion_tokens(&res.reply_bytes);
                             let (restored_bytes, restored_count) = if shield_policy.mask_entities {
                                 PrivacyShield::restore_completion_json(
                                     &res.reply_bytes,
@@ -2486,17 +2503,18 @@ async fn answer_chat_turn(
                             let answer = extract_assistant_text(&restored_bytes);
                             let att = res.proof.summary();
                             g.push(att.clone());
-                            if restored_count > 0 {
-                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            CloudReply {
+                                tokens,
+                                restored_count: restored_count as u32,
+                                ..CloudReply::completed(
+                                    "NEAR TEE",
+                                    &requested_model,
+                                    answer,
+                                    Some(NearSignatureDto::from(res.signature)),
+                                    Some(att),
+                                    g,
+                                )
                             }
-                            CloudReply::completed(
-                                "NEAR TEE",
-                                &requested_model,
-                                answer,
-                                Some(NearSignatureDto::from(res.signature)),
-                                Some(att),
-                                g,
-                            )
                         }
                         Some(Err(stop)) => {
                             let failure = if stop.sent {
@@ -2593,23 +2611,24 @@ async fn answer_chat_turn(
                     });
                     match asked.await {
                         None => stopped_reply("Direct Venice", g),
-                        Some(Ok(raw_text)) => {
+                        Some(Ok(raw)) => {
                             let (answer, restored_count) = if restore {
-                                redaction_map.restore_counting(&raw_text)
+                                redaction_map.restore_counting(&raw.text)
                             } else {
-                                (raw_text, 0)
+                                (raw.text, 0)
                             };
-                            if restored_count > 0 {
-                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            CloudReply {
+                                tokens: raw.tokens,
+                                restored_count: restored_count as u32,
+                                ..CloudReply::completed(
+                                    "Direct Venice",
+                                    &requested_model,
+                                    Some(answer).filter(|text| !text.trim().is_empty()),
+                                    None,
+                                    None,
+                                    g,
+                                )
                             }
-                            CloudReply::completed(
-                                "Direct Venice",
-                                &requested_model,
-                                Some(answer).filter(|text| !text.trim().is_empty()),
-                                None,
-                                None,
-                                g,
-                            )
                         }
                         Some(Err(err)) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
@@ -2711,17 +2730,17 @@ async fn answer_chat_turn(
                                         (raw_reply, 0)
                                     };
                                 let answer = extract_assistant_text(&restored_bytes);
-                                if restored_count > 0 {
-                                    g.push(format!("{restored_count} alias(es) restored locally"));
+                                CloudReply {
+                                    restored_count: restored_count as u32,
+                                    ..CloudReply::completed(
+                                        "Boundless Tempo",
+                                        &requested_model,
+                                        answer,
+                                        None,
+                                        None,
+                                        g,
+                                    )
                                 }
-                                CloudReply::completed(
-                                    "Boundless Tempo",
-                                    &requested_model,
-                                    answer,
-                                    None,
-                                    None,
-                                    g,
-                                )
                             }
                             Err(err) => CloudReply::failed(
                                 ChatTurnFailure::MayHaveSent,
@@ -2782,17 +2801,17 @@ async fn answer_chat_turn(
                                 (raw_reply, 0)
                             };
                             let answer = extract_assistant_text(&restored_bytes);
-                            if restored_count > 0 {
-                                g.push(format!("{restored_count} alias(es) restored locally"));
+                            CloudReply {
+                                restored_count: restored_count as u32,
+                                ..CloudReply::completed(
+                                    "zkAPI sealed VM",
+                                    &requested_model,
+                                    answer,
+                                    None,
+                                    None,
+                                    g,
+                                )
                             }
-                            CloudReply::completed(
-                                "zkAPI sealed VM",
-                                &requested_model,
-                                answer,
-                                None,
-                                None,
-                                g,
-                            )
                         }
                         Err(err) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
@@ -2865,6 +2884,8 @@ async fn answer_chat_turn(
         secret_kinds: scrub.secret_kinds,
         entities_masked: protected.masked_count as u32,
         cost_micro_usd: 0,
+        tokens: cloud.tokens,
+        restored_count: cloud.restored_count,
         near_signature: cloud.near_signature,
         sent_request: (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request),
         guarantees: cloud.guarantees,
@@ -2877,6 +2898,10 @@ async fn answer_chat_turn(
 /// What a cloud rail produced for one Chat turn.
 struct CloudReply {
     reply: String,
+    /// What the provider counted for the reply, when it says (NEAR and Venice, as on the Mac).
+    tokens: Option<Tokens>,
+    /// Placeholders put back into the reply on this PC.
+    restored_count: u32,
     near_signature: Option<NearSignatureDto>,
     attestation_summary: Option<String>,
     guarantees: Vec<String>,
@@ -2904,6 +2929,8 @@ impl CloudReply {
             },
             reply: answer
                 .unwrap_or_else(|| format!("{rail} returned an empty completion payload.")),
+            tokens: None,
+            restored_count: 0,
             near_signature,
             attestation_summary,
             guarantees,
@@ -2921,6 +2948,8 @@ impl CloudReply {
     ) -> Self {
         Self {
             reply,
+            tokens: None,
+            restored_count: 0,
             near_signature: None,
             attestation_summary: None,
             guarantees,
@@ -2935,6 +2964,8 @@ impl CloudReply {
     fn stopped(rail: &str, sent: bool, guarantees: Vec<String>) -> Self {
         Self {
             reply: "You stopped this message.".to_string(),
+            tokens: None,
+            restored_count: 0,
             near_signature: None,
             attestation_summary: None,
             guarantees,
@@ -3085,6 +3116,12 @@ fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What the provider counted in a whole completion's `usage`, when it says.
+fn completion_tokens(openai_reply_bytes: &[u8]) -> Option<Tokens> {
+    let val = serde_json::from_slice::<Value>(openai_reply_bytes).ok()?;
+    Tokens::from_usage(val.get("usage")?)
+}
+
 /// The new message as the provider receives it: the last message of the protected body.
 fn protected_prompt(protected_body: &[u8]) -> Option<String> {
     let body = serde_json::from_slice::<Value>(protected_body).ok()?;
@@ -3111,8 +3148,9 @@ fn masked_kinds(redaction_map: &RedactionMap) -> Vec<String> {
     kinds
 }
 
-/// The newest earlier messages whose text fits `MAX_CHAT_HISTORY_CHARS`, oldest first.
-/// Older messages are dropped whole; none is ever cut.
+/// The newest earlier messages whose text, with their attached files, fits
+/// `MAX_CHAT_HISTORY_CHARS`, oldest first. Older messages are dropped whole;
+/// none is ever cut.
 fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
     let mut used = 0;
     let kept = history
@@ -3120,6 +3158,11 @@ fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
         .rev()
         .take_while(|message| {
             used += message.content.chars().count();
+            used += message
+                .attachments
+                .iter()
+                .map(|file| file.text.chars().count())
+                .sum::<usize>();
             used <= MAX_CHAT_HISTORY_CHARS
         })
         .count();
@@ -3127,13 +3170,52 @@ fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
 }
 
 /// Everything a Chat turn would send, joined for the secret scan: the prompt,
-/// the attached notes and every earlier message.
-fn chat_scan_text(prompt: &str, notes: Option<&str>, history: &[ChatHistoryMessage]) -> String {
+/// its attached files, the attached notes and every earlier message with its files.
+fn chat_scan_text(
+    prompt: &str,
+    attachments: &[ChatAttachment],
+    notes: Option<&str>,
+    history: &[ChatHistoryMessage],
+) -> String {
     std::iter::once(prompt)
+        .chain(attachments.iter().map(|file| file.text.as_str()))
         .chain(notes)
-        .chain(history.iter().map(|message| message.content.as_str()))
+        .chain(history.iter().flat_map(|message| {
+            std::iter::once(message.content.as_str())
+                .chain(message.attachments.iter().map(|file| file.text.as_str()))
+        }))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Whether a turn's attached files stay on this PC: only Local AI reads
+/// them, as on the Mac (`ChatView.swift:2579`).
+fn attachments_stay_local(request: &ChatTurnRequest) -> bool {
+    request.route == DoorRoute::Local
+        || (request.attachments.is_empty()
+            && request
+                .history
+                .iter()
+                .all(|message| message.attachments.is_empty()))
+}
+
+/// A message with its attached files before it, as the Mac hands them to a
+/// local model (`LocalContext.attachmentsBlock` and `inject`).
+fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
+    if attachments.is_empty() {
+        return content.to_string();
+    }
+    let files = attachments
+        .iter()
+        .map(|file| {
+            let note = if file.truncated { " (truncated)" } else { "" };
+            format!("### {}{note}\n{}", file.name, file.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!(
+        "[Local Context — stays strictly on this PC; use when relevant to answer the user's request]\n## Attached Local Files\n{files}\n[/Local Context]\n\nUser message:\n{content}"
+    )
 }
 
 /// Whether the secret scan stops a turn before a single byte leaves this PC.
@@ -3144,18 +3226,22 @@ fn blocks_before_send(request: &ChatTurnRequest, block_secrets: bool, secret_cou
         && !request.allow_scrub_and_send
 }
 
-/// Messages for the model: the attached notes, the earlier messages, then the new prompt.
+/// Messages for the model: the attached notes, the earlier messages with
+/// their attached files, then the new prompt.
 fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
     let notes = notes.map(|ctx| json!({ "role": "system", "content": ctx }));
-    let earlier = history
-        .iter()
-        .map(|message| json!({ "role": message.role, "content": message.content }));
+    let earlier = history.iter().map(|message| {
+        json!({
+            "role": message.role,
+            "content": with_attachments(&message.content, &message.attachments),
+        })
+    });
     let prompt = json!({ "role": "user", "content": prompt });
     notes.into_iter().chain(earlier).chain([prompt]).collect()
 }
 
 /// Messages for a cloud rail. After Scrub & Send, secrets are replaced in the
-/// notes, every earlier message and the prompt.
+/// notes, every earlier message with its attached files, and the prompt.
 fn cloud_chat_messages(
     notes: Option<&str>,
     history: &[ChatHistoryMessage],
@@ -3171,6 +3257,14 @@ fn cloud_chat_messages(
         .map(|message| ChatHistoryMessage {
             role: message.role,
             content: scrub(&message.content),
+            attachments: message
+                .attachments
+                .iter()
+                .map(|file| ChatAttachment {
+                    text: scrub(&file.text),
+                    ..file.clone()
+                })
+                .collect(),
         })
         .collect();
     chat_messages(notes.map(scrub).as_deref(), &history, &scrub(prompt))
@@ -4107,6 +4201,15 @@ async fn toggle_quick_bar(app: AppHandle) -> Result<(), AppError> {
     toggle_quickbar_window(&app)
 }
 
+/// The Quick Bar's Open in Chat: opens `text` in a new Chat conversation's
+/// message box in the main window (`QuickPrompt.swift:776`).
+#[tauri::command]
+async fn open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> {
+    show_main_window(&app);
+    app.emit_to("main", EVENT_CHAT_COMPOSE, text)
+        .map_err(|e| AppError::Window(e.to_string()))
+}
+
 #[tauri::command]
 async fn preview_tripwire_hud(
     app: AppHandle,
@@ -4639,6 +4742,7 @@ pub fn run() {
             workspace_media::search_windows_media,
             workspace_media::open_windows_media,
             read_aloud::synthesize_speech,
+            attachments::read_chat_attachment,
             recipes::recipe_list,
             recipes::recipe_save,
             recipes::recipe_review,
@@ -4682,6 +4786,7 @@ pub fn run() {
             start_zkapi_vm,
             stop_zkapi_vm,
             toggle_quick_bar,
+            open_chat_with_draft,
             preview_tripwire_hud,
             resolve_tripwire_decision,
         ])
@@ -4950,15 +5055,50 @@ mod tests {
                 ChatHistoryMessage {
                     role: ChatRole::User,
                     content: format!("Deploy the release with {LEAKED_SECRET}"),
+                    attachments: Vec::new(),
                 },
                 ChatHistoryMessage {
                     role: ChatRole::Assistant,
                     content: "The release is deployed.".to_string(),
+                    attachments: Vec::new(),
                 },
             ],
+            attachments: Vec::new(),
             allow_scrub_and_send,
             use_rag: Some(false),
         }
+    }
+
+    #[test]
+    fn attached_files_never_reach_a_cloud_provider() {
+        let file = ChatAttachment {
+            name: "deploy.env".to_string(),
+            text: format!("TOKEN={LEAKED_SECRET}"),
+            truncated: false,
+        };
+        let mut attached_now = cloud_turn_with_secret_in_history(true);
+        attached_now.history.clear();
+        attached_now.attachments = vec![file.clone()];
+        let mut attached_earlier = cloud_turn_with_secret_in_history(true);
+        attached_earlier.history[1].attachments = vec![file];
+
+        for request in [&attached_now, &attached_earlier] {
+            assert!(!attachments_stay_local(request));
+            let local = ChatTurnRequest {
+                route: DoorRoute::Local,
+                ..request.clone()
+            };
+            assert!(attachments_stay_local(&local));
+        }
+        assert!(attachments_stay_local(&cloud_turn_with_secret_in_history(true)));
+
+        // The secret scan reads attached text as well.
+        let scan = scrub_with_cloak_core(
+            &chat_scan_text(&attached_now.prompt, &attached_now.attachments, None, &[]),
+            true,
+            "",
+        );
+        assert!(scan.secret_count > 0);
     }
 
     #[test]
@@ -4967,7 +5107,8 @@ mod tests {
         let history = recent_history(&request.history);
         assert_eq!(history.len(), 2);
 
-        let scan = scrub_with_cloak_core(&chat_scan_text(&request.prompt, None, history), true, "");
+        let scanned = chat_scan_text(&request.prompt, &request.attachments, None, history);
+        let scan = scrub_with_cloak_core(&scanned, true, "");
         assert!(scan.secret_count > 0);
         assert!(blocks_before_send(&request, true, scan.secret_count));
     }
@@ -4976,7 +5117,8 @@ mod tests {
     fn scrub_and_send_removes_secrets_from_earlier_messages() {
         let request = cloud_turn_with_secret_in_history(true);
         let history = recent_history(&request.history);
-        let scan = scrub_with_cloak_core(&chat_scan_text(&request.prompt, None, history), true, "");
+        let scanned = chat_scan_text(&request.prompt, &request.attachments, None, history);
+        let scan = scrub_with_cloak_core(&scanned, true, "");
         assert!(scan.secret_count > 0);
         assert!(!blocks_before_send(&request, true, scan.secret_count));
 

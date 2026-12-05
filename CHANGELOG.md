@@ -27,6 +27,10 @@ All notable changes to Cloak are documented in this file.
 - Windows chat remembers the model you last picked for each cloud provider, so a new chat starts on it, also after restarting Cloak.
 - Windows Local AI and Direct Venice replies appear word by word as they are written. Masked names show restored, never half-way.
 - Press **Stop**, or Ctrl+., while a Windows chat reply is on its way to end the request. Local AI, NEAR, Venice and zkAPI replies can be stopped; Boundless replies run to the end.
+- In a Windows Local AI chat, press **Attach** or drop text and code files on the message box to ask about them. Remove a file before sending with its ×; after sending, open it to read its text or copy it. Attached text never leaves the PC: cloud chats don't take files, and Cloak forgets the text when it closes.
+- Windows NEAR and Direct Venice replies show how many tokens the provider counted. Point at the # at the end of the reply's title line.
+- Windows cloud replies show **Names restored** when Cloak put masked names back into the answer on your PC.
+- The Windows Quick Bar writes its answer as it arrives, with **Stop**, **Copy Answer** and **Open in Chat**, which moves your text into a new chat without sending it. Its cloud answers use the NEAR model you last picked in Chat. Closing the Quick Bar stops and clears it.
 - In Windows **Apps & Firewall**, press **Rules…** on a connected app to keep it on the local model, choose where it runs and which model it uses, allow other providers when its first choice cannot answer, and give it its own daily, monthly and per-request spending limits.
 - Pause or resume one connected app in Windows from its row. Other apps and Local Chat keep working, and the paused app is told to resume it in Cloak.
 - The fixed **Default model** list is gone from Windows **Apps & Firewall**. Each app uses the model set in its rules, or the one it asks for.

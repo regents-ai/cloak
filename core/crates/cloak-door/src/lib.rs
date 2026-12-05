@@ -11,7 +11,7 @@ pub mod server;
 pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
-pub use chat_stream::ChatStreamError;
+pub use chat_stream::{ChatStreamError, StreamedReply, Tokens};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DEFAULT_VENICE_BASE_URL,
     NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,

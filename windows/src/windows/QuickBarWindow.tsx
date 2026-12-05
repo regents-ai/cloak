@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Check,
+  CircleStop,
   Cloud,
+  Copy,
   Eraser,
   Laptop,
+  MessageSquare,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -33,16 +36,38 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const [input, setInput] = useState("");
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [reply, setReply] = useState<ChatTurnResponse | null>(null);
-  const [sending, setSending] = useState(false);
+  /** The turn being answered, with the model it was asked of. */
+  const [turn, setTurn] = useState<{ id: string; model: string } | null>(null);
+  /** Reply text as it arrives. */
+  const [answer, setAnswer] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [scrubCopied, setScrubCopied] = useState(false);
+  // Pieces and results of a turn that was stopped by closing are dropped.
+  const currentTurn = useRef<string | null>(null);
 
+  /** Hides the Quick Bar, stopping its answer and clearing it, as on the Mac (`QuickPrompt.swift:219`). */
   const dismiss = async () => {
+    const running = currentTurn.current;
+    currentTurn.current = null;
+    if (running !== null) cloakIpc.stopChatTurn(running).catch((err) => setError(String(err)));
+    setTurn(null);
+    setInput("");
+    setReply(null);
+    setAnswer("");
+    setError(null);
     if (isTauriRuntime()) {
       await getCurrentWindow().hide();
     } else {
       onCloseBrowserPreview?.();
     }
   };
+
+  const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      void dismiss();
+    }
+  });
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -51,16 +76,11 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
       unlisten = fn;
     });
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        void dismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
+    const onKey = (e: KeyboardEvent) => onKeyDown(e);
+    window.addEventListener("keydown", onKey);
     return () => {
       unlisten?.();
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKey);
     };
   }, []);
 
@@ -107,21 +127,61 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || sending || !state) return;
-    setSending(true);
+    if (!trimmed || turn !== null || !state) return;
+    const id = crypto.randomUUID();
+    const model = route === "local" ? state.defaultModel : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
+    const current = () => currentTurn.current === id;
+    currentTurn.current = id;
+    setTurn({ id, model });
+    setReply(null);
+    setAnswer("");
+    setError(null);
     try {
-      const response = await cloakIpc.sendChatTurn({
-        turnId: crypto.randomUUID(),
-        route,
-        model: route === "local" ? state.defaultModel : NEAR_DEFAULT_MODEL,
-        prompt: trimmed,
-        history: [],
-        allowScrubAndSend: false,
-      }, () => undefined);
-      setReply(response);
+      const response = await cloakIpc.sendChatTurn(
+        { turnId: id, route, model, prompt: trimmed, history: [], attachments: [], allowScrubAndSend: false },
+        (piece) => {
+          if (current()) setAnswer((text) => text + piece);
+        },
+      );
+      if (current()) setReply(response);
+    } catch (err) {
+      if (current()) setError(String(err));
     } finally {
-      setSending(false);
+      if (current()) {
+        currentTurn.current = null;
+        setTurn(null);
+      }
     }
+  };
+
+  /** Stop, as on the Mac (`QuickPrompt.swift:696`): what has arrived stays. */
+  const stopAnswer = () => {
+    if (turn) cloakIpc.stopChatTurn(turn.id).catch((err) => setError(String(err)));
+  };
+
+  // The answer as it arrives, what had arrived when it was stopped, or the whole answer.
+  const answerText =
+    reply === null || reply.stopped ? answer : reply.blocked || reply.failure ? "" : reply.reply;
+
+  /** Copy Answer copies the answer and hides the Quick Bar (`QuickPrompt.swift:460`). */
+  const copyAnswer = async () => {
+    const text = answerText.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      setError(String(err));
+      return;
+    }
+    await dismiss();
+  };
+
+  /** Open in Chat: the text goes to a new chat's message box, unsent (`QuickPrompt.swift:325`). */
+  const openInChat = async () => {
+    const text = input.trim();
+    if (!text) return;
+    await dismiss();
+    await cloakIpc.openChatWithDraft(text);
   };
 
   return (
@@ -264,6 +324,16 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
             <button
               type="button"
               disabled={!input.trim()}
+              onClick={() => void openInChat().catch((err) => setError(String(err)))}
+              title="Open this text in a new chat"
+              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            >
+              <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
+              Open in Chat
+            </button>
+            <button
+              type="button"
+              disabled={!input.trim()}
               onClick={() => void handleInstantScrub()}
               className="cloak-btn-secondary inline-flex items-center gap-1.5"
             >
@@ -279,14 +349,25 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
                 </>
               )}
             </button>
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              className="cloak-btn-primary inline-flex items-center gap-1.5"
-            >
-              <Send aria-hidden="true" className="h-3.5 w-3.5" />
-              {sending ? "Running…" : "Ask"}
-            </button>
+            {turn ? (
+              <button
+                type="button"
+                onClick={stopAnswer}
+                className="cloak-btn-primary inline-flex items-center gap-1.5"
+              >
+                <CircleStop aria-hidden="true" className="h-3.5 w-3.5" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="cloak-btn-primary inline-flex items-center gap-1.5"
+              >
+                <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                Ask
+              </button>
+            )}
           </div>
         </div>
       </form>
@@ -299,7 +380,20 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           borderTop: "1px solid var(--border-hairline)",
         }}
       >
-        {reply ? (
+        {error !== null && (
+          <p role="alert" className="mb-2" style={{ color: "var(--status-red)" }}>
+            {error}
+          </p>
+        )}
+        {turn ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold">{turn.model}</span>
+              <StatusPill tone="neutral">Answering</StatusPill>
+            </div>
+            {answer !== "" && <AnswerText text={answer} />}
+          </div>
+        ) : reply ? (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11.5px] font-semibold">
@@ -308,22 +402,44 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
               <StatusPill tone={reply.blocked ? "red" : reply.failure ? "amber" : "green"}>
                 {reply.blocked
                   ? "Blocked"
-                  : reply.failure
-                    ? "Not answered"
-                    : reply.route === "local" ? "On-device" : "Scrubbed"}
+                  : reply.stopped
+                    ? "Stopped"
+                    : reply.failure
+                      ? "Not answered"
+                      : reply.route === "local" ? "On-device" : "Scrubbed"}
               </StatusPill>
             </div>
-            <div
-              role={reply.failure ? "alert" : undefined}
-              style={{ color: reply.failure ? "var(--status-red)" : "var(--text-primary)" }}
-            >
-              <AnswerText text={reply.reply} />
-            </div>
+            {reply.stopped ? (
+              answer !== "" ? (
+                <AnswerText text={answer} />
+              ) : (
+                <p style={{ color: "var(--text-secondary)" }}>{reply.reply || "Nothing left this PC."}</p>
+              )
+            ) : (
+              <div
+                role={reply.failure ? "alert" : undefined}
+                style={{ color: reply.failure ? "var(--status-red)" : "var(--text-primary)" }}
+              >
+                <AnswerText text={reply.reply} />
+              </div>
+            )}
           </div>
-        ) : (
+        ) : error === null ? (
           <p style={{ color: "var(--text-muted)" }}>
             Press <kbd className="font-mono-cloak">Esc</kbd> to hide. Use <strong>Scrub Secrets</strong> to clean pasted credentials locally before sharing in Slack, tickets, or browsers.
           </p>
+        ) : null}
+        {answerText.trim() !== "" && (
+          <div className="mt-2.5 flex justify-end">
+            <button
+              type="button"
+              onClick={() => void copyAnswer()}
+              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            >
+              <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+              Copy Answer
+            </button>
+          </div>
         )}
       </div>
     </div>

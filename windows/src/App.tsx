@@ -32,7 +32,7 @@ import { cloakIpc, isTauriRuntime } from "./lib/ipc";
 import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
 import { AppsFirewallView } from "./views/AppsFirewallView";
-import { ChatView } from "./views/ChatView";
+import { ChatView, type ChatOpenRequest } from "./views/ChatView";
 import { useChatHistory } from "./lib/chatHistory";
 import { LocalModelsView } from "./views/LocalModelsView";
 import { PrivateCloudView } from "./views/PrivateCloudView";
@@ -98,7 +98,7 @@ function MainShell() {
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
-  const [chatRequest, setChatRequest] = useState<{ route: ShortcutRoute | null } | null>(null);
+  const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -192,6 +192,20 @@ function MainShell() {
     return () => unlisten?.();
   }, [refreshAll]);
 
+  // The Quick Bar's Open in Chat, as on the Mac (`QuickPrompt.swift:776`).
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void cloakIpc
+      .onChatCompose((text) => {
+        setChatRequest({ kind: "compose", text });
+        setSection("chat");
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten?.();
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === "system") {
@@ -274,7 +288,7 @@ function MainShell() {
   };
 
   const openChat = (route: ShortcutRoute | null) => {
-    setChatRequest({ route });
+    setChatRequest({ kind: "new", route });
     setSection("chat");
   };
 

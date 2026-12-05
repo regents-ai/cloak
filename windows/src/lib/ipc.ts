@@ -10,6 +10,7 @@ import type {
   BridgeQuoteRequestDto,
   BridgeTransferRecordDto,
   ChainBalanceSummaryDto,
+  ChatAttachment,
   ChatTurnFailure,
   ChatTurnRequest,
   ChatTurnResponse,
@@ -56,6 +57,7 @@ export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
 export const EVENT_MODEL_DOWNLOAD_PROGRESS = "cloak://model-download-progress";
 export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
+export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
 
 declare global {
   interface Window {
@@ -110,6 +112,17 @@ export async function openVaultDialog(): Promise<string | null> {
   if (typeof selected === "string") return selected;
   if (Array.isArray(selected)) return selected[0] ?? null;
   return null;
+}
+
+/** The file the browser preview attaches. */
+const PREVIEW_ATTACHMENT_PATH = "C:\\Users\\Preview\\Documents\\meeting-notes.md";
+
+/** Files picked to attach to a Chat message; none when the picker is cancelled. */
+export async function pickAttachmentFiles(): Promise<string[]> {
+  if (!isTauriRuntime()) return [PREVIEW_ATTACHMENT_PATH];
+  const selected = await open({ directory: false, multiple: true, title: "Attach files" });
+  if (typeof selected === "string") return [selected];
+  return selected ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +418,7 @@ class BrowserMockBackend {
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
   private outgoingListeners = new Set<(sent: SentRequest) => void>();
+  private composeListeners = new Set<(text: string) => void>();
   /** Chat turns being answered, by turn id. */
   private chatStops = new Map<string, AbortController>();
   // Saved chats live in this page's memory only.
@@ -843,6 +857,26 @@ class BrowserMockBackend {
     return () => this.outgoingListeners.delete(cb);
   }
 
+  subscribeChatCompose(cb: (text: string) => void): UnlistenFn {
+    this.composeListeners.add(cb);
+    return () => this.composeListeners.delete(cb);
+  }
+
+  openChatWithDraft(text: string): void {
+    this.composeListeners.forEach((cb) => cb(text));
+  }
+
+  /** Sample notes standing in for a text file read on this PC. */
+  async readChatAttachment(path: string): Promise<ChatAttachment> {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const name = path.split(/[\\/]/).pop() ?? path;
+    return {
+      name,
+      text: "Meeting notes\n\n- Ship the Windows build on Friday.\n- Ask Dana for the signing certificate.\n- Budget review moves to next week.",
+      truncated: false,
+    };
+  }
+
   getAppState(): AppStateSnapshot {
     return structuredClone(this.state);
   }
@@ -1204,9 +1238,13 @@ class BrowserMockBackend {
     onReply: (piece: string) => void,
     stop: AbortSignal,
   ): Promise<ChatTurnResponse> {
+    const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
+    if (request.route !== "local" && attached.length > 0) {
+      throw new Error("Invalid input: Attached files stay on this PC. Use them in a Local AI chat.");
+    }
     const fw = this.state.firewallSnapshot;
     const scrub = browserScrub(
-      [request.prompt, ...request.history.map((m) => m.content)].join("\n\n"),
+      [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
       fw.maskEntities,
       this.state.privateWords,
     );
@@ -1249,6 +1287,8 @@ class BrowserMockBackend {
         secretKinds: scrub.secretKinds,
         entitiesMasked: scrub.entityCount,
         costMicroUsd: 0,
+        tokens: null,
+        restoredCount: 0,
         nearSignature: null,
         sentRequest: null,
         guarantees: ["0 bytes sent to cloud", "Raw secret never logged or persisted"],
@@ -1281,6 +1321,8 @@ class BrowserMockBackend {
         secretKinds: scrub.secretKinds,
         entitiesMasked: scrub.entityCount,
         costMicroUsd: 0,
+        tokens: null,
+        restoredCount: 0,
         nearSignature: null,
         sentRequest: null,
         guarantees: veniceGuarantees,
@@ -1332,6 +1374,8 @@ class BrowserMockBackend {
         secretKinds: scrub.secretKinds,
         entitiesMasked: scrub.entityCount,
         costMicroUsd: 0,
+        tokens: null,
+        restoredCount: 0,
         nearSignature: null,
         sentRequest,
         guarantees: veniceGuarantees,
@@ -1365,6 +1409,8 @@ class BrowserMockBackend {
         secretKinds: scrub.secretKinds,
         entitiesMasked: scrub.entityCount,
         costMicroUsd: 0,
+        tokens: null,
+        restoredCount: 0,
         nearSignature,
         sentRequest,
         guarantees,
@@ -1450,6 +1496,9 @@ class BrowserMockBackend {
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,
       costMicroUsd: cost,
+      // Preview counts, on the providers that report them (NEAR and Venice).
+      tokens: request.route === "near" || request.route === "venice" ? { input: 1204, output: 356 } : null,
+      restoredCount: isLocal ? 0 : scrub.entityCount,
       nearSignature,
       sentRequest,
       guarantees,
@@ -1500,6 +1549,8 @@ class BrowserMockBackend {
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,
       costMicroUsd: 0,
+      tokens: null,
+      restoredCount: 0,
       nearSignature: null,
       sentRequest,
       guarantees,
@@ -2274,6 +2325,10 @@ export const cloakIpc = {
     return invoke("send_chat_turn", { request, onReply: pieces });
   },
 
+  /** The text of a file attached to a Chat message, read on this PC. */
+  readChatAttachment: (path: string): Promise<ChatAttachment> =>
+    isTauriRuntime() ? invoke("read_chat_attachment", { path }) : mock.readChatAttachment(path),
+
   /** Stops a turn while it is being answered; one that has ended is left as it is. */
   stopChatTurn: (turnId: string): Promise<void> =>
     isTauriRuntime()
@@ -2307,6 +2362,12 @@ export const cloakIpc = {
 
   toggleQuickBar: (): Promise<void> =>
     isTauriRuntime() ? invoke("toggle_quick_bar") : Promise.resolve(),
+
+  /** Opens `text` in a new Chat conversation's message box in the main window. */
+  openChatWithDraft: (text: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("open_chat_with_draft", { text })
+      : Promise.resolve(mock.openChatWithDraft(text)),
 
   previewTripwireHud: (): Promise<void> => {
     if (isTauriRuntime()) return invoke("preview_tripwire_hud");
@@ -2548,6 +2609,14 @@ export const cloakIpc = {
       return listen<SentRequest>(EVENT_CHAT_OUTGOING, (event) => handler(event.payload));
     }
     return mock.subscribeChatOutgoing(handler);
+  },
+
+  /** Text the Quick Bar opens in a new Chat conversation. */
+  onChatCompose: async (handler: (text: string) => void): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<string>(EVENT_CHAT_COMPOSE, (event) => handler(event.payload));
+    }
+    return mock.subscribeChatCompose(handler);
   },
 
   onTripwirePrompt: async (

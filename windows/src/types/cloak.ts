@@ -190,9 +190,19 @@ export interface ScrubPreviewResult {
   entityCount: number;
 }
 
+/** A text file attached to a Chat message, read on this PC. Its text goes only to a Local AI chat. */
+export interface ChatAttachment {
+  name: string;
+  text: string;
+  /** Only the first part of the file is kept. */
+  truncated: boolean;
+}
+
 export interface ChatHistoryMessage {
   role: "user" | "assistant";
   content: string;
+  /** The files attached to it whose text Cloak still holds. */
+  attachments: ChatAttachment[];
 }
 
 export interface ChatTurnRequest {
@@ -202,6 +212,8 @@ export interface ChatTurnRequest {
   model: string;
   prompt: string;
   history: ChatHistoryMessage[];
+  /** Files attached to this message. */
+  attachments: ChatAttachment[];
   allowScrubAndSend?: boolean;
   useRag?: boolean;
 }
@@ -214,6 +226,12 @@ export interface RagCitationDto {
 
 /** Why a turn ended without an answer: before contacting the provider, or after. */
 export type ChatTurnFailure = "notSent" | "mayHaveSent";
+
+/** What a provider counted for one reply. */
+export interface TokenCounts {
+  input: number;
+  output: number;
+}
 
 export interface ChatTurnResponse {
   id: string;
@@ -229,6 +247,10 @@ export interface ChatTurnResponse {
   secretKinds: string[];
   entitiesMasked: number;
   costMicroUsd: number;
+  /** What the provider counted for the reply; null when it reported nothing. */
+  tokens: TokenCounts | null;
+  /** Placeholders Cloak put back into the reply on this PC. */
+  restoredCount: number;
   /** The NEAR response signature result; null off NEAR or when nothing came back. */
   nearSignature: NearSignature | null;
   /** What went to the provider; null when nothing left this PC. */
