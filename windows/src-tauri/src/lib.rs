@@ -3241,7 +3241,8 @@ fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &s
 }
 
 /// Messages for a cloud rail. After Scrub & Send, secrets are replaced in the
-/// notes, every earlier message with its attached files, and the prompt.
+/// notes, every earlier message and the prompt. A cloud turn carries no
+/// attached files (`attachments_stay_local`).
 fn cloud_chat_messages(
     notes: Option<&str>,
     history: &[ChatHistoryMessage],
@@ -3257,14 +3258,7 @@ fn cloud_chat_messages(
         .map(|message| ChatHistoryMessage {
             role: message.role,
             content: scrub(&message.content),
-            attachments: message
-                .attachments
-                .iter()
-                .map(|file| ChatAttachment {
-                    text: scrub(&file.text),
-                    ..file.clone()
-                })
-                .collect(),
+            attachments: Vec::new(),
         })
         .collect();
     chat_messages(notes.map(scrub).as_deref(), &history, &scrub(prompt))

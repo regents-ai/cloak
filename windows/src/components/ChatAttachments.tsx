@@ -22,6 +22,7 @@ export function AttachmentChip({
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   return (
+    <>
     <span
       className="inline-flex max-w-full items-center gap-1 rounded-full py-1 pr-1.5 pl-2.5 text-[11.5px]"
       style={{ background: "var(--bg-hover)", color: "var(--text-primary)" }}
@@ -54,8 +55,9 @@ export function AttachmentChip({
           <X aria-hidden="true" className="h-3 w-3" />
         </button>
       )}
-      {open && file && <AttachmentText file={file} onClose={close} />}
     </span>
+    {open && file && <AttachmentText file={file} onClose={close} />}
+    </>
   );
 }
 

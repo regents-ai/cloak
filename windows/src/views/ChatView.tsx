@@ -658,7 +658,11 @@ export function ChatView({
     composerRef.current?.focus();
   };
 
+  /** The request last opened: each one opens once, however often its effect runs. */
+  const openedRequest = useRef<ChatOpenRequest | null>(null);
   const onOpenRequest = useEffectEvent((request: ChatOpenRequest) => {
+    if (openedRequest.current === request) return;
+    openedRequest.current = request;
     if (request.kind === "compose") composeNewChat(request.text);
     else if (request.route === null) startNewChat();
     else openNewChat(request.route);

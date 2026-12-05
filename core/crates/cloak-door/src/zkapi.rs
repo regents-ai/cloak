@@ -587,7 +587,15 @@ mod tests {
             let _ = asked_tx.send(());
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut byte = [0u8; 1];
-            let _ = hung_up_tx.send(matches!(stream.read(&mut byte), Ok(0)));
+            // A stop that lands before the held frame is read resets the connection.
+            let hung_up = match stream.read(&mut byte) {
+                Ok(read) => read == 0,
+                Err(err) => matches!(
+                    err.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ),
+            };
+            let _ = hung_up_tx.send(hung_up);
         });
 
         let client = ZkApiClient::connect_tcp(addr).unwrap();

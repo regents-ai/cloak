@@ -194,16 +194,21 @@ function MainShell() {
 
   // The Quick Bar's Open in Chat, as on the Mac (`QuickPrompt.swift:776`).
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let current = true;
+    let stop = () => {};
     void cloakIpc
       .onChatCompose((text) => {
         setChatRequest({ kind: "compose", text });
         setSection("chat");
       })
-      .then((fn) => {
-        unlisten = fn;
+      .then((unlisten) => {
+        if (current) stop = unlisten;
+        else unlisten();
       });
-    return () => unlisten?.();
+    return () => {
+      current = false;
+      stop();
+    };
   }, []);
 
   useEffect(() => {
