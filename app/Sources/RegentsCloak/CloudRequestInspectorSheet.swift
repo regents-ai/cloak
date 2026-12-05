@@ -3,7 +3,7 @@ import CloakChat
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Pre-send cloud request review sheet ("Review cloud request").
+/// Pre-send cloud request review sheet ("Review request").
 /// Displays the exact prepared outbound request that will be dispatched if approved.
 /// If the message, model, route, or included context changes while reviewing, `isStale`
 /// triggers a fresh re-preparation before sending.
@@ -40,7 +40,7 @@ struct CloudRequestReviewSheet: View {
                         banner(
                             symbol: "exclamationmark.shield.fill",
                             tint: .orange,
-                            title: "Degraded (regex-only) protection",
+                            title: "Reduced protection",
                             detail: degraded)
                     }
 
@@ -64,8 +64,9 @@ struct CloudRequestReviewSheet: View {
             Image(systemName: "eye.circle.fill")
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Review cloud request")
+                Text("Review request")
                     .font(.headline)
                 Text("Exact request Cloak will send to \(prepared.destination)")
                     .font(.caption)
@@ -116,6 +117,7 @@ struct CloudRequestReviewSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: prepared.replacementCount > 0 ? "checkmark.shield.fill" : "shield")
                         .foregroundStyle(prepared.replacementCount > 0 ? .green : .secondary)
+                        .accessibilityHidden(true)
                     Text(CloudRequestInspector.replacementSummary(count: prepared.replacementCount))
                         .font(.callout.weight(.medium))
                 }
@@ -125,7 +127,7 @@ struct CloudRequestReviewSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !prepared.replacements.isEmpty {
-                    DisclosureGroup("Local alias map (\(prepared.replacements.count))", isExpanded: $showAliasMap) {
+                    DisclosureGroup("Masked details", isExpanded: $showAliasMap) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(prepared.replacements) { item in
                                 HStack(spacing: 8) {
@@ -166,7 +168,7 @@ struct CloudRequestReviewSheet: View {
                 }
                 if prepared.includedContext.privateTermsCount > 0 {
                     let c = prepared.includedContext.privateTermsCount
-                    InspectorKVRow(label: "Private terms", value: "\(c) active \(c == 1 ? "term" : "terms")")
+                    InspectorKVRow(label: "Private words", value: "\(c) active")
                 }
                 Label(prepared.includedContext.localContextExcludedNote, systemImage: "lock.laptopcomputer")
                     .font(.caption)
@@ -175,7 +177,7 @@ struct CloudRequestReviewSheet: View {
 
                 let priorMessages = Array(prepared.wireMessages.dropLast())
                 if !priorMessages.isEmpty {
-                    DisclosureGroup("Inspect included earlier messages (\(priorMessages.count))", isExpanded: $showIncludedMessages) {
+                    DisclosureGroup("\(priorMessages.count) earlier \(priorMessages.count == 1 ? "message" : "messages")", isExpanded: $showIncludedMessages) {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(priorMessages) { msg in
                                 VStack(alignment: .leading, spacing: 2) {
@@ -226,6 +228,7 @@ struct CloudRequestReviewSheet: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: symbol)
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.callout.weight(.semibold))
@@ -242,7 +245,7 @@ struct CloudRequestReviewSheet: View {
     }
 }
 
-/// Post-send immutable receipt inspector ("What Cloak sent").
+/// Post-send immutable receipt inspector ("Receipt").
 /// Always renders the recorded receipt from actual dispatch rather than reconstructing from current chat state.
 struct SentCloudReceiptSheet: View {
     let receipt: SentCloudReceipt
@@ -267,8 +270,9 @@ struct SentCloudReceiptSheet: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "exclamationmark.shield.fill")
                                 .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Sent in degraded (regex-only) mode")
+                                Text("Reduced protection")
                                     .font(.callout.weight(.semibold))
                                 Text(degraded)
                                     .font(.caption)
@@ -291,15 +295,9 @@ struct SentCloudReceiptSheet: View {
                                 label: "Rewriting",
                                 value: receipt.rewrittenLocally ? "Rewritten locally before send" : "Original wording")
                             if receipt.restoredPlaceholderCount > 0 {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
-                                        .font(.caption)
-                                    Text("Names restored on this Mac (\(receipt.restoredPlaceholderCount) \(receipt.restoredPlaceholderCount == 1 ? "placeholder" : "placeholders"))")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.green)
-                                }
-                                .padding(.top, 2)
+                                InspectorKVRow(
+                                    label: "Reply handling",
+                                    value: "\(receipt.restoredPlaceholderCount) \(receipt.restoredPlaceholderCount == 1 ? "name" : "names") restored on this Mac")
                             }
                         }
                     }
@@ -318,11 +316,12 @@ struct SentCloudReceiptSheet: View {
                             HStack(spacing: 6) {
                                 Image(systemName: receipt.replacementCount > 0 ? "checkmark.shield.fill" : "shield")
                                     .foregroundStyle(receipt.replacementCount > 0 ? .green : .secondary)
+                                    .accessibilityHidden(true)
                                 Text(CloudRequestInspector.replacementSummary(count: receipt.replacementCount))
                                     .font(.callout.weight(.medium))
                             }
                             if !receipt.replacements.isEmpty {
-                                DisclosureGroup("Local alias map (\(receipt.replacements.count))", isExpanded: $showAliasMap) {
+                                DisclosureGroup("Masked details", isExpanded: $showAliasMap) {
                                     VStack(alignment: .leading, spacing: 6) {
                                         ForEach(receipt.replacements) { item in
                                             HStack(spacing: 8) {
@@ -359,7 +358,7 @@ struct SentCloudReceiptSheet: View {
                                 .foregroundStyle(.secondary)
                             let priorMessages = Array(receipt.wireMessages.dropLast())
                             if !priorMessages.isEmpty {
-                                DisclosureGroup("Included earlier messages (\(priorMessages.count))", isExpanded: $showIncludedMessages) {
+                                DisclosureGroup("\(priorMessages.count) earlier \(priorMessages.count == 1 ? "message" : "messages")", isExpanded: $showIncludedMessages) {
                                     VStack(alignment: .leading, spacing: 8) {
                                         ForEach(priorMessages) { msg in
                                             VStack(alignment: .leading, spacing: 2) {
@@ -390,15 +389,14 @@ struct SentCloudReceiptSheet: View {
 
                     if let sig = receipt.nearSignature {
                         InspectorSectionCard(
-                            title: "Response signature",
+                            title: "Signature",
                             symbol: sig.isVerified ? "checkmark.seal.fill" : "exclamationmark.circle"
                         ) {
                             VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: sig.isVerified ? "checkmark.seal.fill" : "seal")
-                                        .foregroundStyle(sig.kind == .providerTee ? .green : (sig.isVerified ? .teal : .secondary))
-                                    Text(sig.verificationTitle)
-                                        .font(.callout.weight(.semibold))
+                                switch (sig.isVerified, sig.kind) {
+                                case (true, .providerTee?): StatusPill("Model signed", .ready)
+                                case (true, .gateway?): StatusPill("Gateway signed", .ready)
+                                default: StatusPill("Not verified", .off)
                                 }
                                 Text(sig.tooltipDetail)
                                     .font(.caption)
@@ -411,10 +409,10 @@ struct SentCloudReceiptSheet: View {
                                     InspectorKVRow(label: "Signer key", value: signer)
                                 }
                                 if let reqHash = sig.requestHash {
-                                    InspectorKVRow(label: "Request SHA", value: reqHash)
+                                    InspectorKVRow(label: "Request hash", value: reqHash)
                                 }
                                 if let respHash = sig.responseHash {
-                                    InspectorKVRow(label: "Reply SHA", value: respHash)
+                                    InspectorKVRow(label: "Reply hash", value: respHash)
                                 }
                                 if let chatId = sig.chatId {
                                     InspectorKVRow(label: "Completion", value: chatId)
@@ -430,7 +428,7 @@ struct SentCloudReceiptSheet: View {
                 Button {
                     exportSingleReceipt()
                 } label: {
-                    Label("Export Audit Receipt…", systemImage: "square.and.arrow.up")
+                    Label("Export Receipt…", systemImage: "square.and.arrow.up")
                 }
                 .controlSize(.regular)
                 if let exportedStatus {
@@ -453,7 +451,7 @@ struct SentCloudReceiptSheet: View {
 
     private func exportSingleReceipt() {
         let panel = NSSavePanel()
-        panel.title = "Export Redacted Cloud Receipt"
+        panel.title = "Export Receipt"
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "cloak-receipt-\(receipt.turnID.uuidString.prefix(8).lowercased()).json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -464,7 +462,7 @@ struct SentCloudReceiptSheet: View {
                 securityProfile: AppSettings.standard.securityProfile.title))
         do {
             try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: url)
-            exportedStatus = "Saved (\(bundle.bundleSHA256.prefix(10))…)"
+            exportedStatus = "Saved. Fingerprint \(bundle.bundleSHA256.prefix(10))…"
         } catch {
             exportedStatus = "Export failed"
         }
@@ -475,8 +473,9 @@ struct SentCloudReceiptSheet: View {
             Image(systemName: "doc.text.magnifyingglass")
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("What Cloak sent")
+                Text("Receipt")
                     .font(.headline)
                 Text("Recorded outgoing request to \(receipt.destination)")
                     .font(.caption)
@@ -490,9 +489,9 @@ struct SentCloudReceiptSheet: View {
 }
 
 /// Explicit "Try a cloud model…" continuation sheet opened from a local answer.
-/// Defaults to NEAR AI Gateway (E2EE v4) when permitted by Allowed connections,
-/// keeps the original local conversation strictly local-locked, and routes directly
-/// into **Review cloud request** so nothing leaves this Mac unreviewed.
+/// Defaults to NEAR AI when the security profile allows it, keeps the original
+/// local conversation strictly local-locked, and routes directly into
+/// **Review request** so nothing leaves this Mac unreviewed.
 struct CloudContinuationSheet: View {
     enum Destination: String, CaseIterable, Identifiable {
         case near
@@ -550,8 +549,8 @@ struct CloudContinuationSheet: View {
         switch dest {
         case .near:
             return (
-                "NEAR · \(chat.nearMode.selectedModel.name) (\(Near.encryptionLabel))",
-                "Hardware-attested TEE · end-to-end encrypted (v3) · NEAR API key",
+                "\(Chat.Kind.near.name) · \(chat.nearMode.selectedModel.name)",
+                "Verified secure hardware · end-to-end encrypted · NEAR API key",
                 "cpu"
             )
         case .venice:
@@ -563,13 +562,13 @@ struct CloudContinuationSheet: View {
         case .boundless:
             return (
                 "Boundless · \(Chat.shortModelName(chat.wallet.model))",
-                "Local rewrite · Tempo USDC.e wallet",
+                "Rewritten on this Mac · Tempo USDC.e wallet",
                 "arrow.triangle.branch"
             )
         case .zkapi:
             return (
-                "zkAPI · \(chat.activeModelName(for: .v, conversation: nil))",
-                "Unlinkable one-time ZK proofs · Tor + local rewrite · ETH deposit",
+                "\(Chat.Kind.v.name) · \(chat.activeModelName(for: .v, conversation: nil))",
+                "Unlinkable payments · Tor · rewritten on this Mac · ETH deposit",
                 "theatermasks"
             )
         }
@@ -581,8 +580,9 @@ struct CloudContinuationSheet: View {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.title2)
                     .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Try a cloud model")
+                    Text("Cloud model")
                         .font(.headline)
                     Text("Opens a linked cloud chat and reviews the exact request before anything leaves this Mac.")
                         .font(.caption)
@@ -597,7 +597,7 @@ struct CloudContinuationSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    InspectorSectionCard(title: "Cloud destination", symbol: "cloud") {
+                    InspectorSectionCard(title: "Destination", symbol: "cloud") {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(allowedDestinations) { dest in
                                 let info = label(for: dest)
@@ -609,6 +609,7 @@ struct CloudContinuationSheet: View {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                                             .padding(.top, 1)
+                                            .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(info.title)
                                                 .font(.callout.weight(selected ? .semibold : .medium))
@@ -625,11 +626,13 @@ struct CloudContinuationSheet: View {
                                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
                             if destination == .near && chat.nearMode.hasKey == false {
                                 HStack(spacing: 8) {
                                     Image(systemName: "key.fill")
                                         .foregroundStyle(.orange)
+                                        .accessibilityHidden(true)
                                     Text("Add your NEAR API key in Settings before sending.")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -645,7 +648,7 @@ struct CloudContinuationSheet: View {
                         }
                     }
 
-                    InspectorSectionCard(title: "Text to carry into cloud chat", symbol: "text.alignleft") {
+                    InspectorSectionCard(title: "Message", symbol: "text.alignleft") {
                         VStack(alignment: .leading, spacing: 8) {
                             TextEditor(text: $questionText)
                                 .font(.callout)
@@ -655,7 +658,7 @@ struct CloudContinuationSheet: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
 
                             if let answer = pending.sourceTurn.answer, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Toggle("Include the local answer excerpt for comparison", isOn: $includeLocalAnswer)
+                                Toggle("Include answer excerpt", isOn: $includeLocalAnswer)
                                     .font(.caption)
                             }
 
@@ -684,7 +687,7 @@ struct CloudContinuationSheet: View {
                 Button("Cancel", role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Spacer(minLength: 0)
-                Button("Review cloud request…") {
+                Button("Review…") {
                     let (mode, provider): (Chat.Kind, PayProvider?) = switch destination {
                     case .near: (.near, nil)
                     case .venice: (.token, .venice)

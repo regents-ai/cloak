@@ -1,7 +1,7 @@
 import Foundation
 
 /// Pure, deterministic coexistence planner coordinating **Darkbloom Earn**
-/// (`Network + Local` / `Local Only`) with Cloak's local coding-agent traffic
+/// (`Earn` / `My apps`) with Cloak's local coding-agent traffic
 /// (`CloakDoor`) and local workers so hitting Cloak from Claude Code / OpenCode /
 /// Goose while Darkbloom is serving achieves sub-second handoff without loading
 /// duplicate multi-gigabyte models into unified RAM.

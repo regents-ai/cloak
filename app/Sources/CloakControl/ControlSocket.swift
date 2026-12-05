@@ -271,6 +271,7 @@ public enum ControlError: Error, Equatable, CustomStringConvertible {
 private func writeAll(_ socket: Int32, _ data: Data) -> Bool {
     var done = 0
     while done < data.count {
+        // Data with bytes left to write is not empty, so it has an address.
         let n = data.withUnsafeBytes { write(socket, $0.baseAddress! + done, data.count - done) }
         if n < 0, errno == EINTR { continue }
         guard n > 0 else { return false }

@@ -14,7 +14,7 @@ checks that fault now.
 The worker (llama.cpp, decision 8) holds two states, `idle` and
 `answering`, in one enum under one lock. A request is a rewrite or a
 draft's details (an `R` frame), whose steps are the order of
-`cloak_engine_rewrite`, or a Local Llama chat's next answer (an `L`
+`cloak_engine_rewrite`, or a Local chat's next answer (an `L`
 frame, section 4), whose steps are the order of `cloak_engine_answer`;
 each returns how it ended.
 
@@ -37,7 +37,7 @@ L: conversation checked --> prompt rendered --> fits the cap? --> context made -
   with the user message `{"draft":"..."}`, which decodes under Cloak's
   details grammar (`reference/details-reply.gbnf`) instead. Anything else is
   answered 400 and never reaches llama.cpp, and so is every `R` to a model
-  pinned with no grammar, one that only answers Local Llama chats
+  pinned with no grammar, one that only answers Local chats
   (decision 21).
 - **context made**: a context of the rewrite's own, sized for the prompt and
   `max_tokens`; nothing carries over from the rewrite before.
@@ -242,7 +242,7 @@ tells the supervisor of each rest and wake and of every exit it did not
 cause (`Change`). `finish` while resting starts nothing, and while waking
 stops the load at once. A relay made with `Relay(resting:)` starts as if
 its worker had rested: no worker runs until the first request wakes one.
-The app's supervisor uses one for Local Llama chats while no run is up,
+The app's supervisor uses one for Local chats while no run is up,
 and, while one is, for a chat whose chosen model is not the one that
 rewords (section 9). No check since 19 November.
 
@@ -258,10 +258,10 @@ A details request (decision 13) gives way: the next request to arrive, the
 app's or a connection's, cancels it as its task's cancel would, so a
 rewrite waits behind it no longer than the worker takes to stop (one token,
 or one 512-token chunk of the prompt). A rewrite never gives way, and nor
-does a Local Llama request, which waits its turn as a rewrite does: a
+does a Local request, which waits its turn as a rewrite does: a
 rewrite behind it waits for its whole answer and never cancels it.
 
-Only the app's own requests can be a Local Llama conversation (`L`). A
+Only the app's own requests can be a Local conversation (`L`). A
 guest connection's request is read only when its header is `R`, and it goes
 to the worker as `R` and nothing else, so nothing a guest sends reaches the
 worker as `L`. No check since 19 November.
@@ -293,7 +293,7 @@ worker: Y once, then for each request: R or L in, A out; C may come in
         worker, after the A it owes
 ```
 
-- `R` carries a rewrite or a draft's details; `L` carries a Local Llama
+- `R` carries a rewrite or a draft's details; `L` carries a Local
   chat's conversation (section 1). Only the app sends `L`; the relay
   forwards a guest's request only as `R` (section 3).
 
@@ -799,7 +799,7 @@ any --quit--> Stopping (to quit) --stopped--> the app ends
 Stopping (to Paused, Ready or Needs attention) --stopped--> that state
 ```
 
-- **Preparing** first ends the worker up for Local Llama chats, if any,
+- **Preparing** first ends the worker up for Local chats, if any,
   and waits for it to exit (below). It then takes each step only once the
   one before it is up: the checks (the Mac: Apple silicon, the memory of
   the model that rewords within Metal's graphics
@@ -852,11 +852,12 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   one answer to what is under way (`AppDelegate.underWay`) is no. That
   answer reads what is there: a request at the door (`Door.underWay`, from
   its connection's start until it is answered or ends); in Chat, a
-  message being reworded, sent (V, Token Inference or NEAR) or answered
-  by Local Llama, or an agent's task; V's payer with a press under way, a
+  message being reworded, sent (Anon Inference, Private Cloud or NEAR AI)
+  or answered by Local, or an agent's task; Anon Inference's payer with a
+  press under way, a
   round of reads, or money on its way (`Payer.moving`: a deposit, a
   withdrawal, a send settling, or the funding address's ETH being sent
-  out); Token Inference's wallet with a request or a Create under way.
+  out); Private Cloud's wallet with a request or a Create under way.
   Both are read through Swift Observation, so the restart begins as soon
   as the last of them ends, with no polling and no timer. Nothing new is
   held back: a send meanwhile only keeps the restart waiting. A quote
@@ -877,7 +878,7 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   failure.
 - **Stopping** is the one shutdown, for every destination: it cancels the
   preparation and the watches, ends the agent's tasks under way and the
-  worker for Local Llama chats,
+  worker for Local chats,
   waits for the preparation and that worker to end, then stops the guest,
   the worker and tor, in that order, each within its limit
   (section 2); a worker that rested is already gone, and one loading after a
@@ -905,7 +906,7 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   Ready or Needs attention (`not_paused`). `resume` while starting to run
   or Running is accepted and changes nothing. A refused command changes
   nothing.
-- **Sleep** pauses, so a wake finds no run; a worker up for Local Llama
+- **Sleep** pauses, so a wake finds no run; a worker up for Local
   chats stays, and rests as ever, unless a run was up, whose shutdown ends
   it. A relaunch starts
   Paused, having started nothing, the one after an update included
@@ -935,7 +936,7 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   take the line's place, beside its fix.
 - **The fix for a failure** (`Fix`, `app/Sources/RegentsCloak/Fix.swift`)
   is one rule, which the menu's header, Details' reason, Chat's waiting
-  row and the Wallet's Start row all read, with the download of the model
+  row and the Funds sheet's Start row all read, with the download of the model
   that rewords as it last found the files (section 9a): Start Again for
   `tor_unavailable`, `tor_stopped`, `worker_unavailable`,
   `worker_stopped`, `guest_failed` and `check_failed`, and for
@@ -955,12 +956,12 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   reason kept from the last start without the files, so after a finished
   download it still offered Download Model…, which opened Details with
   nothing to press; Start stayed on for the three reasons with no fix;
-  Details offered nothing; and Chat's waiting row and the Wallet's Start
-  row offered Start for `model_changed` and every other reason. Now all
+  Details offered nothing; and Chat's waiting row and the Funds sheet's
+  Start row offered Start for `model_changed` and every other reason. Now all
   four read the one rule.
 
-- **Local Llama** (`Supervisor.answer`, `LocalLlama`) is no phase. A
-  Local Llama chat's message goes to the model chosen for it (section 9c,
+- **Local** (`Supervisor.answer`, `LocalLlama`) is no phase. A
+  Local chat's message goes to the model chosen for it (section 9c,
   decision 21) in an `L` frame (section 1). While Running, a message to the
   model that rewords takes its turn at the run's relay,
   in order with rewording, and never gives way (section 3); a worker
@@ -990,7 +991,7 @@ Stopping (to Paused, Ready or Needs attention) --stopped--> that state
   its worker to exit before anything else starts, so two workers never hold
   the model that rewords; a message it had stops as interrupted, and the
   chat says to ask again. While its worker is up or loading, the technical detail says
-  so (`worker: process N, for Local Llama chats`), the Paused, Ready and
+  so (`worker: process N, for Local chats`), the Paused, Ready and
   Needs attention lines say only that worker runs, and the Memory row
   counts it, since it is one of the app's own processes. Nothing on this
   path makes a network request or touches the wallet, the door, NEAR or
@@ -1023,10 +1024,10 @@ request has been answered
 
 ## 9a. The models' downloads (`app/Sources/CloakSupervisor/ModelDownload.swift`)
 
-Release plan item 7. Each model that answers Local Llama chats has a
+Release plan item 7. Each model that answers Local chats has a
 `ModelDownload` of its own, the model that rewords among them (decision 21),
 and each is the one owner of its download's state; the Details window, the
-menu, the chat window and Settings' Local Llama pane only read it and press
+menu, the chat window and Settings' Local Models pane only read it and press
 its buttons. The downloads are independent: each fetches its own model's
 files into its own folder, whatever the others are doing. Nothing downloads
 until Download is pressed, and no download starts Cloak.
@@ -1063,21 +1064,30 @@ any state --remove--> Stopped, the model's folder removed   (not the model that 
   section 9). Before the button, the window says the size,
   the host, and that this download goes straight from this Mac to that
   host, which sees this Mac's address, unlike Cloak's messages. Every
-  model's download, that one's too, is offered in Settings' Local Llama
-  pane (section 9c), whose note says the same of the host: a symbol to
-  download or continue, a ring for its progress with Pause while under way,
+  model's download, that one's too, is offered in Settings' Local
+  Models pane (section 9c), whose note says the same of the host: a
+  coloured state word (`StatusPill`: Active or Ready once in place,
+  Downloading, No network, Trying again, Paused or Stopped, and Not
+  downloaded before it starts), a symbol to download or continue, a ring
+  for its progress with Pause while under way,
   a symbol before the ring while it waits for the network or for its next
-  try (its words, "Waiting for the network" or "Trying again", in the
+  try (its words, "No network" or "Trying again", in the
   help and in what VoiceOver reads of the ring), and, for any model but
   the one that rewords, Remove. The pane reads every model's files and the
   free space again as it shows, as its window comes back to the front and
   as any model's download changes stage, and Download reads them again at
-  its press.
+  its press. In an empty Local chat with no model that can answer, Chat
+  offers the download that answer needs as a card (`LocalOnboardingCard`):
+  its size, then how much has come and, once the speed is measured, the
+  speed and the time left ("3.2 of 10.2 GB · 24 MB/s · 12 min left"), with
+  Pause and Cancel. A
+  question asked meanwhile is sent once the model is in place, and, with
+  Notifications on, a Mac notification says when it is ready.
 - **Blocked**: Download and Continue are disabled, with the reason beside
   them, only when the download is certain to fail: this Mac fails the
   model's Mac check (`Manifest.answerCheck`, section 9), or the models
   folder's volume has less free than the bytes still to fetch plus 1 GiB.
-  Free space that cannot be read blocks nothing. In the Local Llama pane,
+  Free space that cannot be read blocks nothing. In the Local Models pane,
   a model this Mac can't run has its row dimmed, its help saying why, in
   place of the words beside the button.
 - **One file at a time**, in the manifest's order. Each streams into
@@ -1112,20 +1122,23 @@ any state --remove--> Stopped, the model's folder removed   (not the model that 
 The download's checks were deleted on 19 November (decision 15 in
 `docs/plan.md`); nothing checks what they checked now.
 
-## 9b. NEAR mode (`app/Sources/CloakChat/Near.swift`, `app/Sources/RegentsCloak/NearMode.swift`)
+## 9b. NEAR AI (`app/Sources/CloakChat/Near.swift`, `app/Sources/RegentsCloak/NearMode.swift`)
 
 A conversation whose first message went to NEAR (`Conversation.near`, true
 from that message on and absent otherwise) sends each message as written
 to NEAR AI Cloud through `cloak-near`, the helper in the app's bundle
-(`guest/near/README.md`, "The helper"). It never goes to V's or Token
-Inference's provider, and a V or Token Inference conversation never goes
-to NEAR. What a new conversation is, is the mode picked under the message
-box (`Chat.kind`, in memory only, V at each launch): one of four, V (paid
-through zkAPI, section 9d), Token Inference (paid from the Tempo wallet;
-`Conversation.token`, true from its first message on), NEAR Private AI
-(this one) or Local Llama (section 9c). A saved conversation with none of
-the three marks is V's. In V and Token Inference, a switch, Agent, makes
-each message a task (`Chat.agentOn`, in memory only, off at each launch).
+(`guest/near/README.md`, "The helper"). It never goes to Anon
+Inference's or Private Cloud's provider, and an Anon Inference or Private
+Cloud conversation never goes to NEAR. What a new conversation is, is the
+mode picked under the message box (`Chat.kind`): the one last chosen
+(`AppSettings.lastChatMode`) while the security profile allows it, else
+Local, which a new install starts in. One of four: Anon Inference (paid
+through zkAPI, section 9d), Private Cloud (paid from the Tempo wallet;
+`Conversation.token`, true from its first message on), NEAR AI (this
+one) or Local (section 9c). A saved conversation with none of the three
+marks is Anon Inference's. In Anon Inference and Private Cloud, a switch,
+Agent, makes each message a task (`Chat.agentOn`, in memory only, off at
+each launch).
 A conversation with no turn yet is the agent's while Agent is on and its
 mode has one (`Kind.hasAgent`), and after that as its first turn is
 (`Chat.isAgent`). The switch shows only while one of those two modes is
@@ -1152,13 +1165,15 @@ read stops it with nothing written. `sent` is the helper's for its own
 stops and the app's for its own: false while the helper never had the
 whole line, true once it may have sent the request.
 
-The check mark beside the Tor pill (`NearMode`) is one of: Tor needs
-Cloak running (Tor on and no socket: `Supervisor.torSocket` is non-nil
-only while Running); checking (`checking`, from when the checks under way
-began until the last ends: a spinner and a timer); passed (`proof`: a
-shield and its age, with when it passed and what it covered as help, and
-"Next message checks again." added, the shield grey, once it is older
-than the freshness chosen); or stopped (`checkStop`, its words, with
+The status beside the Tor switch (`NearStatus`) is one of: Tor paused, a
+grey pill, while Tor waits for Cloak to run (Tor on and no socket:
+`Supervisor.torSocket` is non-nil only while Running); checking
+(`checking`, from when the checks under way began until the last ends: a
+spinner and a timer); passed (`proof`: a green "Hardware checked" pill and
+its age, with when it passed and what it covered as help, and "Next
+message checks again." added, the pill grey, once it is older than the
+freshness chosen); or stopped (`checkStop`: a pill with its title, red
+when the proof was refused and orange otherwise, its words as help, with
 Check Again). A check
 runs whenever a NEAR conversation is shown and whenever its route changes
 (`.task(id:)` on `NearMode.route`: direct, or tor with its socket and the
@@ -1182,7 +1197,7 @@ out, the answer), sealed with the conversation as its other fields are. A
 reply with no `usage` that reads gives none, which stops nothing; no other
 mode's turn has any. A later answer to the same turn replaces both. The
 answer's mark (a numbered circle beside Answer) says them as its help; in
-Wallet, one Tokens row says the conversation's totals
+Funds, one Tokens row says the conversation's totals
 (`Conversation.tokens`), absent while no answer has counts. Counts only:
 Cloak knows no NEAR price. Nothing sent to NEAR changes for this.
 
@@ -1191,7 +1206,7 @@ exactly the freshness chosen, in seconds, and the route chosen, against a
 stand-in helper pinned as the real one is. Nothing else here is under
 test.
 
-## 9c. A Local Llama chat (`app/Sources/RegentsCloak/Chat.swift`, `app/Sources/CloakSupervisor/Supervisor.swift`)
+## 9c. Local chat (`app/Sources/RegentsCloak/Chat/Model/Chat+Local.swift`, `app/Sources/CloakSupervisor/Supervisor.swift`)
 
 A conversation whose first message went to a model on this Mac
 (`Conversation.llama`, true from that message on and absent otherwise, so
@@ -1213,7 +1228,7 @@ without an answer shows "Not answered" after a relaunch. Too long offers no
 Ask Again, since it is certain to stop again: the chat says to start a new
 one.
 
-Each message goes to the model chosen in Settings' Local Llama pane
+Each message goes to the model chosen in Settings' Local Models pane
 (`AppSettings.answerModel`, decision 21), read as the message is asked:
 nil, the default and what Restore Defaults puts back, is the model that
 rewords. The pane is listed only while another model fits this Mac or one
@@ -1238,9 +1253,9 @@ Cloak need not be running. There is no rewording, no details row, no
 Review, no Send Original Text and no Tor switch. No deadline. No
 check.
 
-## 9d. V's payer, seen from the Mac (`app/Sources/CloakChat/Payer.swift`, `app/Sources/CloakChat/PayQueue.swift`, `app/Sources/CloakChat/Pay.swift`, `host/Sources/CloakHost/Pay.swift`, `app/Sources/RegentsCloak/VWallet.swift`)
+## 9d. Anon Inference payer (`app/Sources/CloakChat/Payer.swift`, `app/Sources/CloakChat/PayQueue.swift`, `app/Sources/CloakChat/Pay.swift`, `host/Sources/CloakHost/Pay.swift`, `app/Sources/RegentsCloak/VWallet.swift`)
 
-V's money is owned by the payer in the guest (`guest/pay`, as user `pay`
+Anon Inference's money is owned by the payer in the guest (`guest/pay`, as user `pay`
 on the payment disk, section 6c). The Mac holds a mirror (`Payer`), read
 fresh each time; the frames, the routes and their bodies are in
 `docs/zkapi-mac-side.md`, section 1. Its one named value, `Payer.state`,
@@ -1280,9 +1295,9 @@ reading --round ends, at rest--> idle
 waiting --10 s, or follow, which cancels the nap--> reading
 ```
 
-It runs at each change between Running and not, when the Wallet sheet
+It runs at each change between Running and not, when the Funds sheet
 opens, on its Refresh, after each quote and each approve, on a read's
-Try Again, and after each V Send or task. A call while a round is out
+Try Again, and after each Anon Inference Send or task. A call while a round is out
 reads again as soon as that round ends; a call while the loop waits cuts
 the wait short. A read that fails keeps `readStop`, clears the chain
 read, and blocks nothing. Its row in the sheet says why, with Try Again
@@ -1304,7 +1319,7 @@ Beside the state, the expiry has a band (`Payer.band(at:)`): `far`;
 anyone may send the deposit to the service's operator. The expiry is the
 wallet's, or, while Cloak is paused, the one kept on the Mac
 (`AppSettings.depositExpires`, written when the read one changes and
-cleared when there is no note). The Wallet button in Chat's toolbar wears
+cleared when there is no note). The Funds button in Chat's toolbar wears
 a mark, orange while `near` and red once `due`, with the words as its
 help.
 
@@ -1336,19 +1351,20 @@ holds less than the quote needs (the total for a deposit or a transfer,
 the fee for a withdrawal). Return in the Amount box does what Deposit does, so nothing
 while Deposit is off.
 
-A V chat request (`Payer.send`, then `PayQueue.complete`) goes to the
-model the owner picked in Wallet (`AppSettings.vModel`) while the service
-lists it, otherwise to the listed model whose requests cost least at
-most, the first such in the list. Send and Run in V are off only while
+An Anon Inference chat request (`Payer.send`, then `PayQueue.complete`)
+goes to the model the owner picked in Funds (`AppSettings.vModel`) while
+the service lists it, otherwise to the listed model whose requests cost
+least at most, the first such in the list. Send and Run in Anon Inference
+are off only while
 Cloak is not Running or the chain shows the deposit closed
 (`Chat.Block`, `.closed`); with no deposit the request goes and the
 payer answers 402, shown as "Deposit to send." or "Deposit to run." with
-Wallet….
+Funds….
 
 The queue (`PayQueue`) gives each chat request its turn: one `R` out at a
 time; every waiting `owner` request (Chat's Send) before any waiting
-`door` request (a V task's model requests and other apps', through the
-door), in arrival order within each; a request out is never cancelled for
+`door` request (an Anon Inference task's model requests and other apps',
+through the door), in arrival order within each; a request out is never cancelled for
 another. A request cancelled while it waits leaves the queue; one
 cancelled while out closes its connection. One exchange:
 
@@ -1513,7 +1529,7 @@ the stage is not one named value; it is read off several fields. One fault
 was found and fixed. The rest are listed so the next change to each names
 its stages first.
 
-- **One message card** (`app/Sources/RegentsCloak/Chat.swift`,
+- **One message card** (`app/Sources/RegentsCloak/Chat/Model/`,
   `app/Sources/CloakChat/Conversation.swift`). Written, being reworded,
   reworded and open, sending, answered: read off `Turn.reworded`,
   `Turn.answer`, `Chat.rewording`, `Chat.sending[turn]` (with a count of
@@ -1551,9 +1567,9 @@ its stages first.
   card; a new message says so over the box, and its box as written, picks
   and all, goes back into the box only once its conversation is shown,
   after what the box holds then, if anything, so nothing in it is lost.
-  Another V or Token Inference chat that would reword says so over its
-  box, with Cancel, which cancels that rewording; NEAR, Local Llama and
-  agent chats, and Never reword, are never held back, and New stays on.
+  Another Anon Inference or Private Cloud chat that would reword says so
+  over its box, with Cancel, which cancels that rewording; NEAR AI, Local
+  and agent chats, and Never reword, are never held back, and New stays on.
   A first message's mode is the one chosen at its press while its chat is
   still empty. Before (21 November): the rewording, its stop and the
   message given back were the window's: while any chat reworded, every
@@ -1571,18 +1587,18 @@ its stages first.
   file written before stays as it was. Turning the setting off deletes
   nothing.
 - **One task card** (`app/Sources/CloakChat/Agent.swift`,
-  `app/Sources/RegentsCloak/ChatView.swift`). Running, reworded, stepping,
+  `app/Sources/RegentsCloak/Chat/ChatCards.swift`). Running, reworded, stepping,
   answered, ended: read off `Agent.runs[conversation]`, `Agent.ran`,
   `Agent.ends[turn]` (in memory only), `Turn.reworded`, `Turn.steps` and
   `Turn.answer`. `Turn.steps == nil` is also what makes a turn a message
   and not a task, and `Turn.reworded == nil` means "goes as written" for a
   message and "not reworded yet" for a task. A task is under way from its
-  press (`Agent.run`): its model comes first, inside the run, which for a
-  V task means reading V's models through the payer; only then is the
+  press (`Agent.run`): its model comes first, inside the run, which for an
+  Anon Inference task means reading its models through the payer; only then is the
   door's pass asked for and the task run in the guest. A Stop meanwhile
   ends it as stopped, and it never runs; a model that cannot be had ends
   it with why; Run shows as Stop from the press, so a second task in the
-  chat cannot be pressed. Before (21 November): a V task's model was read
+  chat cannot be pressed. Before (21 November): an Anon Inference task's model was read
   before the run began, during which its card did not show, Run stayed
   on, and a second Run was dropped unseen. Now the card shows running
   from the press. `AgentTests.swift` checks that a task stopped, or whose
@@ -1590,9 +1606,9 @@ its stages first.
   run meanwhile is refused.
 - **The draft's details** (`Chat.picks`, `askingDetails`, `detailsAsk`).
   Resting, asking, shown, fixed.
-- **Token Inference's wallet** (`app/Sources/RegentsCloak/Wallet.swift`).
-  V's is the payer's, with its own named state (section 9d). Whether this
-  Mac holds Token Inference's is one value, `WalletPresence` in
+- **Private Cloud's wallet** (`app/Sources/RegentsCloak/Wallet.swift`).
+  Anon Inference's is the payer's, with its own named state (section 9d).
+  Whether this Mac holds Private Cloud's is one value, `WalletPresence` in
   `app/Sources/CloakChat/Remote.swift`: looking, unreadable, absent,
   creating, held. Its reads are still off `look`, `working`, `stop` and
   `readStop`. Two reads under way are not ordered, so the older may land
@@ -1610,11 +1626,11 @@ its stages first.
 - **The door** (`app/Sources/CloakDoor/Door.swift`). `state` (closed,
   open, refused with its named reason) beside `listener`, `access`, `boxes` and `serving`; there
   is no "opening". How a request is paid is set by its pass: an app's
-  always through V's payer (`Payment.zkapi`, rank `door` in the queue,
+  always through Anon Inference's payer (`Payment.zkapi`, rank `door` in the queue,
   section 9d), and a box's as its task's chat pays, through the payer for
-  a V task and from the Tempo wallet for a Token Inference one. The app opens and closes it in turn, each after the
+  an Anon Inference task and from the Tempo wallet for a Private Cloud one. The app opens and closes it in turn, each after the
   last has ended (`AppDelegate.turnDoor`), as Cloak starts and stops and
-  at Agents' Try Again, so the two do not cross. A listener that fails after opening leaves the box
+  at Connected Apps' Try Again, so the two do not cross. A listener that fails after opening leaves the box
   passes in place until the next close. Each chat request it takes past
   the pass is listed (`requests`, newest first, at most 200, in memory
   only until Cloak quits) with one named stage: rewording, sending,
@@ -1628,7 +1644,7 @@ its stages first.
   Its texts (`AgentRequest.messages`: each user message with text, as
   written and as sent) are filled once, when the move to sending is noted,
   and only while the request is among the newest 20 (`Door.latest`, the
-  ones the Agents window shows); each new request empties the one it
+  ones Settings' Connected Apps pane shows); each new request empties the one it
   pushes to 21st. So a request that stops before every message is
   reworded has none, one that stops after keeps them, and one pushed out
   of the newest 20 while still rewording never gets them. Never on disk
@@ -1717,7 +1733,7 @@ card's start and the door's request whose app leaves have checks.
   the header still offered Download Model…, which opened Details with
   nothing to press; Start stayed on for the reasons the header gave no fix
   for (`unsupported_hardware`, `part_missing`, `part_changed`), where it
-  is certain to stop again; and Chat's `Waiting` row and the Wallet's
+  is certain to stop again; and Chat's `Waiting` row and the Funds sheet's
   `StartRow` offered Start for `model_changed` too. Now one rule (`Fix`,
   section 9) gives all of them the same fix, read against the files, and
   turns Start off where it is certain to stop again. The words follow the
@@ -1728,15 +1744,17 @@ card's start and the door's request whose app leaves have checks.
   window's optional, its visibility and the activation policy. Sparkle's
   window and a minimised window are not counted, so closing the last
   counted window takes Cloak out of the Dock under them.
-- **The quick prompt** (`QuickPrompt.swift`, `Chat.compose`). Hidden,
-  shown, handed to Chat. Return sets the mode to V with Agent off.
-  Before (21 November): Return put its text in Chat's one message box
-  over whatever was there, an empty Return included. Now an empty Return
-  only shows Chat, and a Return with text starts a new chat with the text
-  after what the box held, its picks as lines of its text, since a change
-  of chat clears them; nothing in the box is lost.
-- **The quick prompt's shortcut** (`QuickPrompt.swift`,
-  `SettingsView.swift`). The saved shortcut, the hot key macOS holds, the
+- **The Quick Bar** (`QuickPrompt.swift`, `Chat.compose`). Hidden,
+  shown, answering in the bar, handed to Chat. Return answers in the bar,
+  on this Mac or through Private Cloud; Shift-Return, or Open in Chat,
+  hands the text to Chat in the mode last chosen, with Agent off. An
+  empty Return does nothing. Before (21 November):
+  Return put its text in Chat's one message box over whatever was there,
+  an empty Return included. Now a hand-off starts a new chat with the
+  text after what the box held, its picks as lines of its text, since a
+  change of chat clears them; nothing in the box is lost.
+- **The Quick Bar's shortcut** (`QuickPrompt.swift`,
+  `Settings/ShortcutRecorder.swift`). The saved shortcut, the hot key macOS holds, the
   refusal's words and the recorder's stage. Before (21 November):
   recording dropped every key in every Cloak window and took the first one
   with ⌘, ⌥ or ⌃ as the shortcut, wherever it was typed; and a refused new
@@ -1748,7 +1766,7 @@ card's start and the door's request whose app leaves have checks.
   shortcut kept; and keys typed anywhere else go where they always go. A
   refused choice's words name it and say the old one is still the
   shortcut, or, when macOS had refused that one too, that neither works.
-- **Launch and quit** (`RegentsCloakApp.swift`). The order of statements.
+- **Launch and quit** (`App/AppDelegate+Launch.swift`). The order of statements.
   A failure's alert may open behind other windows (likely). Windows stay
   usable through a quit's shutdown, and NEAR's helper, stopped first, is
   started again by a Send in those seconds (section 9b's "ended" is not a
@@ -1764,14 +1782,14 @@ card's start and the door's request whose app leaves have checks.
   Items, macOS's own place to approve, add or remove it. The window coming
   back reads it again, and a refusal's words go.
 
-### Settings, Details and Agents
+### Settings and Details
 
-- **The NEAR key's row** (`SettingsView.swift`, `NearMode.swift`).
+- **The NEAR key's row** (`Settings/PrivateCloudPane.swift`, `NearMode.swift`).
   Before (21 November): read off `hasKey` (nil, false, true), `keyFailed`,
   the typed key, `replacing` and `removing`. "The keychain said no. Try
   again." had nothing that tried again; Replace had no way back to Saved;
-  a save that failed had already emptied the field; and the Wallet's own
-  read set the same `keyFailed`, so its failure showed in Settings as if
+  a save that failed had already emptied the field; and the Funds sheet's
+  own read set the same `keyFailed`, so its failure showed in Settings as if
   a save had failed. Now the row's stage is one value (`KeyRow.Stage`:
   reading, unread, shown, replacing, saving, not saved, removing, not
   removed) beside the keychain's last answer, `NearMode.hasKey`, which a
@@ -1779,14 +1797,14 @@ card's start and the door's request whose app leaves have checks.
   "Couldn't check" with Try Again; a save that fails keeps what was
   typed and says so, Save being the retry; a remove that fails says so,
   the key still shown as saved; and Replace has Cancel. Each read's stop
-  stays with whoever asked: the Wallet's shows in the Wallet, with its own
+  stays with whoever asked: the Funds sheet's shows there, with its own
   Try Again.
-- **One model's row** (`SettingsView.swift`). A face over
+- **One model's row** (`Settings/ModelRow.swift`). A face over
   `ModelDownload.State` (section 9a). Before (21 November): waiting for
   the network and trying again looked like downloading, and the free
-  space was read as the pane appeared, so its words went stale. Now a
-  symbol before the ring says which, its words in the help and what
-  VoiceOver reads; and the pane reads the files and the free space again
+  space was read as the pane appeared, so its words went stale. Now the
+  row's coloured state word and a symbol before the ring say which, its
+  words in the help and what VoiceOver reads; and the pane reads the files and the free space again
   as it shows, as its window comes back and as any model's download
   changes stage, and Download reads them again at its press. A stopped
   row's free space is still not read again while another model downloads
@@ -1799,7 +1817,7 @@ card's start and the door's request whose app leaves have checks.
 - **The rewording model's download in Details** (`DownloadSection.swift`).
   Cancel's question says what has downloaded is deleted; files already in
   place stay (section 9a).
-- **Agents** (`AgentsView.swift`). Before (21 November): the door's
+- **Connected Apps** (`ConnectedApps/AgentsView.swift`). Before (21 November): the door's
   named state showed beside `problem`, and no line had a button: no Start
   while Cloak was not running, no way to the port while another app held
   it, no Try Again. Adding an app was read off `adding`, `name`, `pass`
@@ -1807,7 +1825,7 @@ card's start and the door's request whose app leaves have checks.
   task the sheet did not hold) kept the app and never showed its pass, so
   nobody held it. An open request was a copy taken at the press and did
   not follow its stage. Now the door's line is one value read in one
-  place (`DoorLine`): while Cloak isn't running, the Wallet's Start row,
+  place (`DoorLine`): while Cloak isn't running, the Funds sheet's Start row,
   with Start or the start's own fix (`Fix`); while Cloak runs and the door
   isn't open yet, Opening; for a refusal, which the door names
   (`Door.Refusal`: the apps unread, the port taken, the address not
@@ -1820,7 +1838,7 @@ card's start and the door's request whose app leaves have checks.
   way keep their connections), while the other app's quitting needs Try
   Again. Before (21 November): a new port waited for the next Start, or a
   Try Again. Adding is one value (`Adding`: naming, keeping,
-  kept) that the window keeps: there is no Cancel while the app is kept,
+  kept) that the pane keeps: there is no Cancel while the app is kept,
   and its pass shows once it is; an Add that could not keep the app shows
   the door's words in the sheet. An open request is read from the door's
   list by its id each time the list changes, and says so once newer
@@ -1840,10 +1858,10 @@ card's start and the door's request whose app leaves have checks.
   every control, and the two pop-up menus hide their own.
 - **The log, Restore Defaults, the port field, Copy.** Before (21
   November): Copy Log before the read landed copied nothing over the
-  clipboard; Restore Defaults also reset V's model, which the Wallet
-  chooses; and no Copy in the app showed that it copied. Now Copy Log is
-  offered only once there are lines read; Restore Defaults leaves V's
-  model; and every Copy is one button (`CopyButton.swift`), whose symbol
+  clipboard; Restore Defaults also reset Anon Inference's model, which
+  Funds chooses; and no Copy in the app showed that it copied. Now Copy
+  Log is offered only once there are lines read; Restore Defaults leaves
+  Anon Inference's model; and every Copy is one button (`CopyButton.swift`), whose symbol
   becomes a checkmark for a second and a half, named "Copied" and said
   by VoiceOver, cross-fading under Reduce Motion. A text read at the
   press that comes back empty, as the Darkbloom key's can, copies nothing
@@ -1878,13 +1896,15 @@ card's start and the door's request whose app leaves have checks.
   stopped with "may have reached" was later marked "Not sent". Now each
   turn keeps its own, and such a card is marked "May have been sent".
 - **One task card.** As section 10. Before (21 November): a stage before
-  it for a V task, the model list being read, during which nothing
+  it for an Anon Inference task, the model list being read, during which nothing
   showed, Run stayed on and a second Run was dropped unseen (`Agent.run`'s
   guard). Now the task is under way from the press, its card shows
   running with Stop, and a Stop before it runs means it never runs.
-  Before (21 November): "Agents says why" had no way to Agents. Now a
-  task that couldn't reach Cloak has Agents… beside it, which opens the
-  Agents window, where the door's line says why and carries its fix.
+  Before (21 November): the words that sent a task's reader to the
+  door's line had no way there. Now a task that couldn't reach Cloak says
+  "Connected Apps says why." with Connected Apps… beside it, which opens
+  Settings on Connected Apps, where the door's line says why and carries
+  its fix.
 - **Saved or not, and disk problems** (`unsaved`, `problem`). One
   `problem` for all chats, cleared by any later save.
 - **Sheets** (`showingWallet`, `showingModes`, `deleting`, `explaining`).
@@ -1894,7 +1914,7 @@ card's start and the door's request whose app leaves have checks.
 
 ### The wallets
 
-- **V's reads** (`Payer.reads`, `moving`, `readStop`). Idle, reading,
+- **Anon Inference's reads** (`Payer.reads`, `moving`, `readStop`). Idle, reading,
   waiting 10 seconds. Before (21 November): the stage was read off
   `Payer.following` and `readStop`. A first read that failed left the
   state unread: a spinner for good under a stop that said "Try again"
@@ -1910,7 +1930,7 @@ card's start and the door's request whose app leaves have checks.
   out. Checks: `aCallToReadNowCutsTheWaitShortOneRoundAtATime` and
   `aReadBegunBeforeAnApprovesAnswerDoesNotLandOverIt` in
   `app/Tests/CloakTests/PayTests.swift`.
-- **V's quote** (`review`, `working`, `stop`). Asked, shown, expired,
+- **Anon Inference's quote** (`review`, `working`, `stop`). Asked, shown, expired,
   approving, approved, stopped, cancelled. A stop shows at the top of the
   sheet, not where the press was made. Before (21 November): what a stop
   had asked for was `stopAsk`, set at the press and shared, so a quote
@@ -1920,20 +1940,20 @@ card's start and the door's request whose app leaves have checks.
   value, `Payer.Stop`, carrying its own ask, set where it is recorded;
   Withdraw stays on, and with nothing read it stops as "Not read", with
   Try Again for the read. Check: `aStopIsAboutItsOwnPress`.
-- **V's Amount field** (`text`, `wrong`). Before (21 November): Return
+- **Anon Inference's Amount field** (`text`, `wrong`). Before (21 November): Return
   quoted while Deposit was off, and the red line outlived the text it was
   about, hiding the warning over $50. Now Return does nothing while
   Deposit is off, and the red line goes as soon as the text changes. No
   check: the sheet is not under test.
-- **V's failed and taken states.** Taken shows no button. Before (21
+- **Anon Inference's failed and taken states.** Taken shows no button. Before (21
   November): Failed hid the address and Transfer. Now the address,
   Balance and Transfer… show in it whenever the funding is read. No check.
-- **V's Transfer** (`returning.phase`). Not a case of `Payer.State`; a
+- **Anon Inference's Transfer** (`returning.phase`). Not a case of `Payer.State`; a
   phase other than `return_pending` is not read.
-- **V's model list** (`Payer.models`). Before (21 November): a read that
+- **Anon Inference's model list** (`Payer.models`). Before (21 November): a read that
   failed spun for good. Now the row says "Couldn't load the list", with
   Try Again. No check.
-- **Token Inference's wallet.** As section 10. One stop row for the press
+- **Private Cloud's wallet.** As section 10. One stop row for the press
   and the read, both cleared by Dismiss; Close and Withdraw are on before
   any read.
 - **The deposit's file** (`Remote.swift`, `ConversationStore.key`). Sealed
@@ -1944,7 +1964,7 @@ card's start and the door's request whose app leaves have checks.
 
 - **Preparing's steps and the run's parts.** Section 9, corrected above.
 - **The run's worker.** Serving, resting, waking; waking is not shown.
-  A Local Llama answer served at the run's relay has no limit, and a
+  A Local answer served at the run's relay has no limit, and a
   rewrite's limit runs while it queues behind one.
 - **The payment disk on the Mac** (`PaymentDisk.swift`). Read off the
   image file, its first bytes and the keychain item. A disk with no key,
@@ -1956,9 +1976,9 @@ card's start and the door's request whose app leaves have checks.
   or the last refusal: an opening stage section 10 says is not there. A
   box's pass needs the Mac's listener open, so a taken port ends every
   agent task as "No connection". Before (21 November): nothing led from
-  there to the port. Now the task's card leads to Agents, whose line says
-  the port is in use and leads to the port in Settings' Advanced, then has Try Again
-  (Agents, above).
+  there to the port. Now the task's card leads to Connected Apps, whose line
+  says the port is in use and leads to the port in Settings' Advanced, then has
+  Try Again (Connected Apps, above).
 - **One door connection** (`Door.serve`, `Door.routing`). Reading the
   head, admitted, reading the body, then one named stage (`Routing`):
   preparing, dropped, sending, unread, answered. Before (21 November):

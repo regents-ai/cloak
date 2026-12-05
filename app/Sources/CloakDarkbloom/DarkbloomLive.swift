@@ -10,6 +10,7 @@ public enum Darkbloom {
     public static let cli = URL.homeDirectory.appending(path: ".darkbloom/bin/darkbloom")
     /// Darkbloom's installer, as its documented `curl -fsSL … | bash` fetches
     /// it (docs/provider/installation.md:30).
+    // A literal address, so it always parses.
     public static let installer = URL(string: "https://api.darkbloom.dev/install.sh")!
     /// The oldest release whose flags, files and control service Cloak was
     /// built against.
@@ -627,6 +628,7 @@ public struct DarkbloomControl: Sendable {
     }
 
     private func request(_ resource: String) -> URLRequest {
+        // The port is a number and every resource is a fixed path, so the address always parses.
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/control/v1/\(resource)")!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request

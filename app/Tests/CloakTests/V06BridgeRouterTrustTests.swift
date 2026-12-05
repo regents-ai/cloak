@@ -45,7 +45,7 @@ struct V06BridgeRouterTrustTests {
             return nil
         }
 
-        // Valid under Cloud allowed + disabled/permissive SpendPolicy.
+        // Valid under All modes + disabled/permissive SpendPolicy.
         let ok = CrossRailBridgePolicy.validate(
             quote: validArcToTempo,
             origin: .arcUSDC,
@@ -54,7 +54,7 @@ struct V06BridgeRouterTrustTests {
             spendPolicy: .disabled)
         #expect(violation(ok) == nil)
 
-        // Hard-blocked under Local Mac only and zkAPI only.
+        // Hard-blocked under Local only and Anon only.
         let blockedLocal = CrossRailBridgePolicy.validate(
             quote: validArcToTempo,
             origin: .arcUSDC,
@@ -188,15 +188,15 @@ struct V06BridgeRouterTrustTests {
             nearReady: true, veniceReady: true, boundlessReady: true, zkapiReady: true)
         let now = Date(timeIntervalSince1970: 1_796_000_000)
 
-        // Local Mac only -> strictly empty cloud plan.
+        // Local only -> strictly empty cloud plan.
         let localPlan = SmartPrivateRouter.plan(preset: .coding, availability: allReady, profile: .localOnly, now: now)
         #expect(localPlan.orderedRails.isEmpty)
 
-        // zkAPI only -> strictly [.zkapi] only.
+        // Anon only -> strictly [.zkapi] only.
         let anonPlan = SmartPrivateRouter.plan(preset: .fast, availability: allReady, profile: .anonCloud, now: now)
         #expect(anonPlan.orderedRails == [.zkapi])
 
-        // Cloud allowed + healthy -> coding prefers NEAR -> Boundless -> Venice -> zkAPI.
+        // All modes + healthy -> coding prefers NEAR AI -> Boundless -> Venice -> Anon Inference.
         let tracker = SmartRouterHealthTracker()
         let healthyPlan = SmartPrivateRouter.plan(
             preset: .coding, availability: allReady, profile: .privateCloud,
@@ -323,7 +323,7 @@ struct V06BridgeRouterTrustTests {
             receipts: [receipt, receipt], // verifies deduplication by turnID
             build: CloudReceiptBundle.BuildPosture(
                 release: "0.6.0-dev",
-                securityProfile: "Cloud allowed",
+                securityProfile: "All modes",
                 binarySHA256: "deadbeef",
                 appleCDHash: "cafebabe",
                 appleTeamID: "367G3Z7G3J",

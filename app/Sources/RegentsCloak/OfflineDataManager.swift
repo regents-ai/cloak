@@ -247,7 +247,7 @@ final class OfflineDataManager {
                 throw NSError(
                     domain: "sh.regents.cloak.offline",
                     code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Refused unsafe archive path in \(archive.lastPathComponent)."])
+                    userInfo: [NSLocalizedDescriptionKey: "Refused an unsafe file path in \(archive.lastPathComponent)."])
             }
         }
 
@@ -387,7 +387,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
     ) {
         guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
-            finish(.failure(NSError(domain: "sh.regents.cloak.offline", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response."])))
+            finish(.failure(NSError(domain: "sh.regents.cloak.offline", code: -1, userInfo: [NSLocalizedDescriptionKey: "The server sent an unreadable reply."])))
             return
         }
         // HTTP 416 with an existing .part means the file is already complete or stale.
@@ -398,7 +398,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
             finish(.failure(NSError(
                 domain: "sh.regents.cloak.offline",
                 code: 416,
-                userInfo: [NSLocalizedDescriptionKey: "Partial file out of range — click Download again to retry cleanly."])))
+                userInfo: [NSLocalizedDescriptionKey: "The partial download didn't match. Click Download to start again."])))
             return
         }
         guard http.statusCode == 200 || http.statusCode == 206 else {
@@ -406,7 +406,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
             finish(.failure(NSError(
                 domain: "sh.regents.cloak.offline",
                 code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))."])))
+                userInfo: [NSLocalizedDescriptionKey: "Download failed with server error \(http.statusCode)."])))
             return
         }
         do {
@@ -423,7 +423,7 @@ private final class ResumableDownloadDelegate: NSObject, URLSessionDataDelegate,
                     finish(.failure(NSError(
                         domain: "sh.regents.cloak.offline",
                         code: 206,
-                        userInfo: [NSLocalizedDescriptionKey: "Server returned an unexpected byte range — click Download again to restart cleanly."])))
+                        userInfo: [NSLocalizedDescriptionKey: "The server sent the wrong part of the file. Click Download to start again."])))
                     return
                 }
                 resuming = true

@@ -77,6 +77,7 @@ public enum Details {
                 try? await Task.sleep(for: deadline)
                 return .deadline
             }
+            // Two tasks were added, so the group has a first result.
             let first = await group.next()!
             group.cancelAll()
             return first

@@ -172,7 +172,7 @@ struct ExpiryGuardTests {
         #expect(harness.quoteCount == 0)
         #expect(guardObj.attemptedExpiry == nil)
         #expect(harness.attentionMessages.count == 1)
-        #expect(harness.attentionMessages[0].contains("temporarily paused"))
+        #expect(harness.attentionMessages[0].contains("paused by the operator"))
 
         // Operator unpauses vault -> ExpiryGuard automatically retries and succeeds!
         harness.block = nil

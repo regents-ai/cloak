@@ -1,92 +1,95 @@
-import AppKit
 import CloakChat
 import Foundation
 import Observation
-import os
-import UserNotifications
 
-/// Live macOS notification permission state for proactive zkAPI 30-day expiry reminders.
+/// Whether macOS lets deposit expiry alerts through, as Funds and Trust &
+/// Proofs show it. Notices themselves go through `Notifier`.
 enum ExpiryNotificationPermission: Equatable, Sendable {
     case authorized
     case notDetermined
     case denied
     case unavailable
 
-    var label: String {
-        switch self {
-        case .authorized: "Armed (10d, 5d, 2d, 24h alerts)"
-        case .notDetermined: "Not enabled yet"
-        case .denied: "Blocked in macOS Settings"
-        case .unavailable: "Unavailable in unsigned/CLI run"
-        }
-    }
-
     @MainActor
     static func check() async -> ExpiryNotificationPermission {
-        guard Bundle.main.bundleIdentifier != nil else { return .unavailable }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional: return .authorized
-        case .denied: return .denied
-        case .notDetermined: return .notDetermined
-        @unknown default: return .notDetermined
-        }
+        await Notifier.shared.refresh()
+        return current
     }
 
+    /// Asks for permission (from the Enable Alerts press) and schedules the
+    /// reminders left before `expiry`.
     @MainActor
     static func requestAndSchedule(for expiry: Date?) async -> ExpiryNotificationPermission {
-        guard Bundle.main.bundleIdentifier != nil else { return .unavailable }
-        let center = UNUserNotificationCenter.current()
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        if granted, let expiry {
-            let reminders = ExpiryGuard.reminders(for: expiry, now: .now)
-            center.removePendingNotificationRequests(withIdentifiers: ExpiryGuard.notificationIDs)
-            for item in reminders {
-                let content = UNMutableNotificationContent()
-                content.title = item.title
-                content.body = item.body
-                content.sound = .default
-                let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireAt)
-                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-                try? await center.add(UNNotificationRequest(identifier: item.id, content: content, trigger: trigger))
-            }
+        await Notifier.shared.ask()
+        if current == .authorized {
+            ExpiryReminders.schedule(ExpiryGuard.reminders(for: expiry, now: .now))
         }
-        return await check()
+        return current
     }
 
     @MainActor
     static func sendTestAlert() async -> Bool {
-        guard Bundle.main.bundleIdentifier != nil else { return false }
-        let center = UNUserNotificationCenter.current()
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        guard granted else { return false }
-        let content = UNMutableNotificationContent()
-        content.title = "Cloak expiry alerts are armed"
-        content.body = "You'll be notified 10, 5, 2, and 1 day before any zkAPI deposit reaches its 30-day limit."
-        content.sound = .default
-        let request = UNNotificationRequest(
-            identifier: "sh.regents.cloak.expiry.test",
-            content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
-        return (try? await center.add(request)) != nil
+        await Notifier.shared.ask()
+        guard current == .authorized else { return false }
+        Notifier.shared.post(
+            id: "sh.regents.cloak.expiry.test", title: "Cloak expiry alerts are on",
+            body: "You'll be told 10, 5, 2 and 1 day before a deposit reaches its 30-day limit.")
+        return true
     }
 
     @MainActor
     static func openSystemNotificationSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-            NSWorkspace.shared.open(url)
+        Notifier.shared.openSystemSettings()
+    }
+
+    @MainActor
+    private static var current: ExpiryNotificationPermission {
+        switch Notifier.shared.permission {
+        case .allowed: .authorized
+        case .undecided: .notDetermined
+        case .refused: .denied
+        case .unavailable: .unavailable
         }
+    }
+}
+
+/// The deposit's expiry reminders, scheduled through `Notifier`.
+@MainActor
+private enum ExpiryReminders {
+    /// Replaces the reminders scheduled with `reminders`.
+    static func schedule(_ reminders: [ExpiryReminder]) {
+        Notifier.shared.removePending(ExpiryGuard.notificationIDs)
+        guard !reminders.isEmpty else { return }
+        Task {
+            await askForDeposit()
+            for item in reminders {
+                Notifier.shared.post(id: item.id, title: item.title, body: item.body, at: item.fireAt)
+            }
+        }
+    }
+
+    /// Tells the deposit's owner that something in Funds needs them now.
+    static func attention(_ body: String) {
+        Task {
+            await askForDeposit()
+            Notifier.shared.post(id: ExpiryGuard.autoWithdrawFailureID, title: "Action needed in Funds", body: body)
+        }
+    }
+
+    /// A deposit that can expire is the one case where Cloak asks macOS
+    /// without a press: its owner has money that leaves reach at the limit,
+    /// and must be able to hear of it before then.
+    private static func askForDeposit() async {
+        await Notifier.shared.refresh()
+        if Notifier.shared.permission == .undecided { await Notifier.shared.ask() }
     }
 }
 
 extension ExpiryGuard {
     /// Wires `CloakChat.ExpiryGuard` to live `Payer`, `AppSettings`, `Observations`, and
-    /// macOS `UNUserNotificationCenter` notifications.
+    /// `Notifier`'s notices, which go out only while they are allowed.
     @MainActor
     convenience init(payer: Payer, settings: AppSettings) {
-        let logger = Logger(subsystem: "sh.regents.cloak.app", category: "expiry")
-        let notifier = ExpiryNotificationBridge(logger: logger)
-
         let isBusy: @MainActor () -> Bool = {
             payer.queue.sending
                 || payer.queue.held
@@ -118,10 +121,10 @@ extension ExpiryGuard {
                 return payer.stop != nil || payer.withdrawal?.phase == "waiting_funds"
             },
             syncNotifications: { reminders in
-                notifier.sync(reminders)
+                ExpiryReminders.schedule(reminders)
             },
             notifyAttention: { body in
-                notifier.postAttention(body)
+                ExpiryReminders.attention(body)
             },
             formatWei: { Ether.text(wei: $0) }
         ))
@@ -140,65 +143,5 @@ extension ExpiryGuard {
             }
         }
         attachWatch(task)
-    }
-}
-
-@MainActor
-private final class ExpiryNotificationBridge {
-    private let logger: Logger
-    private var notificationTask: Task<Void, Never>?
-
-    init(logger: Logger) {
-        self.logger = logger
-    }
-
-    deinit {
-        notificationTask?.cancel()
-    }
-
-    func sync(_ reminders: [ExpiryReminder]) {
-        // UNUserNotificationCenter requires a bundled app identifier.
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        notificationTask?.cancel()
-        notificationTask = nil
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: ExpiryGuard.notificationIDs)
-        guard !reminders.isEmpty else { return }
-
-        notificationTask = Task { [logger] in
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            guard granted, !Task.isCancelled else { return }
-            for item in reminders {
-                guard !Task.isCancelled else { return }
-                let content = UNMutableNotificationContent()
-                content.title = item.title
-                content.body = item.body
-                content.sound = .default
-                let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireAt)
-                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-                let request = UNNotificationRequest(identifier: item.id, content: content, trigger: trigger)
-                do {
-                    try await center.add(request)
-                } catch {
-                    logger.error("could not schedule expiry alert: \(String(describing: error), privacy: .public)")
-                }
-            }
-        }
-    }
-
-    func postAttention(_ body: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
-        let center = UNUserNotificationCenter.current()
-        Task { [logger] in
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Action needed: zkAPI auto-withdraw"
-            content.body = body
-            content.sound = .default
-            let request = UNNotificationRequest(identifier: ExpiryGuard.autoWithdrawFailureID, content: content, trigger: nil)
-            try? await center.add(request)
-            logger.notice("posted auto-withdraw attention alert")
-        }
     }
 }

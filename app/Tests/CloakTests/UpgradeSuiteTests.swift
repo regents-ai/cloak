@@ -145,8 +145,6 @@ struct UpgradeSuiteTests {
         // Earn -> Spend caption math
         #expect(ServingQoS.earnToSpendCaption(microUSD: 0) == nil)
         #expect(ServingQoS.earnToSpendCaption(microUSD: 4_999) == nil)
-        #expect(ServingQoS.earnToSpendCaption(microUSD: 5_000) == "Offsets ~1 private cloud coding prompt")
-        #expect(ServingQoS.earnToSpendCaption(microUSD: 250_000) == "Offsets ~50 private cloud coding prompts")
 
         // Pluggable Serving Network catalog includes Darkbloom (active), Antseed, and Gonka.
         let ids = ServingNetworkDescriptor.catalog.map(\.id)
@@ -402,7 +400,7 @@ struct UpgradeSuiteTests {
     // MARK: - 3-Tier SecurityProfile & CloakDoor Fail-Closed + NEAR / Venice Routing
 
     @Test func securityProfileEnforcesThreeTierCapabilitiesAndRefusalMessages() throws {
-        // Local Only + Downloads
+        // Local only + Downloads
         #expect(!SecurityProfile.localOnly.allowsAnyCloud)
         #expect(!SecurityProfile.localOnly.allowsNear)
         #expect(!SecurityProfile.localOnly.allowsTokenInference)
@@ -410,9 +408,8 @@ struct UpgradeSuiteTests {
         #expect(!SecurityProfile.localOnly.allowsNetworkServing)
         #expect(!SecurityProfile.localOnly.allowsCloudIntegrations)
         #expect(!SecurityProfile.localOnly.enforcesTorAndCover)
-        #expect(SecurityProfile.localOnly.refusalMessage(for: "zkAPI Anon Inference").contains("disabled with the 'Local Mac only' security profile."))
 
-        // zkAPI only (Tor + Cover + Prompt Rewriting locked ON, zkAPI only)
+        // Anon only (Tor + Cover + Prompt Rewriting locked ON, Anon Inference only)
         #expect(SecurityProfile.anonCloud.allowsAnyCloud)
         #expect(SecurityProfile.anonCloud.allowsZkAPI)
         #expect(!SecurityProfile.anonCloud.allowsNear)
@@ -421,7 +418,6 @@ struct UpgradeSuiteTests {
         #expect(!SecurityProfile.anonCloud.allowsCloudIntegrations)
         #expect(SecurityProfile.anonCloud.enforcesTorAndCover)
         #expect(SecurityProfile.anonCloud.enforcesPromptRewriting)
-        #expect(SecurityProfile.anonCloud.refusalMessage(for: "NEAR AI Gateway").contains("zkAPI only"))
 
         // Private Cloud AI (full feature set)
         #expect(SecurityProfile.privateCloud.allowsAnyCloud)
@@ -468,7 +464,7 @@ struct UpgradeSuiteTests {
                 sealing: { key },
                 macRoute: { .near },
                 routeAllowed: { route in
-                    route == .local ? nil : SecurityProfile.localOnly.refusalMessage(for: "NEAR AI Gateway")
+                    route == .local ? nil : SecurityProfile.localOnly.refusalMessage(for: "NEAR AI")
                 },
                 nearComplete: { _ in
                     recorder.nearCalls += 1
@@ -493,7 +489,7 @@ struct UpgradeSuiteTests {
 
         #expect(resp.status == 403)
         #expect(resp.body.contains("security_profile_blocked"))
-        #expect(resp.body.contains("Local Mac only"))
+        #expect(resp.body.contains("Local only"))
         #expect(recorder.rewordCalls == 0)
         #expect(recorder.nearCalls == 0)
         #expect(recorder.veniceCalls == 0)

@@ -55,9 +55,9 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
 
     public var modeLabel: String {
         switch activeMode {
-        case "near": "NEAR AI Gateway"
-        case "token": "Token Inference"
-        case "v": "zkAPI Anon Inference"
+        case "near": "NEAR AI"
+        case "token": "Private Cloud"
+        case "v": "Anon Inference"
         default: "Local"
         }
     }
@@ -165,6 +165,7 @@ public enum WidgetBridge {
     }
 
     public static func actionURL(for command: WidgetCommand) -> URL {
+        // The scheme and every command name are fixed letters, so the address always parses.
         URL(string: "\(urlScheme)://action/\(command.rawValue)")!
     }
 

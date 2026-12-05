@@ -32,6 +32,7 @@ struct CreditsView: View {
 
             init(_ title: String, _ raw: String) {
                 self.title = title
+                // Every address passed here is a literal in this file, so it always parses.
                 self.url = URL(string: raw)!
             }
         }
@@ -46,7 +47,7 @@ struct CreditsView: View {
     private static let integrations: [Entry] = [
         Entry(
             name: "Venice AI",
-            summary: "Zero-data-retention inference and x402 Base USDC payments for Token Inference.",
+            summary: "Zero-data-retention inference and x402 Base USDC payments for Private Cloud.",
             license: nil,
             links: [
                 .init("Website", "https://venice.ai"),
@@ -67,7 +68,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "NEAR AI & Dstack",
-            summary: "Intel TDX and NVIDIA GPU hardware-attested enclaves and Trace Commons integration for NEAR AI Gateway mode.",
+            summary: "Intel TDX and NVIDIA GPU hardware-attested enclaves and Trace Commons integration for NEAR AI.",
             license: nil,
             links: [
                 .init("NEAR AI Cloud", "https://cloud.near.ai"),
@@ -78,7 +79,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "Open Anonymity (zkAPI)",
-            summary: "Zero-knowledge unlinkable ETH payments powering zkAPI Anon Inference, inspired by Vitalik Buterin.",
+            summary: "Zero-knowledge unlinkable ETH payments powering Anon Inference, inspired by Vitalik Buterin.",
             license: "MIT",
             links: [
                 .init("Docs", "https://zkapi.openanonymity.ai"),
@@ -100,7 +101,7 @@ struct CreditsView: View {
     private static let engines: [Entry] = [
         Entry(
             name: "vmlx-swift & Apple MLX",
-            summary: "Pure-Swift MLX, JANGH2, and DSpark speculative decoding runtime for Local Mode (Fast).",
+            summary: "Pure-Swift MLX, JANGH2, and DSpark speculative decoding runtime for Local (Fast).",
             license: "MIT",
             links: [
                 .init("Osaurus", "https://osaurus.ai"),
@@ -161,7 +162,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "Newmean PII Medium",
-            summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Privacy Shield.",
+            summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Firewall.",
             license: "Apache-2.0",
             links: [
                 .init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium"),
@@ -181,7 +182,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "Pi Coding Agent",
-            summary: "Autonomous coding agent harness running inside Cloak's sealed Linux micro-VM.",
+            summary: "Autonomous coding agent harness running inside Cloak's sealed Linux system.",
             license: "MIT",
             links: [
                 .init("GitHub", "https://github.com/earendil-works/pi"),
@@ -189,7 +190,7 @@ struct CreditsView: View {
         ),
         Entry(
             name: "Node.js",
-            summary: "Linux arm64 runtime executing Pi inside the ephemeral micro-VM.",
+            summary: "Linux arm64 runtime executing Pi inside the short-lived Linux system.",
             license: "MIT",
             links: [
                 .init("Website", "https://nodejs.org"),
@@ -216,6 +217,10 @@ struct CreditsView: View {
 
     private static let localColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
     private static let cloudColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 2)
+    // Literal addresses, so each one always parses.
+    private static let siteURL = URL(string: "https://regents.sh/cloak")!
+    private static let xURL = URL(string: "https://x.com/regents_sh")!
+    private static let feedbackURL = URL(string: "https://regents.sh/patchbay/cloak")!
 
     var body: some View {
         VStack(spacing: 0) {
@@ -254,7 +259,7 @@ struct CreditsView: View {
                     }
                     .padding(.vertical, 4)
                 } header: {
-                    Text("Inference Serving")
+                    Text("Darkbloom Earn")
                 } footer: {
                     Text("Serve local Apple silicon inference for your Mac apps or earn payouts on Darkbloom.")
                 }
@@ -274,11 +279,11 @@ struct CreditsView: View {
                 if Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md") != nil {
                     Button("Full License Notices…") { showingNotices = true }
                 }
-                Link("regents.sh/cloak", destination: URL(string: "https://regents.sh/cloak")!)
+                Link("regents.sh/cloak", destination: Self.siteURL)
                     .font(.callout)
-                Link("@regents_sh", destination: URL(string: "https://x.com/regents_sh")!)
+                Link("@regents_sh", destination: Self.xURL)
                     .font(.callout)
-                Link("Feedback", destination: URL(string: "https://regents.sh/patchbay/cloak")!)
+                Link("Feedback", destination: Self.feedbackURL)
                     .font(.callout)
                 Spacer()
                 Button("Done") {

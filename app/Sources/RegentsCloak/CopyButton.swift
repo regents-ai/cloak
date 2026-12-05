@@ -6,8 +6,9 @@ import SwiftUI
 /// "Copied" for VoiceOver, which also says it, before it goes back. The
 /// symbol changes with a cross-fade under Reduce Motion. A text read at the
 /// press that comes back nil copies nothing and shows nothing. `side` is
-/// the square that answers the pointer: 24 points beside a line of text,
-/// 28 beside a `SymbolButton`.
+/// the square that answers the pointer at the usual text size: 24 points
+/// beside a line of text, 28 beside a `SymbolButton`. It grows with the
+/// Mac's text size.
 struct CopyButton: View {
     let title: String
     let side: CGFloat
@@ -15,6 +16,8 @@ struct CopyButton: View {
     /// When the last copy landed, while its checkmark shows.
     @State private var copied: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// How much the Mac's text size enlarges the square.
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     init(_ title: String = "Copy", side: CGFloat = 24, text: String) {
         self.init(title, side: side) { text }
@@ -34,7 +37,7 @@ struct CopyButton: View {
             Label(name, systemImage: copied == nil ? "doc.on.doc" : "checkmark")
                 .labelStyle(.iconOnly)
                 .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                .frame(width: side, height: side)
+                .frame(width: side * scale, height: side * scale)
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
@@ -49,8 +52,7 @@ struct CopyButton: View {
 
     private func copy() async {
         guard let text = await text() else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        Clipboard.copy(text)
         withAnimation { copied = .now }
         AccessibilityNotification.Announcement("Copied").post()
     }

@@ -15,24 +15,25 @@ struct DarkbloomMonitorSection: View {
             let memoryUsed = loadedModels.compactMap(\.memoryGb).reduce(0, +)
             let live = snapshot.liveMetrics
             Section("Live Monitor") {
-                LabeledContent("Provider Health") {
+                LabeledContent("Health") {
                     if snapshot.state == "running" {
                         if mode.setup.job?.mode == .onlyMe {
-                            Label("Local Only · Healthy", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            StatusPill("Healthy", .ready)
                         } else if routableCount > 0 {
-                            Label("Routable (\(routableCount) model\(routableCount == 1 ? "" : "s"))", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            HStack(spacing: 6) {
+                                StatusPill("Live", .ready)
+                                Text("\(routableCount) \(routableCount == 1 ? "model" : "models")")
+                                    .foregroundStyle(.secondary)
+                            }
                         } else if snapshot.providerStatus == "untrusted" {
-                            Label("Awaiting Verification", systemImage: "exclamationmark.triangle.fill")
-                                .symbolRenderingMode(.multicolor)
+                            StatusPill("Not verified", .attention)
+                        } else if let status = snapshot.providerStatus {
+                            StatusPill(status.capitalized, .attention)
                         } else {
-                            Text(snapshot.providerStatus?.capitalized ?? "Joining Network")
-                                .foregroundStyle(.secondary)
+                            StatusPill("Joining", .working)
                         }
                     } else {
-                        Text(snapshot.state.capitalized)
-                            .foregroundStyle(.secondary)
+                        StatusPill(snapshot.state.capitalized, .off)
                     }
                 }
                 if let budget = snapshot.memory.pinBudgetGb {
@@ -41,7 +42,7 @@ struct DarkbloomMonitorSection: View {
                     let totalRAMGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
                     let combinedGB = cloakGB + memoryUsed
                     VStack(alignment: .leading, spacing: 5) {
-                        LabeledContent("Model Memory") {
+                        LabeledContent("Memory") {
                             if snapshot.state == "running", memoryUsed == 0 {
                                 Text("0.0 / \(effectiveBudget, format: .number.precision(.fractionLength(1))) GB · loads on demand")
                                     .monospacedDigit()
@@ -54,7 +55,8 @@ struct DarkbloomMonitorSection: View {
                         }
                         ProgressView(value: min(combinedGB, max(totalRAMGB, 1)), total: max(totalRAMGB, 1))
                             .tint(combinedGB > totalRAMGB * 0.85 ? .orange : .green)
-                        Text("RAM Budget: Cloak \(cloakGB, format: .number.precision(.fractionLength(1))) GB + Darkbloom \(memoryUsed, format: .number.precision(.fractionLength(1))) GB of \(totalRAMGB, format: .number.precision(.fractionLength(0))) GB unified RAM\(idleMaxRAMGB > 0 ? " (cap \(idleMaxRAMGB) GB)" : "")")
+                            .accessibilityLabel("Memory")
+                        Text("Cloak \(cloakGB, format: .number.precision(.fractionLength(1))) GB + Darkbloom \(memoryUsed, format: .number.precision(.fractionLength(1))) GB of \(totalRAMGB, format: .number.precision(.fractionLength(0))) GB RAM\(idleMaxRAMGB > 0 ? ", capped at \(idleMaxRAMGB) GB" : "")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -62,12 +64,12 @@ struct DarkbloomMonitorSection: View {
                 }
                 if let tps = live?.resolvedTPS {
                     LabeledContent("Throughput") {
-                        Text("\(tps, format: .number.precision(.fractionLength(1))) tok/s")
+                        Text("\(tps, format: .number.precision(.fractionLength(1))) tokens/s")
                             .monospacedDigit()
                     }
                 }
                 if let served = live?.resolvedRequests ?? snapshot.activity?.resolvedRequests {
-                    LabeledContent("Served Requests") {
+                    LabeledContent("Requests") {
                         if let active = live?.resolvedActive, active > 0 {
                             Text("\(served.formatted()) (\(active) active)")
                                 .monospacedDigit()
@@ -94,20 +96,20 @@ struct DarkbloomMonitorSection: View {
                     }
                 }
                 if let uptime = live?.uptimeSeconds {
-                    LabeledContent("Daemon Uptime") {
+                    LabeledContent("Uptime") {
                         Text(Duration.seconds(uptime).formatted(.units(allowed: [.days, .hours, .minutes], width: .abbreviated)))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 } else if let startedAt = snapshot.activity?.startedAt, startedAt > 0, snapshot.state == "running" {
                     let startDate = Date(timeIntervalSince1970: startedAt)
-                    LabeledContent("Daemon Uptime") {
+                    LabeledContent("Uptime") {
                         Text(timerInterval: startDate...Date.distantFuture, countsDown: false)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 } else if let since = mode.connectedSince {
-                    LabeledContent("Stream Connected") {
+                    LabeledContent("Connected") {
                         Text(timerInterval: since...Date.distantFuture, countsDown: false)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -127,7 +129,7 @@ private struct DarkbloomHeartbeatRow: View {
     var body: some View {
         TimelineView(.periodic(from: beat, by: 5)) { context in
             let age = max(0, Int(context.date.timeIntervalSince(beat)))
-            LabeledContent("Last Heartbeat") {
+            LabeledContent("Last Update") {
                 Text(age < 5 ? "Just now" : "\(age)s ago")
                     .monospacedDigit()
                     .foregroundStyle(age > 15 ? .orange : .secondary)

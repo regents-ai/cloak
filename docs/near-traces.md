@@ -8,7 +8,7 @@ Research for the Cloak chief, 20 Nov 2026. Read only: no repository file changed
 
 - **Sean is partly right.** NEAR's own apps can share traces automatically, but only after the person turns sharing on. The NEAR AI Cloud service that Cloak's NEAR chats use shares nothing when it answers a request.
 - **The documented way for another app to share** is to write each session as a file in a format called Letta Trajectory, into a folder the person adds to NEAR's Gateway Mac app under "Exported traces". The Gateway removes secrets, shows the trace before and after, waits for the person's approval every time, and uploads it with the person's own NEAR AI account.
-- **Recommended design.** A "Share traces" switch in the NEAR wallet sheet, off at first. While it's on, a NEAR chat's menu offers "Share Trace", which writes that one chat into Cloak's traces folder. Cloak itself sends nothing over the network for sharing. The Gateway does the checking, the asking and the upload.
+- **Recommended design.** A "Share traces" switch in the Funds sheet's NEAR AI part, off at first. While it's on, a NEAR chat's menu offers "Share Trace", which writes that one chat into Cloak's traces folder. Cloak itself sends nothing over the network for sharing. The Gateway does the checking, the asking and the upload.
 - **Two things are unproven until someone tries one real chat.** Nobody knows yet whether the commons accepts an ordinary chat (its terms and wording are about coding agents), or whether a chat earns any credit. Trying it needs a NEAR AI sign-in in the Gateway, and that is Sean's step.
 - **"See where your tokens go".** In the Gateway this means a log on the Mac of each call's model, tokens and cost. Cloak already receives NEAR's token counts with every answer and throws them away. Keeping them and showing them is the smallest true version.
 
@@ -110,7 +110,7 @@ Saved copies are under `/tmp/cloak-build/near-traces-ref/`. All were fetched ano
   - Probably as a well-formed trace. Acceptance itself is unverified.
   - It would be "medium" risk at least, because it is all message text. Medium may be held for human review (`repo/docs/trace-spec.md:354`), though the same document says redaction alone is "not evidence against admission" (`:200`).
   - My own reasoning, unverified: the answers were written by Qwen3.8-27B, the same model that scores them. Its own text is unsurprising to it, so a chat may fall under the 1.5 perplexity floor and earn nothing. Only a real try settles this.
-- **Would a Cloak Agent task be accepted?** The question doesn't arise. Agent runs only in V and Token Inference, never in NEAR mode (decision 26, `/Users/sean/Documents/regent/repos/cloak/docs/plan.md:3382-3388`). Cloak also keeps only each step's tool name and a short detail, not full tool results (`/Users/sean/Documents/regent/repos/cloak/app/Sources/CloakChat/Conversation.swift:50-77`).
+- **Would a Cloak Agent task be accepted?** The question doesn't arise. Agent runs only in Anon Inference and Private Cloud, never in NEAR AI (decision 26, `/Users/sean/Documents/regent/repos/cloak/docs/plan.md:3382-3388`). Cloak also keeps only each step's tool name and a short detail, not full tool results (`/Users/sean/Documents/regent/repos/cloak/app/Sources/CloakChat/Conversation.swift:50-77`).
 
 ## 3. Does NEAR share anything automatically when it answers?
 
@@ -189,7 +189,7 @@ The file Cloak writes, `<chat id>.json`:
 
 | Never | How |
 | --- | --- |
-| Share a V, Token Inference, Local Llama or Agent chat | "Share Trace" appears only on chats marked NEAR (`Conversation.near == true`), and the writer takes only those. V, Token Inference, Local Llama and Agent chats never carry that mark. |
+| Share an Anon Inference, Private Cloud, Local or Agent chat | "Share Trace" appears only on chats marked NEAR (`Conversation.near == true`), and the writer takes only those. Anon Inference, Private Cloud, Local and Agent chats never carry that mark. |
 | Share without the box on | The menu item exists only while the box is on. Turning the box off deletes Cloak's files (after asking, if there are any). |
 | Share a chat from before the box was on, unless picked | Nothing writes a file except the person choosing "Share Trace" on that one chat. There is no "share all", no background pass, and nothing happens when the box is turned on. |
 | Send anything itself | Cloak has no network code for sharing. Only the Gateway uploads, and only after the person approves in the Gateway. |
@@ -197,9 +197,9 @@ The file Cloak writes, `<chat id>.json`:
 
 ### 5.4 Where it sits, the states, and the exact words
 
-All of it is in the NEAR wallet sheet (`/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/WalletView.swift:141-167`, `NearPayment`) and the chat list's menu (`/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/ChatView.swift:103-105`). Symbols sit on the surface and words go in tooltips, following Sean's "symbols over words".
+All of it is in the Funds sheet's NEAR AI part (`/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/WalletView.swift:141-167`, `NearPayment`) and the chat list's menu (`/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/Chat/ChatSidebar.swift`). Symbols sit on the surface and words go in tooltips, following Sean's "symbols over words".
 
-**NEAR wallet sheet: a second section below "Key".**
+**Funds sheet, NEAR AI part: a second section below "Key".**
 
 | State | What shows |
 | --- | --- |
@@ -259,7 +259,7 @@ The Gateway may add folders through a file picker, and `~/Library` is hidden in 
 | `/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/AppSettings.swift` | One setting, `nearTraces`, off by default |
 | `/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/WalletView.swift` | The second section in `NearPayment`: toggle, Folder, Traces, footer, dialog |
 | `/Users/sean/Documents/regent/repos/cloak/app/Sources/CloakChat/NearTrace.swift` (new) | Builds the trajectory from a NEAR conversation using the same rule as `Remote.messages`; writes, lists and removes files; sets up the folder |
-| `/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/ChatView.swift` | Share Trace and Remove Trace in the menu, the row symbol, the Not saved alert |
+| `/Users/sean/Documents/regent/repos/cloak/app/Sources/RegentsCloak/Chat/ChatSidebar.swift` | Share Trace and Remove Trace in the menu, the row symbol, the Not saved alert |
 | CloakChat tests | After it works: the file has only answered turns and only the sent text, and nothing is written for a chat that isn't NEAR |
 | `/Users/sean/Documents/regent/repos/cloak/README.md`, `/Users/sean/Documents/regent/repos/cloak/docs/state-machines.md` | Wherever they say what leaves the Mac |
 
@@ -285,7 +285,7 @@ Items 1, 2 and 4 are settled by one real try: Sean signs in to the Gateway, adds
 ## 8. Decisions only Sean can make
 
 **1. Build the "Share traces" box this way?**
-- **What changes:** the Cloak Mac app (the NEAR wallet sheet and the chat list's menu), and the Cloak README. NEAR's Gateway does all the uploading, with the person's own NEAR AI account.
+- **What changes:** the Cloak Mac app (the Funds sheet's NEAR AI part and the chat list's menu), and the Cloak README. NEAR's Gateway does all the uploading, with the person's own NEAR AI account.
 - **a)** Build it as designed: Cloak writes picked NEAR chats into a folder, and the Gateway asks before each one goes.
 - **b)** Hold until a real try (decision 3) shows a Cloak chat is accepted and earns something.
 - **c)** Build Cloak's own uploader instead. That means weeks of work, a second sign-in inside Cloak, and an undocumented route.

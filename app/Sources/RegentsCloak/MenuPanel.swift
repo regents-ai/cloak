@@ -10,7 +10,7 @@ import SwiftUI
 /// `NSStatusItemExpandedInterfaceDelegate` + `NSStatusItemExpandedInterfaceSession`.
 ///
 /// Compact everyday menu answering three quick questions:
-/// 1. What can I do now? (Ask Cloak, Open Chat, Connected Apps, Models & Settings)
+/// 1. What can I do now? (Ask Cloak, Open Chat, Connected Apps, Settings)
 /// 2. Is anything working or spending? (Accurate activity status, conditional downloads/spend/serving)
 /// 3. How do I stop connected apps? (Precise Pause/Resume Connected Apps control)
 @MainActor
@@ -28,6 +28,9 @@ final class MenuPanelController: NSObject {
         let tryCloudModel: () -> Void
         let selectMode: (Chat.Kind) -> Void
         let activeMode: () -> Chat.Kind
+        /// When an answer last arrived in a saved chat that still exists.
+        let lastChat: () -> Date?
+        let continueLastChat: () -> Void
         let fundsBadge: () -> String?
         let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
         #if DARKBLOOM
@@ -40,6 +43,8 @@ final class MenuPanelController: NSObject {
     fileprivate final class PanelState {
         var selectedMode: Chat.Kind = .llama
         var choosingCloudFor: UUID?
+        /// Read as the panel opens: the way back shows a time, never a title.
+        var lastChat: Date?
     }
 
     private let supervisor: Supervisor
@@ -130,9 +135,11 @@ final class MenuPanelController: NSObject {
             return
         }
 
+        Speed.untilDrawn("menu panel")
         hideGeneration &+= 1
         state.choosingCloudFor = nil
         state.selectedMode = actions.activeMode()
+        state.lastChat = actions.lastChat()
         anchorButtonWindow = statusItem.button?.window
         self.cancelSession = cancelSession
         isShowing = true
@@ -377,6 +384,8 @@ private struct MenuPanelView: View {
 
     @State private var draft = ""
     @State private var cloudSaveError: String?
+    /// The memory chip's column, which grows with its caption.
+    @ScaledMetric(relativeTo: .caption) private var chipWidth: CGFloat = 14
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -396,12 +405,12 @@ private struct MenuPanelView: View {
         CloakMenuStatus.resolve(actions.menuStatusSnapshot())
     }
 
-    private var statusColor: Color {
+    private var statusTone: Tone {
         switch statusPresentation.tone {
-        case .ready: .green
-        case .active: .accentColor
-        case .warning: .orange
-        case .error: .red
+        case .ready: .ready
+        case .active: .working
+        case .warning: .attention
+        case .error: .blocked
         }
     }
 
@@ -530,18 +539,14 @@ private struct MenuPanelView: View {
                     actions.showDarkbloom()
                 } label: {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 6, height: 6)
-                        Text("Serving while idle")
+                        Text("Darkbloom Earn")
                             .font(.caption.weight(.medium))
                         Spacer(minLength: 0)
-                        Text("Active")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        StatusPill("Earning", .ready)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
@@ -563,17 +568,10 @@ private struct MenuPanelView: View {
 
     private var headerSection: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Cloak")
-                        .font(.headline)
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 7, height: 7)
-                }
-                Text(statusPresentation.title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text("Cloak")
+                    .font(.headline)
+                StatusPill(statusPresentation.title, statusTone)
             }
             Spacer(minLength: 8)
             if settings.doorPaused {
@@ -625,6 +623,7 @@ private struct MenuPanelView: View {
             if case .downloading(let done, let total) = state, total > 0 {
                 ProgressView(value: Double(done), total: Double(total))
                     .controlSize(.small)
+                    .accessibilityLabel("Download")
             }
         }
         .padding(.horizontal, 10)
@@ -643,7 +642,7 @@ private struct MenuPanelView: View {
             let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
             return "Downloading \(pack.title) (\(doneText) / \(totalText))…"
         case .extracting:
-            return "Verifying \(pack.title) SHA-256…"
+            return "Checking \(pack.title)…"
         default:
             return pack.title
         }
@@ -656,6 +655,7 @@ private struct MenuPanelView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .font(.callout)
+                    .accessibilityHidden(true)
                 Text(reason.title(with: fix))
                     .font(.callout.weight(.medium))
                     .lineLimit(2)
@@ -713,6 +713,18 @@ private struct MenuPanelView: View {
 
     private var primaryActionsSection: some View {
         VStack(spacing: 6) {
+            if let last = state.lastChat {
+                PanelTileButton(
+                    title: "Continue Chat",
+                    symbol: "arrow.uturn.forward",
+                    badge: last.formatted(.relative(presentation: .named)),
+                    fill: surfaceFill,
+                    stroke: surfaceStroke
+                ) {
+                    dismiss()
+                    actions.continueLastChat()
+                }
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                 PanelTileButton(title: "Open Chat", symbol: "bubble.left", fill: surfaceFill, stroke: surfaceStroke) {
                     dismiss()
@@ -729,7 +741,7 @@ private struct MenuPanelView: View {
                 }
             }
             HStack(spacing: 6) {
-                PanelTileButton(title: "Models & Settings", symbol: "gearshape", fill: surfaceFill, stroke: surfaceStroke) {
+                PanelTileButton(title: "Settings", symbol: "gearshape", fill: surfaceFill, stroke: surfaceStroke) {
                     dismiss()
                     actions.showSettings()
                 }
@@ -758,13 +770,15 @@ private struct MenuPanelView: View {
                         Image(systemName: "cloud")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("Try a cloud model…")
+                            .accessibilityHidden(true)
+                        Text("Cloud Model…")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -781,16 +795,19 @@ private struct MenuPanelView: View {
             Image(systemName: "memorychip")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.green)
-                .frame(width: 14)
+                .frame(width: chipWidth)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(loaded.label)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
-                Text("Loaded in RAM · ~\(Memory.text(loaded.estimatedMemoryBytes))")
+                    .minimumScaleFactor(0.8)
+                Text("~\(Memory.text(loaded.estimatedMemoryBytes)) in memory")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
+            StatusPill("Loaded", .ready)
             Button("Unload") {
                 supervisor.unloadLocalModels()
             }
@@ -806,7 +823,7 @@ private struct MenuPanelView: View {
 
     private var pinnedCloudApps: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Private cloud through Cloak")
+            Text("Pinned Apps")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             ForEach(door.apps.filter(\.policy.pinnedToMenuBar)) { app in
@@ -816,9 +833,8 @@ private struct MenuPanelView: View {
                         Text(app.name)
                             .font(.callout.weight(.medium))
                             .lineLimit(1)
-                        Text(cloud.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .minimumScaleFactor(0.8)
+                        StatusPill(cloud.detail, cloud.tone)
                     }
                     Spacer(minLength: 4)
                     if cloud.needsProvider {
@@ -826,17 +842,17 @@ private struct MenuPanelView: View {
                             state.choosingCloudFor = state.choosingCloudFor == app.id ? nil : app.id
                         }
                         .controlSize(.small)
-                        .accessibilityLabel("Choose a private cloud provider for \(app.name)")
+                        .accessibilityLabel("Choose a cloud provider for \(app.name)")
                     } else {
-                        Toggle("Private cloud for \(app.name)", isOn: Binding(
+                        Toggle("Cloud for \(app.name)", isOn: Binding(
                             get: { cloud.enabled },
                             set: { on in saveCloudChoice(for: app) { $0.localOnly = !on } }))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.small)
                             .disabled(!cloud.canSwitch)
-                            .accessibilityLabel("Private cloud for \(app.name)")
-                            .tip("When off, new requests from this app through Cloak use only the local model.")
+                            .accessibilityLabel("Cloud for \(app.name)")
+                            .tip("Off sends this app's new requests to Local only.")
                     }
                 }
                 if state.choosingCloudFor == app.id && cloud.needsProvider {
@@ -864,7 +880,7 @@ private struct MenuPanelView: View {
     }
 
     private func saveCloudChoice(for app: AgentApp, _ change: (inout AgentAppPolicy) -> Void) {
-        cloudSaveError = door.updateAppPolicy(app.id, change) ? nil : "Couldn't save the private cloud setting for \(app.name)."
+        cloudSaveError = door.updateAppPolicy(app.id, change) ? nil : "Couldn't save the cloud setting for \(app.name)."
     }
 
     private var liveTrafficFeedSection: some View {
@@ -873,7 +889,8 @@ private struct MenuPanelView: View {
                 Image(systemName: "waveform.path.ecg")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("Live AI Traffic")
+                    .accessibilityHidden(true)
+                Text("Traffic")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -891,12 +908,12 @@ private struct MenuPanelView: View {
                     actions.inspectDoorRequest(req.id)
                 } label: {
                     HStack(alignment: .center, spacing: 7) {
-                        trafficStatusIcon(for: req)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 Text(door.sender(of: req))
                                     .font(.caption.weight(.medium))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                 if let dest = req.destination ?? req.route?.providerName {
                                     Text("→ \(dest)")
                                         .font(.caption2)
@@ -907,13 +924,14 @@ private struct MenuPanelView: View {
                             }
                             HStack(spacing: 5) {
                                 if let secret = req.blockedSecret {
-                                    Text("Blocked: \(secret)")
+                                    Text(secret)
                                         .font(.caption2.weight(.medium))
                                         .foregroundStyle(.red)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 } else {
                                     if let masked = req.shielded, masked > 0 {
-                                        Text("\(masked) PII masked")
+                                        Text("\(masked) masked")
                                             .font(.caption2.weight(.medium))
                                             .foregroundStyle(.teal)
                                     }
@@ -930,6 +948,7 @@ private struct MenuPanelView: View {
                             }
                         }
                         Spacer(minLength: 0)
+                        trafficPill(for: req)
                     }
                     .padding(.vertical, 3)
                     .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -944,30 +963,15 @@ private struct MenuPanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
     }
 
-    @ViewBuilder
-    private func trafficStatusIcon(for req: AgentRequest) -> some View {
-        if req.blockedSecret != nil {
-            Image(systemName: "shield.slash.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .frame(width: 14)
-        } else {
-            switch req.stage {
-            case .rewording, .sending:
-                ProgressView()
-                    .controlSize(.mini)
-                    .frame(width: 14)
-            case .answered:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .frame(width: 14)
-            case .stopped, .left:
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .frame(width: 14)
-            }
+    /// A request's state, as Connected Apps shows it.
+    private func trafficPill(for req: AgentRequest) -> StatusPill {
+        if req.blockedSecret != nil { return StatusPill("Blocked", .blocked) }
+        return switch req.stage {
+        case .rewording: StatusPill("Rewording", .working)
+        case .sending: StatusPill("Sending", .working)
+        case .answered: StatusPill("Answered", .ready)
+        case .stopped: StatusPill("Stopped", .attention)
+        case .left(let paid): StatusPill("Disconnected", paid ? .attention : .off)
         }
     }
 
@@ -975,7 +979,7 @@ private struct MenuPanelView: View {
         HStack(spacing: 10) {
             SkillPilotLink()
                 .font(.caption.weight(.medium))
-            FooterLinkButton(title: "Tour") {
+            FooterLinkButton(title: "Welcome") {
                 dismiss()
                 actions.showTour()
             }
@@ -1002,6 +1006,9 @@ private struct QuickDraftField: View {
     let stroke: Color
     let shape: ConcentricRectangle
     let submit: () -> Void
+    /// Send's symbol and the square it sits in, which grow with the field's text.
+    @ScaledMetric(relativeTo: .callout) private var sendSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .callout) private var sendSide: CGFloat = 22
 
     private var hasDraft: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1020,6 +1027,7 @@ private struct QuickDraftField: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
                 TextField("", text: $draft)
                     .textFieldStyle(.plain)
@@ -1027,6 +1035,7 @@ private struct QuickDraftField: View {
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .onSubmit(submit)
+                    .accessibilityLabel("Ask Cloak")
             }
             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
 
@@ -1034,7 +1043,7 @@ private struct QuickDraftField: View {
                 if hasDraft {
                     Button(action: submit) {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 18))
+                            .font(.system(size: sendSize))
                             .foregroundStyle(Color.accentColor)
                     }
                     .buttonStyle(.plain)
@@ -1043,9 +1052,10 @@ private struct QuickDraftField: View {
                     Text("↵")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: sendSide, height: sendSide)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -1063,6 +1073,8 @@ private struct PanelTileButton: View {
     let stroke: Color
     let action: () -> Void
     @State private var hovering = false
+    /// The symbol's column, which grows with the title.
+    @ScaledMetric(relativeTo: .callout) private var symbolWidth: CGFloat = 16
 
     var body: some View {
         Button(action: action) {
@@ -1070,10 +1082,12 @@ private struct PanelTileButton: View {
                 Image(systemName: symbol)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .frame(width: 16)
+                    .frame(width: symbolWidth)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 if let badge {
                     Text(badge)
@@ -1109,6 +1123,9 @@ struct CompactPrivacyToggleButton: View {
     let tip: String
     let action: () -> Void
     @State private var hovering = false
+    /// The symbol and its circle, which grow with the text beside them.
+    @ScaledMetric(relativeTo: .callout) private var symbolSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .callout) private var side: CGFloat = 26
 
     private var iconColor: Color {
         if isActive { return .green }
@@ -1124,11 +1141,11 @@ struct CompactPrivacyToggleButton: View {
                         .controlSize(.mini)
                 } else {
                     Image(systemName: symbol)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: symbolSize, weight: .semibold))
                         .foregroundStyle(iconColor)
                 }
             }
-            .frame(width: 26, height: 26)
+            .frame(width: side, height: side)
             .background(
                 isOn
                     ? Color.green.opacity(hovering ? 0.22 : 0.14)

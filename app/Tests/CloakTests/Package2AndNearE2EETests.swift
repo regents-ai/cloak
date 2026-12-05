@@ -129,11 +129,11 @@ struct Package2AndNearE2EETests {
 
         // Confirm immutable "What Cloak sent" receipt captured destination, E2EE v4, replacements, and restoration.
         let nearRequest = try #require(door.requests.first { $0.route == .near })
-        #expect(nearRequest.destination == "NEAR · Qwen3.8-27B")
+        #expect(nearRequest.destination == "NEAR AI · Qwen3.8-27B")
         #expect(nearRequest.projectName == "Project Alpha")
         #expect(nearRequest.restoredPlaceholderCount == 1)
         let receipt = try #require(nearRequest.sentReceipt)
-        #expect(receipt.destination == "NEAR · Qwen3.8-27B")
+        #expect(receipt.destination == "NEAR AI · Qwen3.8-27B")
         #expect(receipt.transport.contains("E2EE v4"))
         #expect(receipt.replacementCount >= 1)
         #expect(receipt.replacements.contains(where: { $0.original == "CedarRelay" }))

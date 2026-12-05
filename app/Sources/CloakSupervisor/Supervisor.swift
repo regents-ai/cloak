@@ -17,7 +17,7 @@ import Synchronization
 /// guest's sender is ready: the guest stays up while Running, and its end is
 /// a failure. The worker rests (`Relay.Resting`) once it has had nothing to
 /// reword for the time `restAfter` gives, and the next request starts a new
-/// one as the first was started. The sender is Token Inference's way to a
+/// one as the first was started. The sender is Private Cloud's way to a
 /// remote model, paid from the Tempo wallet (decisions 10 and 25 in
 /// docs/plan.md); the payer, which the guest runs with its payment disk
 /// (`PaymentDisk`), attached to every run, is V's, paid through zkAPI
@@ -60,7 +60,7 @@ public final class Supervisor {
             case .checking: "Checking files…"
             case .tor: "Connecting Tor…"
             case .rewriter: "Loading rewriter…"
-            case .guest: "Starting VM…"
+            case .guest: "Starting…"
             case .verifying: "Verifying checks…"
             }
         }
@@ -73,8 +73,8 @@ public final class Supervisor {
             case .rewriter: "Loading local prompt rewriter model into memory."
             case .guest:
                 cover
-                    ? "Booting isolated Linux VM and starting cover traffic."
-                    : "Booting isolated Linux VM."
+                    ? "Starting the isolated Linux system and cover traffic."
+                    : "Starting the isolated Linux system."
             case .verifying: "Verifying Tor routing, prompt rewriting, and isolation."
             }
         }
@@ -120,7 +120,7 @@ public final class Supervisor {
     /// Timestamp of the last automatic model unload triggered by macOS kernel memory pressure.
     public private(set) var lastMemoryPressureUnload: Date?
 
-    /// The worker for Local Llama chats while no run is up.
+    /// The worker for Local chats while no run is up.
     private var localWorker = LocalWorker.none
     /// The local model worker currently holding unified RAM, if any.
     public var loadedLocalModel: LoadedLocalModel? {
@@ -187,7 +187,7 @@ public final class Supervisor {
         var tasks = AgentTasks()
     }
 
-    /// The relay for Local Llama chats with one model (and optional LoRA),
+    /// The relay for Local chats with one model (and optional LoRA),
     /// outside a run's, made with the first message after the last one ended,
     /// and what follows its changes.
     private struct Local {
@@ -291,7 +291,7 @@ public final class Supervisor {
     /// Policy gate enforced before starting, resuming, or restarting cloud/Tor routing.
     /// Defaults to allowing start so headless tests work; the app wires this to
     /// `AppSettings.standard.securityProfile.allowsAnyCloud` so CLI (`cloak start`),
-    /// AppleScript, widgets, and every UI button fail closed in Local Only mode.
+    /// AppleScript, widgets, and every UI button fail closed under Local only.
     public var allowStart: () -> Bool = { true }
 
     /// Applies `event`. A command that does not apply in this phase changes
@@ -302,7 +302,7 @@ public final class Supervisor {
         switch event {
         case .start, .resume, .restart:
             if !allowStart() {
-                logger.notice("refused \(String(describing: event), privacy: .public): security profile is Local Only")
+                logger.notice("refused \(String(describing: event), privacy: .public): security profile is Local only")
                 return .localOnly
             }
         default:
@@ -410,7 +410,7 @@ public final class Supervisor {
 
     /// Rewords one message's texts through the worker in one call, exactly
     /// as the guest's daemon would (`Rewrite`). While Running, uses the run's
-    /// worker; while paused/ready (e.g. direct Token Inference with Tor off),
+    /// worker; while paused/ready (e.g. direct Private Cloud with Tor off),
     /// wakes the local rewriter worker directly on macOS without booting the
     /// Linux VM or Tor. The log has how it ended and how long it took, never
     /// the text.
@@ -457,7 +457,7 @@ public final class Supervisor {
         }
     }
 
-    /// `model`'s answer to the last of `messages`, a Local Llama chat's
+    /// `model`'s answer to the last of `messages`, a Local chat's
     /// conversation so far (`LocalLlama`). For the model that rewords while a
     /// run is up, it takes its turn at the run's worker, in order with
     /// rewording, and never gives way; otherwise it goes to the local relay
@@ -514,7 +514,7 @@ public final class Supervisor {
         }
     }
 
-    /// The reply of a Local Llama answer, or why there is none. `ending` is
+    /// The reply of a Local answer, or why there is none. `ending` is
     /// the local relay's, nil for the run's.
     private static func reply(of answer: Data?, cancelled: Bool, ending: Ending?) throws(AnswerStop) -> LocalAnswer {
         if let answer, answer.prefix(2) == Data([0, 200]), let reply = LocalLlama.answer(answer.dropFirst(2)) {
@@ -612,15 +612,15 @@ public final class Supervisor {
         case .loading:
             localWorker = .loading
         case .relay(.woke(let worker)):
-            logger.info("a worker is ready for Local Llama chats")
+            logger.info("a worker is ready for Local chats")
             localWorker = .up(worker.processIdentifier)
         case .relay(.rested):
-            logger.info("the worker for Local Llama chats rested")
+            logger.info("the worker for Local chats rested")
             localWorker = .none
         case .relay(.cannotWake):
             endLocal()
         case .relay(.exited(let end)):
-            logger.error("the worker for Local Llama chats ended (\(String(describing: end), privacy: .public))")
+            logger.error("the worker for Local chats ended (\(String(describing: end), privacy: .public))")
             endLocal()
         }
     }
@@ -655,7 +655,7 @@ public final class Supervisor {
     }
 
     /// One exchange with the pinned host `cloak-sender` helper over direct
-    /// HTTPS (no Tor, no Linux VM) when Token Inference's Tor toggle is off.
+    /// HTTPS (no Tor, no Linux VM) when Private Cloud's Tor toggle is off.
     public func exchangeDirect(
         request: @escaping @Sendable () throws -> Data, keep: @escaping @Sendable (Data) throws -> Void
     ) async throws -> Data {
@@ -675,7 +675,7 @@ public final class Supervisor {
     }
 
     /// One Venice request through the pinned host `cloak-sender` helper over
-    /// direct HTTPS (no Tor, no Linux VM) when Token Inference's Tor toggle is off.
+    /// direct HTTPS (no Tor, no Linux VM) when Private Cloud's Tor toggle is off.
     public func veniceDirect(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
         Sender.stream(try await directSender.connect(), request: request)
     }
@@ -738,7 +738,7 @@ public final class Supervisor {
         var lines = [String]()
         switch phase {
         case .running:
-            lines.append("Running: tor is up, the worker is up or resting, the guest opened its payment disk for V's payer, the startup check sent a rewrite through the guest, the daemon and the worker, and the sender is ready for Token Inference.")
+            lines.append("Running: tor is up, the worker is up or resting, the guest opened its payment disk for the Anon Inference payer, the startup check sent a rewrite through the guest, the daemon and the worker, and the sender is ready for Private Cloud.")
             lines.append(
                 cover == false
                     ? "Cover traffic is off: toggles live on the host without restarting Cloak."
@@ -747,12 +747,12 @@ public final class Supervisor {
             lines.append(
                 localWorker == .none
                     ? "Ready: the startup check passed and everything has stopped again."
-                    : "Ready: the startup check passed and everything has stopped again, but for the worker, which runs for Local Llama chats.")
+                    : "Ready: the startup check passed and everything has stopped again, but for the worker, which runs for Local chats.")
         case .paused:
             lines.append(
                 localWorker == .none
                     ? "Paused: nothing is running, and nothing starts by itself."
-                    : "Paused: only the worker is running, for Local Llama chats, and nothing else starts by itself.")
+                    : "Paused: only the worker is running, for Local chats, and nothing else starts by itself.")
         case .preparing:
             if let step = startStep {
                 lines.append("Starting: \(step.detail(cover: wantsCover()))")
@@ -767,7 +767,7 @@ public final class Supervisor {
             lines.append(
                 localWorker == .none
                     ? "Needs attention (\(reason.rawValue)): everything has stopped, and nothing is tried again until Start."
-                    : "Needs attention (\(reason.rawValue)): everything has stopped but the worker, which runs for Local Llama chats, and nothing is tried again until Start.")
+                    : "Needs attention (\(reason.rawValue)): everything has stopped but the worker, which runs for Local chats, and nothing is tried again until Start.")
         }
         if let problem { lines.append(problem) }
         if let check { lines.append("Last check \(check.passed ? "passed" : "failed"): \(check.detail)") }
@@ -779,8 +779,8 @@ public final class Supervisor {
         }
         switch localWorker {
         case .none: break
-        case .loading: lines.append("worker: loading the model for a Local Llama chat")
-        case .up(let process): lines.append("worker: process \(process), for Local Llama chats; it rests as a run's does")
+        case .loading: lines.append("worker: loading the model for a Local chat")
+        case .up(let process): lines.append("worker: process \(process), for Local chats; it rests as a run's does")
         }
         if let lastMemory {
             lines.append(lastMemory.detail)
@@ -791,7 +791,7 @@ public final class Supervisor {
         return lines.joined(separator: "\n")
     }
 
-    /// Ends the worker for Local Llama chats, then checks, puts the pinned
+    /// Ends the worker for Local chats, then checks, puts the pinned
     /// worker where it runs, and starts tor, the worker and the check guest,
     /// each only once the one before it is up. Ends in `prepared`, or in the
     /// first failure; a cancelled preparation starts nothing more.
@@ -1012,7 +1012,7 @@ public final class Supervisor {
     }
 
     /// The one shutdown: ends the preparation, the agent's tasks under way
-    /// and the worker for Local Llama chats, then stops the guest, the
+    /// and the worker for Local chats, then stops the guest, the
     /// worker and tor, in that order, each within its limit.
     private func shutDown() {
         coverTraffic.stop()

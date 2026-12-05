@@ -1,6 +1,7 @@
 // Compiled only when DARKBLOOM is defined (see app/build.sh).
 #if DARKBLOOM
 import AppKit
+import CloakChat
 import CloakControl
 import CloakDarkbloom
 import CloakSupervisor
@@ -37,13 +38,13 @@ struct DarkbloomView: View {
             if mode.state == .unsupported {
                 ContentUnavailableView(
                     "Needs macOS 27", systemImage: "exclamationmark.triangle",
-                    description: Text("Darkbloom runs on macOS 27 or later."))
+                    description: Text("Darkbloom runs on macOS 27 or later. Update in System Settings → General → Software Update."))
             } else {
                 Form {
                     if Places.isDev {
                         Section {
                             Label(
-                                "Cloak Dev shares your Mac's live Darkbloom service (~/.darkbloom). Starting, stopping, or switching models here affects the live daemon.",
+                                "Cloak Dev shares your Mac's live Darkbloom service. Starting, stopping or switching models here changes it.",
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.callout)
@@ -54,7 +55,7 @@ struct DarkbloomView: View {
                     if !settings.securityProfile.allowsNetworkServing && !mode.connected {
                         Section {
                             Label(
-                                "Darkbloom Earn is disabled with the '\(settings.securityProfile.shortTitle)' security profile. Switch to Cloud allowed in Settings → General to serve inference and earn. (Offline local models run under Local Models.)",
+                                "\(settings.securityProfile.title) turns off Darkbloom Earn. Choose \(SecurityProfile.privateCloud.title) in Settings → General to earn.",
                                 systemImage: settings.securityProfile.symbol
                             )
                             .font(.callout)
@@ -108,7 +109,7 @@ struct DarkbloomView: View {
             flashTask?.cancel()
             if embedded { mode.close() }
         }
-        .confirmationDialog("Change how Darkbloom serves?", isPresented: $confirmingStart) {
+        .confirmationDialog("Change Serving", isPresented: $confirmingStart) {
             Button(pendingMode == nil ? "Switch Model" : "Apply") {
                 if let target = pendingMode {
                     mode.setServingMode(target)
@@ -121,7 +122,7 @@ struct DarkbloomView: View {
             Text(confirmed.map(\.start).joined(separator: " "))
         }
         .confirmationDialog(
-            "Cancel the download?",
+            "Cancel Download",
             isPresented: Binding(get: { cancellingOp != nil }, set: { if !$0 { cancellingOp = nil } }),
             presenting: cancellingOp
         ) { opID in
@@ -131,7 +132,7 @@ struct DarkbloomView: View {
             Text("Darkbloom stops downloading the model.")
         }
         .confirmationDialog(
-            "Remove \(removingModel?.displayName ?? "the model")?",
+            "Remove \(removingModel?.displayName ?? "Model")",
             isPresented: Binding(get: { removingModel != nil }, set: { if !$0 { removingModel = nil } }),
             presenting: removingModel
         ) { target in
@@ -188,13 +189,13 @@ private struct DarkbloomSetupSection: View {
 
     private static let runtimeBullets = [
         "Runs Darkbloom's installer script from api.darkbloom.dev into ~/.darkbloom, then verifies the installed binary is signed by developer team SLDQ2GJ6TL before Cloak talks to it.",
-        "Starts Darkbloom's local control service, but serves nothing until you choose Local Only or Network + Local.",
+        "Starts Darkbloom's local control service, but serves nothing until you choose My apps or Earn.",
         "Closing this window cancels an install or update in progress.",
     ]
 
     private static let connectBullets = [
         "Starts Darkbloom's local control service on this Mac.",
-        "Nothing is served until you choose Local Only or Network + Local.",
+        "Nothing is served until you choose My apps or Earn.",
     ]
 
     var body: some View {
@@ -211,8 +212,7 @@ private struct DarkbloomSetupSection: View {
                     }
                 case .needsUpdate(let version):
                     HStack(spacing: 8) {
-                        Label("Update needed (\(version))", systemImage: "exclamationmark.triangle.fill")
-                            .symbolRenderingMode(.multicolor)
+                        StatusPill("Update needed", .attention)
                             .tip("Darkbloom \(version) is installed; Cloak requires 0.10.16 or later.")
                         Button("Update") { mode.install(updating: true) }
                             .buttonStyle(.borderedProminent)
@@ -231,8 +231,7 @@ private struct DarkbloomSetupSection: View {
                     }
                 case .notConnected:
                     HStack(spacing: 6) {
-                        Text("Not connected")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Not connected", .off)
                         InfoButton("About Connect", hint: Self.connectBullets.joined(separator: " ")) {
                             BulletNote(bullets: Self.connectBullets)
                         }
@@ -247,7 +246,7 @@ private struct DarkbloomSetupSection: View {
                             .overhanging()
                     }
                 default:
-                    DarkbloomWorking(words: "Checking")
+                    StatusPill("Checking", .working)
                 }
             } label: {
                 HStack(spacing: 2) {
@@ -263,28 +262,12 @@ private struct DarkbloomSetupSection: View {
     }
 }
 
-struct DarkbloomWorking: View {
-    let words: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ProgressView()
-                .controlSize(.small)
-            Text(words)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words)
-    }
-}
-
 struct DarkbloomFailureBadge: View {
     let failure: DarkbloomFailure
 
     var body: some View {
         HStack(spacing: 2) {
-            Label(failure.words, systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill(failure.words, .blocked)
             if let detail = failure.detail {
                 InfoButton("About \(failure.words)", note: detail)
             }
@@ -386,13 +369,11 @@ private struct DarkbloomResourceLimitsSection: View {
             // MARK: While Mac is in use
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Label("While Mac is in use", systemImage: "laptopcomputer")
+                    Label("In Use", systemImage: "laptopcomputer")
                         .font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                     if inUsePaused {
-                        Text("Network paused")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        StatusPill("Network paused", .off)
                     } else {
                         Text("Up to \(settings.servingInUseComputePercent)% · \(effectiveInUseRAMGB) GB")
                             .font(.caption)
@@ -420,7 +401,7 @@ private struct DarkbloomResourceLimitsSection: View {
 
                 LabeledContent("Max RAM") {
                     if inUsePaused {
-                        Text("0 GB (paused while active)")
+                        Text("0 GB, paused in use")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -429,6 +410,8 @@ private struct DarkbloomResourceLimitsSection: View {
                             Slider(value: inUseRAMBinding, in: 4...max(4, inUseSliderUpper), step: 2)
                                 .frame(width: 170)
                                 .disabled(inUseSliderUpper <= 4)
+                                .accessibilityLabel("Max RAM")
+                                .accessibilityValue("\(effectiveInUseRAMGB) GB")
                             Text("\(effectiveInUseRAMGB) / \(totalRAMGB) GB")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
@@ -440,7 +423,7 @@ private struct DarkbloomResourceLimitsSection: View {
 
                 if let modelGB = activeExceedsSelectedModel {
                     Label(
-                        "Selected model (\(modelGB.formatted(.number.precision(.fractionLength(1)))) GB) exceeds your \(effectiveInUseRAMGB) GB active RAM cap — Darkbloom will pause while you work and resume when idle.",
+                        "The selected model needs \(modelGB.formatted(.number.precision(.fractionLength(1)))) GB, over your \(effectiveInUseRAMGB) GB limit in use, so Darkbloom pauses while you work and resumes when idle.",
                         systemImage: "info.circle"
                     )
                     .font(.caption)
@@ -453,7 +436,7 @@ private struct DarkbloomResourceLimitsSection: View {
             // MARK: When Mac is idle
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Label("When Mac is idle", systemImage: "moon.zzz")
+                    Label("Idle", systemImage: "moon.zzz")
                         .font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                     Text("Up to \(settings.servingIdleComputePercent)% · \(effectiveIdleRAMGB) GB")
@@ -488,6 +471,8 @@ private struct DarkbloomResourceLimitsSection: View {
                     HStack(spacing: 10) {
                         Slider(value: idleRAMBinding, in: 4...idleSliderUpper, step: 2)
                             .frame(width: 170)
+                            .accessibilityLabel("Max RAM")
+                            .accessibilityValue("\(effectiveIdleRAMGB) GB")
                         Text(
                             settings.servingIdleMaxRAMGB == 0
                                 ? "Auto (\(effectiveIdleRAMGB) GB)"
@@ -506,7 +491,8 @@ private struct DarkbloomResourceLimitsSection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .foregroundStyle(.tint)
-                    Text("Serving limits changed — apply to update the running Darkbloom service.")
+                        .accessibilityHidden(true)
+                    Text("Limits changed. Apply them to Darkbloom.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -519,7 +505,7 @@ private struct DarkbloomResourceLimitsSection: View {
             }
         } header: {
             HStack(spacing: 6) {
-                Text("Compute & RAM Limits")
+                Text("Limits")
                 Spacer(minLength: 0)
                 if settings.servingIdleMaxRAMGB > 0 || settings.servingInUseComputePercent > 0 || settings.servingIdleComputePercent < 100 || settings.servingIdleAfterMinutes != 2 {
                     Button("Reset") {
@@ -535,7 +521,7 @@ private struct DarkbloomResourceLimitsSection: View {
                 }
             }
         } footer: {
-            Text("Idle Max RAM filters which models above can run on your \(totalRAMGB) GB Mac. While in use, Cloak pauses network serving by default and automatically resumes after your idle delay.")
+            Text("Idle Max RAM sets which models can run on your \(totalRAMGB) GB Mac. By default, serving pauses while you use the Mac.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -549,14 +535,14 @@ private struct DarkbloomQoSSection: View {
 
     var body: some View {
         Section {
-            Toggle("Pause on battery or Low Power Mode", isOn: $settings.servingPauseOnBattery)
+            Toggle("On Battery", isOn: $settings.servingPauseOnBattery)
                 .onChange(of: settings.servingPauseOnBattery) { _, _ in mode.evaluateQoS() }
-            Toggle("Pause if Mac runs hot", isOn: $settings.servingPauseOnHighThermal)
+            Toggle("Running Hot", isOn: $settings.servingPauseOnHighThermal)
                 .onChange(of: settings.servingPauseOnHighThermal) { _, _ in mode.evaluateQoS() }
-            Toggle("Quiet hours schedule", isOn: $settings.servingQuietHoursEnabled)
+            Toggle("Quiet Hours", isOn: $settings.servingQuietHoursEnabled)
                 .onChange(of: settings.servingQuietHoursEnabled) { _, _ in mode.evaluateQoS() }
             if settings.servingQuietHoursEnabled {
-                LabeledContent("Pause window") {
+                LabeledContent("Hours") {
                     HStack(spacing: 6) {
                         Picker("Start", selection: $settings.servingQuietStartHour) {
                             ForEach(0..<24, id: \.self) { hour in
@@ -580,9 +566,9 @@ private struct DarkbloomQoSSection: View {
                 }
             }
         } header: {
-            Text("Mac Guardrails")
+            Text("Auto-Pause")
         } footer: {
-            Text("Event-driven OS guardrails stay active even when Settings is closed — pausing network serving automatically on battery, Low Power Mode, thermal pressure, or quiet hours, and resuming once clear.")
+            Text("Pauses network serving on battery or Low Power Mode, when the Mac runs hot, or in quiet hours, even with Settings closed.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -605,15 +591,7 @@ private struct DarkbloomNetworksSection: View {
                     HStack(spacing: 6) {
                         Text(network.name)
                             .fontWeight(.medium)
-                        Text(network.status.rawValue)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(network.status == .active ? .green : .secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(
-                                    network.status == .active ? Color.green.opacity(0.14) : Color.primary.opacity(0.07))
-                            )
+                        StatusPill(network.status.rawValue, network.status == .active ? .ready : .off)
                         Spacer(minLength: 0)
                         Text(network.settlement)
                             .font(.caption)
@@ -627,7 +605,7 @@ private struct DarkbloomNetworksSection: View {
                 .padding(.vertical, 2)
             }
         } header: {
-            Text("Serving Networks")
+            Text("Networks")
         }
     }
 }

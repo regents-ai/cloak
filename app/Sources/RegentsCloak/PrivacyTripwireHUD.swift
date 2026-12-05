@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 /// Non-activating Liquid Glass floating HUD anchored below the macOS menu bar
-/// when `CloakDoor`'s Secret Tripwire catches credentials or private keys in a
+/// when `CloakDoor`'s secret check catches credentials or private keys in a
 /// Connected App request ("Little Snitch for AI").
 ///
 /// Safety invariants:
@@ -71,7 +71,7 @@ final class PrivacyTripwireHUDController {
     }
 
     /// Shows a non-blocking preview HUD so users can test how Tripwire behaves
-    /// from Settings → Connected Apps → Privacy Shield.
+    /// from Settings → Connected Apps → Firewall.
     func preview() {
         Task { @MainActor in
             let sample = Door.TripwirePrompt(
@@ -201,6 +201,8 @@ private struct TripwireHUDView: View {
     let state: PrivacyTripwireHUDController.State
     let decide: (Door.TripwireDecision) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// The shield, which grows with the title beside it.
+    @ScaledMetric(relativeTo: .callout) private var shieldSize: CGFloat = 16
 
     var body: some View {
         if let prompt = state.prompt {
@@ -208,16 +210,19 @@ private struct TripwireHUDView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: shieldSize, weight: .semibold))
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Secret Detected — \(prompt.appName)")
                             .font(.callout.weight(.semibold))
                             .lineLimit(1)
-                        Text("Outbound to \(prompt.destination) paused by Cloak Privacy Shield")
+                            .minimumScaleFactor(0.8)
+                        Text("Outbound to \(prompt.destination) paused by the Firewall")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 6)
                     Text("\(Int(ceil(state.remainingSeconds)))s")

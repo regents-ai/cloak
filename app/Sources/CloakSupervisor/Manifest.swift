@@ -28,7 +28,7 @@ public struct Manifest: Codable, Sendable, Equatable {
         case nanoPreset = "nano_preset"
         /// NEAR mode's helper, cloak-near.
         case near
-        /// Direct (no-Tor) host helper for Token Inference, cloak-sender.
+        /// Direct (no-Tor) host helper for Private Cloud, cloak-sender.
         case sender
 
         /// Parts required in every release bundle regardless of whether
@@ -304,7 +304,8 @@ public struct Manifest: Codable, Sendable, Equatable {
     /// The manifest in the app's bundle, which pins each part once and lists
     /// the model that rewords among those that answer.
     public static func bundled() throws -> Manifest {
-        let url = Bundle.main.resourceURL!.appending(path: "manifest.json")
+        guard let resources = Bundle.main.resourceURL else { throw CocoaError(.fileReadNoSuchFile) }
+        let url = resources.appending(path: "manifest.json")
         let manifest = try JSONDecoder.snakeCase.decode(Manifest.self, from: Data(contentsOf: url))
         let hasVmlx = manifest.answerModels.contains { $0.engine == .vmlx }
         let hasNano = manifest.answerModels.contains { $0.engine == .nano }
@@ -426,7 +427,7 @@ public struct Layout: Sendable {
     /// The Chat window's sealed conversations, one file each.
     public var conversations: URL { support.appending(path: "conversations") }
 
-    /// Token Inference's wallet folder, which holds its deposit, sealed
+    /// Private Cloud's wallet folder, which holds its deposit, sealed
     /// under the conversations' key; the key is in the keychain.
     public var wallet: URL { support.appending(path: "wallet") }
 

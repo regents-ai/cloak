@@ -81,23 +81,16 @@ struct TrustProofsSheet: View {
             Image(systemName: "checkmark.shield.fill")
                 .font(.title2)
                 .foregroundStyle(.green)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Trust & Proofs")
                     .font(.headline)
-                Text("Cryptographic attestations, build hashes, formal invariants, and redacted cloud receipts.")
+                Text("Proof of what Cloak runs and what it sends.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Text(settings.securityProfile.title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(settings.securityProfile == .localOnly ? Color.green : Color.accentColor)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    (settings.securityProfile == .localOnly ? Color.green : Color.accentColor).opacity(0.14),
-                    in: Capsule()
-                )
+            StatusPill(settings.securityProfile.title, settings.securityProfile == .localOnly ? .ready : .working)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -106,11 +99,11 @@ struct TrustProofsSheet: View {
     // MARK: - 1. Hardware TEE & Hybrid PQ TLS
 
     private var teeAttestationCard: some View {
-        TrustCard(title: "Hardware TEE & TLS Attestation", symbol: "cpu") {
+        TrustCard(title: "Secure Hardware", symbol: "cpu") {
             VStack(alignment: .leading, spacing: 8) {
                 if !settings.securityProfile.allowsNear {
                     Label(
-                        "NEAR AI TEE checks are disabled under '\(settings.securityProfile.title)'. No cloud attestation calls are made.",
+                        "\(settings.securityProfile.title) turns off NEAR AI, so Cloak makes no hardware checks.",
                         systemImage: "lock.laptopcomputer"
                     )
                     .font(.callout)
@@ -118,11 +111,8 @@ struct TrustProofsSheet: View {
                 } else {
                     HStack(alignment: .center, spacing: 8) {
                         if let proof = near.proof {
-                            Image(systemName: "checkmark.seal.fill")
-                                .foregroundStyle(.green)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Intel TDX + NVIDIA GPU quote verified · \(Near.encryptionLabel)")
-                                    .font(.callout.weight(.semibold))
+                            VStack(alignment: .leading, spacing: 4) {
+                                StatusPill("Verified", .ready)
                                 Text(
                                     "\(near.selectedModel.name) · \(proof.modelServers) server\(proof.modelServers == 1 ? "" : "s"), \(proof.gpus) GPU\(proof.gpus == 1 ? "" : "s") · checked \(proof.passedAt.formatted(.relative(presentation: .named)))"
                                 )
@@ -130,23 +120,21 @@ struct TrustProofsSheet: View {
                                 .foregroundStyle(.secondary)
                             }
                         } else if near.checking != nil {
-                            ProgressView().controlSize(.small)
-                            Text("Verifying Intel TDX & NVIDIA GPU enclave attestation…")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                            StatusPill("Checking", .working)
                         } else {
-                            Image(systemName: "shield.lefthalf.filled")
-                                .foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Not checked in this session yet")
-                                    .font(.callout.weight(.medium))
-                                Text("Cloak verifies Intel TDX & NVIDIA GPU quotes automatically before every NEAR AI send.")
+                            VStack(alignment: .leading, spacing: 4) {
+                                StatusPill("Not checked", .off)
+                                Text("Cloak checks the hardware before every NEAR AI send.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 8)
-                        Button(near.checking != nil ? "Checking…" : "Verify Enclave") {
+                        InfoButton(
+                            "Secure Hardware",
+                            note: "NEAR AI runs each model inside Intel TDX and NVIDIA GPU enclaves (TEEs). Cloak checks their signed quotes, then encrypts each request end to end (\(Near.encryptionLabel))."
+                        )
+                        Button(near.checking != nil ? "Checking…" : "Check Now") {
                             Task { await near.check() }
                         }
                         .controlSize(.small)
@@ -161,16 +149,18 @@ struct TrustProofsSheet: View {
 
                     if let latest = near.cryptoSessions.first {
                         Divider()
-                        TrustKVRow(
-                            label: "Negotiated TLS",
-                            value: "\(latest.tlsProtocol) · \(latest.tlsKeyExchange) (\(latest.isHybridPostQuantum ? "Hybrid PQ" : "Classical ECC") · \(latest.routeLabel))")
-                        if let suite = latest.tlsCipherSuite {
-                            TrustKVRow(label: "Cipher Suite", value: suite)
+                        HStack(spacing: 0) {
+                            TrustKVRow(
+                                label: "Connection",
+                                value: "\(latest.isHybridPostQuantum ? "Post-quantum" : "Standard") encryption · \(latest.routeLabel)")
+                            InfoButton(
+                                "Connection",
+                                note: "\(latest.tlsProtocol) · \(latest.tlsKeyExchange)\(latest.tlsCipherSuite.map { " · \($0)" } ?? "")")
                         }
                     }
 
                     TrustKVRow(
-                        label: "Reply signatures",
+                        label: "Signatures",
                         value: settings.nearRequireSignature
                             ? "Cloak blocks replies without a valid signature."
                             : "Chat warns if a signature is unavailable. Cloak blocks invalid signatures.")
@@ -182,13 +172,19 @@ struct TrustProofsSheet: View {
     // MARK: - 2. Reproducible Build & PQ Release Key
 
     private var buildVerificationCard: some View {
-        TrustCard(title: "Build & Release Verification", symbol: "signature") {
+        TrustCard(title: "Release", symbol: "signature") {
             VStack(alignment: .leading, spacing: 8) {
-                TrustKVRow(label: "Release", value: supervisor.status.release)
+                HStack(spacing: 0) {
+                    TrustKVRow(label: "Version", value: supervisor.status.release)
+                    InfoButton(
+                        "Release",
+                        note: "Fingerprint is the SHA-256 of the app's binary. Apple Signature is its code directory hash (CDHash) and Apple Team ID. Release Key pins Cloak's ML-DSA-65 post-quantum signing key."
+                    )
+                }
                 if let v = verification {
                     if let sha = v.binarySHA256 {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Binary SHA-256")
+                            Text("Fingerprint")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .frame(width: 112, alignment: .leading)
@@ -197,42 +193,32 @@ struct TrustProofsSheet: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
-                            CopyButton("Copy SHA-256", side: 22, text: sha)
+                            CopyButton("Copy fingerprint", side: 22, text: sha)
                         }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("Apple CDHash")
+                        Text("Apple Signature")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(width: 112, alignment: .leading)
                         if let cdHash = v.cdHash {
                             if let team = v.teamID {
-                                Text("Team \(team)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(team == ReleaseVerification.expectedTeamID ? Color.green : Color.orange)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        (team == ReleaseVerification.expectedTeamID ? Color.green : Color.orange).opacity(0.14),
-                                        in: Capsule()
-                                    )
+                                StatusPill("Team \(team)", team == ReleaseVerification.expectedTeamID ? .ready : .attention)
                             }
                             Text(cdHash)
                                 .font(.system(.caption, design: .monospaced))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
-                            CopyButton("Copy CDHash", side: 22, text: cdHash)
+                            CopyButton("Copy signature hash", side: 22, text: cdHash)
                         } else {
-                            Text("Unsigned dev build")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            StatusPill("Unsigned", .attention)
                             Spacer(minLength: 0)
                         }
                     }
                     if let fp = v.pqPublicKeyFingerprint {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("ML-DSA-65 Pin")
+                            Text("Release Key")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .frame(width: 112, alignment: .leading)
@@ -241,15 +227,15 @@ struct TrustProofsSheet: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
-                            CopyButton("Copy PQ key fingerprint", side: 22, text: fp)
+                            CopyButton("Copy key fingerprint", side: 22, text: fp)
                         }
                     }
-                    DisclosureGroup("Verify independently in macOS Terminal", isExpanded: $showVerifyCommands) {
+                    DisclosureGroup("Terminal Commands", isExpanded: $showVerifyCommands) {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(v.verificationCommands, id: \.label) { item in
                                 HStack(spacing: 6) {
                                     Text(item.command)
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .font(.system(.subheadline, design: .monospaced))
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                     Spacer(minLength: 4)
@@ -264,7 +250,7 @@ struct TrustProofsSheet: View {
                     }
                     .font(.caption.weight(.medium))
                 } else {
-                    Text("Calculating local bundle hashes…")
+                    Text("Checking this app…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -275,19 +261,23 @@ struct TrustProofsSheet: View {
     // MARK: - 3. Formal Verification & Containment Posture
 
     private var formalVerificationCard: some View {
-        TrustCard(title: "Formal Verification & Containment Posture", symbol: "function") {
+        TrustCard(title: "Formal Proofs", symbol: "function") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    badgePill("\(FormalVerificationCatalog.stateMachines.count) Everystate TLA+ Models", tint: .teal)
-                    badgePill("6 OpenShell Z3 SMT Proofs", tint: .blue)
+                    badgePill("\(FormalVerificationCatalog.stateMachines.count) state models", tint: .teal)
+                    badgePill("6 sandbox proofs", tint: .blue)
+                    InfoButton(
+                        "Formal Proofs",
+                        note: "State models are Everystate TLA+ specs. Sandbox proofs are OpenShell Z3 SMT proofs of the containment rules. \(FormalVerificationCatalog.scopeDisclaimer)"
+                    )
                     Spacer(minLength: 0)
                 }
-                Text(FormalVerificationCatalog.scopeDisclaimer)
+                Text("They check Cloak's stated rules within set limits. They don't prove the whole app bug-free or replace a security audit.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                DisclosureGroup("Inspect verified invariants (`formal/`)", isExpanded: $showFormalSpecs) {
+                DisclosureGroup("Details", isExpanded: $showFormalSpecs) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(FormalVerificationCatalog.stateMachines + FormalVerificationCatalog.containmentPolicies) { spec in
                             VStack(alignment: .leading, spacing: 3) {
@@ -302,7 +292,7 @@ struct TrustProofsSheet: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Text(spec.invariants.joined(separator: " · "))
-                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(Color.accentColor)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -321,21 +311,18 @@ struct TrustProofsSheet: View {
     // MARK: - 4. Proactive zkAPI 30-Day Expiry Protection
 
     private var expiryProtectionCard: some View {
-        TrustCard(title: "zkAPI 30-Day Expiry Protection", symbol: "bell.badge") {
+        TrustCard(title: "Expiry Alerts", symbol: "bell.badge") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: notifPermission == .authorized ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(notifPermission == .authorized ? Color.green : Color.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("macOS Expiry Alerts: \(notifPermission.label)")
-                            .font(.callout.weight(.medium))
+                    VStack(alignment: .leading, spacing: 4) {
+                        notifPermission.pill
                         if let expiry = payer.expiry ?? settings.depositExpires {
                             let reminders = ExpiryGuard.reminders(for: expiry, now: .now)
-                            Text("Active deposit expires \(expiry.formatted(date: .abbreviated, time: .shortened)) · \(reminders.count) reminder\(reminders.count == 1 ? "" : "s") scheduled · auto-withdraw \(settings.autoWithdrawBeforeExpiry ? "ON (3d before)" : "OFF").")
+                            Text("Deposit expires \(expiry.formatted(date: .abbreviated, time: .shortened)). \(reminders.count) reminder\(reminders.count == 1 ? "" : "s") set. Auto-withdraw \(settings.autoWithdrawBeforeExpiry ? "on, 3 days before" : "off").")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text("No active zkAPI deposit right now. Once funded, Cloak schedules macOS alerts at 10d, 5d, 2d, and 24h before the 30-day protocol limit.")
+                            Text("No Anon Inference deposit. Cloak alerts you 10, 5 and 2 days and 24 hours before a deposit's 30-day limit.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -346,7 +333,7 @@ struct TrustProofsSheet: View {
                         Button("Test Alert") {
                             Task {
                                 let ok = await ExpiryNotificationPermission.sendTestAlert()
-                                testAlertNotice = ok ? "Test alert sent (arrives in ~1s)." : "Couldn't post test alert."
+                                testAlertNotice = ok ? "Test alert sent." : "Couldn't send a test alert."
                             }
                         }
                         .controlSize(.small)
@@ -379,20 +366,26 @@ struct TrustProofsSheet: View {
     // MARK: - 5. Tamper-Evident Redacted Cloud Audit Receipts
 
     private var auditReceiptsCard: some View {
-        TrustCard(title: "Cloud Audit Receipts (Session Memory Only)", symbol: "doc.badge.gearshape") {
+        TrustCard(title: "Receipts", symbol: "doc.badge.gearshape") {
             let receipts = allReceipts
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(receipts.count) recorded cloud \(receipts.count == 1 ? "receipt" : "receipts") in this session")
+                        Text("\(receipts.count) cloud \(receipts.count == 1 ? "receipt" : "receipts") this session")
                             .font(.callout.weight(.medium))
-                        Text("Exports a SHA-256 fingerprinted JSON bundle with destinations, TEE/Ed25519 signature proofs, PII replacement counts, and hashed outbound digests. Never exports raw PII originals, secrets, or plaintext prompts.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .firstTextBaseline, spacing: 2) {
+                            Text("The export shows what left this Mac, where it went and its proof. Never your prompts, secrets or private details.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            InfoButton(
+                                "Receipts",
+                                note: "A JSON file with its SHA-256 fingerprint: destinations, TEE and Ed25519 signature proofs, Firewall replacement counts and hashed outbound digests. Receipts stay in memory for this session only. It never holds raw originals, secrets or plaintext prompts."
+                            )
+                        }
                     }
                     Spacer(minLength: 8)
-                    Button("Export Bundle…") {
+                    Button("Export…") {
                         exportBundle(receipts: receipts)
                     }
                     .buttonStyle(.borderedProminent)
@@ -417,7 +410,7 @@ struct TrustProofsSheet: View {
         exportNotice = nil
         exportError = nil
         let panel = NSSavePanel()
-        panel.title = "Export Redacted Cloak Audit Bundle"
+        panel.title = "Export Receipts"
         panel.allowedContentTypes = [.json]
         let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
         panel.nameFieldStringValue = "cloak-trust-receipts-\(stamp).json"
@@ -444,9 +437,9 @@ struct TrustProofsSheet: View {
             teeAttestation: tee)
         do {
             try CloudReceiptBundleExporter.saveOwnerOnly(bundle, to: destination)
-            exportNotice = "Saved owner-only audit bundle (SHA-256 \(bundle.bundleSHA256.prefix(12))…) to \(destination.lastPathComponent)."
+            exportNotice = "Saved receipts to \(destination.lastPathComponent), readable only by you. Fingerprint \(bundle.bundleSHA256.prefix(12))…"
         } catch {
-            exportError = "Couldn't export audit bundle: \(error.localizedDescription)"
+            exportError = "Couldn't export receipts: \(error.localizedDescription)"
         }
     }
 

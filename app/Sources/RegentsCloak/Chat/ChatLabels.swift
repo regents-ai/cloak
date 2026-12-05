@@ -1,0 +1,198 @@
+import CloakChat
+import CloakSupervisor
+
+extension ModelDownload {
+    /// A built-in model's state, as its pill shows it.
+    var stateWord: (text: String, tone: Tone) {
+        if state == .installed { return ("Ready", .ready) }
+        return isUnderWay ? ("Downloading", .working) : ("Not downloaded", .off)
+    }
+}
+
+extension Chat.Kind {
+    static let agentName = "Agent"
+    static let agentSymbol = "hammer"
+    /// The Agent switch's help.
+    static let agentAbout =
+        "Runs multi-step tasks in a sealed space on this Mac over Tor, paid the same way as this chat."
+
+    /// Its name, everywhere it is shown.
+    var name: String {
+        switch self {
+        case .llama: "Local"
+        case .near: "NEAR AI"
+        case .token: "Private Cloud"
+        case .v: "Anon Inference"
+        }
+    }
+
+    /// Its symbol, here and in the chat list.
+    var symbol: String {
+        switch self {
+        case .v: "theatermasks"
+        case .token: "dollarsign.circle"
+        case .near: "cpu"
+        case .llama: "laptopcomputer"
+        }
+    }
+}
+
+extension Chat.Stop {
+    var title: String {
+        switch reason {
+        case .tooLong: "This message is too long."
+        case .timedOut: "Prompt rewriting took too long."
+        case .refused: "Couldn't rewrite this prompt."
+        case .cancelled: "Rewriting cancelled."
+        case .stopped: "The model stopped."
+        }
+    }
+
+    var detail: String {
+        let next = switch reason {
+        case .tooLong(let characters):
+            "It has \(characters.formatted()) characters; the most is \(Rewrite.maxCharacters.formatted()). Shorten it, then try again."
+        case .timedOut: "Try again, or shorten it."
+        case .refused: "Try again."
+        case .cancelled: ""
+        case .stopped: "Start Cloak, then try again."
+        }
+        let back = turn == nil ? "Your message is back in the box." : "The message is as it was."
+        return next.isEmpty ? back : back + " " + next
+    }
+}
+
+extension NearStop {
+    var title: String { title(viaTor: false) }
+    var words: String { words(viaTor: false) }
+
+    func title(viaTor: Bool) -> String {
+        switch kind {
+        case .line: "Cloak error"
+        case .request: "Can't send"
+        case .fetch: viaTor ? "Tor check failed" : "No proof"
+        case .refused: "Proof refused"
+        case .connect: viaTor ? "Tor connection failed" : "No connection"
+        case .pin: "Server changed"
+        case .send: viaTor ? "Dropped over Tor" : "Interrupted"
+        case .status:
+            switch code {
+            case 401: "Invalid key"
+            case 403: viaTor ? "Blocked over Tor" : "Invalid key"
+            case 429: "Rate limited"
+            default: "NEAR error"
+            }
+        case .reply: "Answer refused"
+        case .helper: "Damaged"
+        case .ended: "Stopped"
+        case .key: "Key unreadable"
+        }
+    }
+
+    func words(viaTor: Bool) -> String {
+        switch kind {
+        case .line: "Cloak's request wasn't formed right."
+        case .request: "This message can't go as it is."
+        case .fetch:
+            viaTor
+                ? "Tor couldn't reach NEAR or Intel's attestation servers (slow or blocked Tor exit). Try again for a fresh Tor circuit, or turn off Tor for NEAR in Settings."
+                : "Cloak couldn't fetch NEAR's proof. Try again."
+        case .refused: "NEAR's servers don't match what this version of Cloak accepts. Update Cloak."
+        case .connect:
+            viaTor
+                ? "The proof passed, but the Tor circuit to NEAR failed. Try again for a fresh Tor exit."
+                : "The proof passed, but Cloak couldn't connect to NEAR."
+        case .pin: "NEAR answered from a server other than the one checked."
+        case .send:
+            viaTor
+                ? "The Tor circuit dropped before NEAR's answer finished. Try again for a fresh Tor exit."
+                : "The connection dropped before NEAR's answer came."
+        case .status:
+            switch code {
+            case 401: "NEAR didn't accept your key. Replace it in Settings."
+            case 403:
+                viaTor
+                    ? "NEAR or its firewall rejected this Tor exit (403). Try again for a fresh Tor exit, check your key in Settings, or turn off Tor for NEAR."
+                    : "NEAR didn't accept your key. Replace it in Settings."
+            case 429: "NEAR is limiting your account. Wait, then send again."
+            default: "NEAR answered with error \(code ?? 0)."
+            }
+        case .reply: "NEAR's answer didn't open, so it isn't shown."
+        case .helper: "Reinstall Cloak."
+        case .ended: "The part of Cloak that talks to NEAR quit."
+        case .key: "The keychain didn't give Cloak your NEAR key."
+        }
+    }
+}
+
+extension Step {
+    /// What the agent did, in a word: its four own tools by what they do,
+    /// any other by its name.
+    var label: String {
+        switch tool {
+        case "bash": "Ran"
+        case "read": "Read"
+        case "edit": "Edited"
+        case "write": "Wrote"
+        default: tool.prefix(1).uppercased() + tool.dropFirst()
+        }
+    }
+}
+
+extension Agent.End {
+    var title: String {
+        switch self {
+        case .stopped: "Stopped"
+        case .cloakStopped: "Cloak stopped"
+        case .unreachable: "No connection"
+        case .failed: "Not finished"
+        }
+    }
+
+    var words: String? {
+        switch self {
+        case .stopped: nil
+        case .cloakStopped: "Cloak was paused or stopped, so the task ended."
+        case .unreachable: "The agent couldn't reach Cloak."
+        case .failed(let sentence): sentence ?? "The agent stopped before it finished."
+        }
+    }
+}
+
+extension AnswerStop {
+    var title: String {
+        switch self {
+        case .stopped: "Stopped"
+        case .interrupted: "Interrupted"
+        case .tooLong: "Too long"
+        case .thinkingLimit: "Thinking limit reached"
+        case .failed: "No answer"
+        }
+    }
+
+    var words: String? {
+        switch self {
+        case .stopped: nil
+        case .interrupted: "Cloak started or stopped while the model was answering. Ask again."
+        case .tooLong: "This chat is too long for the model on this Mac. Start a new chat."
+        case .thinkingLimit: "The model spent its thinking budget before writing an answer. Try a simpler question or ask again."
+        case .failed(let reason): "\(reason.title) Ask again."
+        }
+    }
+}
+
+extension Chat.Problem {
+    var title: String {
+        switch self {
+        case .save: "Couldn't save this chat."
+        case .delete: "Couldn't delete this chat."
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .save: "Your latest change isn't on disk."
+        case .delete: "It's still on this Mac."
+        }
+    }
+}

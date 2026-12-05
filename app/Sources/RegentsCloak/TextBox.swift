@@ -228,6 +228,7 @@ private final class DroppingTextView: NSTextView {
 /// to what holds it, so a short box never stops the page scrolling.
 final class PassingScrollView: NSScrollView {
     var textView: NSTextView {
+        // TextBox makes this scroll view with an NSTextView as its document, and never replaces it.
         documentView as! NSTextView
     }
 

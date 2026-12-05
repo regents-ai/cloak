@@ -64,7 +64,7 @@ enum CardOnRamp {
             switch self {
             case .baseUSDC: "Delivered straight to your local Venice Base wallet via Stripe Link / Apple Pay."
             case .tempoUSDCe: "Delivered straight to your local Boundless Tempo wallet via Stripe Link / Apple Pay."
-            case .ethereumETH: "Delivered straight to your local zkAPI ETH wallet via Stripe Link / Apple Pay."
+            case .ethereumETH: "Delivered straight to your local Anon Inference ETH wallet via Stripe Link / Apple Pay."
             }
         }
 
@@ -230,7 +230,7 @@ struct CardOnRampSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Amount (USD)")
+                Text("Amount")
                     .font(.subheadline.weight(.semibold))
                 HStack(spacing: 8) {
                     ForEach([5, 10, 25, 50], id: \.self) { preset in
@@ -252,7 +252,7 @@ struct CardOnRampSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Destination (your local Cloak wallet)")
+                Text("Your wallet")
                     .font(.subheadline.weight(.semibold))
                 Text(target.address)
                     .font(.caption.monospaced())

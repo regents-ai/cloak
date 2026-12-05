@@ -18,7 +18,7 @@ struct ChatProviderModelPicker: View {
         switch kind {
         case .near: "NEAR"
         case .token: usesVenice ? "Venice" : "Boundless"
-        case .v: "zkAPI"
+        case .v: Chat.Kind.v.name
         case .llama: chat.settings.externalLocalSelection?.serverName ?? "This Mac"
         }
     }
@@ -36,8 +36,7 @@ struct ChatProviderModelPicker: View {
         .tip("Choose a model on \(providerName)")
         .popover(isPresented: $showingModels, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(chat.settings.externalLocalSelection == nil && kind == .llama
-                    ? "Models on this Mac" : "\(providerName) models")
+                Text("Models")
                     .font(.headline)
                 if kind != .llama, chat.selected?.turns.isEmpty == false {
                     Text("Choosing a different model starts a new chat with \(providerName).")
@@ -93,7 +92,7 @@ struct ChatProviderModelPicker: View {
 
     private func nearRows(_ models: [NearModel], selected: String) -> some View {
         ForEach(models) { model in
-            row(model.name, detail: model.compactSummary.isEmpty ? "Confidential TEE" : model.compactSummary,
+            row(model.name, detail: model.compactSummary.isEmpty ? "Sealed hardware" : model.compactSummary,
                 selected: model.id == selected) {
                 chat.settings.nearModel = model.id
             }
@@ -133,10 +132,10 @@ struct ChatProviderModelPicker: View {
         let models = chat.payer.models ?? []
         let recommended = Payer.recommendedModels.compactMap { id in models.first { $0.id == id } }
         if models.isEmpty {
-            status("Start Cloak to load zkAPI models.")
+            status("Start Cloak to load Anon Inference models.")
         }
         ForEach(recommended + models.filter { !Payer.recommendedModels.contains($0.id) }) { model in
-            let hold = (Decimal(model.cap) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2)))
+            let hold = Money.dollars(microUSD: model.cap)
             let prices = chat.payer.prices?[model.id]?.perMillion
             let detail = prices.map { "\(price($0.input, $0.output)) · \(hold) temporary hold" } ?? "\(hold) temporary hold"
             row(model.id, detail: detail, selected: model.id == chat.payer.model) {
@@ -152,8 +151,7 @@ struct ChatProviderModelPicker: View {
             status("No built-in chat models fit this Mac.")
         }
         ForEach(models, id: \.model.name) { download in
-            row(download.model.label,
-                detail: download.state == .installed ? "Ready" : (download.isUnderWay ? "Downloading…" : "Download needed"),
+            row(download.model.label, detail: "", state: download.stateWord,
                 selected: chat.answerDownload?.model.name == download.model.name) {
                 chat.settings.answerModel = download.model.name
                 if download.state != .installed { showLlamaSettings() }
@@ -170,14 +168,17 @@ struct ChatProviderModelPicker: View {
             status("Cloak couldn't find any models on \(server.serverName).")
         }
         ForEach(models) { model in
-            row(model.displayName, detail: model.baseURL.absoluteString, selected: model.modelID == server.modelID) {
+            row(model.displayName, detail: "\(server.serverName) · another app", selected: model.modelID == server.modelID) {
                 chat.settings.selectExternalLocal(model)
             }
         }
     }
 
-    private func row(_ title: String, detail: String, selected: Bool, choose: @escaping () -> Void) -> some View {
-        RoutePickerRow(symbol: "cpu", tint: .accentColor, title: title, subtitle: detail, selected: selected) {
+    private func row(
+        _ title: String, detail: String, state: (text: String, tone: Tone)? = nil, selected: Bool,
+        choose: @escaping () -> Void
+    ) -> some View {
+        RoutePickerRow(symbol: kind.symbol, tint: kind.tint, title: title, subtitle: detail, selected: selected, state: state) {
             showingModels = false
             if !selected {
                 if kind != .llama { chat.startChatForModelChange(in: kind) }

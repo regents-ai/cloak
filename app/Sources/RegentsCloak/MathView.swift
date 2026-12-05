@@ -10,12 +10,15 @@ struct MathBlock: View {
     @State private var copied = false
     @State private var resetTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The equation's size, which every part of it is drawn from, and which
+    /// grows with the Mac's text size.
+    @ScaledMetric(relativeTo: .title3) private var mathSize: CGFloat = 16.5
 
     var body: some View {
         let nodes = LatexMath.parse(latex)
         ZStack(alignment: .topTrailing) {
             ScrollView(.horizontal) {
-                MathNodesView(nodes: nodes, fontSize: 16.5)
+                MathNodesView(nodes: nodes, fontSize: mathSize)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 14)
                     .padding(.trailing, 24)
@@ -25,8 +28,7 @@ struct MathBlock: View {
             .frame(maxWidth: .infinity, alignment: .center)
 
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(latex, forType: .string)
+                Clipboard.copy(latex)
                 copied = true
                 resetTask?.cancel()
                 resetTask = Task {
@@ -37,7 +39,7 @@ struct MathBlock: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(copied ? .green : .secondary)
                         .contentTransition(.symbolEffect(.replace))
                     if copied {

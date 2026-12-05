@@ -98,14 +98,21 @@ final class AppSettings {
         case activeProjectProfileID
         case securityProfile
         case doorPaused
+        case lastChatMode
+        case betterModelOfferClosed
+        case notifyWhenReady
+        case quickBarOffered
+        case pinnedChats
+        case lastChat
+        case releaseNotesSeen
     }
 
     /// Current version of the Beta Wallet Terms of Service & Privacy Policy.
     nonisolated static let currentWalletTermsVersion = 1
 
     /// Each setting until it is chosen, and again after Restore Defaults.
-    /// The quick prompt's shortcut has none; Never reword is off; Cover,
-    /// Review and Saved chats are on; Tor for NEAR is off; Local Llama
+    /// The Quick Bar's shortcut has none; Never reword is off; Cover,
+    /// Review and Saved chats are on; Tor for NEAR is off; Local
     /// answers with the model that rewords.
     nonisolated static let defaultFreeMemory = FreeMemory.fifteenMinutes
     nonisolated static let defaultProofFreshness = ProofFreshness.tenMinutes
@@ -138,7 +145,7 @@ final class AppSettings {
         defaults.string(forKey: Key.freeMemory.rawValue).flatMap(FreeMemory.init) ?? defaultFreeMemory
     }
 
-    /// The quick prompt's shortcut, or none. Set once the system has taken
+    /// The Quick Bar's shortcut, or none. Set once the system has taken
     /// it (`QuickPrompt.choose`).
     var shortcut: Shortcut? {
         get {
@@ -147,6 +154,7 @@ final class AppSettings {
         }
         set {
             withMutation(keyPath: \.shortcut) {
+                // A shortcut is two numbers and a string, which a property list always holds.
                 defaults.set(try! newValue.map(PropertyListEncoder().encode), forKey: Key.shortcut.rawValue)
             }
         }
@@ -193,8 +201,8 @@ final class AppSettings {
     }
 
     /// App-wide Security & Privacy Profile governing which modes, Connected Apps
-    /// rails, and integrations are permitted (`Local Mac only`, `zkAPI only`,
-    /// or `Cloud allowed`).
+    /// rails, and integrations are permitted (`Local only`, `Anon only`,
+    /// or `All modes`).
     var securityProfile: SecurityProfile {
         get {
             access(keyPath: \.securityProfile)
@@ -249,13 +257,13 @@ final class AppSettings {
         case .local:
             return nil
         case .zkapi:
-            return profile.allowsZkAPI ? nil : profile.refusalMessage(for: "zkAPI Anon Inference")
+            return profile.allowsZkAPI ? nil : profile.refusalMessage(for: "Anon Inference")
         case .near:
-            return profile.allowsNear ? nil : profile.refusalMessage(for: "NEAR AI Gateway")
+            return profile.allowsNear ? nil : profile.refusalMessage(for: "NEAR AI")
         case .venice:
-            return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice AI")
+            return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Venice")
         case .tempo:
-            return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless (Tempo)")
+            return profile.allowsTokenInference ? nil : profile.refusalMessage(for: "Boundless")
         }
     }
 
@@ -317,7 +325,7 @@ final class AppSettings {
 
     nonisolated static func nearModel(in defaults: UserDefaults) -> String {
         let saved = defaults.string(forKey: Key.nearModel.rawValue)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (saved?.isEmpty == false) ? saved! : Near.model
+        return saved.flatMap { $0.isEmpty ? nil : $0 } ?? Near.model
     }
 
     /// When true, fail closed if NEAR does not return a verifiable Ed25519
@@ -339,7 +347,7 @@ final class AppSettings {
         defaults.bool(forKey: Key.nearRequireSignature.rawValue)
     }
 
-    /// Whether Token Inference (Boundless / Venice) routes through Tor inside
+    /// Whether Private Cloud (Boundless / Venice) routes through Tor inside
     /// Cloak's Linux VM. On by default; when off, uses the pinned host
     /// `cloak-sender` over direct HTTPS (much faster, no VM/Tor needed, exposes
     /// this Mac's IP address to Boundless/Venice).
@@ -356,8 +364,8 @@ final class AppSettings {
     /// Opt-in flag to send `User-Agent: Cloak` on Boundless inference requests
     /// so aggregate usage counts toward Cloak community discounts/referrals
     /// (no user ID or prompts logged). Strictly OFF by default, forced OFF and
-    /// un-enableable in `Local Mac only` and `zkAPI only`, and never sent on
-    /// zkAPI, NEAR, Venice, or RPC calls.
+    /// un-enableable in `Local only` and `Anon only`, and never sent on
+    /// Anon Inference, NEAR, Venice, or RPC calls.
     var boundlessAttribution: Bool {
         get {
             access(keyPath: \.boundlessAttribution)
@@ -400,7 +408,7 @@ final class AppSettings {
         }
     }
 
-    /// The name of the model Local Llama chats are answered with (decision
+    /// The name of the model Local chats are answered with (decision
     /// 21 in docs/plan.md); nil, the model that rewords. A name the manifest
     /// no longer lists answers nothing until another is chosen.
     var answerModel: String? {
@@ -410,6 +418,103 @@ final class AppSettings {
         }
         set {
             withMutation(keyPath: \.answerModel) { defaults.set(newValue, forKey: Key.answerModel.rawValue) }
+        }
+    }
+
+    /// The raw value of the chat mode last chosen (`Chat.Kind`), so Chat
+    /// opens in it again. Unset until a mode is first chosen. A fact kept,
+    /// not a setting: Restore Defaults leaves it.
+    var lastChatMode: String? {
+        get {
+            access(keyPath: \.lastChatMode)
+            return defaults.string(forKey: Key.lastChatMode.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.lastChatMode) { defaults.set(newValue, forKey: Key.lastChatMode.rawValue) }
+        }
+    }
+
+    /// The release whose notes the person has closed in Chat, or that a new
+    /// install began on (it has nothing to be told). A fact kept, not a
+    /// setting.
+    var releaseNotesSeen: String? {
+        get {
+            access(keyPath: \.releaseNotesSeen)
+            return defaults.string(forKey: Key.releaseNotesSeen.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.releaseNotesSeen) { defaults.set(newValue, forKey: Key.releaseNotesSeen.rawValue) }
+        }
+    }
+
+    /// Whether the person closed Chat's Better answers card, which then
+    /// never shows again. A fact kept, not a setting.
+    var betterModelOfferClosed: Bool {
+        get {
+            access(keyPath: \.betterModelOfferClosed)
+            return defaults.bool(forKey: Key.betterModelOfferClosed.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.betterModelOfferClosed) { defaults.set(newValue, forKey: Key.betterModelOfferClosed.rawValue) }
+        }
+    }
+
+    /// Whether Cloak posts "ready" notices: a model finished downloading, or
+    /// an answer arrived, while Chat is not in front. On by default.
+    var notifyWhenReady: Bool {
+        get {
+            access(keyPath: \.notifyWhenReady)
+            return defaults.object(forKey: Key.notifyWhenReady.rawValue) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.notifyWhenReady) { defaults.set(newValue, forKey: Key.notifyWhenReady.rawValue) }
+        }
+    }
+
+    /// Whether Chat offered the Quick Bar, under an answer, which it does
+    /// once per install. A fact kept, not a setting.
+    var quickBarOffered: Bool {
+        get {
+            access(keyPath: \.quickBarOffered)
+            return defaults.bool(forKey: Key.quickBarOffered.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.quickBarOffered) { defaults.set(newValue, forKey: Key.quickBarOffered.rawValue) }
+        }
+    }
+
+    /// The chats pinned at the top of Chat's sidebar, in the order pinned.
+    /// A fact kept, not a setting: Restore Defaults leaves it.
+    var pinnedChats: [UUID] {
+        get {
+            access(keyPath: \.pinnedChats)
+            return (defaults.stringArray(forKey: Key.pinnedChats.rawValue) ?? []).compactMap(UUID.init(uuidString:))
+        }
+        set {
+            withMutation(keyPath: \.pinnedChats) { defaults.set(newValue.map(\.uuidString), forKey: Key.pinnedChats.rawValue) }
+        }
+    }
+
+    /// The saved chat an answer last arrived in, and when, so the menu bar
+    /// can reopen it. Never a chat that is not saved; cleared when that chat
+    /// is deleted. A fact kept, not a setting.
+    var lastChat: (id: UUID, at: Date)? {
+        get {
+            access(keyPath: \.lastChat)
+            guard let kept = defaults.dictionary(forKey: Key.lastChat.rawValue),
+                let id = (kept["id"] as? String).flatMap(UUID.init(uuidString:)),
+                let at = kept["at"] as? Date
+            else { return nil }
+            return (id, at)
+        }
+        set {
+            withMutation(keyPath: \.lastChat) {
+                if let newValue {
+                    defaults.set(["id": newValue.id.uuidString, "at": newValue.at], forKey: Key.lastChat.rawValue)
+                } else {
+                    defaults.removeObject(forKey: Key.lastChat.rawValue)
+                }
+            }
         }
     }
 
@@ -703,7 +808,7 @@ final class AppSettings {
         }
     }
 
-    /// Whether Cloak automatically withdraws a Paranoid (V) deposit 3 days
+    /// Whether Cloak automatically withdraws an Anon Inference deposit 3 days
     /// before its 30-day expiry while Cloak is open and running. Opt-in
     /// (off by default) so money only moves automatically when the owner asks.
     var autoWithdrawBeforeExpiry: Bool {
@@ -718,7 +823,7 @@ final class AppSettings {
         }
     }
 
-    /// Which provider Token Inference uses for new chats: defaults to Boundless
+    /// Which provider Private Cloud uses for new chats: defaults to Boundless
     /// (Tempo USDC.e) for new users while keeping Venice (Base USDC) on the left
     /// of the toggle slider; persists whichever provider the user last toggled.
     var payProvider: PayProvider {
@@ -1123,8 +1228,8 @@ final class AppSettings {
 
     // MARK: - Connected Apps (Claude Code & OpenAI-compatible clients)
 
-    /// Which payment rail Connected Apps on this Mac bill through: zkAPI Anon
-    /// Inference (default) or Token Inference (Boundless / Tempo USDC.e).
+    /// Which payment rail Connected Apps on this Mac bill through: Anon
+    /// Inference (default) or Private Cloud (Boundless / Tempo USDC.e).
     var doorPayment: DoorPayment {
         get {
             access(keyPath: \.doorPayment)
@@ -1189,7 +1294,7 @@ final class AppSettings {
         defaults.object(forKey: Key.doorBlockSecrets.rawValue) as? Bool ?? true
     }
 
-    /// Whether `CloakDoor` shows a floating interactive Privacy Tripwire HUD
+    /// Whether `CloakDoor` shows the floating secret alert
     /// (`Block` / `Scrub & Send` / `Reroute Locally`) on detected secrets before
     /// failing closed. On by default.
     var doorTripwireHUD: Bool {
@@ -1260,7 +1365,7 @@ final class AppSettings {
         defaults.bool(forKey: Key.doorNeuralPII.rawValue)
     }
 
-    /// Fail-closed policy when Neural PII inspection is enabled but the on-device
+    /// Fail-closed policy when Smart masking is enabled but the on-device
     /// model is unloaded or fails inference on a cloud-bound request.
     /// Defaults to `.block` so an inspection failure is never silently treated as "clean".
     var doorNeuralPIIFailurePolicy: NeuralPIIFailurePolicy {
@@ -1348,7 +1453,7 @@ final class AppSettings {
         clipboardSecretGuard = next.clipboardSecretGuard
         boundlessAttribution = next.boundlessAttribution
 
-        // Never enable fail-closed Neural PII without weights already on disk (avoids silent downloads
+        // Never enable fail-closed Smart masking without weights already on disk (avoids silent downloads
         // and avoids immediate HTTP 503 neural_pii_unavailable blocks on cloud sends).
         let neural = NeuralPIIManager.shared
         switch preset {
@@ -1466,7 +1571,7 @@ final class AppSettings {
 
     /// Opt-in automatic failover across healthy Private Cloud rails when a primary
     /// cloud provider is rate-limited, unreachable, or depleted before dispatch.
-    /// Strictly bounded by `securityProfile` (never leaves Local Mac only or zkAPI only).
+    /// Strictly bounded by `securityProfile` (never leaves Local only or Anon only).
     var smartAutoFailover: Bool {
         get {
             access(keyPath: \.smartAutoFailover)
@@ -1614,8 +1719,10 @@ final class AppSettings {
             case .activeProjectProfileID: withMutation(keyPath: \.activeProjectProfileID, remove)
             case .securityProfile: withMutation(keyPath: \.securityProfile, remove)
             case .doorPaused: withMutation(keyPath: \.doorPaused, remove)
+            case .notifyWhenReady: withMutation(keyPath: \.notifyWhenReady, remove)
             case .projectProfiles, .vModel, .depositExpires, .payProvider, .veniceModel, .venicePays,
-                .walletTermsVersion, .walletTermsAcceptedAt: break
+                .walletTermsVersion, .walletTermsAcceptedAt, .lastChatMode, .betterModelOfferClosed,
+                .quickBarOffered, .pinnedChats, .lastChat, .releaseNotesSeen: break
             }
         }
     }
@@ -1650,21 +1757,21 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .local: "On this Mac (Local · $0)"
-        case .near: "NEAR · Hardware TEE (\(Near.encryptionLabel))"
+        case .local: "Local · Free"
+        case .near: "NEAR AI"
         case .venice: "Venice · Base USDC / Key"
         case .tempo: "Boundless · Tempo USDC.e"
-        case .zkapi: "zkAPI · Unlinkable ETH"
+        case .zkapi: "Anon Inference · Unlinkable ETH"
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .local: "On this Mac"
-        case .near: "NEAR (\(Near.encryptionLabel))"
-        case .venice: "Venice · Base"
-        case .tempo: "Boundless · Tempo"
-        case .zkapi: "zkAPI"
+        case .local: "Local"
+        case .near: "NEAR AI"
+        case .venice: "Venice"
+        case .tempo: "Boundless"
+        case .zkapi: "Anon Inference"
         }
     }
 
@@ -1678,7 +1785,7 @@ enum DoorPayment: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Providers available under Pay-Per-Prompt mode (Decision N5.1b).
+/// Providers available under Private Cloud (Decision N5.1b).
 enum PayProvider: String, CaseIterable, Identifiable {
     case venice
     case boundless
@@ -1782,6 +1889,7 @@ struct Shortcut: Codable, Equatable {
             .filter { modifiers & UInt32($0.0) != 0 }.map(\.1).joined() + key
     }
 
+    // Both hold Command or Option, which is all the initializer asks.
     static let optionSpace = Shortcut(keyCode: UInt16(kVK_Space), flags: [.option], key: " ")!
     static let commandShiftK = Shortcut(keyCode: UInt16(kVK_ANSI_K), flags: [.command, .shift], key: "K")!
 
@@ -1823,8 +1931,33 @@ enum LoginItem {
         }
     }
 
-    /// As macOS has it now.
-    static var stage: Stage {
+    /// As macOS had it when last asked. Asking takes macOS about a tenth of
+    /// a second, too long for the main thread each time a view is made, so
+    /// Cloak asks as it opens (`fresh`), and a view shows this at once and
+    /// asks again as it appears and as its window comes back.
+    static var stage: Stage { known ?? read() }
+
+    private static var known: Stage?
+
+    /// Asks macOS now, off the main thread, and keeps the answer as `stage`.
+    static func fresh() async -> Stage {
+        let stage = await Self.ask()
+        known = stage
+        return stage
+    }
+
+    /// Asks macOS now, on this thread, and keeps the answer as `stage`: for
+    /// a change just made, whose result the switch shows at once.
+    private static func read() -> Stage {
+        let stage = asked
+        known = stage
+        return stage
+    }
+
+    @concurrent
+    private static func ask() async -> Stage { asked }
+
+    private nonisolated static var asked: Stage {
         switch SMAppService.mainApp.status {
         case .enabled: .on
         case .requiresApproval: .needsApproval
@@ -1841,7 +1974,7 @@ enum LoginItem {
         } catch {
             Logger(subsystem: "sh.regents.cloak.app", category: "app").error("cannot change the login item: \(String(describing: error), privacy: .public)")
         }
-        return switch (stage, on) {
+        return switch (read(), on) {
         case (.off, true): .refused(adding: true)
         case (.on, false): .refused(adding: false)
         case (let now, _): now

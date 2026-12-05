@@ -12,6 +12,7 @@ import Security
 /// app to attest to itself.
 struct ReleaseVerification: Equatable, Sendable {
     static let expectedTeamID = "367G3Z7G3J"
+    // Literal addresses, so each one always parses.
     static let githubReleasesURL = URL(string: "https://github.com/regents-ai/cloak/releases")!
     static let websiteInstallURL = URL(string: "https://regents.sh/cloak/install")!
 
@@ -44,12 +45,12 @@ struct ReleaseVerification: Equatable, Sendable {
     /// regents.sh/cloak/install.
     var verificationCommands: [(label: String, command: String)] {
         [
-            ("Installed app SHA-256 (shasum)", "shasum -a 256 \(quotedBinaryPath)"),
-            ("Downloaded DMG SHA-256 (shasum)", "shasum -a 256 ~/Downloads/Regents-Cloak.dmg"),
-            ("Apple signature & CDHash (codesign)", "codesign -dvv --strict \(quotedAppPath)"),
-            ("Notarization & Gatekeeper (spctl)", "spctl --assess --type execute -vv \(quotedAppPath)"),
+            ("App fingerprint", "shasum -a 256 \(quotedBinaryPath)"),
+            ("Download fingerprint", "shasum -a 256 ~/Downloads/Regents-Cloak.dmg"),
+            ("Apple signature", "codesign -dvv --strict \(quotedAppPath)"),
+            ("Notarization", "spctl --assess --type execute -vv \(quotedAppPath)"),
             (
-                "Post-quantum release signature (ML-DSA-65)",
+                "Release signature",
                 "\(quotedCLIPath) verify-release --checksums ~/Downloads/checksums.json --signature ~/Downloads/checksums.json.mldsa65.sig --dmg ~/Downloads/Regents-Cloak.dmg"
             ),
         ]

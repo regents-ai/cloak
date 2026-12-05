@@ -8,7 +8,7 @@ public enum FirewallRewriteMode: String, CaseIterable, Equatable, Codable, Senda
     case off
 }
 
-/// The three plain-English protection presets selectable in **Cloak Firewall**.
+/// The three plain-English protection presets selectable in **Firewall**.
 public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case standard
     case strict
@@ -35,11 +35,11 @@ public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendabl
     public var summary: String {
         switch self {
         case .standard:
-            "Blocks secrets, replaces personal details, and caps daily spend — stays fast on Local and NEAR."
+            "Blocks secrets, masks personal details and caps daily spend. Local and NEAR AI stay fast."
         case .strict:
-            "Routes cloud requests through Tor, requires signed NEAR replies, and rewrites prompts on this Mac."
+            "Sends cloud requests through Tor, requires signed NEAR AI replies and rewrites prompts on this Mac."
         case .paranoid:
-            "Maximum anonymity: locks cloud access to zkAPI only (or Local Mac only), turns on Tor, cover traffic, clipboard guard, and read-only MCP defaults."
+            "Allows only Local and Anon Inference, with Tor, cover traffic and Clipboard Guard on."
         }
     }
 
@@ -47,27 +47,27 @@ public enum FirewallPreset: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .standard:
             [
-                "Secret blocking + interactive alert banner ON",
-                "Personal details & private words masked; daily spend cap ON",
-                "Local & NEAR stay fast (direct); Boundless & Venice use Tor",
+                "Blocks secrets and shows an alert",
+                "Masks personal details and private words; daily spend cap on",
+                "Local and NEAR AI connect directly; Boundless and Venice use Tor",
             ]
         case .strict:
             [
-                "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
-                "Blocks NEAR replies without a valid signature",
-                "Automatic local prompt rewriting ON (plus Neural PII if downloaded)",
+                "Everything in Standard, plus Tor for NEAR AI, Boundless and Venice",
+                "Blocks NEAR AI replies without a valid signature",
+                "Rewrites prompts on this Mac before they leave",
             ]
         case .paranoid:
             [
-                "Everything in Strict + Cover Traffic & Clipboard Secret Guard ON",
-                "Locks cloud access to zkAPI only (keeps Local Mac only untouched)",
-                "Defaults MCP Privacy Firewall snippets to --read-only",
+                "Everything in Strict, plus cover traffic and Clipboard Guard",
+                "Moves All modes to Anon only; Local only stays as it is",
+                "New tool connections start read-only",
             ]
         }
     }
 }
 
-/// Active protection posture shown in Cloak Settings (`Standard`, `Strict`, `Paranoid`, or `Custom`).
+/// Active protection posture shown in Settings (`Standard`, `Strict`, `Paranoid`, or `Custom`).
 public enum FirewallLevel: String, CaseIterable, Identifiable, Codable, Sendable {
     case standard
     case strict
@@ -108,7 +108,7 @@ public enum FirewallLevel: String, CaseIterable, Identifiable, Codable, Sendable
         case .standard: FirewallPreset.standard.summary
         case .strict: FirewallPreset.strict.summary
         case .paranoid: FirewallPreset.paranoid.summary
-        case .custom: "Custom mix of firewall rules — pick a preset above or review individual toggles below."
+        case .custom: "Your own mix of rules. Pick a preset above or change single rules in Firewall Rules."
         }
     }
 
@@ -165,7 +165,7 @@ public enum FirewallLevel: String, CaseIterable, Identifiable, Codable, Sendable
     /// Security monotonicity invariant:
     /// - Never silently widens `SecurityProfile` (e.g., `.localOnly` stays `.localOnly` under every preset,
     ///   and `.anonCloud` stays `.anonCloud` under `.standard` and `.strict`).
-    /// - `.paranoid` tightens `.privateCloud` -> `.anonCloud` (`zkAPI only`).
+    /// - `.paranoid` tightens `.privateCloud` -> `.anonCloud` (`Anon only`).
     public static func applying(
         _ preset: FirewallPreset,
         to current: FirewallSettingsSnapshot
@@ -227,9 +227,9 @@ public enum FirewallLevel: String, CaseIterable, Identifiable, Codable, Sendable
     public static func customHighlights(from snapshot: FirewallSettingsSnapshot) -> [String] {
         var notes: [String] = []
         if !snapshot.blockSecrets { notes.append("Secret blocking off") }
-        else if !snapshot.tripwireHUD { notes.append("Tripwire banner off") }
+        else if !snapshot.tripwireHUD { notes.append("Secret alert off") }
         if !snapshot.maskEntities { notes.append("Personal detail masking off") }
-        if !snapshot.neuralPIIFailurePolicyIsBlock { notes.append("Degraded regex-only fallback") }
+        if !snapshot.neuralPIIFailurePolicyIsBlock { notes.append("Basic checks on failure") }
         if !snapshot.spendGuardEnabled { notes.append("Spend cap off") }
         if !snapshot.tokenTor { notes.append("Direct HTTPS (no Tor) on Boundless/Venice") }
         if !snapshot.cover { notes.append("Cover traffic off") }

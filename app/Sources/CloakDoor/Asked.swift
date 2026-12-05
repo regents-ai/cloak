@@ -221,13 +221,16 @@ struct Memory: Sendable {
     /// messages begin with the last request's, else a new one.
     mutating func identity(for messages: [Asked.Message]) -> String {
         let digests = messages.map(\.digest)
-        let continues = identity != nil && digests.starts(with: self.digests)
-        if !continues {
+        let current: String
+        if let identity, digests.starts(with: self.digests) {
+            current = identity
+        } else {
             // 32 random bytes, as hex, as Chat's conversations have.
-            identity = SymmetricKey(size: .bits256).withUnsafeBytes { bytes in bytes.map { String(format: "%02x", $0) }.joined() }
+            current = SymmetricKey(size: .bits256).withUnsafeBytes { bytes in bytes.map { String(format: "%02x", $0) }.joined() }
         }
+        identity = current
         self.digests = digests
-        return identity!
+        return current
     }
 
     /// Drops the sticky Tor SOCKS identity after a Tor or WAF exit failure so

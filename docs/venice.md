@@ -1,6 +1,6 @@
-# Venice in Token Inference
+# Venice
 
-Venice (venice.ai) as a second provider inside Token Inference, beside
+Venice (venice.ai) as a second provider inside Private Cloud, beside
 today's provider at Boundless. First pass, 20 November 2026: the client is
 built and checked. Second, 21 November: the sender's Venice requests in the
 guest and the host's stream. Nothing is on screen yet. This is the plan for
@@ -17,12 +17,12 @@ github.com/veniceai/x402-client, and x402's legacy client (npm `x402`
 
 ## What a Venice chat is
 
-- A Token Inference chat whose first message went to Venice. It keeps
+- A Private Cloud chat whose first message went to Venice. It keeps
   Venice, its model and that model's tier for the rest of its life
   (`Conversation.venice`). It never moves to another provider, model or
   tier: when Venice no longer lists the model as it was, the chat stops
   and says so.
-- Its route is Token Inference's: each message is reworded on this Mac,
+- Its route is Private Cloud's: each message is reworded on this Mac,
   sent from the guest through Tor on the conversation's own Tor identity,
   with cover traffic as the mode has it.
 - It is paid one of two ways, chosen when it starts and kept:
@@ -76,7 +76,7 @@ the API reference has it.
 
 NEAR is the precedent for the key and the Settings pane, not for the route.
 NEAR's helper runs on the Mac and leaves through the Mac's own tor socket
-(`NearRoute.tor`, `Supervisor.torSocket`). Token Inference leaves from the
+(`NearRoute.tor`, `Supervisor.torSocket`). Private Cloud leaves from the
 guest's sender through the guest's Tor port, and Venice keeps that route, as
 the chief chose. So the transport is a new sender request, not NEAR's
 helper.
@@ -260,7 +260,7 @@ The sounder choice is a **separate key** for Venice, made by the same
   would show, to anyone reading both networks, that the Boundless deposits
   and the Venice top-ups have one owner. Venice also records the wallet
   address it is paid from (privacy policy).
-- Token Inference's standing sentence says one wallet links each
+- Private Cloud's standing sentence says one wallet links each
   provider's chats. With one key it would also link the two providers'
   chats to each other.
 - The tokens differ (USDC.e on Tempo, USDC on Base); two addresses keep
@@ -281,15 +281,15 @@ it.
 | `app/Sources/CloakChat/Venice.swift` | `VeniceChat` gains `pays` (`key` or `wallet`), so a chat keeps how it pays; `VeniceKeychain` (service `sh.regents.cloak.venice`) as `NearKeychain` is; `VeniceWalletKeychain` (`sh.regents.cloak.venice-wallet`) as `WalletKeychain` is |
 | `app/Sources/CloakChat/Remote.swift` | `veniceSign`, `veniceTyped` and `veniceFunds` over `Exchange`, as `close` is built; the signer for `VeniceAuth.wallet` is made from the first two |
 | `app/Sources/RegentsCloak/VeniceMode.swift` (new) | The transport above; the list (`models`, `listStop`); the account (`account`, `accountStop`); one message's state (below); the wallet's top-up state (below); `hasKey`, `save`, `remove` as `NearMode` has them |
-| `app/Sources/RegentsCloak/AppSettings.swift` | `provider` (Boundless or Venice) for new Token Inference chats; `venicePays` (Key or Wallet, default Key); `veniceModel` (an id, or nil); `veniceAllTiers` (false). Restore Defaults puts each back |
+| `app/Sources/RegentsCloak/AppSettings.swift` | `provider` (Boundless or Venice) for new Private Cloud chats; `venicePays` (Key or Wallet, default Key); `veniceModel` (an id, or nil); `veniceAllTiers` (false). Restore Defaults puts each back |
 | `app/Sources/RegentsCloak/SettingsView.swift` | A Venice pane, below |
 | `app/Sources/RegentsCloak/Chat.swift` | `submit` sends a Venice chat through `VeniceMode`: the chat's own `pays`, `model` and `tier`, its identity from `identities`, partial text into the card. `Chat.sending[turn]` holds it while under way |
 | `app/Sources/RegentsCloak/ChatView.swift` | The tier capsule; the standing sentence; Send's reasons; the stops' words; Stop while answering |
 | `app/Sources/RegentsCloak/WalletView.swift` | The provider choice and Venice's sections, below |
-| `app/Sources/RegentsCloak/ChatView.swift` (`ModesPage`) | Token Inference's column, below |
+| `app/Sources/RegentsCloak/ChatView.swift` (`ModesPage`) | Private Cloud's column, below |
 | `app/Sources/CloakSupervisor/Supervisor.swift` | `venice(_:)`, as Transport has it |
 | `docs/state-machines.md` | A section 9f from "States" below. Section 6e, the sender's Venice request, is written |
-| `README.md` | Token Inference's paragraph gains Venice, its two ways to pay and what Venice sees |
+| `README.md` | Private Cloud's paragraph gains Venice, its two ways to pay and what Venice sees |
 
 ## Settings: the Venice pane
 
@@ -305,13 +305,13 @@ Sidebar: **Venice**, symbol `water.waves`, after NEAR.
   row, in red, as NEAR's does.
 - Remove asks first: "Remove key?", "Venice chats that pay with a key can't
   send until you save a key again.", with Remove (destructive) and Cancel.
-- The key is not checked on Save. The wallet sheet's balance is the check,
+- The key is not checked on Save. The Funds sheet's balance is the check,
   and needs Cloak running, as everything Venice does.
-- No Tor switch: Venice always goes through Tor, as Token Inference does.
+- No Tor switch: Venice always goes through Tor, as Private Cloud does.
 
-## The wallet sheet
+## Funds
 
-The sheet keeps its frame. For a Token Inference chat it gains a
+The sheet keeps its frame. For a Private Cloud chat it gains a
 **Provider** picker at the top, Boundless or Venice (`AppSettings.provider`,
 for new chats). For a Venice chat, the picker shows that chat's provider and
 cannot change it. With Venice chosen, the Tempo sections stay below,
@@ -353,7 +353,7 @@ Buttons, under the money rule:
 
 ## Chat
 
-- The mode pill stays Token Inference. Beside it, a Venice chat carries a
+- The mode pill stays Private Cloud. Beside it, a Venice chat carries a
   capsule with "Venice" and the tier, such as "Venice TEE", its help the
   tier's `about`, which begins "Venice's word for this model."
 - The standing sentence for a Venice chat: "Venice can link your chats,
@@ -378,7 +378,7 @@ Buttons, under the money rule:
 
 ## The Modes page
 
-Token Inference's column, added to what the four-mode work writes:
+Private Cloud's column, added to what the four-mode work writes:
 
 - Paid with: "USDC.e on Tempo, or at Venice with your own key or USDC on
   Base."
@@ -438,7 +438,7 @@ stopped --Send Again, on the newest message, not gone or tierChanged--> listing
 A wallet chat signs twice per message: the list needs no signature, then
 the chat's sign-in is signed in the guest just before the POST. A sign-in
 the guest cannot make stops with `signing`, nothing sent. A message saved
-without an answer shows "Not answered" after a relaunch, as Local Llama's
+without an answer shows "Not answered" after a relaunch, as Local's
 does.
 
 The wallet's top-up, one value, `VeniceMode.TopUp`:

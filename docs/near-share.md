@@ -1,4 +1,4 @@
-# Trace sharing in NEAR Private AI, the receipt way
+# Trace Sharing
 
 A reading for the Cloak chief, 21 November 2026, following Sean's decision 34 c. Part 1 of the brief only: nothing was built. Nothing was signed in, enrolled, keyed, uploaded or run of NEAR's or the commons'. All reading was of saved copies of public source and documents.
 
@@ -281,7 +281,7 @@ One more piece Cloak would need, whichever is chosen: a check of the witness enc
 
 This assumes decision 1 a and decision 2 a (section 9). It follows the Gateway's own shape, "prepare the next call, then share it", and leaves out everything in section 4 of `docs/near-traces-incloak.md`.
 
-1. **Share Traces**, a switch in the NEAR Wallet sheet, off at first. While it is off, nothing about sharing runs and every NEAR request is byte for byte what it is today.
+1. **Share Traces**, a switch in the Funds sheet's NEAR AI part, off at first. While it is off, nothing about sharing runs and every NEAR request is byte for byte what it is today.
    - Turning it on starts the NEAR AI sign-in in the browser. Enrolment, the terms and the data-use choices follow, each choice off at first except debugging, which cannot be turned off.
 2. **One chat at a time.** On a NEAR chat, a share symbol readies that chat's **next** message.
    - That one message goes without Cloak's encryption and carries the binding. The chat says so before it is sent.
@@ -303,7 +303,7 @@ Checks, against a stand-in server under a temporary folder:
 
 - nothing goes to the witness or the ingest without its press;
 - the uploaded body is byte for byte the envelope shown;
-- a V, Token Inference or Local Llama chat, or an Agent task, cannot be readied or shared;
+- an Anon Inference, Private Cloud or Local chat, or an Agent task, cannot be readied or shared;
 - with the switch off, a NEAR request is byte for byte today's.
 
 **Size, honestly.** It is about ten new network calls against wire formats read from source and never seen live, plus a second enclave check and two browser sign-ins. It is a multi-day build. Its first real proof is a real share, which only Sean can make.

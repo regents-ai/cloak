@@ -27,9 +27,9 @@ public enum NeuralDetectionError: Error, Equatable, Sendable {
     public var userMessage: String {
         switch self {
         case .modelNotLoaded(let status):
-            "On-device Neural PII model is unavailable (\(status))."
+            "Smart masking is unavailable (\(status))."
         case .inferenceFailed(let reason):
-            "On-device Neural PII inspection failed (\(reason))."
+            "Smart masking failed (\(reason))."
         }
     }
 }
@@ -46,12 +46,12 @@ public typealias NeuralSpanDetector = @Sendable (String) throws -> [NeuralSpan]
 /// Design invariants:
 /// - **Zero silent downloads:** Model weights (~12.1 MB, SHA-256 verified against the
 ///   pinned pins in `NewmeanPII`) are NEVER downloaded automatically. The user explicitly
-///   downloads or removes them from Connected Apps → Privacy Shield.
+///   downloads or removes them from Connected Apps → Firewall.
 /// - **Local Application Support storage:** Stored under
 ///   `~/Library/Application Support/Regents Cloak/models/newmean-pii/` rather than
 ///   `Caches/`, so macOS never evicts weights behind the user's back.
-/// - **Strict separation from Secret Tripwire:** `.secret` and `.url` / `.urlL2` are
-///   excluded so deterministic Secret Tripwire hard-blocking stays authoritative and
+/// - **Strict separation from the secret check:** `.secret` and `.url` / `.urlL2` are
+///   excluded so deterministic secret check hard-blocking stays authoritative and
 ///   API/documentation URLs are never mangled.
 @MainActor
 @Observable
@@ -72,7 +72,7 @@ public final class NeuralPIIManager {
     )
 
     /// Labels delegated to the neural model. Deliberately excludes `.secret` (handled by
-    /// Cloak's fail-closed Secret Tripwire) and `.url` / `.urlL2` (to preserve code/doc URLs).
+    /// Cloak's fail-closed secret check) and `.url` / `.urlL2` (to preserve code/doc URLs).
     public static let trackedLabels: Set<PIILabel> = [
         .person, .personL2, .org, .phone, .address,
         .idNumber, .financial, .dateOfBirth, .username, .email,
@@ -204,7 +204,7 @@ public final class NeuralPIIManager {
     }
 
     /// Unloads the model from RAM while keeping verified weights on disk (used when the
-    /// user toggles Neural PII off without deleting the downloaded model).
+    /// user toggles Smart masking off without deleting the downloaded model).
     public func unloadModel() {
         guard status != .downloading else { return }
         activeTask?.cancel()

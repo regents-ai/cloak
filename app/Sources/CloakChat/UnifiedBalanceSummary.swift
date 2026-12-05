@@ -7,7 +7,7 @@ import Foundation
 /// - Sums USD-denominated stablecoin & credit balances in exact integer micro-USD
 ///   (`1 USD = 1_000_000` micro-USD) to avoid floating-point drift.
 /// - Never fabricates an ETH/USD exchange rate from an external price oracle:
-///   Ethereum (zkAPI) ETH balances are displayed distinctly alongside the USD total.
+///   Ethereum (Anon Inference) ETH balances are displayed distinctly alongside the USD total.
 /// - Respects `SecurityProfile` strictly (hides disabled chains/rails and excludes
 ///   their balances from the active summary).
 public struct UnifiedBalanceSummary: Sendable, Equatable {
@@ -33,7 +33,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             case .arc: "USDC"
             case .base: "USDC · Venice"
             case .tempo: "USDC.e · Boundless"
-            case .ethereum: "ETH · zkAPI"
+            case .ethereum: "ETH · Anon Inference"
             }
         }
     }
@@ -76,14 +76,14 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             case .boundless: "Boundless"
             case .near: "NEAR AI"
             case .venice: "Venice"
-            case .zkapi: "zkAPI"
+            case .zkapi: "Anon Inference"
             }
         }
 
         public var privacyTag: String {
             switch self {
             case .boundless: "Tempo USDC.e · MPP"
-            case .near: "Hardware TEE · E2EE"
+            case .near: "Hardware-attested · E2EE"
             case .venice: "Zero-retention · Base USDC / Key"
             case .zkapi: "Unlinkable ZK · ETH + Tor"
             }
@@ -184,7 +184,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         self.isLowBalance = combinedUSD > 0 && combinedUSD < 1_000_000
         self.exceedsBetaGuidance = combinedUSD > 50_000_000
 
-        // Build equal alphabetical provider rows: Boundless, NEAR AI, Venice, zkAPI.
+        // Build provider rows in fixed order: Boundless, NEAR AI, Venice, Anon Inference.
         var rows: [ProviderRow] = []
         if allowToken {
             let ready = boundlessTotal > 0

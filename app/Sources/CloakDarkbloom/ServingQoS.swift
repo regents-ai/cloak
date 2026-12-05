@@ -135,15 +135,15 @@ public enum ServingQoSDecision: Equatable, Sendable {
         public var summary: String {
             switch self {
             case .onBattery:
-                "Paused on battery — plug in to resume earning."
+                "Paused on battery. Plug in to keep earning."
             case .lowPowerMode:
-                "Paused in Low Power Mode — disable Low Power Mode to resume earning."
+                "Paused in Low Power Mode. Turn it off to keep earning."
             case .highThermal:
-                "Paused for Mac thermal safety — resumes once cool."
+                "Paused while this Mac is hot. Resumes when it cools."
             case .quietHours(let start, let end):
                 "Paused during quiet hours (\(Self.formatHour(start))–\(Self.formatHour(end)))."
             case .exceedsInUseRAMLimit(let modelGB, let limitGB):
-                "Paused while Mac is in use — model (\(modelGB.formatted(.number.precision(.fractionLength(1)))) GB) exceeds your \(limitGB) GB active RAM cap; resumes when idle."
+                "Paused while you use this Mac: the model needs \(modelGB.formatted(.number.precision(.fractionLength(1)))) GB, over your \(limitGB) GB limit. Resumes when idle."
             }
         }
 
@@ -321,8 +321,8 @@ public enum ServingQoS {
         let prompts = equivalentPrivatePrompts(microUSD: microUSD)
         guard prompts >= 1 else { return nil }
         return prompts == 1
-            ? "Offsets ~1 private cloud coding prompt"
-            : "Offsets ~\(prompts.formatted()) private cloud coding prompts"
+            ? "Pays for about 1 Private Cloud prompt"
+            : "Pays for about \(prompts.formatted()) Private Cloud prompts"
     }
 }
 
@@ -346,18 +346,18 @@ public struct ServingNetworkDescriptor: Identifiable, Equatable, Sendable {
             name: "Darkbloom",
             settlement: "Account balance · console.darkbloom.dev",
             status: .active,
-            summary: "Native Swift/MLX serving on macOS 27+ with local-first priority and idle-only network routing."),
+            summary: "Serves models from this Mac while it is idle. Your own apps come first."),
         ServingNetworkDescriptor(
             id: "antseed",
             name: "Antseed (Mac Colony)",
             settlement: "USDC on Base + $ANTS",
             status: .evaluating,
-            summary: "P2P inference marketplace with Base USDC payment channels and Mac Colony workload pooling."),
+            summary: "A marketplace where Macs serve models together, paid in USDC on Base."),
         ServingNetworkDescriptor(
             id: "gonka",
             name: "Gonka",
             settlement: "Network rewards (DePIN)",
             status: .evaluating,
-            summary: "Decentralized verifiable AI compute protocol with emerging Apple Silicon node support."),
+            summary: "A shared AI compute network. Support for Macs is early."),
     ]
 }

@@ -14,6 +14,7 @@ struct WalletTermsGateView: View {
     @State private var acceptedTerms = false
     @State private var acceptedPrivacy = false
 
+    // A literal address, so it always parses.
     private static let walletGuideURL = URL(string: "https://regents.sh/docs/cloak/wallets")!
 
     private static let termsBullets: [LocalizedStringKey] = [
@@ -27,7 +28,7 @@ struct WalletTermsGateView: View {
     private static let privacyBullets: [LocalizedStringKey] = [
         "**Zero data sent to Regents Labs (local storage only):** Regents Labs has no servers in your chat or payment path and never collects, logs, stores, or sells your prompts, chats, wallet addresses, private keys, IP address, or telemetry. Cloak stores your saved chats (encrypted), settings, local spend receipts, and self-custodial wallet keys (in macOS Keychain, never synced to iCloud) **exclusively on this Mac**.",
         "**Third-party integrations:** External services Cloak connects to (Boundless, Venice AI, NEAR AI Cloud, zkAPI, Tempo, Base, Ethereum, and Arc RPCs, Circle Gateway/IRIS, Hugging Face model hosts, and Darkbloom) are chosen to avoid storing or sharing data where possible, **but they are independent third parties** outside Regents Labs' control and governed by their own terms and privacy policies.",
-        "**Tor vs. direct connections:** When Tor is enabled, your IP is masked through Tor relays. When you turn Tor off (direct NEAR or direct Token Inference), the selected provider and RPC see your Mac's IP address.",
+        "**Tor vs. direct connections:** When Tor is enabled, your IP is masked through Tor relays. When you turn Tor off (direct NEAR or direct Private Cloud), the selected provider and RPC see your Mac's IP address.",
         "**Opt-in NEAR AI Traces:** Trace export is off by default. If you enable **Share traces** and upload exported chats to NEAR AI Gateway / Trace Commons, those chats are shared with that entity under its terms.",
     ]
 
@@ -59,9 +60,9 @@ struct WalletTermsGateView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Terms of Service & Privacy Policy")
+                    Text("Terms & Privacy")
                         .font(.headline)
-                    BetaBadge()
+                    StatusPill("Beta", .attention)
                 }
                 Text(headerSubtitle)
                     .font(.caption)
@@ -73,6 +74,7 @@ struct WalletTermsGateView: View {
                     Text("Wallet guide")
                     Image(systemName: "arrow.up.right")
                         .font(.caption2)
+                        .accessibilityHidden(true)
                 }
                 .font(.caption)
             }
@@ -106,7 +108,7 @@ struct WalletTermsGateView: View {
             Section {
                 TermsBulletList(bullets: Self.termsBullets)
             } header: {
-                Label("Terms of Service (Beta & Wallet Risk)", systemImage: "exclamationmark.shield")
+                Label("Terms", systemImage: "exclamationmark.shield")
             }
 
             Section {
@@ -149,7 +151,7 @@ struct WalletTermsGateView: View {
                     TermsSection(
                         symbol: "exclamationmark.shield",
                         tint: .orange,
-                        title: "Terms of Service (Beta & Wallet Risk)",
+                        title: "Terms",
                         bullets: Self.termsBullets
                     )
 

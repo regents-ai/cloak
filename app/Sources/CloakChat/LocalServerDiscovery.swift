@@ -191,6 +191,7 @@ public enum LocalServerDiscovery {
         darkbloomLocalFile: URL? = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".darkbloom/local.json"),
         timeout: TimeInterval = 1.2
     ) async -> [DiscoveredLocalModel] {
+        // Literal addresses, so each one always parses.
         var targets: [(DiscoveredLocalModel.ServerKind, URL)] = [
             (.splash, URL(string: "http://127.0.0.1:8000")!),
             (.tensorFold, URL(string: "http://127.0.0.1:8080")!),

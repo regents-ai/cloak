@@ -6,7 +6,7 @@ import Synchronization
 /// Policy governing outbound cloud behavior when `PrivacyShieldPolicy.neuralPII` is enabled
 /// and the on-device neural PII detector is unavailable or throws an inspection error.
 public enum NeuralPIIFailurePolicy: String, Codable, Equatable, Sendable, CaseIterable {
-    /// Fail closed (default): block outbound cloud transmission whenever Neural PII is enabled
+    /// Fail closed (default): block outbound cloud transmission whenever Smart masking is enabled
     /// and cannot inspect the payload. Never confuse an inspection failure with "no PII found."
     case block
     /// Explicit degraded mode: continue with deterministic regex, Private Terms, and Secret
@@ -14,7 +14,7 @@ public enum NeuralPIIFailurePolicy: String, Codable, Equatable, Sendable, CaseIt
     case allowDegradedRegexOnly = "allow_degraded_regex_only"
 }
 
-/// Configuration snapshot for `CloakDoor`'s pre-send Privacy Shield.
+/// Configuration snapshot for `CloakDoor`'s pre-send Firewall.
 public struct PrivacyShieldPolicy: Equatable, Sendable {
     /// Hard-block outbound requests containing credentials, private keys, or `.env` secrets
     /// before any network call or spend reservation runs.
@@ -68,7 +68,7 @@ public struct PrivacyShieldPolicy: Equatable, Sendable {
     }
 }
 
-/// A deterministic pre-send secret tripwire match. Never retains the raw secret value.
+/// A deterministic pre-send secret check match. Never retains the raw secret value.
 public struct SecretFinding: Equatable, Sendable {
     public let kind: String
 
@@ -870,18 +870,18 @@ public struct RedactionMap: Sendable {
         return (output, count)
     }
 
-    private static let aliasRegex = try! NSRegularExpression(
+    private static let aliasRegex = literalRegex(
         pattern: #"\[(?:ENTITY|EMAIL|ETH|ENS|PATH|IP|PERSON|ORG|PHONE|ADDRESS|ID|FIN|DOB|USER)_\d+\]"#)
-    private static let homePathRegex = try! NSRegularExpression(
+    private static let homePathRegex = literalRegex(
         pattern: #"(?<![A-Za-z0-9_])/(?:Users|home)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@%+-]+)*"#)
-    private static let emailRegex = try! NSRegularExpression(
+    private static let emailRegex = literalRegex(
         pattern: #"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9-])"#)
-    private static let ethAddressRegex = try! NSRegularExpression(
+    private static let ethAddressRegex = literalRegex(
         pattern: #"(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])"#)
-    private static let ensRegex = try! NSRegularExpression(
+    private static let ensRegex = literalRegex(
         pattern: #"(?<![A-Za-z0-9._@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+eth(?![A-Za-z0-9._-])"#,
         options: [.caseInsensitive])
-    private static let ipv4Regex = try! NSRegularExpression(
+    private static let ipv4Regex = literalRegex(
         pattern: #"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|1?\d\d?)(?![0-9.])"#)
 }
 
@@ -933,7 +933,7 @@ public struct StreamingUnscrubber: Sendable {
     }
 }
 
-/// Pre-send Secret Tripwire and Reversible Alias Shield for `CloakDoor`.
+/// Pre-send secret check and Reversible Alias Shield for `CloakDoor`.
 public enum PrivacyShield {
     private struct SecretRule {
         let kind: String
@@ -945,23 +945,23 @@ public enum PrivacyShield {
     private static let secretRules: [SecretRule] = [
         SecretRule(
             kind: "Private Key (PEM)",
-            regex: try! NSRegularExpression(pattern: #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"#),
+            regex: literalRegex(pattern: #"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"#),
             mayMatch: { RedactionMap.utf8Contains($0, "PRIVATE KEY") }),
         SecretRule(
             kind: "AWS Access Key",
-            regex: try! NSRegularExpression(pattern: #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
+            regex: literalRegex(pattern: #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "AKIA") || RedactionMap.utf8Contains($0, "ASIA") }),
         SecretRule(
             kind: "Anthropic API Key",
-            regex: try! NSRegularExpression(pattern: #"\bsk-ant-[A-Za-z0-9_-]{20,}\b"#),
+            regex: literalRegex(pattern: #"\bsk-ant-[A-Za-z0-9_-]{20,}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "sk-ant-") }),
         SecretRule(
             kind: "OpenAI API Key",
-            regex: try! NSRegularExpression(pattern: #"\bsk-(?!ant-)(?:proj-|svcacct-|live-)?[A-Za-z0-9_-]{20,}\b"#),
+            regex: literalRegex(pattern: #"\bsk-(?!ant-)(?:proj-|svcacct-|live-)?[A-Za-z0-9_-]{20,}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "sk-") }),
         SecretRule(
             kind: "GitHub Token",
-            regex: try! NSRegularExpression(pattern: #"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b"#),
+            regex: literalRegex(pattern: #"\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,})\b"#),
             mayMatch: {
                 RedactionMap.utf8Contains($0, "ghp_") || RedactionMap.utf8Contains($0, "gho_")
                     || RedactionMap.utf8Contains($0, "ghu_") || RedactionMap.utf8Contains($0, "ghs_")
@@ -969,24 +969,24 @@ public enum PrivacyShield {
             }),
         SecretRule(
             kind: "Stripe Live Key",
-            regex: try! NSRegularExpression(pattern: #"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b"#),
+            regex: literalRegex(pattern: #"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "_live_") }),
         SecretRule(
             kind: "Slack Token",
-            regex: try! NSRegularExpression(pattern: #"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"#),
+            regex: literalRegex(pattern: #"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "xox") }),
         SecretRule(
             kind: "JWT",
-            regex: try! NSRegularExpression(pattern: #"\beyJ[A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\b"#),
+            regex: literalRegex(pattern: #"\beyJ[A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{8,}\b"#),
             mayMatch: { RedactionMap.utf8Contains($0, "eyJ") }),
         SecretRule(
             kind: "Bearer Token",
-            regex: try! NSRegularExpression(
+            regex: literalRegex(
                 pattern: #"(?i)authorization["']?[ \t]*[:=][ \t]*["']?bearer[ \t]+(?!\[[A-Z]+_\d+\]|<[^>]+>|\$\{?[A-Za-z0-9_]+\}?|your[_-]|changeme|example|placeholder|xxx|redacted|token\b|cloak-[0-9a-f]{64}\b)[A-Za-z0-9._~+/=-]{20,}"#),
             mayMatch: { RedactionMap.utf8ContainsASCIIInsensitive($0, "bearer") }),
         SecretRule(
             kind: "Seed Phrase",
-            regex: try! NSRegularExpression(
+            regex: literalRegex(
                 pattern: #"(?i)(?:mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase)["']?[ \t]*[:=][ \t]*\|?[ \t]*\n?[ \t]*["']?[a-z]{3,12}(?:[ \t]+[a-z]{3,12}){11,23}\b"#),
             mayMatch: {
                 RedactionMap.utf8ContainsASCIIInsensitive($0, "mnemonic")
@@ -994,12 +994,12 @@ public enum PrivacyShield {
             }),
         SecretRule(
             kind: "Wallet Private Key",
-            regex: try! NSRegularExpression(
+            regex: literalRegex(
                 pattern: #"(?i)(?:private[_ -]?key|privkey|wallet[_ -]?key|eth[_ -]?key|signer[_ -]?key)["']?[ \t]*[:=\s][ \t]*\|?[ \t]*\n?[ \t]*["']?(?:0x)?[0-9a-f]{64}\b"#),
             mayMatch: { RedactionMap.utf8ContainsASCIIInsensitive($0, "key") }),
     ]
 
-    private static let envSecretKeyRegex = try! NSRegularExpression(
+    private static let envSecretKeyRegex = literalRegex(
         pattern: #"(?i)\b[A-Z0-9_]{0,80}(?:API_KEY|SECRET_KEY|SECRET_ACCESS_KEY|PRIVATE_KEY|ACCESS_TOKEN|AUTH_TOKEN|API_TOKEN|CLIENT_SECRET|WEBHOOK_SECRET|JWT_SECRET|DATABASE_URL|MONGODB_URI|REDIS_URL|PASSWORD|MNEMONIC|SEED_PHRASE)["']?[ \t]*[:=][ \t]*\|?[ \t]*\n?[ \t]*["']?(?!\[[A-Z]+_\d+\]|<[^>]+>|\$\{?[A-Za-z0-9_]+\}?|your[_-]|changeme|example|placeholder|xxx|redacted|cloak-[0-9a-f]{64}\b)([^\s"'`,;)]{12,})"#)
 
     private static let envSecretUnderscoreHints: [StaticString] = [
@@ -1180,7 +1180,7 @@ public enum PrivacyShield {
         return (result.data, result.maskedCount)
     }
 
-    /// Applies the Privacy Shield to the final assembled OpenAI outbound JSON body right before
+    /// Applies the Firewall to the final assembled OpenAI outbound JSON body right before
     /// transport:
     /// 1. Hard-blocks on any secret finding across the entire outbound payload (`messages`,
     ///    `tools`, `functions`, `system`, `instructions`, `metadata`, and nested tool results).
@@ -1210,12 +1210,12 @@ public enum PrivacyShield {
                         "Blocked before sending: detected \(summary) in outbound request. Remove the secret and retry.")
                 }
             }
-            // Fail closed when Privacy Shield is active and JSONSerialization cannot parse the body
+            // Fail closed when the Firewall is active and JSONSerialization cannot parse the body
             // (prevents GoJSON vs Foundation JSON parser differentials from bypassing masking).
             throw Failure(
                 400,
                 "invalid_json",
-                "Blocked before sending: outbound request JSON could not be parsed safely by Privacy Shield.")
+                "Blocked before sending: the Firewall could not read this request safely.")
         }
 
         if policy.blockSecrets {
@@ -1241,7 +1241,7 @@ public enum PrivacyShield {
         if policy.neuralPII {
             if let detector = neuralDetector {
                 // Probe detector availability up front so even requests with empty/1-char prose
-                // cannot mask a missing or broken Neural PII model as "no PII found."
+                // cannot mask a missing or broken Smart masking model as "no PII found."
                 do {
                     _ = try detector("")
                     activeNeural = detector
@@ -1372,7 +1372,7 @@ public enum PrivacyShield {
             throw Failure(
                 500,
                 "shield_encode_failed",
-                "Blocked before sending: Privacy Shield could not re-encode the masked request.")
+                "Blocked before sending: the Firewall could not rebuild the masked request.")
         }
         return RequestProtection(data: encoded, maskedCount: totalMasked, degradedNeuralReason: degradedReason)
     }
@@ -1381,7 +1381,7 @@ public enum PrivacyShield {
         Failure(
             503,
             "neural_pii_unavailable",
-            "Blocked before sending: \(error.userMessage) Reload the Neural PII model or explicitly allow degraded regex-only fallback in Connected Apps → Privacy Shield.")
+            "Blocked before sending: \(error.userMessage) Try Smart masking again, or set On failure to Use basic checks, in Connected Apps → Firewall.")
     }
 
     /// Restores aliases in an OpenAI chat-completion response JSON ONLY inside human-facing
@@ -1445,7 +1445,7 @@ public enum PrivacyShield {
     // MARK: - Recursive JSON Helpers
 
     /// True ONLY for genuine binary media base64 data URIs (image/audio/video/pdf) so arbitrary
-    /// `data:text/plain,<secret>` payloads can never smuggle secrets past Secret Tripwire.
+    /// `data:text/plain,<secret>` payloads can never smuggle secrets past the secret check.
     private static func isBinaryMediaBase64DataURI(_ value: String) -> Bool {
         guard value.hasPrefix("data:") else { return false }
         let mediaPrefixes = ["data:image/", "data:audio/", "data:video/", "data:application/pdf", "data:application/octet-stream"]
@@ -1734,7 +1734,7 @@ public enum PrivacyShield {
     }
 }
 
-/// Applies `PrivacyShield` (Secret Tripwire + deterministic/neural reversible entity masking)
+/// Applies `PrivacyShield` (secret check + deterministic/neural reversible entity masking)
 /// directly to Cloak Chat conversations before they leave this Mac over cloud rails
 /// (`NEAR`, `Venice`, `Boundless`, `zkAPI`).
 ///
@@ -1763,7 +1763,7 @@ public enum ChatPrivacyProtector: Sendable {
             return .ready(wire: conversation, maskedCount: 0, degradedNeuralReason: nil)
         }
 
-        // 1. Fail-closed Secret Tripwire across every outbound string leaving this Mac.
+        // 1. Fail-closed secret check across every outbound string leaving this Mac.
         if policy.blockSecrets {
             var seen: Set<String> = []
             var kinds: [String] = []
@@ -1903,4 +1903,11 @@ public enum ChatPrivacyProtector: Sendable {
         }
         return map.restore(cumulative)
     }
+}
+
+/// Compiles one of this file's regular expressions. Each pattern is a literal
+/// written here, so it is fixed when Cloak is built.
+private func literalRegex(pattern: StaticString, options: NSRegularExpression.Options = []) -> NSRegularExpression {
+    // Every pattern in this file is a valid literal, so compiling it cannot fail.
+    try! NSRegularExpression(pattern: pattern.description, options: options)
 }

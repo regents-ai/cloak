@@ -292,7 +292,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
             guard SpeechTranscriber.isAvailable else {
                 self.transition(
                     to: .error(
-                        "On-device SpeechTranscriber is unavailable on this Mac.",
+                        "Transcription isn't available on this Mac. Check Dictation in Keyboard settings.",
                         settingsPane: .keyboardDictation),
                     preservingSetupTask: true)
                 return
@@ -752,14 +752,16 @@ private struct UncheckedSendableBox<T>: @unchecked Sendable {
 struct VoiceMicButton: View {
     let voice: LocalVoice
     let action: () -> Void
+    /// The circle round the symbol, which grows with the text beside it.
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 28
 
     var body: some View {
         let listening = voice.isListening
         Button(action: action) {
             Image(systemName: listening ? "stop.fill" : "mic")
-                .font(.system(size: listening ? 11 : 13, weight: .semibold))
+                .font((listening ? Font.subheadline : .body).weight(.semibold))
                 .foregroundStyle(listening ? .white : .secondary)
-                .frame(width: 28, height: 28)
+                .frame(width: side, height: side)
                 .background(
                     Circle()
                         .fill(listening ? Color.red : Color.primary.opacity(0.06))
@@ -785,6 +787,8 @@ struct VoiceSpeakButton: View {
     let voice: LocalVoice
     let turnID: UUID
     let text: String
+    /// The square that answers the pointer, which grows with the symbol.
+    @ScaledMetric(relativeTo: .caption) private var side: CGFloat = 22
 
     var body: some View {
         let speaking = voice.speakingTurn == turnID
@@ -795,7 +799,7 @@ struct VoiceSpeakButton: View {
                 .labelStyle(.iconOnly)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(speaking ? Color.accentColor : Color.secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: side, height: side)
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)

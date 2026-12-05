@@ -73,7 +73,7 @@ struct FirewallSimplificationTests {
         }
     }
 
-    @Test("Widening SecurityProfile back to Cloud allowed exits Paranoid honestly into Custom")
+    @Test("Widening SecurityProfile back to All modes exits Paranoid honestly into Custom")
     func wideningFromParanoidExitsParanoid() {
         let paranoid = FirewallLevel.applying(.paranoid, to: .freshDefaults)
         #expect(paranoid.securityProfile == .anonCloud)

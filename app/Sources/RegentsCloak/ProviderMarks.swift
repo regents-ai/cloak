@@ -155,7 +155,7 @@ struct BrandMark: Shape {
     }
 }
 
-/// Boundless's mark, then Tempo's: who answers a Token Inference chat and
+/// Boundless's mark, then Tempo's: who answers a Private Cloud chat and
 /// where it is paid. Read by VoiceOver through whatever holds them.
 struct BoundlessTempoMarks: View {
     var body: some View {
@@ -185,11 +185,15 @@ struct BoundlessTempoButton: View {
     }
 }
 
-/// How Token Inference uses the two, with Boundless's own post about it.
+/// How Private Cloud uses the two, with Boundless's own post about it.
 struct BoundlessTempoNote: View {
     static let words =
         "Boundless runs the model. Cloak pays it for each request in USDC.e on Tempo, from the wallet on this Mac. There's no account at Boundless and no key to keep."
+    // Literal addresses, so each one always parses.
     static let post = URL(string: "https://boundless.network/news/mpp-payments")!
+    private static let tempo = URL(string: "https://tempo.xyz")!
+    private static let mpp = URL(string: "https://mpp.dev")!
+    private static let github = URL(string: "https://github.com/tempoxyz/mpp-rs")!
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -198,9 +202,9 @@ struct BoundlessTempoNote: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Link("Boundless post", destination: Self.post)
-                Link("Tempo", destination: URL(string: "https://tempo.xyz")!)
-                Link("MPP", destination: URL(string: "https://mpp.dev")!)
-                Link("GitHub", destination: URL(string: "https://github.com/tempoxyz/mpp-rs")!)
+                Link("Tempo", destination: Self.tempo)
+                Link("MPP", destination: Self.mpp)
+                Link("GitHub", destination: Self.github)
             }
         }
         .font(.callout)
@@ -215,6 +219,7 @@ struct BoundlessTempoNote: View {
 /// earning with model and in-use / idle compute & RAM controls.
 struct DarkbloomBrandHeader: View {
     private static let eigenBlue = Color(red: 0x14 / 255.0, green: 0x56 / 255.0, blue: 0xFF / 255.0)
+    // Literal addresses, so each one always parses.
     private static let site = URL(string: "https://darkbloom.dev")!
     private static let repo = URL(string: "https://github.com/Layr-Labs/d-inference")!
 
@@ -244,6 +249,7 @@ struct DarkbloomBrandHeader: View {
                                 Image(systemName: "arrow.up.right")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -261,6 +267,7 @@ struct DarkbloomBrandHeader: View {
                                 Image(systemName: "arrow.up.right")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -330,6 +337,7 @@ struct IntegrationCardSpec: Identifiable {
             self.id = id
             self.name = name
             self.mark = mark
+            // Every address passed here is a literal in this file, so it always parses.
             self.url = URL(string: url)!
             self.hidesTextLabel = hidesTextLabel
         }
@@ -342,6 +350,7 @@ struct IntegrationCardSpec: Identifiable {
 
         init(_ title: String, _ url: String) {
             self.title = title
+            // Every address passed here is a literal in this file, so it always parses.
             self.url = URL(string: url)!
         }
     }
@@ -388,7 +397,7 @@ struct IntegrationCardSpec: Identifiable {
         ],
         note: "Newmean PII · On-device NER",
         noteURL: URL(string: "https://huggingface.co/newmean-ai/pii-medium"),
-        summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Privacy Shield.",
+        summary: "Optional 12.1 MB model that finds personal details on your Mac for Cloak’s Firewall.",
         pills: [.init("Hugging Face", "https://huggingface.co/newmean-ai/pii-medium")]
     )
 
@@ -469,7 +478,7 @@ struct IntegrationCardSpec: Identifiable {
         .zkapi,
     ]
 
-    // MARK: - Inference Serving
+    // MARK: - Darkbloom Earn
 
     static let darkbloom = IntegrationCardSpec(
         id: "darkbloom",
@@ -550,7 +559,7 @@ struct PartnerMarkGlyph: View {
 private struct PartnerLockupLink: View {
     let partner: IntegrationCardSpec.Partner
     var markScale: CGFloat = 1.0
-    var font: Font = .system(size: 14, weight: .semibold)
+    var font: Font = .title3.weight(.semibold)
 
     var body: some View {
         Link(destination: partner.url) {
@@ -588,7 +597,7 @@ struct PrivateCloudBrandHeader: View {
                 HStack(alignment: .center, spacing: 8) {
                     HStack(spacing: 5) {
                         Text(spec.eyebrow)
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.caption2.weight(.semibold))
                             .tracking(1.0)
                             .foregroundStyle(.secondary)
                         Text("·")
@@ -614,6 +623,7 @@ struct PrivateCloudBrandHeader: View {
                                     Image(systemName: "arrow.up.right")
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
+                                        .accessibilityHidden(true)
                                 }
                                 .fixedSize()
                                 .padding(.horizontal, 8)
@@ -661,7 +671,7 @@ struct PrivateCloudBrandHeader: View {
 }
 
 /// Centered dark/light adaptive integration card used in Credits & Open Source
-/// (`Local`, `Private Cloud`, and `Inference Serving` galleries).
+/// (`Local`, `Private Cloud`, and `Darkbloom Earn` galleries).
 struct IntegrationCardView: View {
     let spec: IntegrationCardSpec
     @State private var hovering = false
@@ -673,7 +683,7 @@ struct IntegrationCardView: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(spec.eyebrow)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .tracking(1.1)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -695,7 +705,7 @@ struct IntegrationCardView: View {
                 VStack(spacing: 2) {
                     ForEach(Array(spec.partners.enumerated()), id: \.element.id) { idx, partner in
                         HStack(spacing: 4) {
-                            PartnerLockupLink(partner: partner, markScale: 0.95, font: .system(size: 13, weight: .semibold))
+                            PartnerLockupLink(partner: partner, markScale: 0.95, font: .body.weight(.semibold))
                             if idx == 0 && spec.partners.count > 1 {
                                 Text("+")
                                     .font(.caption2.weight(.medium))

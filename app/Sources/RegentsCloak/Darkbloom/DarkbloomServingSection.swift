@@ -1,5 +1,6 @@
 #if DARKBLOOM
 import AppKit
+import CloakChat
 import CloakDarkbloom
 import SwiftUI
 
@@ -9,6 +10,9 @@ struct DarkbloomServingSection: View {
     let mode: DarkbloomMode
     @Bindable var settings: AppSettings = .standard
     let onSelectMode: (DarkbloomMode.ServingMode) -> Void
+
+    // A literal address, so it always parses.
+    private static let dashboard = URL(string: "https://console.darkbloom.dev/")!
 
     private static let networkBullets = [
         "Your local requests stay on this Mac and always take priority.",
@@ -20,14 +24,14 @@ struct DarkbloomServingSection: View {
     private var servingModeSubtitle: String {
         switch mode.servingMode {
         case .off:
-            "Darkbloom is stopped. Pick Local Only for apps on this Mac, or Network + Local to serve inference and earn."
+            "Darkbloom is stopped. Choose My apps to serve apps on this Mac, or Earn to get paid."
         case .localOnly:
-            "Serving local apps on this Mac only (not earning). Switch to Network + Local to earn payouts."
+            "Serving apps on this Mac only. Switch to Earn to get paid."
         case .network:
             if settings.servingInUseComputePercent > 0 {
-                "Earning payouts on Darkbloom's network within your active & idle compute/RAM caps below."
+                "Earning on Darkbloom's network within your limits below."
             } else {
-                "Earning payouts on Darkbloom's network while your Mac is idle (paused while in use) and prioritizing your local apps."
+                "Earning on Darkbloom's network while your Mac is idle. Your own apps come first."
             }
         }
     }
@@ -58,7 +62,7 @@ struct DarkbloomServingSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if !AppSettings.standard.securityProfile.allowsNetworkServing {
                     Label(
-                        "Darkbloom Earn is disabled with the '\(AppSettings.standard.securityProfile.shortTitle)' security profile. Switch to Cloud allowed in Settings → General to serve and earn. (Offline local models run under Local Models.)",
+                        "\(AppSettings.standard.securityProfile.title) turns off Darkbloom Earn. Choose \(SecurityProfile.privateCloud.title) in Settings → General to earn.",
                         systemImage: AppSettings.standard.securityProfile.symbol
                     )
                     .font(.caption)
@@ -72,7 +76,7 @@ struct DarkbloomServingSection: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     status
                     if mode.lastChangeFromCLI {
-                        Text("Updated from `darkbloom` CLI")
+                        Text("Changed outside Cloak")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -83,7 +87,8 @@ struct DarkbloomServingSection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.shield.fill")
                         .foregroundStyle(.teal)
-                    Text(mode.lastHandoffNote ?? "Temporarily yielded for local model burst — auto-resumes when idle.")
+                        .accessibilityHidden(true)
+                    Text(mode.lastHandoffNote ?? "Paused for a model on this Mac. Resumes when idle.")
                         .font(.caption)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -93,6 +98,7 @@ struct DarkbloomServingSection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.swap")
                         .foregroundStyle(.green)
+                        .accessibilityHidden(true)
                     Text(handoffNote)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -102,13 +108,19 @@ struct DarkbloomServingSection: View {
             }
 
             LabeledContent {
-                Toggle("Instant Local Handoff", isOn: $settings.darkbloomLocalHandoff)
+                Toggle("Instant Handoff", isOn: $settings.darkbloomLocalHandoff)
                     .toggleStyle(.switch)
                     .labelsHidden()
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Local Coding-Agent Coexistence")
-                    Text("Routes local CloakDoor apps straight to Darkbloom's --me-first endpoint for sub-second handoff with zero duplicate RAM, and auto-yields if a heavy separate local model runs.")
+                    HStack(spacing: 2) {
+                        Text("Instant Handoff")
+                        InfoButton(
+                            "Instant Handoff",
+                            note: "Routes Connected Apps to Darkbloom's --me-first endpoint for sub-second handoff with no duplicate RAM. Darkbloom yields if a heavy separate model runs on this Mac."
+                        )
+                    }
+                    Text("Sends Connected Apps requests straight to Darkbloom's model, without loading it twice.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -119,6 +131,7 @@ struct DarkbloomServingSection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled")
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     Text(reason.summary)
                         .font(.caption)
                         .foregroundStyle(.primary)
@@ -131,6 +144,7 @@ struct DarkbloomServingSection: View {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     Text("Download a model below first to start serving.")
                         .font(.callout)
                         .foregroundStyle(.primary)
@@ -175,17 +189,16 @@ struct DarkbloomServingSection: View {
                         VStack(alignment: .trailing, spacing: 1) {
                             Label(snapshot.providerName ?? "Linked", systemImage: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
-                            Text("CLI token linked · view email in Console")
+                            Text("Linked · email shows in the Darkbloom console")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     } else if snapshot.operations.contains(where: {
                         $0.state == "running" && ($0.action == "link" || $0.action == "account-signin")
                     }) {
-                        DarkbloomWorking(words: "Signing in")
+                        StatusPill("Signing in", .working)
                     } else {
-                        Text("Not linked")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Not linked", .off)
                     }
                 } label: {
                     Text("Earning As")
@@ -263,7 +276,7 @@ struct DarkbloomServingSection: View {
                             .tip("Sign into your Darkbloom dashboard account to keep email and earnings synced.")
                     }
                     Button {
-                        NSWorkspace.shared.open(URL(string: "https://console.darkbloom.dev/")!)
+                        NSWorkspace.shared.open(Self.dashboard)
                     } label: {
                         Label("Dashboard & Payouts", systemImage: "arrow.up.right.square")
                     }
@@ -285,55 +298,46 @@ struct DarkbloomServingSection: View {
     private var status: some View {
         switch mode.state {
         case .serving:
-            let label = switch mode.setup.job?.mode {
-            case .onlyMe: "Serving (Local Only)"
-            case .both: "Serving Network + Local"
-            case .network: "Serving Network"
-            case nil: "Serving"
+            let words = switch mode.setup.job?.mode {
+            case .both?, .network?: "Earning"
+            case .onlyMe?, nil: "Serving"
             }
-            Label(label, systemImage: "circle.fill")
-                .foregroundStyle(.green)
+            StatusPill(words, .ready)
         case .loading:
-            DarkbloomWorking(words: "Loading")
+            StatusPill("Loading", .working)
         case .stopping:
-            DarkbloomWorking(words: "Stopping")
+            StatusPill("Stopping", .working)
         case .stopped:
-            Label("Stopped", systemImage: "circle")
-                .foregroundStyle(.secondary)
+            StatusPill("Stopped", .off)
         case .noModel:
-            Label("Download a model to start", systemImage: "arrow.down.circle")
-                .foregroundStyle(.secondary)
+            StatusPill("No model", .attention)
         case .downloading(let progress):
-            DarkbloomWorking(
-                words: progress.map { "Downloading (\($0.formatted(.percent.precision(.fractionLength(0)))))" }
-                    ?? "Downloading")
+            StatusPill(
+                progress.map { "Downloading \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Downloading",
+                .working)
         case .failed(let failure):
             DarkbloomFailureBadge(failure: failure)
         case .unsupported, .looking, .notSetUp, .needsUpdate, .installing, .notConnected, .connecting:
-            DarkbloomWorking(words: "Connecting")
+            StatusPill("Connecting", .working)
         }
     }
 
     @ViewBuilder
     private func networkStatus(_ snapshot: DarkbloomSnapshot) -> some View {
         if snapshot.state != "running" || mode.setup.job?.mode == .onlyMe {
-            Text("Off")
-                .foregroundStyle(.secondary)
+            StatusPill("Off", .off)
         } else if snapshot.providerStatus == "untrusted" {
-            Label("Verification needed", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill("Not verified", .attention)
                 .tip("Darkbloom hasn't verified this Mac yet.")
         } else if snapshot.providerStatus == "offline" {
-            DarkbloomWorking(words: "Connecting")
+            StatusPill("Connecting", .working)
         } else if let status = snapshot.providerStatus, !status.isEmpty, status != "online", status != "trusted" {
-            Label(status.replacingOccurrences(of: "_", with: " ").capitalized, systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
-                .tip("Darkbloom reported provider status '\(status)'. Run darkbloom doctor in Details if serving is held.")
+            StatusPill(status.replacingOccurrences(of: "_", with: " ").capitalized, .attention)
+                .tip("Darkbloom reports \"\(status)\". Run Checks under Troubleshooting if serving stays held.")
         } else if snapshot.models.contains(where: { $0.registration == "routable" }) {
-            Label("Serving requests", systemImage: "circle.fill")
-                .foregroundStyle(.green)
+            StatusPill("Serving", .ready)
         } else {
-            DarkbloomWorking(words: "Joining")
+            StatusPill("Joining", .working)
         }
     }
 }
@@ -358,7 +362,7 @@ struct DarkbloomCurrentSetupSection: View {
     }
 }
 
-/// Custom 3-way segmented control (`Off` | `Local Only` | `Network + Local`)
+/// Custom 3-way segmented control (`Off` | `My apps` | `Earn`)
 /// with distinct color weight and a subtle breathing green glow when earning
 /// on Darkbloom's network.
 private struct ServingModeControl: View {
@@ -444,7 +448,7 @@ private struct ServingModeControl: View {
             color: selection == .network ? Color.green.opacity(glowHigh ? 0.28 : 0.10) : .clear,
             radius: selection == .network ? (glowHigh ? 12 : 5) : 0
         )
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: selection)
+        .animation(reduceMotion ? nil : Motion.quick, value: selection)
         .onAppear { syncGlow() }
         .onChange(of: selection) { _, _ in syncGlow() }
         .onChange(of: reduceMotion) { _, _ in syncGlow() }
@@ -462,7 +466,7 @@ private struct ServingModeControl: View {
 
     private func syncGlow() {
         guard selection == .network, !reduceMotion else {
-            withAnimation(.easeOut(duration: 0.2)) { glowHigh = false }
+            withAnimation(Motion.settle) { glowHigh = false }
             return
         }
         glowHigh = false

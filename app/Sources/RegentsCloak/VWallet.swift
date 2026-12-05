@@ -49,7 +49,7 @@ struct VWallet: View {
                         ProgressView()
                             .controlSize(.small)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Reading zkAPI ETH wallet over Tor…")
+                            Text("Reading Anon Inference wallet over Tor…")
                                 .font(.callout.weight(.medium))
                             Text("Loading Ethereum address, balance, and deposit.")
                                 .font(.caption)
@@ -109,7 +109,7 @@ private struct AddressSection: View {
             LabeledContent("Asset", value: "ETH · Ethereum Mainnet")
             Only(words: Self.only)
             LabeledContent("Wallet Balance", value: Ether.text(wei: funding.ethBalance) ?? "—")
-            Text("Step 1: Send ETH here on Ethereum Mainnet. Step 2: Move ETH into your zkAPI Deposit below to unlock unlinkable one-time keys.")
+            Text("Step 1: Send ETH here on Ethereum Mainnet. Step 2: Move ETH into your deposit below to unlock unlinkable one-time keys.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -141,7 +141,7 @@ private struct AddressSection: View {
                         Button {
                             onRampTarget = .ethereumETH(address: funding.address)
                         } label: {
-                            Label("Add ETH (Stripe Link / Apple Pay)", systemImage: "creditcard")
+                            Label("Add ETH", systemImage: "creditcard")
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -162,7 +162,7 @@ private struct AddressSection: View {
                 }
             }
         } header: {
-            Text("ETH Mainnet Wallet")
+            Text("ETH Wallet")
         } footer: {
             Text("Beta: keep working balances small. This Ethereum Mainnet wallet stays encrypted on this Mac only (not synced to iCloud) and has no separate seed export — withdraw ETH before wiping or switching Macs, or funds will be permanently lost. [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).")
                 .foregroundStyle(.secondary)
@@ -275,7 +275,7 @@ private struct DepositSection: View {
     @Binding var depositText: String
 
     var body: some View {
-        Section("zkAPI Deposit") {
+        Section("Deposit") {
             if let stop = payer.stop, payer.stopTarget == .deposit || payer.stopTarget == .withdrawal {
                 PressStopRow(payer: payer, stop: stop)
                     .id("v-stop-banner")
@@ -295,7 +295,7 @@ private struct DepositSection: View {
                 Text(
                     payer.transferBlock == .nothingToTransfer
                         ? "Send ETH to your wallet above first, then deposit ETH here to unlock unlinkable one-time keys."
-                        : "Moves ETH from your wallet above into the zkAPI vault. Chats spend from this deposit using fresh one-time keys, and unused ETH can be withdrawn back to your wallet anytime within 30 days."
+                        : "Moves ETH from your wallet above into the Anon Inference vault. Chats spend from this deposit using fresh one-time keys, and unused ETH can be withdrawn back to your wallet anytime within 30 days."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -424,12 +424,7 @@ private struct Held: View {
                 }
                 LabeledContent("Expiry Alerts") {
                     HStack(spacing: 8) {
-                        Label(
-                            notifPermission.label,
-                            systemImage: notifPermission == .authorized ? "bell.badge.fill" : "bell.slash"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(notifPermission == .authorized ? Color.green : Color.orange)
+                        notifPermission.pill
                         switch notifPermission {
                         case .notDetermined:
                             Button("Enable Alerts") {
@@ -561,7 +556,7 @@ private struct WithdrawalPreviewRows: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if !quoting {
-                    Text("Starting withdrawal reserves this deposit and pauses zkAPI chat spending until the withdrawal completes. Canceling now keeps your deposit active.")
+                    Text("Starting withdrawal reserves this deposit and pauses Anon Inference spending until the withdrawal completes. Canceling now keeps your deposit active.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -625,7 +620,7 @@ private struct Amount: View {
                     .onChange(of: text) { wrong = false }
             }
         }
-        Text("Start with $5–$10 ($5 unlocks up to Tier 25 models; $10+ gives room for multiple flagship turns). Keep a small ETH buffer in your wallet for withdrawal gas. Beta · 30-day protocol limit: untouched zkAPI deposits expire after 30 days at the protocol layer and can be claimed by the operator — withdraw unused ETH before day 30. [Wallet security & 30-day limit](https://regents.sh/docs/cloak/wallets).")
+        Text("Start with $5–$10 ($5 unlocks up to Tier 25 models; $10+ gives room for multiple flagship turns). Keep a small ETH buffer in your wallet for withdrawal gas. Beta · 30-day protocol limit: untouched Anon Inference deposits expire after 30 days at the protocol layer and can be claimed by the operator — withdraw unused ETH before day 30. [Wallet security & 30-day limit](https://regents.sh/docs/cloak/wallets).")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -741,11 +736,11 @@ private struct ReviewRows: View {
                             {
                                 switch review {
                                 case .deposit:
-                                    return "Beta: irreversible Ethereum Mainnet deposit. Untouched zkAPI deposits expire after 30 days at the protocol layer — withdraw unused ETH before day 30."
+                                    return "Beta: irreversible Ethereum Mainnet deposit. Untouched Anon Inference deposits expire after 30 days at the protocol layer — withdraw unused ETH before day 30."
                                 case .transfer:
                                     return "Beta: irreversible Ethereum Mainnet transfer. Verify the recipient address and fee before confirming."
                                 case .withdrawal:
-                                    return "This withdrawal is reserved and zkAPI chat spending is paused until it completes. Click Confirm Withdrawal to sign and submit on Ethereum Mainnet, or Close to finish it later."
+                                    return "This withdrawal is reserved and Anon Inference spending is paused until it completes. Click Confirm Withdrawal to sign and submit on Ethereum Mainnet, or Close to finish it later."
                                 }
                             }()
                         )
@@ -864,17 +859,16 @@ private struct ReviewRows: View {
     }
 }
 
-/// A phase or stage the Mac does not go on from: a triangle, a word, what
-/// the payer named it on demand, and Try Again, which reads again and
-/// makes the follow calls the payer allows.
+/// A phase or stage the Mac does not go on from: a Stopped pill, what the
+/// payer named it on demand, and Try Again, which reads again and makes the
+/// follow calls the payer allows.
 private struct Failed: View {
     let payer: Payer
     let fault: String
 
     var body: some View {
         HStack(spacing: 8) {
-            Label("Stopped", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill("Stopped", .blocked)
                 .tip(fault)
                 .accessibilityValue(fault)
             Spacer()
@@ -928,7 +922,7 @@ private struct ModelSection: View {
                 let recommended = Payer.recommendedModels.compactMap { byID[$0] }
                 let recommendedIDs = Set(recommended.map(\.id))
                 let rest = models.filter { !recommendedIDs.contains($0.id) }
-                let chosenHold = Self.hold(chosen.cap)
+                let chosenHold = Money.dollars(microUSD: chosen.cap)
                 let help =
                     "Prices per million tokens: in | out. Up to \(chosenHold) is temporarily held from your deposit while a turn runs; only actual tokens are spent and the rest stays in your deposit."
                 SettingsMenuRow("Model",
@@ -979,7 +973,7 @@ private struct ModelSection: View {
                 depositTierTable(selectedCap: nil)
             }
         } footer: {
-            Text("A $5 deposit unlocks every model up through Tier 25 ($4.50 hold); $10+ gives room for multiple flagship turns. Powered by [Open Anonymity / zkAPI](https://zkapi.openanonymity.ai) ([GitHub](https://github.com/ethereum/zkapi) · [Vitalik's post](https://x.com/VitalikButerin/status/2111046730959433793)).")
+            Text("A $5 deposit unlocks every model up through Tier 25 ($4.50 hold); $10+ gives room for multiple flagship turns. Powered by [Open Anonymity](https://zkapi.openanonymity.ai) ([GitHub](https://github.com/ethereum/zkapi) · [Vitalik's post](https://x.com/VitalikButerin/status/2111046730959433793)).")
                 .foregroundStyle(.secondary)
         }
         .task(id: payer.state == .unread) {
@@ -990,9 +984,9 @@ private struct ModelSection: View {
 
     @ViewBuilder
     private func modelOption(_ item: PayModel, prices: [String: PayPrice]) -> some View {
-        let holdText = Self.hold(item.cap)
+        let holdText = Money.dollars(microUSD: item.cap)
         if let price = prices[item.id]?.perMillion {
-            let input = Self.price(price.input), output = Self.price(price.output)
+            let input = Money.price(price.input), output = Money.price(price.output)
             Text(modelLabel(item, prices: prices))
                 // Read aloud, a bar says nothing of which side is which.
                 .accessibilityLabel("\(item.id), \(input) in, \(output) out, \(holdText) temporary hold")
@@ -1005,9 +999,9 @@ private struct ModelSection: View {
     }
 
     private func modelLabel(_ item: PayModel, prices: [String: PayPrice]) -> String {
-        let holdText = Self.hold(item.cap)
+        let holdText = Money.dollars(microUSD: item.cap)
         if let price = prices[item.id]?.perMillion {
-            return "\(item.id): \(Self.price(price.input)) | \(Self.price(price.output)) · \(holdText) hold"
+            return "\(item.id): \(Money.price(price.input)) | \(Money.price(price.output)) · \(holdText) hold"
         }
         return "\(item.id) · \(holdText) hold"
     }
@@ -1015,7 +1009,7 @@ private struct ModelSection: View {
     @ViewBuilder
     private func depositTierTable(selectedCap: UInt64?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Deposit & Model Tiers")
+            Text("Tiers")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -1025,7 +1019,7 @@ private struct ModelSection: View {
                         .frame(width: 44, alignment: .leading)
                     Text("Hold")
                         .frame(width: 44, alignment: .leading)
-                    Text("What You Unlock")
+                    Text("Unlocks")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .font(.caption2.weight(.semibold))
@@ -1088,16 +1082,6 @@ private struct ModelSection: View {
         } catch {
             stopped = true
         }
-    }
-
-    /// "$2.00" or "$4.50"
-    private static func hold(_ capMicroUSD: UInt64) -> String {
-        (Decimal(capMicroUSD) / 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2)))
-    }
-
-    /// "$0.27"
-    private static func price(_ dollars: Decimal) -> String {
-        dollars.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
     }
 }
 
@@ -1263,7 +1247,7 @@ extension Payer.Stop {
                 return stop.words
             }
         case .unread:
-            return "Cloak hasn't loaded your zkAPI deposit yet, so nothing was sent. Try again."
+            return "Cloak hasn't loaded your Anon Inference deposit yet, so nothing was sent. Try again."
         }
     }
 
@@ -1272,7 +1256,7 @@ extension Payer.Stop {
     private static func specificDaemonReason(_ detail: String) -> String? {
         let lower = detail.lowercased()
         if lower.contains("active deposit") || lower.contains("active note") || lower.contains("withdraw") && lower.contains("before") {
-            return "Withdraw your active zkAPI deposit before transferring ETH out of this wallet."
+            return "Withdraw your active Anon Inference deposit before transferring ETH out of this wallet."
         }
         if lower.contains("pending") && (lower.contains("transaction") || lower.contains("return") || lower.contains("deposit") || lower.contains("withdrawal") || lower.contains("settlement")) {
             return "Wait for your pending transaction or settlement to finish, then try again."
@@ -1290,7 +1274,7 @@ extension Payer.Stop {
             return "Transaction simulation reverted on Ethereum Mainnet. Check the balance, address, and deposit status."
         }
         if lower.contains("paused") {
-            return "Deposits and withdrawals are temporarily paused by the zkAPI operator."
+            return "Deposits and withdrawals are temporarily paused by the Anon Inference operator."
         }
         return nil
     }
@@ -1339,9 +1323,9 @@ extension PayStop {
     var readWords: String {
         switch code {
         case .timedOut, .ended, .providerFailed:
-            "Couldn't load your zkAPI ETH wallet over Tor. Nothing was sent — try again for a fresh Tor circuit."
+            "Couldn't load your Anon Inference wallet over Tor. Nothing was sent — try again for a fresh Tor circuit."
         case .failed:
-            "Couldn't load your zkAPI Ethereum balance or deposit status over Tor. Wait a moment and try again."
+            "Couldn't load your Anon Inference ETH balance or deposit status over Tor. Wait a moment and try again."
         default:
             words
         }
@@ -1359,13 +1343,13 @@ extension PayStop {
     /// What happened and what to do, for a chat request.
     var words: String {
         switch code {
-        case .unreachable: "Couldn't reach the zkAPI payment service. Pause and start Cloak, then try again."
+        case .unreachable: "Couldn't reach the Anon Inference payment service. Pause and start Cloak, then try again."
         case .noDeposit: "Make a deposit in Funds, then try again."
         case .withdrawing: "The deposit is being withdrawn, so it can't pay for requests now."
-        case .busy: "zkAPI Anon Inference is busy with another request. Try again in a moment."
+        case .busy: "Anon Inference is busy with another request. Try again in a moment."
         case .modelUnavailable: "The service can't use this model now. Pick another in Funds."
         case .depositTooLow: "This model isn't available for your active deposit (balance may be below its temporary hold, or the model is no longer priced). Pick another model in Funds, or withdraw and deposit more ETH."
-        case .torDown: "Tor couldn't reach the zkAPI service (slow or blocked Tor exit). Try again to switch to a fresh Tor circuit."
+        case .torDown: "Tor couldn't reach the Anon Inference service (slow or blocked Tor exit). Try again to switch to a fresh Tor circuit."
         case .refused: "The service declined the request."
         case .providerFailed: "The provider or Tor exit failed. The request may have been paid for — try again for a fresh Tor circuit."
         case .answerRefused: "The model declined to answer."
@@ -1373,7 +1357,7 @@ extension PayStop {
         case .timedOut: "No answer came back over Tor in time. The request may have been paid for — try again for a fresh Tor circuit."
         case .ended: "The Tor circuit dropped before the answer finished. The request may have been paid for — try again."
         case .cancelled: "The request was stopped."
-        case .failed: "zkAPI Anon Inference couldn't complete this over Tor. Wait a moment and try again."
+        case .failed: "Anon Inference couldn't complete this over Tor. Wait a moment and try again."
         }
     }
 }
@@ -1428,5 +1412,18 @@ enum Ether {
     static func text(_ eth: Decimal, up: Bool = false) -> String {
         let format = Decimal.FormatStyle.number.precision(.fractionLength(0...6))
         return "\(eth.formatted(up ? format.rounded(rule: .up) : format)) ETH"
+    }
+}
+
+extension ExpiryNotificationPermission {
+    /// Whether deposit expiry alerts can reach the person, as the state word
+    /// both Funds and Trust & Proofs show.
+    @MainActor var pill: StatusPill {
+        switch self {
+        case .authorized: StatusPill("On", .ready)
+        case .notDetermined: StatusPill("Off", .attention)
+        case .denied: StatusPill("Blocked", .blocked)
+        case .unavailable: StatusPill("Unavailable", .off)
+        }
     }
 }

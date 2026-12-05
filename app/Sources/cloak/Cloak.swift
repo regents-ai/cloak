@@ -277,6 +277,7 @@ struct ErrorDocument: Encodable {
 
 enum Rendering {
     static func json(_ value: some Encodable) -> String {
+        // Responses and error documents hold strings, integers, enums and dates alone, which always encode.
         String(decoding: try! ControlCoding.encoder().encode(value), as: UTF8.self)
     }
 

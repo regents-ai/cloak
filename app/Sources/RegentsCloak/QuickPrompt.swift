@@ -265,8 +265,7 @@ final class QuickPrompt {
             state.notice = "No credentials or secrets found on clipboard."
             return
         }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(cleaned, forType: .string)
+        Clipboard.copy(cleaned)
         if state.attachedClipboard != nil {
             state.attachedClipboard = cleaned
             state.clipboardSecretKinds = []
@@ -460,8 +459,7 @@ final class QuickPrompt {
     private func copyAnswerAndDismiss() {
         let text = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        Clipboard.copy(text)
         dismiss()
     }
 
@@ -638,6 +636,12 @@ private struct QuickBarView: View {
 
     @FocusState private var inputFocused: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// The input bar's symbols, and the dictation button's circle, which grow
+    /// with the text they sit beside.
+    @ScaledMetric(relativeTo: .title2) private var shieldSize: CGFloat = 16
+    @ScaledMetric(relativeTo: .title2) private var micSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .title2) private var micSide: CGFloat = 28
+    @ScaledMetric(relativeTo: .title2) private var sendSize: CGFloat = 22
 
     private var hasInput: Bool {
         !state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.attachedClipboard != nil
@@ -648,21 +652,24 @@ private struct QuickBarView: View {
             // 1. Primary Spotlight-style input bar
             HStack(spacing: 10) {
                 Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: shieldSize, weight: .semibold))
                     .foregroundStyle(.green)
+                    .accessibilityHidden(true)
 
                 ZStack(alignment: .leading) {
                     if state.draft.isEmpty {
                         Text(voice.isListening ? voice.statusTitle : "Ask Cloak anything privately…")
-                            .font(.system(size: 18))
+                            .font(.title2)
                             .foregroundStyle(.secondary)
                             .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                     TextField("", text: $state.draft)
                         .textFieldStyle(.plain)
                         .focusEffectDisabled()
-                        .font(.system(size: 18))
+                        .font(.title2)
                         .focused($inputFocused)
+                        .accessibilityLabel("Ask Cloak")
                         .onSubmit {
                             if NSEvent.modifierFlags.contains(.shift) {
                                 onSubmitChat()
@@ -680,10 +687,12 @@ private struct QuickBarView: View {
                         onUpdate: { state.draft = $0 }
                     )
                 } label: {
-                    Image(systemName: voice.isListening ? "waveform.circle.fill" : "mic.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                    Label(voice.isListening ? "Stop dictation" : "Dictate",
+                          systemImage: voice.isListening ? "waveform.circle.fill" : "mic.fill")
+                        .labelStyle(.iconOnly)
+                        .font(.system(size: micSize, weight: .semibold))
                         .foregroundStyle(voice.isListening ? Color.red : Color.secondary)
-                        .frame(width: 28, height: 28)
+                        .frame(width: micSide, height: micSide)
                         .background(
                             voice.isListening ? Color.red.opacity(0.16) : Color.primary.opacity(0.06),
                             in: Circle()
@@ -694,16 +703,18 @@ private struct QuickBarView: View {
 
                 if state.isAnswering {
                     Button(action: onStopAnswer) {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 22))
+                        Label("Stop", systemImage: "stop.circle.fill")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: sendSize))
                             .foregroundStyle(.orange)
                     }
                     .buttonStyle(.plain)
                     .tip("Stop generating")
                 } else {
                     Button(action: onSubmitInline) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 22))
+                        Label("Send", systemImage: "arrow.up.circle.fill")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: sendSize))
                             .foregroundStyle(hasInput ? Color.accentColor : Color.secondary.opacity(0.35))
                     }
                     .buttonStyle(.plain)
@@ -788,9 +799,10 @@ private struct QuickBarView: View {
                     if state.capabilities.isDownloadingLocalModel {
                         ProgressView()
                             .controlSize(.mini)
-                        Text("Downloading \(state.capabilities.recommendedLocalModelTitle) in background…")
+                        Text(state.capabilities.recommendedLocalModelTitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        StatusPill("Downloading", .working)
                         Spacer(minLength: 4)
                         Button("View Progress") {
                             onOpenLocalModels()
@@ -802,9 +814,11 @@ private struct QuickBarView: View {
                         Image(systemName: "arrow.down.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
-                        Text("No local model downloaded yet.")
+                            .accessibilityHidden(true)
+                        Text("Local model")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        StatusPill("Not downloaded", .off)
                         Spacer(minLength: 4)
                         if let cloudProvider = state.capabilities.privateCloudProvider {
                             Button("Use \(cloudProvider)") {
@@ -840,6 +854,7 @@ private struct QuickBarView: View {
                     Image(systemName: "exclamationmark.shield.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     Text("Clipboard contains \(state.clipboardSecretKinds.joined(separator: ", ")). Click Scrub Secrets before sharing externally.")
                         .font(.caption2)
                         .foregroundStyle(.orange)
@@ -853,6 +868,7 @@ private struct QuickBarView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
+                        .accessibilityHidden(true)
                     Text(notice)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -964,12 +980,15 @@ private struct QuickBarRoutePill: View {
     let selected: Bool
     let tint: Color
     let action: () -> Void
+    /// The symbol, which grows with the title beside it.
+    @ScaledMetric(relativeTo: .caption2) private var symbolSize: CGFloat = 10
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: symbolSize, weight: .semibold))
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.caption2.weight(.semibold))
             }
@@ -979,5 +998,6 @@ private struct QuickBarRoutePill: View {
             .background(selected ? tint.opacity(0.16) : Color.clear, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

@@ -12,7 +12,7 @@ import Foundation
 struct MCPProxyCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "mcp-proxy",
-        abstract: "Wrap a stdio MCP server behind Cloak's local Privacy Shield, secret tripwire, and read-only tool policy."
+        abstract: "Wrap a stdio MCP server behind Cloak's Firewall and read-only tool policy."
     )
 
     @Flag(name: .long, help: "Block mutating/destructive MCP tool calls (write, delete, exec, push, transfer, etc.) unless allowlisted.")

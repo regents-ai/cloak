@@ -64,6 +64,7 @@ public enum DarkbloomAction: Equatable, Sendable {
         case .accountSignIn:
             fields["action"] = "account-signin"
         }
+        // A dictionary of strings always encodes.
         return try! JSONEncoder().encode(fields)
     }
 }
@@ -599,6 +600,7 @@ public struct DarkbloomSetup: Equatable, Sendable {
 /// from providers, so token rates directly reflect relative per-token earning
 /// potential when ranking fitting models on this Mac.
 public struct DarkbloomPricing: Decodable, Equatable, Sendable {
+    // A literal address, so it always parses.
     public static let endpoint = URL(string: "https://api.darkbloom.dev/v1/pricing")!
 
     public struct Price: Decodable, Equatable, Sendable {

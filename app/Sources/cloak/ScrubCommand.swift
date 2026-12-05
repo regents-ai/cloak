@@ -135,7 +135,7 @@ struct ScrubCommand: ParsableCommand {
         } else if hits.isEmpty {
             print("Clean: no secrets detected.")
         } else {
-            fputs("Cloak Privacy Shield blocked \(hits.count) secret hit(s) (raw values omitted):\n", stderr)
+            fputs("Cloak's Firewall blocked \(hits.count) secret hit(s) (raw values omitted):\n", stderr)
             for hit in hits {
                 fputs("  \(hit.file):\(hit.line) — \(hit.kinds.joined(separator: ", "))\n", stderr)
             }

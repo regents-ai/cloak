@@ -206,6 +206,7 @@ package enum LocalLlama {
             reasoning_effort: reasoningEffort?.rawValue,
             tools_json: nonEmptyTools
         )
+        // Strings, arrays and optionals of strings alone, which always encode.
         let data = try! JSONEncoder().encode(request)
         let cap = hasImages ? maxMultimodalRequest : maxRequest
         return data.count <= cap ? data : nil

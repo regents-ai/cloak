@@ -29,8 +29,8 @@ struct CloakTorControl: ControlWidget {
                 Label(on ? "Running" : "Paused", systemImage: on ? "lock.shield.fill" : "lock.shield")
             }
         }
-        .displayName("Cloak Tor & VM")
-        .description("Start or pause Tor, the local rewriter, and the isolated VM.")
+        .displayName("Cloak")
+        .description("Start or pause Cloak.")
     }
 
     struct TorStateProvider: ControlValueProvider {
@@ -55,7 +55,7 @@ struct CloakCoverControl: ControlWidget {
             }
         }
         .displayName("Cover Traffic")
-        .description("Toggle background Tor cover traffic in Cloak.")
+        .description("Turn Cloak's cover traffic on or off.")
     }
 
     struct CoverStateProvider: ControlValueProvider {
@@ -72,11 +72,11 @@ struct CloakNewChatControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: Self.kind) {
             ControlWidgetButton(action: OpenNewPrivateChatWidgetIntent()) {
-                Label("Private Chat", systemImage: "bubble.left.and.text.bubble.right")
+                Label("New Chat", systemImage: "bubble.left.and.text.bubble.right")
             }
         }
-        .displayName("New Private Chat")
-        .description("Open a fresh private chat in Cloak.")
+        .displayName("New Chat")
+        .description("Open a new chat in Cloak.")
     }
 }
 
@@ -90,9 +90,9 @@ enum CloakWidgetFocus: String, AppEnum {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Widget Focus")
 
     static let caseDisplayRepresentations: [CloakWidgetFocus: DisplayRepresentation] = [
-        .privacy: DisplayRepresentation(title: "Privacy Posture", subtitle: "Tor, Cover Traffic & active mode"),
-        .anonV: DisplayRepresentation(title: "zkAPI Deposit Watch", subtitle: "Deposit expiry countdown & Tor"),
-        .serving: DisplayRepresentation(title: "Inference Serving", subtitle: "Local provider throughput & health"),
+        .privacy: DisplayRepresentation(title: "Status", subtitle: "Tor, cover traffic and mode"),
+        .anonV: DisplayRepresentation(title: "Anon Deposit", subtitle: "Days left and Tor"),
+        .serving: DisplayRepresentation(title: "Darkbloom Earn", subtitle: "Serving speed and health"),
     ]
 }
 
@@ -161,8 +161,8 @@ struct SetCoverTrafficWidgetIntent: SetValueIntent {
 }
 
 struct OpenNewPrivateChatWidgetIntent: AppIntent {
-    static let title: LocalizedStringResource = "New Private Chat"
-    static let description = IntentDescription("Opens Cloak into a fresh private chat.")
+    static let title: LocalizedStringResource = "New Chat"
+    static let description = IntentDescription("Opens a new chat in Cloak.")
 
     func perform() async throws -> some IntentResult {
         WidgetBridge.sendCommand(.newChat)
@@ -188,7 +188,7 @@ struct OpenCloakFundsWidgetIntent: AppIntent {
 }
 
 struct OpenCloakServingWidgetIntent: AppIntent {
-    static let title: LocalizedStringResource = "Open Inference Serving"
+    static let title: LocalizedStringResource = "Open Darkbloom Earn"
 
     func perform() async throws -> some IntentResult {
         WidgetBridge.sendCommand(.openServing)
@@ -250,9 +250,9 @@ struct CloakPrivacyProvider: AppIntentTimelineProvider {
 
     func recommendations() -> [AppIntentRecommendation<CloakWidgetConfigIntent>] {
         [
-            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .privacy), description: "Privacy Posture"),
-            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .anonV), description: "zkAPI Deposit Watch"),
-            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .serving), description: "Inference Serving"),
+            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .privacy), description: "Status"),
+            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .anonV), description: "Anon Deposit"),
+            AppIntentRecommendation(intent: CloakWidgetConfigIntent(focus: .serving), description: "Darkbloom Earn"),
         ]
     }
 }
@@ -273,7 +273,7 @@ struct CloakPrivacyWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Cloak")
-        .description("Live privacy status, zkAPI deposit expiry watch, or local inference serving.")
+        .description("Cloak's status, Anon deposit or Darkbloom Earn.")
         .supportedFamilies(Self.families)
     }
 }
@@ -287,9 +287,9 @@ private struct CloakPrivacyWidgetView: View {
     private var statusColor: Color {
         switch snap.phaseRaw {
         case "running": .green
-        case "preparing", "stopping": .secondary
+        case "preparing", "stopping": .blue
         case "needsAttention": .red
-        default: .yellow
+        default: .orange
         }
     }
 
@@ -308,7 +308,7 @@ private struct CloakPrivacyWidgetView: View {
             if let days = snap.anonVExpiryDays {
                 days == 0 ? "Expires today" : "\(days)d remaining"
             } else {
-                snap.isRunning ? "No active deposit" : statusText
+                snap.isRunning ? "No deposit" : statusText
             }
         case .serving:
             if snap.servingActive == true {
@@ -328,9 +328,9 @@ private struct CloakPrivacyWidgetView: View {
         case .privacy:
             snap.modeLabel
         case .anonV:
-            "zkAPI Anon Inference"
+            "Anon Inference"
         case .serving:
-            snap.servingModel ?? "Inference Serving"
+            snap.servingModel ?? "Darkbloom Earn"
         }
     }
 
@@ -408,7 +408,8 @@ private struct CloakPrivacyWidgetView: View {
                 }
 
                 Button(intent: ToggleCloakFromWidgetIntent()) {
-                    Image(systemName: snap.isActiveOrStarting ? "pause.fill" : "play.fill")
+                    Label(snap.isActiveOrStarting ? "Pause" : "Start", systemImage: snap.isActiveOrStarting ? "pause.fill" : "play.fill")
+                        .labelStyle(.iconOnly)
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -467,8 +468,8 @@ private struct CloakPrivacyWidgetView: View {
                 if let days = snap.anonVExpiryDays {
                     WidgetPill(
                         symbol: "clock",
-                        text: "V: \(days)d",
-                        tint: days <= 7 ? .orange : .secondary
+                        text: "\(days)d left",
+                        tint: days <= 7 ? .orange : .gray
                     )
                 }
                 Spacer(minLength: 0)
@@ -497,17 +498,10 @@ private struct CloakPrivacyWidgetView: View {
                 Image(systemName: "lock.shield.fill")
                     .font(.title2)
                     .foregroundStyle(statusColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Cloak")
-                        .font(.headline)
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Cloak")
+                    .font(.headline)
                 Spacer()
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
+                WidgetPill(symbol: nil, text: statusText, tint: statusColor)
             }
 
             Divider().opacity(0.5)
@@ -515,7 +509,7 @@ private struct CloakPrivacyWidgetView: View {
             VStack(spacing: 8) {
                 MetricRow(
                     symbol: snap.modeSymbol,
-                    label: "Active Mode",
+                    label: "Mode",
                     value: snap.modeLabel,
                     tint: .accentColor
                 )
@@ -523,20 +517,20 @@ private struct CloakPrivacyWidgetView: View {
                     symbol: "network.badge.shield.half.filled",
                     label: "Network",
                     value: snap.isRunning ? (snap.coverEnabled ? "Tor + Cover Traffic" : "Tor Connected") : (snap.localReady ? "Offline Ready" : "Paused"),
-                    tint: snap.isRunning || snap.localReady ? .green : .secondary
+                    tint: snap.isRunning || snap.localReady ? .green : .orange
                 )
                 MetricRow(
                     symbol: "theatermasks",
-                    label: "zkAPI Deposit",
+                    label: "Anon Deposit",
                     value: snap.anonVExpiryDays.map { $0 == 0 ? "Expires today" : "\($0) days left" } ?? "Not active",
-                    tint: (snap.anonVExpiryDays ?? 99) <= 7 ? .orange : .secondary
+                    tint: (snap.anonVExpiryDays ?? 99) <= 7 ? .orange : .gray
                 )
                 if snap.servingActive == true || entry.focus == .serving {
                     MetricRow(
                         symbol: "server.rack",
-                        label: "Inference Serving",
+                        label: "Darkbloom Earn",
                         value: servingSummary,
-                        tint: snap.servingActive == true ? .green : .secondary
+                        tint: snap.servingActive == true ? .green : .gray
                     )
                 }
             }
@@ -560,7 +554,8 @@ private struct CloakPrivacyWidgetView: View {
                 .controlSize(.regular)
 
                 Button(intent: ToggleCloakFromWidgetIntent()) {
-                    Image(systemName: snap.isActiveOrStarting ? "pause.fill" : "play.fill")
+                    Label(snap.isActiveOrStarting ? "Pause" : "Start", systemImage: snap.isActiveOrStarting ? "pause.fill" : "play.fill")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
@@ -619,18 +614,29 @@ private struct MetricRow: View {
     }
 }
 
+/// The widget's state word, drawn as the app's `StatusPill` draws one (that
+/// view lives in the app's own target, which a widget cannot reach): the
+/// word in a deepened shade of its colour on a faint tint of it.
 private struct WidgetPill: View {
-    let symbol: String
+    let symbol: String?
     let text: String
     let tint: Color
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(tint.opacity(0.14), in: Capsule())
-            .foregroundStyle(tint)
-            .lineLimit(1)
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .imageScale(.small)
+            }
+            Text(text)
+                .lineLimit(1)
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(tint.mix(with: scheme == .dark ? .white : .black, by: scheme == .dark ? 0.25 : 0.38))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(tint.opacity(scheme == .dark ? 0.22 : 0.14), in: Capsule())
+        .fixedSize()
     }
 }

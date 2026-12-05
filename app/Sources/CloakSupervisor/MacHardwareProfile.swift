@@ -2,7 +2,7 @@ import Foundation
 import Metal
 
 /// Hardware-aware Apple Silicon chip & unified memory profile used to right-size
-/// Local AI models (`Inkling 2 Mini` vs `Inkling 2 Small`) and Darkbloom Serving
+/// Local models (`Inkling 2 Mini` vs `Inkling 2 Small`) and Darkbloom Serving
 /// recommendations across M1–M5+ Base, Pro, Max, and Ultra Macs.
 public struct MacHardwareProfile: Sendable, Equatable {
     public enum ChipTier: String, Sendable, Equatable {
@@ -22,6 +22,7 @@ public struct MacHardwareProfile: Sendable, Equatable {
         public let highlight: String
 
         public var url: URL {
+            // Every repo is a literal Hugging Face name from this file, so the address always parses.
             URL(string: "https://huggingface.co/\(repo)")!
         }
     }
@@ -148,12 +149,12 @@ public struct MacHardwareProfile: Sendable, Equatable {
         return nil
     }
 
-    /// Right-sized Local AI guidance tailored to this Mac's exact M-chip generation, tier, and RAM.
+    /// Right-sized Local guidance tailored to this Mac's exact M-chip generation, tier, and RAM.
     public var localModelGuidance: ModelGuidance {
         if let smallQuant = bestFittingInkling2SmallQuant {
             return ModelGuidance(
                 headline: "Inkling 2 Small Ready (\(smallQuant.title))",
-                detail: "Your \(summaryBadge) fits 594B/17B-active Inkling 2 Small (\(String(format: "%.0f", smallQuant.sizeGB)) GB). Run \(smallQuant.repo) via \(smallQuant.engine) on 127.0.0.1 and Cloak auto-detects it below, or use built-in Inkling 2 Mini (Fast MLX for highest speed, or Full Quality NVFP4 for maximum precision).",
+                detail: "Your \(summaryBadge) fits 594B/17B-active Inkling 2 Small (\(String(format: "%.0f", smallQuant.sizeGB)) GB). Run \(smallQuant.repo) in \(smallQuant.engine) on this Mac and Cloak finds it below, or use built-in Inkling 2 Mini (Fast MLX for highest speed, or Full Quality NVFP4 for maximum precision).",
                 prefersInkling2Small: true,
                 recommendedBuiltInID: "inkling-mini-jangh2",
                 recommendedSmallQuant: smallQuant

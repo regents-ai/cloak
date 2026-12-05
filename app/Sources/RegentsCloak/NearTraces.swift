@@ -7,12 +7,13 @@ import Observation
 /// Observable controller for Cloak's local `Traces` folder
 /// (`~/Library/Application Support/Regents Cloak/Traces`).
 ///
-/// Tracks which NEAR AI Gateway conversations have been exported as Letta
+/// Tracks which NEAR AI conversations have been exported as Letta
 /// Trajectory v1 files, detects whether the NEAR AI Gateway Mac app is
 /// installed, and enforces the opt-in `AppSettings.nearShareTraces` gate.
 @MainActor
 @Observable
 final class NearTraces {
+    // Literal addresses, so each one always parses.
     static let gatewayWebsiteURL = URL(string: "https://gateway.near.ai")!
     static let traceCommonsGitHubURL = URL(string: "https://github.com/TraceCommons/trace-commons")!
 
@@ -88,7 +89,7 @@ final class NearTraces {
         }
     }
 
-    /// Exports one NEAR AI Gateway conversation as a Letta Trajectory v1 file.
+    /// Exports one NEAR AI conversation as a Letta Trajectory v1 file.
     @discardableResult
     func export(_ conversation: Conversation) -> Bool {
         errorMessage = nil
@@ -102,7 +103,7 @@ final class NearTraces {
         } catch {
             switch error {
             case .notNearChat:
-                errorMessage = "Only NEAR AI Gateway chats can be exported as traces."
+                errorMessage = "Only NEAR AI chats can be exported as traces."
             case .noAnsweredTurns:
                 errorMessage = "Wait for at least one reply before exporting this chat."
             case .io:
@@ -137,8 +138,7 @@ final class NearTraces {
     /// Copies the `Traces` folder path to the pasteboard (for ⇧⌘G in file pickers).
     func copyFolderPath() {
         _ = try? NearTraceExporter.prepareFolder(folder)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(folder.path, forType: .string)
+        Clipboard.copy(folder.path)
     }
 
     /// Locates an installed NEAR AI Gateway Mac app, if present.

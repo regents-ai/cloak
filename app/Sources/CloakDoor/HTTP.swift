@@ -100,8 +100,8 @@ struct HTTPRequest: Sendable {
             buffer += try await connection.next(upTo: 64 << 10)
             end = buffer[from...].firstRange(of: Array("\r\n\r\n".utf8))?.lowerBound
         }
-        guard end! <= maxHead else { throw Failure(431, "request_header_fields_too_large", "The request's head is over 16 KiB.") }
-        return (try HTTPRequest(head: buffer[..<end!]), Array(buffer[(end! + 4)...]))
+        guard let end, end <= maxHead else { throw Failure(431, "request_header_fields_too_large", "The request's head is over 16 KiB.") }
+        return (try HTTPRequest(head: buffer[..<end]), Array(buffer[(end + 4)...]))
     }
 
     /// Reads the rest of the body from `connection`, after the bytes `after`
@@ -303,6 +303,7 @@ final class GuestLink: Link {
         try await withTaskCancellationHandler {
             var buffer = [UInt8](repeating: 0, count: limit)
             while true {
+                // Every caller asks for at least one byte, so the buffer has an address.
                 let n = buffer.withUnsafeMutableBytes { read(socket, $0.baseAddress!, $0.count) }
                 if n > 0 { return Array(buffer.prefix(n)) }
                 guard n < 0, errno == EAGAIN || errno == EINTR else { throw HTTPRequest.Ended() }
@@ -316,6 +317,7 @@ final class GuestLink: Link {
     func ended() async {
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
+            // A 4 KiB buffer is never empty, so it has an address.
             let n = buffer.withUnsafeMutableBytes { read(socket, $0.baseAddress!, $0.count) }
             if n > 0 { continue }
             guard n < 0, errno == EAGAIN || errno == EINTR else { return }
@@ -326,6 +328,7 @@ final class GuestLink: Link {
     func write(_ data: Data, final: Bool) async {
         var done = 0
         while done < data.count {
+            // Data with bytes left to write is not empty, so it has an address.
             let n = data.withUnsafeBytes { Darwin.write(socket, $0.baseAddress! + done, data.count - done) }
             if n > 0 {
                 done += n

@@ -10,7 +10,7 @@ struct DarkbloomLocalAPISection: View {
     private static let localAPIBullets = [
         "OpenAI-compatible API served locally on this Mac by Darkbloom.",
         "Use this address and key in external apps or coding agents (OpenCode, Hermes, Grok Build, custom scripts).",
-        "Cloak's own Local Mode uses its built-in engine directly and does not need these credentials.",
+        "Cloak's own Local chats use its built-in engine and don't need these credentials.",
     ]
 
     var body: some View {
@@ -38,13 +38,13 @@ struct DarkbloomLocalAPISection: View {
             }
         } header: {
             HStack(spacing: 2) {
-                Text("Local API (For Other Apps)")
+                Text("App Access")
                 InfoButton("About Local API", hint: Self.localAPIBullets.joined(separator: " ")) {
                     BulletNote("Local OpenAI-Compatible API", bullets: Self.localAPIBullets)
                 }
             }
         } footer: {
-            Text("Point local apps, scripts, or coding agents (OpenCode, Hermes, Grok Build) to this address and key to query the MLX model running on this Mac.")
+            Text("Point apps or coding agents on this Mac to this address and key to use Darkbloom's model.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -75,17 +75,13 @@ struct DarkbloomLocalAPISection: View {
     private var reach: some View {
         switch mode.reach {
         case .thisMac:
-            Label("Stay on this Mac", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            StatusPill("This Mac only", .ready)
         case .beyond:
-            Label("Open beyond this Mac", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill("Open to network", .attention)
         case .forwards:
-            Label("Can leave this Mac", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill("Can be forwarded", .attention)
         case .unknown:
-            Label("Can't confirm", systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+            StatusPill("Can't confirm", .attention)
         }
     }
 
@@ -114,10 +110,12 @@ struct DarkbloomDetailsSection: View {
     let onRequestRemoveModel: (DarkbloomSnapshot.Model) -> Void
 
     @State private var more = false
+    /// The chevron's column, which grows with its title.
+    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
     private static let cliCommands: [(cmd: String, note: String)] = [
         ("darkbloom doctor", "Run hardware, RAM, port & coordinator diagnostics"),
-        ("darkbloom status", "Show daemon state, active model, and request counts"),
+        ("darkbloom status", "Show service state, active model, and request counts"),
         ("darkbloom logs", "Stream provider logs from macOS unified logging"),
         ("darkbloom login", "Link or switch the Darkbloom account on this Mac"),
         ("darkbloom schedule", "Configure weekly serving hours & model preloading"),
@@ -132,16 +130,16 @@ struct DarkbloomDetailsSection: View {
         let downloadedModels = mode.eligibleModels.filter(\.downloaded)
         Section {
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) { more.toggle() }
+                withAnimation(Motion.settle) { more.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(more ? 90 : 0))
-                        .frame(width: 12)
+                        .frame(width: chevronWidth)
                         .accessibilityHidden(true)
-                    Text("CLI & Troubleshooting")
+                    Text("Troubleshooting")
                         .foregroundStyle(.primary)
                     Spacer(minLength: 0)
                 }
@@ -153,16 +151,16 @@ struct DarkbloomDetailsSection: View {
             .accessibilityValue(more ? "Expanded" : "Collapsed")
 
             if more {
-                LabeledContent("Quick Diagnostics") {
+                LabeledContent("Diagnostics") {
                     HStack(spacing: 8) {
                         if mode.runningDiagnostic {
                             ProgressView()
                                 .controlSize(.small)
                         }
-                        Button("Run Doctor") { mode.runDiagnostic("doctor") }
+                        Button("Run Checks") { mode.runDiagnostic("doctor") }
                             .controlSize(.small)
                             .disabled(mode.runningDiagnostic)
-                        Button("Run Status") { mode.runDiagnostic("status") }
+                        Button("Show Status") { mode.runDiagnostic("status") }
                             .controlSize(.small)
                             .disabled(mode.runningDiagnostic)
                     }
@@ -183,7 +181,7 @@ struct DarkbloomDetailsSection: View {
                         }
                         ScrollView {
                             Text(output)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(.subheadline, design: .monospaced))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -195,7 +193,7 @@ struct DarkbloomDetailsSection: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Useful CLI Commands (Terminal)")
+                    Text("Terminal Commands")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     ForEach(Self.cliCommands, id: \.cmd) { item in
@@ -253,7 +251,7 @@ struct DarkbloomDetailsSection: View {
                 LabeledContent("Version", value: mode.version ?? "Unknown")
             }
         } footer: {
-            Text("Cloak drives the same ~/.darkbloom service as the darkbloom CLI — schedules, idle timeouts, autopilot, fan control, and cluster setups configured in Terminal stay intact and sync here automatically.")
+            Text("Cloak runs the same Darkbloom service as Terminal, so settings made there stay and show here.")
                 .foregroundStyle(.secondary)
         }
     }

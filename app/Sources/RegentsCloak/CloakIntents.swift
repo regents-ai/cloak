@@ -19,9 +19,9 @@ enum CloakModeOption: String, AppEnum {
 
     static let caseDisplayRepresentations: [CloakModeOption: DisplayRepresentation] = [
         .local: DisplayRepresentation(title: "Local", subtitle: "Offline on this Mac"),
-        .near: DisplayRepresentation(title: "NEAR AI Gateway", subtitle: "Hardware-verified TEE"),
-        .token: DisplayRepresentation(title: "Token Inference", subtitle: "Tor + USDC pay-per-prompt"),
-        .anonV: DisplayRepresentation(title: "zkAPI Anon Inference", subtitle: "Tor + unlinkable zkAPI"),
+        .near: DisplayRepresentation(title: "NEAR AI", subtitle: "Verified secure hardware"),
+        .token: DisplayRepresentation(title: "Private Cloud", subtitle: "Over Tor, paid per prompt in USDC"),
+        .anonV: DisplayRepresentation(title: "Anon Inference", subtitle: "Over Tor, with unlinkable payments"),
     ]
 
     var chatKind: Chat.Kind {
@@ -37,7 +37,7 @@ enum CloakModeOption: String, AppEnum {
 struct StartCloakIntent: AppIntent {
     static let title: LocalizedStringResource = "Start Cloak"
     static let description = IntentDescription(
-        "Starts Cloak's Tor connection, local prompt rewriter, and isolated VM.",
+        "Starts Cloak's Tor connection, rewriter and sandbox.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -59,7 +59,7 @@ struct StartCloakIntent: AppIntent {
 struct PauseCloakIntent: AppIntent {
     static let title: LocalizedStringResource = "Pause Cloak"
     static let description = IntentDescription(
-        "Pauses Cloak's Tor connection and isolated VM to save memory and battery.",
+        "Pauses Cloak's Tor connection and sandbox to save memory and battery.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -94,9 +94,9 @@ struct ToggleCoverTrafficIntent: AppIntent {
 }
 
 struct NewPrivateChatIntent: AppIntent {
-    static let title: LocalizedStringResource = "New Private Chat"
+    static let title: LocalizedStringResource = "New Chat"
     static let description = IntentDescription(
-        "Opens a new private chat in Cloak without sharing any prompt text with Spotlight or Siri.",
+        "Opens a new chat in Cloak without sharing any prompt text with Spotlight or Siri.",
         categoryName: "Chat"
     )
     static let supportedModes: IntentModes = .foreground
@@ -118,7 +118,7 @@ struct NewPrivateChatIntent: AppIntent {
 struct OpenCloakFundsIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Cloak Funds"
     static let description = IntentDescription(
-        "Opens Cloak's Funds sheet for Token Inference, zkAPI Anon Inference, and NEAR AI Gateway.",
+        "Opens Cloak's Funds for Private Cloud, Anon Inference and NEAR AI.",
         categoryName: "Navigation"
     )
     static let supportedModes: IntentModes = .foreground
@@ -131,9 +131,9 @@ struct OpenCloakFundsIntent: AppIntent {
 }
 
 struct TakeCloakTourIntent: AppIntent {
-    static let title: LocalizedStringResource = "Take Cloak Tour"
+    static let title: LocalizedStringResource = "Open Cloak Welcome"
     static let description = IntentDescription(
-        "Opens Cloak's 2-step Welcome Tour.",
+        "Opens Cloak's Welcome.",
         categoryName: "Navigation"
     )
     static let supportedModes: IntentModes = .foreground
@@ -163,7 +163,7 @@ struct OpenCloakSettingsIntent: AppIntent {
 struct GetCloakStatusIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Cloak Status"
     static let description = IntentDescription(
-        "Returns Cloak's current operational status (Running, Starting, or Paused) for Shortcuts automations. Never accesses chats or keys.",
+        "Returns Cloak's status (Running, Starting or Paused) for Shortcuts automations. Never reads chats or keys.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -186,7 +186,7 @@ struct GetCloakStatusIntent: AppIntent {
 struct IsCloakRunningIntent: AppIntent {
     static let title: LocalizedStringResource = "Is Cloak Running"
     static let description = IntentDescription(
-        "Returns true when Cloak's Tor connection and isolated VM are running, for conditional Shortcuts automations.",
+        "Returns true while Cloak is running, for Shortcuts automations.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -206,9 +206,9 @@ enum CloakSecurityProfileOption: String, AppEnum {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Security Profile")
 
     static let caseDisplayRepresentations: [CloakSecurityProfileOption: DisplayRepresentation] = [
-        .localOnly: DisplayRepresentation(title: "Local Mac only", subtitle: "Blocks all cloud AI, wallets, and network serving"),
-        .anonPrivateCloud: DisplayRepresentation(title: "zkAPI only", subtitle: "Local AI plus Tor-routed zkAPI Anon Inference"),
-        .privateCloud: DisplayRepresentation(title: "Cloud allowed", subtitle: "Local AI plus all 4 Private Cloud rails"),
+        .localOnly: DisplayRepresentation(title: "Local only", subtitle: "Blocks all cloud AI, wallets and serving"),
+        .anonPrivateCloud: DisplayRepresentation(title: "Anon only", subtitle: "Local plus Anon Inference over Tor"),
+        .privateCloud: DisplayRepresentation(title: "All modes", subtitle: "Local plus every cloud mode"),
     ]
 
     var profile: SecurityProfile {
@@ -223,7 +223,7 @@ enum CloakSecurityProfileOption: String, AppEnum {
 struct SwitchSecurityProfileIntent: AppIntent {
     static let title: LocalizedStringResource = "Switch Cloak Security Profile"
     static let description = IntentDescription(
-        "Changes Cloak's Allowed Connections Security Profile (Local Mac only, zkAPI only, or Cloud allowed) for Focus and Shortcuts automations.",
+        "Changes Cloak's security profile (Local only, Anon only or All modes) for Focus and Shortcuts automations.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -246,7 +246,7 @@ struct SwitchSecurityProfileIntent: AppIntent {
 struct ScrubSecretsIntent: AppIntent {
     static let title: LocalizedStringResource = "Scrub Secrets with Cloak"
     static let description = IntentDescription(
-        "Replaces API keys, private keys, JWTs, and credentials in text with [REDACTED_SECRET] 100% locally on this Mac.",
+        "Replaces API keys, private keys and passwords in text with a placeholder, on this Mac.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -271,7 +271,7 @@ struct ScrubSecretsIntent: AppIntent {
 struct OpenQuickBarIntent: AppIntent {
     static let title: LocalizedStringResource = "Open Cloak Quick Bar"
     static let description = IntentDescription(
-        "Summons Cloak's Floating Quick Bar over any app for instant private AI answers or local secret scrubbing.",
+        "Opens Cloak's Quick Bar over any app.",
         categoryName: "Chat"
     )
     static let supportedModes: IntentModes = .foreground
@@ -284,9 +284,9 @@ struct OpenQuickBarIntent: AppIntent {
 }
 
 struct UnloadLocalModelsIntent: AppIntent {
-    static let title: LocalizedStringResource = "Unload Local Models from RAM"
+    static let title: LocalizedStringResource = "Unload Local Models"
     static let description = IntentDescription(
-        "Immediately releases any local LLM weights currently held in Apple Silicon unified memory.",
+        "Frees the memory local models are using.",
         categoryName: "Privacy Controls"
     )
     static let supportedModes: IntentModes = .background
@@ -294,14 +294,14 @@ struct UnloadLocalModelsIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         AppDelegate.current?.unloadLocalModels()
-        return .result(dialog: "Unloaded local models from unified memory.")
+        return .result(dialog: "Local models unloaded.")
     }
 }
 
 struct OpenVoiceNotesIntent: AppIntent {
-    static let title: LocalizedStringResource = "Open Cloak Offline Voice Notes"
+    static let title: LocalizedStringResource = "Open Cloak Voice Notes"
     static let description = IntentDescription(
-        "Opens Cloak's 100% offline voice notes and local meeting transcription library.",
+        "Opens Cloak's voice notes, transcribed on this Mac.",
         categoryName: "Navigation"
     )
     static let supportedModes: IntentModes = .foreground
@@ -331,7 +331,7 @@ struct CloakAppShortcuts: AppShortcutsProvider {
                 "Start a private chat in \(.applicationName)",
                 "Open \(.applicationName) chat",
             ],
-            shortTitle: "New Private Chat",
+            shortTitle: "New Chat",
             systemImageName: "bubble.left.and.text.bubble.right"
         )
         AppShortcut(
@@ -391,10 +391,10 @@ struct CloakAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: TakeCloakTourIntent(),
             phrases: [
-                "Take a tour in \(.applicationName)",
-                "Show \(.applicationName) welcome tour",
+                "Open \(.applicationName) welcome",
+                "Show \(.applicationName) welcome",
             ],
-            shortTitle: "Take a Tour",
+            shortTitle: "Welcome",
             systemImageName: "sparkles"
         )
     }

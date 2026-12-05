@@ -7,7 +7,7 @@ import SwiftUI
 
 /// How the conversation in front is paid for. In a V chat, Agent on or off,
 /// V's wallet (`VWallet`): the deposit each request is paid from with a new
-/// key. In a Token Inference chat, Agent on or off, its one wallet: made
+/// key. In a Private Cloud chat, Agent on or off, its one wallet: made
 /// here on Create, its address to add funds to, its balance, the deposit
 /// chats are paid from, and the model they go to. While Cloak is not
 /// running, nothing reaches the guest: Cloak's state and Start
@@ -36,7 +36,7 @@ struct WalletView: View {
             case .boundless: "Boundless"
             case .near: "NEAR AI"
             case .venice: "Venice"
-            case .zkapi: "zkAPI"
+            case .zkapi: "Anon Inference"
             case .arcBridge: "Arc Bridge"
             }
         }
@@ -111,7 +111,7 @@ struct WalletView: View {
                     HStack {
                         Text("Funds")
                             .font(.headline)
-                        BetaBadge()
+                        StatusPill("Beta", .attention)
                         Spacer()
                     }
                     .padding(.horizontal, 24)
@@ -123,10 +123,11 @@ struct WalletView: View {
                                 Image(systemName: settings.securityProfile.symbol)
                                     .font(.title2)
                                     .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("Wallets disabled with the '\(settings.securityProfile.title)' security profile")
+                                    Text("Wallets Off")
                                         .font(.headline)
-                                    Text("No cloud wallet RPC reads, crypto deposits, or cloud API keys are active with the 'Local Mac only' security profile. Switch Allowed connections to zkAPI only or Cloud allowed in Settings → General to unlock wallets.")
+                                    Text("\(settings.securityProfile.title) allows no cloud wallet reads, crypto deposits or cloud API keys. Choose \(SecurityProfile.anonCloud.title) or \(SecurityProfile.privateCloud.title) in Settings → General.")
                                         .font(.callout)
                                         .foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -157,7 +158,7 @@ struct WalletView: View {
                     Text("Funds")
                         .font(.headline)
                         .fixedSize()
-                    BetaBadge()
+                    StatusPill("Beta", .attention)
                 }
                 .fixedSize()
                 Spacer(minLength: 10)
@@ -206,7 +207,7 @@ struct WalletView: View {
                         )
                         UnifiedBalanceCard(
                             summary: unified,
-                            primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge to other chains…" : nil,
+                            primaryActionTitle: settings.securityProfile == .privateCloud ? "Bridge Funds…" : nil,
                             primaryAction: settings.securityProfile == .privateCloud
                                 ? { showingCrossRailBridge = true }
                                 : nil
@@ -214,9 +215,6 @@ struct WalletView: View {
                         Section {
                             ForEach(unified.providers) { row in
                                 HStack(spacing: 10) {
-                                    Circle()
-                                        .fill(row.isReady ? Color.green : Color.secondary.opacity(0.35))
-                                        .frame(width: 7, height: 7)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(row.name)
                                             .font(.callout.weight(.medium))
@@ -225,9 +223,7 @@ struct WalletView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer(minLength: 8)
-                                    Text(row.statusText)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(row.isReady ? .primary : .secondary)
+                                    StatusPill(row.statusText, row.isReady ? .ready : .off)
                                     Button("Manage") {
                                         switch row.id {
                                         case .boundless: tab = .boundless
@@ -241,9 +237,9 @@ struct WalletView: View {
                                 .padding(.vertical, 2)
                             }
                         } header: {
-                            Text("Private Cloud Rails")
+                            Text("Providers")
                         } footer: {
-                            Text("Each rail is self-custodial or brings your own key — inspect any rail directly or back up all EVM wallets with .cloakvault.")
+                            Text("Each is self-custodial or uses your own key. Back up all wallets with Encrypted Backup.")
                         }
                     case .boundless:
                         Section {
@@ -271,7 +267,7 @@ struct WalletView: View {
                 .onChange(of: payer.review) { _, review in
                     guard review != nil else { return }
                     DispatchQueue.main.async {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                        withAnimation(Motion.settle) {
                             proxy.scrollTo("v-review-actions", anchor: .bottom)
                         }
                     }
@@ -279,7 +275,7 @@ struct WalletView: View {
                 .onChange(of: payer.stop) { _, stop in
                     guard stop != nil else { return }
                     DispatchQueue.main.async {
-                        withAnimation(.easeOut(duration: 0.2)) {
+                        withAnimation(Motion.settle) {
                             proxy.scrollTo("v-stop-banner", anchor: .center)
                         }
                     }
@@ -334,7 +330,7 @@ struct WalletView: View {
                     Label("Encrypted Backup…", systemImage: "lock.shield")
                 }
                 .controlSize(.small)
-                .tip("Export or restore a password-encrypted .cloakvault backup of your self-custodial EVM wallets.")
+                .tip("Back up or restore your wallet keys with a password.")
                 Button("Terms & Privacy") {
                     showingTerms = true
                 }
@@ -526,7 +522,7 @@ struct TokenTorToggleRow: View {
                 Text(
                     settings.tokenTor
                         ? "Hides your IP from Boundless and Venice (slower, requires Cloak running)."
-                        : "Direct HTTPS — faster, no Tor/VM needed (provider sees your IP)."
+                        : "Direct: faster and works while Cloak is paused, but the provider sees your IP."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -535,14 +531,14 @@ struct TokenTorToggleRow: View {
     }
 }
 
-/// Plain-English "Why crypto?" explanation for each funding mode (Decision N4).
+/// A plain-English note on how each funding mode pays (Decision N4).
 private struct WhyCryptoButton: View {
     let tab: WalletView.FundsTab
 
     var body: some View {
         let note: String = switch tab {
         case .overview:
-            "Cloak aggregates your spendable self-custodial USD balances across Boundless, Venice, and Arc without custodial lock-in, keeping zkAPI ETH and NEAR AI API keys clearly separated on this Mac."
+            "Cloak aggregates your spendable self-custodial USD balances across Boundless, Venice, and Arc without custodial lock-in, keeping Anon Inference ETH and NEAR AI API keys clearly separated on this Mac."
         case .boundless:
             "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
         case .near:
@@ -550,11 +546,11 @@ private struct WhyCryptoButton: View {
         case .venice:
             "Zero-data-retention inference paid per prompt via a local Base USDC wallet (x402) with no account, or with your own Venice API key."
         case .zkapi:
-            "zkAPI Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
+            "Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
         case .arcBridge:
             "Arc (chainID 5042) uses native USDC for gas with ~0.5s finality. It is a public ledger (not anonymous) — use Circle Gateway or CCTP V2 to move USDC into Base to fund Venice AI."
         }
-        InfoButton("Why crypto?", note: note)
+        InfoButton("Payments", note: note)
     }
 }
 
@@ -562,6 +558,8 @@ private struct WhyCryptoButton: View {
 /// Cloak is starting (`phase == .preparing`).
 struct StartupProgressView: View {
     let supervisor: Supervisor
+    /// Each step's mark, which grows with the step's words.
+    @ScaledMetric(relativeTo: .callout) private var markSide: CGFloat = 16
 
     var body: some View {
         let current = supervisor.startStep ?? .checking
@@ -574,18 +572,18 @@ struct StartupProgressView: View {
                     ZStack {
                         if isDone {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 13))
+                                .font(.body)
                                 .foregroundStyle(.green)
                         } else if isActive {
                             ProgressView()
                                 .controlSize(.mini)
                         } else {
                             Image(systemName: "circle")
-                                .font(.system(size: 12))
+                                .font(.callout)
                                 .foregroundStyle(.tertiary)
                         }
                     }
-                    .frame(width: 16, height: 16)
+                    .frame(width: markSide, height: markSide)
                     .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -594,12 +592,14 @@ struct StartupProgressView: View {
                             .fontWeight(isActive ? .medium : .regular)
                             .foregroundStyle(isActive ? .primary : (isDone ? .secondary : .tertiary))
                             .lineLimit(2)
+                            .accessibilityValue(isDone ? "Done" : (isActive ? "In progress" : ""))
                         if isActive && step == .checking,
                            case .downloading(let done, let total) = supervisor.runtimePacks.state(for: .linuxVM),
                            total > 0 {
                             HStack(spacing: 8) {
                                 ProgressView(value: Double(done), total: Double(total))
                                     .controlSize(.small)
+                                    .accessibilityLabel("Download")
                                 Button("Cancel") {
                                     supervisor.send(.stop)
                                 }
@@ -621,9 +621,9 @@ struct StartupProgressView: View {
             case .downloading(let done, let total):
                 let doneText = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
                 let totalText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-                return "Downloading Sealed Linux MicroVM (\(doneText) / \(totalText))…"
+                return "Downloading the sandbox (\(doneText) / \(totalText))…"
             case .extracting:
-                return "Verifying Sealed Linux MicroVM SHA-256…"
+                return "Checking the sandbox…"
             default:
                 break
             }
@@ -766,7 +766,7 @@ struct VeniceFundsSections: View {
             presence: venice.presence,
             readingLabel: "Reading Venice Base wallet…",
             unreadableLabel: "Cloak couldn't read the Venice wallet from Keychain.",
-            absentHeader: "Venice Base Wallet",
+            absentHeader: "Venice Wallet",
             absentDescription: "Creates a local Base USDC wallet on this Mac — pay per prompt with no Venice account.",
             createButtonLabel: "Create Venice Wallet",
             canCreate: running,
@@ -796,7 +796,7 @@ struct VeniceFundsSections: View {
                 }
                 HStack(spacing: 8) {
                     ExportPrivateKeyButton(
-                        title: "Venice Base Wallet",
+                        title: "Venice Wallet",
                         address: address,
                         loadKey: { try VeniceWalletKeychain.key() })
                     Spacer(minLength: 0)
@@ -804,15 +804,15 @@ struct VeniceFundsSections: View {
                         Button {
                             onRampTarget = .baseUSDC(address: address)
                         } label: {
-                            Label("Add Funds (Stripe Link / Apple Pay)", systemImage: "creditcard")
+                            Label("Add Funds", systemImage: "creditcard")
                         }
                         .buttonStyle(.borderedProminent)
                     }
                 }
             } header: {
-                Text("Venice Base Wallet")
+                Text("Venice Wallet")
             } footer: {
-                Text("Beta: keep working balances small. Venice x402 top-ups are gasless; moving unspent Base USDC out via an external wallet requires a small amount of Base ETH for gas. Stored in this Mac's Keychain (not synced to iCloud). [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).")
+                Text("Beta: keep working balances small. Venice top-ups are gasless; moving unspent Base USDC out via an external wallet requires a small amount of Base ETH for gas. Stored in this Mac's Keychain (not synced to iCloud). [Wallet security & recovery](https://regents.sh/docs/cloak/wallets).")
                     .foregroundStyle(.secondary)
             }
 
@@ -830,7 +830,7 @@ struct VeniceFundsSections: View {
                     }
                 }
                 if running {
-                    LabeledContent("Move USDC to Credit") {
+                    LabeledContent("Add Credit") {
                         HStack(spacing: 6) {
                             ForEach(["5", "10", "20"], id: \.self) { preset in
                                 Button("$\(preset)") {
@@ -865,7 +865,7 @@ struct VeniceFundsSections: View {
                                     }
                                     Button("Cancel", role: .cancel) { pendingTopUp = nil }
                                 } message: {
-                                    Text("Signs a gasless Base USDC transfer to Venice AI Credit. Top-ups are irreversible and non-refundable.")
+                                    Text("Signs a gasless Base USDC transfer to Venice Credit. Top-ups are irreversible and non-refundable.")
                                 }
                         }
                     }
@@ -874,7 +874,7 @@ struct VeniceFundsSections: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Text("Beta: Base USDC x402 top-ups are irreversible on-chain transfers. Move only what you expect to spend.")
+                    Text("Beta: Base USDC top-ups are irreversible on-chain transfers. Move only what you expect to spend.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -926,7 +926,7 @@ struct VeniceFundsSections: View {
                     }
                 }
             } header: {
-                Text("Venice AI Credit")
+                Text("Venice Credit")
             }
         }
     }
@@ -936,8 +936,7 @@ struct VeniceFundsSections: View {
             if venice.hasKey == true {
                 LabeledContent("Key") {
                     HStack(spacing: 8) {
-                        Text("Saved in Keychain")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Saved", .ready)
                         Button("Remove", role: .destructive) {
                             keyBusy = true
                             keyError = nil
@@ -998,7 +997,7 @@ struct VeniceFundsSections: View {
                     .foregroundStyle(.red)
             }
         } header: {
-            Text("Venice API Key")
+            Text("API Key")
         } footer: {
             if venice.hasKey != true {
                 Text("Create an Inference API key at [venice.ai/settings/api](https://venice.ai/settings/api).")
@@ -1051,8 +1050,8 @@ struct VeniceFundsSections: View {
     }
 
     private func modelLabel(_ model: VeniceModel) -> String {
-        let inPrice = model.input.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
-        let outPrice = model.output.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        let inPrice = Money.price(model.input)
+        let outPrice = Money.price(model.output)
         return "\(model.name) [\(model.tier.name)] · \(inPrice) | \(outPrice)"
     }
 
@@ -1074,7 +1073,7 @@ struct VeniceFundsSections: View {
     }
 }
 
-/// The wallet that pays for Token Inference chats, Agent on or off.
+/// The wallet that pays for Private Cloud chats through Boundless, Agent on or off.
 struct WalletSections: View {
     let wallet: Wallet
     let running: Bool
@@ -1093,7 +1092,7 @@ struct WalletSections: View {
         }
         WalletPresenceGate(
             presence: wallet.presence,
-            readingLabel: "Reading Token Inference wallet…",
+            readingLabel: "Reading Boundless wallet…",
             unreadableLabel: "Cloak couldn't read the wallet.",
             absentHeader: nil,
             absentDescription: "Cloak makes one wallet on this Mac. You add funds to it, and it pays for each chat you send.",
@@ -1111,7 +1110,7 @@ struct WalletSections: View {
 }
 
 /// Explicit opt-in Boundless HTTP `User-Agent: Cloak` attribution setting.
-/// Off by default; hard-blocked and disabled outside `Cloud allowed`.
+/// Off by default; hard-blocked and disabled outside `.privateCloud`.
 private struct BoundlessAttributionSection: View {
     @Bindable var settings: AppSettings
 
@@ -1120,8 +1119,14 @@ private struct BoundlessAttributionSection: View {
         Section {
             Toggle(isOn: $settings.boundlessAttribution) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Send User-Agent: Cloak to Boundless")
-                    Text("Lets Boundless count aggregate Cloak USDC.e spend and token volume toward Cloak community discounts/referrals (no user ID or prompts logged).")
+                    HStack(spacing: 2) {
+                        Text("Credit Cloak")
+                        InfoButton(
+                            "About Attribution",
+                            note: "Adds the header User-Agent: Cloak to Boundless chat requests only, never to Anon Inference, NEAR, Venice or wallet reads. Local only and Anon only turn it off."
+                        )
+                    }
+                    Text("Lets Boundless count Cloak's total spend toward community discounts. No user ID or prompts are logged.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1130,16 +1135,16 @@ private struct BoundlessAttributionSection: View {
             .disabled(!allowed)
             if !allowed {
                 Label(
-                    "Disabled with the '\(settings.securityProfile.shortTitle)' security profile.",
+                    "\(settings.securityProfile.title) turns this off.",
                     systemImage: "lock.fill"
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
         } header: {
-            Text("Boundless Attribution (Opt-In)")
+            Text("Attribution")
         } footer: {
-            Text("Off by default. Tags Boundless chat requests as coming from Cloak (never sent on zkAPI, NEAR, Venice, or RPC calls). Switching Allowed connections to Local Mac only or zkAPI only forces this off.")
+            Text("Off by default. Only Boundless chat requests carry it.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -1181,8 +1186,7 @@ struct NearPayment: View {
         Section {
             LabeledContent("Key") {
                 HStack(spacing: 6) {
-                    Text(key)
-                        .foregroundStyle(mode.hasKey == true ? .primary : .secondary)
+                    StatusPill(key.word, key.tone)
                     if unread {
                         SymbolButton("Try Again", symbol: "arrow.clockwise") { Task { await read() } }
                             .overhanging()
@@ -1204,7 +1208,7 @@ struct NearPayment: View {
                     Text("Model")
                     InfoButton(
                         "About Model",
-                        note: "Hardware attestation verifies the enclave server and its Ed25519 key, not the model weights. Switch NEAR TEE models in NEAR settings or the Chat Run on menu."
+                        note: "Hardware attestation verifies the enclave server and its Ed25519 key, not the model weights. Switch NEAR AI models in NEAR AI settings or the Chat Run on menu."
                     )
                 }
             }
@@ -1212,7 +1216,7 @@ struct NearPayment: View {
                 LabeledContent("Tokens", value: String(localized: "\(tokens.input) in, \(tokens.output) out"))
             }
         } footer: {
-            Text("Paid with your key from [NEAR AI Cloud](https://cloud.near.ai) ([NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons) · [Dstack TEE](https://github.com/Dstack-TEE/dstack)).")
+            Text("Paid with your key from [NEAR AI Cloud](https://cloud.near.ai) ([NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons)).")
                 .foregroundStyle(.secondary)
         }
         .task { await read() }
@@ -1227,12 +1231,12 @@ struct NearPayment: View {
         }
     }
 
-    private var key: String {
-        if unread { return "Couldn't check" }
+    private var key: (word: String, tone: Tone) {
+        if unread { return ("Couldn't check", .attention) }
         return switch mode.hasKey {
-        case true?: "Saved"
-        case false?: "Not saved"
-        case nil: "Checking…"
+        case true?: ("Saved", .ready)
+        case false?: ("Not saved", .attention)
+        case nil: ("Checking", .working)
         }
     }
 }
@@ -1277,7 +1281,7 @@ private struct Account: View {
             }
             HStack(spacing: 8) {
                 ExportPrivateKeyButton(
-                    title: "Boundless Tempo Wallet",
+                    title: "Boundless Wallet",
                     address: address,
                     loadKey: { try WalletKeychain.key() })
                 Spacer(minLength: 0)
@@ -1285,7 +1289,7 @@ private struct Account: View {
                     Button {
                         onRampTarget = .tempoUSDCe(address: address)
                     } label: {
-                        Label("Add Funds (Stripe Link / Apple Pay)", systemImage: "creditcard")
+                        Label("Add Funds", systemImage: "creditcard")
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -1304,20 +1308,6 @@ private struct Account: View {
     }
 }
 
-/// Shared compact orange `BETA` pill used on wallet and deposit surfaces.
-struct BetaBadge: View {
-    var body: some View {
-        Text("BETA")
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.orange.opacity(0.14), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.5))
-            .fixedSize()
-    }
-}
-
 /// Shared beta and self-custody notice displayed above wallet transfer and deposit flows.
 struct BetaWalletNotice: View {
     var includeZkAPILimit: Bool = false
@@ -1332,15 +1322,16 @@ struct BetaWalletNotice: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .padding(.top, 1)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text("Beta Wallet Notice")
+                    Text("Wallet Notice")
                         .font(.callout.weight(.semibold))
-                    BetaBadge()
+                    StatusPill("Beta", .attention)
                 }
                 Text(
                     includeZkAPILimit
-                        ? "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched zkAPI deposits. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
+                        ? "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small, back up or withdraw funds before wiping your Mac, and note the 30-day protocol limit on untouched Anon Inference deposits. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
                         : "\(Self.versionLabel) is beta software and has not been independently audited. Keep balances small — wallet keys stay on this Mac only (never synced to iCloud), so wiping or losing this Mac without a backup permanently loses funds. [Wallet security & recovery guide](https://regents.sh/docs/cloak/wallets)."
                 )
                 .font(.caption)
@@ -1395,8 +1386,14 @@ struct ExportPrivateKeyButton: View {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.shield.fill")
                         .foregroundStyle(.orange)
-                    Text("\(title) Private Key")
-                        .font(.headline)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Private Key")
+                            .font(.headline)
+                        Text(title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Text("Anyone with this key can spend funds at \(address). Store it in a password manager or offline backup — never share it or paste it into any chat.")
                     .font(.caption)
@@ -1509,6 +1506,8 @@ struct CodeButton: View {
     let address: String
     let only: String
     @State private var open = false
+    /// The button's square, which grows with its symbol.
+    @ScaledMetric(relativeTo: .body) private var buttonSide: CGFloat = 24
 
     var body: some View {
         Button {
@@ -1516,7 +1515,7 @@ struct CodeButton: View {
         } label: {
             Label("Show QR Code", systemImage: "qrcode")
                 .labelStyle(.iconOnly)
-                .frame(width: 24, height: 24)
+                .frame(width: buttonSide, height: buttonSide)
                 .contentShape(.rect)
         }
         .buttonStyle(.borderless)
@@ -1647,7 +1646,7 @@ private struct Models: View {
     var body: some View {
         let models = (wallet.look?.models ?? []).sorted { $0.pricing.output < $1.pricing.output }
         let selectedLabel = models.first { $0.id == wallet.model }.map {
-            "\($0.id): \($0.pricing.input.price) | \($0.pricing.output.price)"
+            "\($0.id): \(Money.price($0.pricing.input)) | \(Money.price($0.pricing.output))"
         }
         Section {
             SettingsMenuRow("Model", value: selectedLabel ?? wallet.model, selection: $wallet.model) {
@@ -1655,7 +1654,7 @@ private struct Models: View {
                     Text(wallet.model).tag(wallet.model)
                 }
                 ForEach(models) { model in
-                    let input = model.pricing.input.price, output = model.pricing.output.price
+                    let input = Money.price(model.pricing.input), output = Money.price(model.pricing.output)
                     Text("\(model.id): \(input) | \(output)")
                         // Read aloud, a bar says nothing of which side is which.
                         .accessibilityLabel("\(model.id), \(input) in, \(output) out")
@@ -1684,6 +1683,7 @@ struct StopRow: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(.orange)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(stop.title(viaTor: viaTor))
                     .fontWeight(.medium)
@@ -1750,12 +1750,5 @@ extension Amount {
     /// "1.00 USDC.e"
     var text: String {
         "\(dollars.formatted(.number.precision(.fractionLength(2...6)))) USDC.e"
-    }
-}
-
-extension Double {
-    /// "$0.27"
-    fileprivate var price: String {
-        formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
     }
 }

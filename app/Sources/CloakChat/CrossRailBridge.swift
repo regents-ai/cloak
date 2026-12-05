@@ -40,7 +40,7 @@ public enum BridgeAsset: String, CaseIterable, Identifiable, Codable, Hashable, 
         case .arcUSDC: "Arc · USDC"
         case .baseUSDC: "Venice · Base USDC"
         case .tempoUSDCe: "Boundless · Tempo USDC.e"
-        case .ethereumETH: "zkAPI · Ethereum ETH"
+        case .ethereumETH: "Anon Inference · Ethereum ETH"
         }
     }
 
@@ -70,7 +70,7 @@ public enum BridgeAsset: String, CaseIterable, Identifiable, Codable, Hashable, 
         case .arcUSDC: "Paid in Arc USDC (~$0.001, zero ETH needed)"
         case .baseUSDC: "Gasless EIP-3009 permit ($0.00 Base ETH needed)"
         case .tempoUSDCe: "Paid in Tempo USDC.e (~$0.0001, zero ETH needed)"
-        case .ethereumETH: "Paid in Ethereum ETH via zkAPI Tor wallet"
+        case .ethereumETH: "Paid in Ethereum ETH from the Anon Inference wallet over Tor"
         }
     }
 
@@ -243,7 +243,7 @@ public enum CrossRailBridgePolicy {
         public var message: String {
             switch self {
             case .profileDisabled(let profile):
-                "Bridging to other chains is disabled under '\(profile.title)'. Switch to Cloud allowed in Settings → General to enable bridging."
+                "Bridging is off under \(profile.title). Choose \(SecurityProfile.privateCloud.title) in Settings → General → Connections to bridge."
             case .sameNetwork:
                 "Choose two different networks to bridge between."
             case .networkDisallowed(let id):
@@ -326,10 +326,10 @@ public enum CrossRailBridgePolicy {
     /// Honest privacy disclosure tailored to the exact origin → destination pair.
     public static func privacyNotice(from origin: BridgeAsset, to destination: BridgeAsset) -> String {
         if destination == .ethereumETH {
-            return "Public on-chain bridge via Relay.link: links your \(origin.shortLabel) address to your zkAPI Ethereum funding address on-chain. Unlinkable privacy starts after you deposit ETH into the zkAPI vault."
+            return "Public on-chain bridge via Relay.link: links your \(origin.shortLabel) address to your Anon Inference funding address on-chain. Unlinkable privacy starts after you deposit ETH into Anon Inference."
         }
         if origin == .ethereumETH {
-            return "Public on-chain bridge via Relay.link: sends ETH from your zkAPI funding wallet over Tor to a Relay deposit address and delivers \(destination.shortLabel). On-chain addresses are publicly linkable."
+            return "Public on-chain bridge via Relay.link: sends ETH from your Anon Inference funding wallet over Tor to a Relay deposit address and delivers \(destination.shortLabel). On-chain addresses are publicly linkable."
         }
         return "Public on-chain bridge via Relay.link: connects your \(origin.shortLabel) and \(destination.shortLabel) addresses publicly on-chain. Private keys never leave this Mac and Cloak never signs arbitrary calldata."
     }

@@ -209,7 +209,7 @@ Each is a check that runs, not a statement.
 ### P0
 
 **1. Known faults** (was item 6). Under way. A deposit stuck opening,
-the wallet sheet that spins, the message that comes back with its picks
+the Funds sheet that spins, the message that comes back with its picks
 as text. Each with a check that failed before. No acceptable build risks
 money it could keep.
 
@@ -477,7 +477,7 @@ announcement text: all Sean's.
 - zkAPI is not replaced by Boundless, plain API keys or any other
   payment in the public protected build to meet a date.
 - No date is given for stage 2 until item 2 has passed.
-- Written permission has been granted for Darkbloom's Inference Serving window (`app/Sources/RegentsCloak/Darkbloom*.swift`), which is included in `app/build.sh` and `app/release.sh` by default.
+- Written permission has been granted for the Darkbloom Earn window (`app/Sources/RegentsCloak/Darkbloom*.swift`), which is included in `app/build.sh` and `app/release.sh` by default.
 
 ## What could make this plan wrong
 

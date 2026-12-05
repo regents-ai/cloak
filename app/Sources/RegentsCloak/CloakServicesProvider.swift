@@ -43,8 +43,7 @@ final class CloakServicesProvider: NSObject {
         // Also place the scrubbed copy on the general clipboard when secrets were found
         // so read-only apps (Safari, Preview, Mail) still receive the sanitized text.
         if count > 0 {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(scrubbed, forType: .string)
+            Clipboard.copy(scrubbed)
         }
     }
 

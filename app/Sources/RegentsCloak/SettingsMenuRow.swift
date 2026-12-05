@@ -68,6 +68,8 @@ struct SettingsMenuRow<Selection: Hashable, Options: View>: View {
 struct SettingsDisclosureButton: View {
     let title: String
     @Binding var isExpanded: Bool
+    /// The chevron's column, which grows with the title.
+    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 10
 
     var body: some View {
         Button {
@@ -76,7 +78,7 @@ struct SettingsDisclosureButton: View {
             HStack(spacing: 6) {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.caption.weight(.semibold))
-                    .frame(width: 10)
+                    .frame(width: chevronWidth)
                     .accessibilityHidden(true)
                 Text(title)
             }

@@ -321,8 +321,8 @@ public final class DarkbloomMode {
         public var label: String {
             switch self {
             case .off: "Off"
-            case .localOnly: "Local Only"
-            case .network: "Network + Local"
+            case .localOnly: "My apps"
+            case .network: "Earn"
             }
         }
     }

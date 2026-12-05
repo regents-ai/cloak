@@ -96,7 +96,7 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
             switch self {
             case .verifiedDefault: "Recommended"
             case .verifiedAlternative: "Verified"
-            case .evaluationCandidate: "Eval candidate"
+            case .evaluationCandidate: "In testing"
             case .experimentalEngine: "Experimental"
             }
         }
@@ -124,7 +124,7 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
     /// Minimum Apple Silicon bandwidth tier for responsive decode (e.g. `.max` for dense 27B+).
     public let recommendedMinChipTier: LocalChipTier
     public let capabilities: LocalModelCapabilities
-    /// Optional standout highlight pill shown in Local Models and Chat pickers (e.g. "Best local coding model").
+    /// Optional standout highlight pill shown in Local Models and Chat pickers (e.g. "Coding").
     public let highlightBadge: String?
     /// Concise evidence summary or the exact runtime/qualification gate before promotion.
     public let evidence: String
@@ -209,10 +209,6 @@ public struct TestedModelRecord: Identifiable, Equatable, Codable, Sendable {
 /// Curated, role-based catalog of verified Cloak built-ins and queued evaluation candidates,
 /// paired with honest capability detection for external loopback local servers.
 public enum LocalModelCatalog {
-    /// Honest privacy disclosure shown whenever an external localhost server is selected.
-    public static let externalServerBoundaryNote =
-        "Detecting a localhost server establishes a local 127.0.0.1 connection, not independent verification of how that external process handles data."
-
     /// Full evaluation & verified catalog ordered by primary user role.
     public static let records: [TestedModelRecord] = [
         // MARK: Everyday
@@ -399,7 +395,7 @@ public enum LocalModelCatalog {
             minMacRAMGiB: 64,
             recommendedMinChipTier: .base,
             capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
-            highlightBadge: "Best local coding model",
+            highlightBadge: "Coding",
             evidence: "Best local coding model for ≥64 GB Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. OsaurusAI JANG_2L (88.2% top-1, 70.5 GB on disk, ~48 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head (depth 3)."
         ),
         TestedModelRecord(
@@ -419,7 +415,7 @@ public enum LocalModelCatalog {
             minMacRAMGiB: 128,
             recommendedMinChipTier: .max,
             capabilities: LocalModelCapabilities(images: true, tools: true, streaming: true, reasoningEffort: true),
-            highlightBadge: "Best local coding model",
+            highlightBadge: "Coding",
             evidence: "Higher-precision 4M tier of the best local coding model for ≥128 GB Max/Ultra Macs: 181B MoE (6B active) + 51B file-backed PLE n-gram table opened read-only via pread. JANGQ-AI JANG_4M (94.4% top-1, 103.5 GB on disk, ~73 GB resident RAM) with full vision tower (499 visual tensors), Qwen-XML tool calling, and bundled native MTP proposal head."
         ),
         TestedModelRecord(
@@ -534,7 +530,7 @@ public enum LocalModelCatalog {
             testedContextTokens: 19_456,
             minMacRAMGiB: 32,
             capabilities: LocalModelCapabilities(images: true, tools: false, streaming: true, reasoningEffort: true),
-            highlightBadge: "Cybersecurity & CTI",
+            highlightBadge: "Security",
             evidence: "Opt-in authorized cybersecurity specialist (17.63 GB IQ4_NL + 639 MB F16 mmproj, 0.0065% surgical 20-tensor Q8_0 LoRA splice with zero runtime hooks). Benchmarked at 92.8% CyberMetric-500, 74.0% CTIBench MCQ, 66.0% CTIBench CVE→CWE, 0/104 harmless over-refusal, and 5/5 Pi Agentic Bench; thinking mode (medium) recommended."
         ),
         TestedModelRecord(

@@ -14,8 +14,8 @@ import UniformTypeIdentifiers
 ///   and restores missing keys into macOS Keychain without ever overwriting a different existing wallet.
 struct WalletRecoverySheet: View {
     enum Mode: String, CaseIterable, Identifiable {
-        case export = "Export Encrypted Backup"
-        case restore = "Restore from Backup"
+        case export = "Back Up"
+        case restore = "Restore"
 
         var id: Self { self }
     }
@@ -51,12 +51,19 @@ struct WalletRecoverySheet: View {
                 Image(systemName: "lock.shield")
                     .font(.title2)
                     .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Encrypted Wallet Recovery")
+                    Text("Wallet Recovery")
                         .font(.headline)
-                    Text("Portable PBKDF2-SHA512 + ChaChaPoly backup for your Mac's self-custodial EVM keys.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 2) {
+                        Text("An encrypted backup of the wallet keys on this Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        InfoButton(
+                            "Encryption",
+                            note: "PBKDF2-HMAC-SHA512 (600,000 rounds) with ChaChaPoly, in a file only you can read. It holds the Venice, Boundless and Arc wallet keys."
+                        )
+                    }
                 }
                 Spacer()
             }
@@ -134,9 +141,9 @@ struct WalletRecoverySheet: View {
 
     @ViewBuilder
     private var exportSections: some View {
-        Section("Wallets on This Mac") {
+        Section("Wallets") {
             if exportableWallets.isEmpty {
-                Text("No self-custodial EVM wallets exist on this Mac yet. Create a Venice, Boundless, or Arc wallet first.")
+                Text("No wallets on this Mac yet. Create a Venice, Boundless or Arc wallet first.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
@@ -167,7 +174,7 @@ struct WalletRecoverySheet: View {
                 }
                 HStack {
                     Spacer()
-                    Button(busy ? "Encrypting…" : "Authenticate & Save .cloakvault…") {
+                    Button(busy ? "Encrypting…" : "Save Backup…") {
                         exportVault()
                     }
                     .buttonStyle(.borderedProminent)
@@ -180,14 +187,14 @@ struct WalletRecoverySheet: View {
             } header: {
                 Text("Encrypt & Save")
             } footer: {
-                Text("Requires Touch ID or your Mac password before reading Keychain keys. Store the .cloakvault file and passphrase separately — Cloak cannot recover a forgotten passphrase.")
+                Text("Asks for Touch ID first. Keep the file and passphrase apart: Cloak can't recover a forgotten passphrase.")
             }
         }
     }
 
     @ViewBuilder
     private var restoreSections: some View {
-        Section("1. Select Encrypted Backup") {
+        Section("Backup File") {
             HStack {
                 if let url = selectedBackupURL {
                     Text(url.lastPathComponent)
@@ -195,7 +202,7 @@ struct WalletRecoverySheet: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 } else {
-                    Text("No .cloakvault file selected")
+                    Text("No file chosen")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -205,7 +212,7 @@ struct WalletRecoverySheet: View {
             if selectedBackupURL != nil {
                 HStack(spacing: 8) {
                     SecureField("Backup passphrase", text: $restorePassphrase)
-                    Button(busy ? "Unlocking…" : "Unlock Preview") {
+                    Button(busy ? "Unlocking…" : "Unlock") {
                         unlockBackup()
                     }
                     .controlSize(.small)
@@ -229,9 +236,7 @@ struct WalletRecoverySheet: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
-                        Text(status.label)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(status.color)
+                        StatusPill(status.label, status.tone)
                     }
                 }
                 HStack {
@@ -243,26 +248,26 @@ struct WalletRecoverySheet: View {
                     .disabled(busy || !payload.entries.contains { existingStatus(for: $0).canImport })
                 }
             } header: {
-                Text("2. Wallets Inside Backup (Exported \(payload.exportedAt.formatted(date: .abbreviated, time: .shortened)))")
+                Text("In Backup")
             } footer: {
-                Text("Cloak never overwrites an existing different wallet key in Keychain. Only wallets absent on this Mac are restored.")
+                Text("Backed up \(payload.exportedAt.formatted(date: .abbreviated, time: .shortened)). Cloak never replaces a different wallet already on this Mac.")
             }
         }
     }
 
-    private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, color: Color, canImport: Bool) {
+    private func existingStatus(for entry: WalletRecoveryVault.Entry) -> (label: String, tone: Tone, canImport: Bool) {
         let currentAddress: String? = switch entry.kind {
         case .venice: veniceMode.presence.address
         case .tempo: wallet.presence.address
         case .arc: arcMode.presence.address
         }
         guard let currentAddress else {
-            return ("Ready to restore", .green, true)
+            return ("Ready", .ready, true)
         }
         if currentAddress.lowercased() == entry.address.lowercased() {
-            return ("Already on this Mac", .secondary, false)
+            return ("Already here", .off, false)
         }
-        return ("Different wallet exists (kept)", .orange, false)
+        return ("Different wallet", .attention, false)
     }
 
     private func exportVault() {
@@ -324,7 +329,7 @@ struct WalletRecoverySheet: View {
                 try WalletRecoveryVault.write(sealedData, to: dest)
                 passphrase = ""
                 confirmPassphrase = ""
-                successMessage = "Saved encrypted backup (\(targets.count) \(targets.count == 1 ? "wallet" : "wallets")) to \(dest.lastPathComponent) with 0600 permissions."
+                successMessage = "Saved encrypted backup (\(targets.count) \(targets.count == 1 ? "wallet" : "wallets")) to \(dest.lastPathComponent), readable only by you."
             } catch {
                 errorMessage = "Could not write backup file: \(error.localizedDescription)"
             }

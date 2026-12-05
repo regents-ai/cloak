@@ -92,6 +92,8 @@ if [ -f app/Assets.car ]; then
 fi
 cp app/Credits.html "$app/Contents/Resources/"
 cp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
+# The release's own notes, which Chat shows once after an update (`ReleaseNotes`).
+cp app/release-notes.md "$app/Contents/Resources/"
 # The dictionary names `show darkbloom` only where the app has the window.
 if [ -n "$darkbloom" ]; then
 	cp app/RegentsCloak.sdef "$app/Contents/Resources/"

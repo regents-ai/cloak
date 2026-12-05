@@ -360,18 +360,6 @@ public struct NearResponseSignature: Codable, Sendable, Equatable {
         }
     }
 
-    /// Detailed title for the `What Cloak sent` cryptographic verification card.
-    public var verificationTitle: String {
-        switch (status, kind) {
-        case (.verified, .providerTee):
-            return "Model TEE signed (provider_tee)"
-        case (.verified, .gateway):
-            return "Gateway TEE signed (gateway)"
-        case (.verified, nil), (.unavailable, _):
-            return "Response signature unavailable"
-        }
-    }
-
     public var tooltipDetail: String {
         switch (status, kind) {
         case (.verified, .providerTee):

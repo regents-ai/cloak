@@ -75,9 +75,12 @@ struct AnswerText: View {
         let runs = LatexMath.inlineRuns(latex)
         guard !runs.isEmpty else { return AttributedString(latex) }
         var out = AttributedString()
+        // Serif maths reads small beside the answer's words, so it is set a
+        // point larger than they are (14 beside 13), and grows as they do.
+        let scale = NSFont.preferredFont(forTextStyle: .body).pointSize / 13
         for run in runs {
             var piece = AttributedString(run.text)
-            let size: CGFloat = run.role == .normal ? 14 : 10
+            let size: CGFloat = (run.role == .normal ? 14 : 10) * scale
             var font: Font =
                 if run.monospaced {
                     .system(size: size * 0.92, design: .monospaced)
@@ -266,8 +269,7 @@ private struct CodeBlock: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
+                Clipboard.copy(code)
                 copied = true
                 resetTask?.cancel()
                 resetTask = Task {
@@ -278,7 +280,7 @@ private struct CodeBlock: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(copied ? .green : .secondary)
                         .contentTransition(.symbolEffect(.replace))
                     if copied {

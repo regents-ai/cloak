@@ -7,7 +7,7 @@ import Synchronization
 
 /// One model's download, in the app (release plan item 7 in docs/release.md;
 /// the transfer's shape is borrowed from the Llama app, decision 14 in
-/// docs/plan.md): one for each model that answers Local Llama chats, the one
+/// docs/plan.md): one for each model that answers Local chats, the one
 /// that rewords among them (decision 21), each on its own. It fetches exactly
 /// the files the manifest pins for its model, at their pinned sizes and
 /// sha256, each from the one URL the manifest names for it, into the model's
@@ -96,7 +96,18 @@ public final class ModelDownload {
         didSet {
             logger.info("\(String(describing: oldValue), privacy: .public) --> \(String(describing: self.state), privacy: .public)")
             followNetwork()
+            if state != .downloading { resetSpeed() }
         }
+    }
+
+    /// The bytes a second arriving, over the last few seconds; nil until a
+    /// second's worth is measured, and whenever bytes are not arriving.
+    public private(set) var bytesPerSecond: Double?
+
+    /// The seconds left at the speed measured, once it is known.
+    public var secondsLeft: Double? {
+        guard let bytesPerSecond, bytesPerSecond > 0 else { return nil }
+        return Double(total - done) / bytesPerSecond
     }
 
     /// The files in place, by path.
@@ -130,6 +141,9 @@ public final class ModelDownload {
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     @ObservationIgnored private var online = true
+    /// The bytes on this Mac when each was read, over the speed's window.
+    @ObservationIgnored private var samples: [(at: ContinuousClock.Instant, bytes: Int)] = []
+    private static let speedWindow = Duration.seconds(5)
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "download")
 
     public init(model: Manifest.Model, manifest: Manifest, layout: Layout) {
@@ -142,8 +156,12 @@ public final class ModelDownload {
         hosts = files.compactMap { $0.url.host() }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         session = Self.session()
         state = .stopped(nil)
-        read()
+        readFiles()
         if inPlace.count == files.count { state = .installed }
+        // macOS takes several milliseconds a model to say how much space is
+        // free, too long before the menu bar icon shows, so that is read off
+        // the main thread. Download reads it again at its press.
+        refreshAsync()
     }
 
     /// Creates a resumable, SHA-256-verified download for an optional LoRA adapter.
@@ -317,12 +335,17 @@ public final class ModelDownload {
     }
 
     private func read() {
+        readFiles()
+        free = Self.freeSpace(at: folder)
+    }
+
+    /// Reads the files in place and what each partial holds.
+    private func readFiles() {
         inPlace = Set(files.filter { Checks.isInPlace($0, in: folder) }.map(\.path))
         partial = [:]
         for file in files where !inPlace.contains(file.path) {
             partial[file.path] = Self.size(of: Self.partial(for: file, in: folder))
         }
-        free = Self.freeSpace(at: folder)
     }
 
     /// One run: each file not in place, in the manifest's order, until all
@@ -334,6 +357,9 @@ public final class ModelDownload {
             if await LocalWeightCacheReuse.tryImportVerified(file: file, into: folder) {
                 guard !Task.isCancelled else { return }
                 read()
+                // A file copied from a cache arrives at once, not at the
+                // network's speed.
+                resetSpeed()
                 failures = 0
                 continue
             }
@@ -390,7 +416,10 @@ public final class ModelDownload {
     private func fetch(_ file: Manifest.Model.File) async throws {
         let (updates, update) = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(1))
         let follow = Task {
-            for await bytes in updates { partial[file.path] = bytes }
+            for await bytes in updates {
+                partial[file.path] = bytes
+                measure()
+            }
         }
         do {
             try await Self.fetch(file, into: folder, session: session) { update.yield($0) }
@@ -401,6 +430,23 @@ public final class ModelDownload {
         }
         update.finish()
         await follow.value
+    }
+
+    /// Adds a reading of the bytes on this Mac and measures the speed across
+    /// the window. A file started over drops the readings before it.
+    private func measure() {
+        let now = ContinuousClock.now
+        let bytes = done
+        if let last = samples.last, bytes < last.bytes { samples = [] }
+        samples.append((now, bytes))
+        samples.removeAll { now - $0.at > Self.speedWindow }
+        guard let first = samples.first, now - first.at >= .seconds(1) else { return }
+        bytesPerSecond = Double(bytes - first.bytes) / ((now - first.at) / .seconds(1))
+    }
+
+    private func resetSpeed() {
+        samples = []
+        bytesPerSecond = nil
     }
 
     /// Watches the network while the download is under way, and only then.

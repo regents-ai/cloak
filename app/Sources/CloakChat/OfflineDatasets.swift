@@ -66,7 +66,7 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
     public let sourceURL: URL
     public let sourceLabel: String
     /// True when downloaded files are plain text/JSON searchable directly via
-    /// Local Mode's Approved Local Folders.
+    /// Local's Approved Local Folders.
     public let searchableInLocalMode: Bool
     public let tiers: [OfflineDatasetTier]
     public let files: [OfflineDatasetFile]
@@ -128,8 +128,8 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
         id: .tinfoilkit,
         name: "Tinfoil Kit",
         subtitle: "Open-source offline library with Wikipedia, medical and repair guides, offline maps, and local AI in one portable folder (v1.0.0 launcher & setup kit).",
-        websiteURL: URL(string: "https://github.com/tudor-city-ventures/tinfoil-kit")!,
-        sourceURL: URL(string: "https://github.com/tudor-city-ventures/tinfoil-kit")!,
+        websiteURL: literalURL("https://github.com/tudor-city-ventures/tinfoil-kit"),
+        sourceURL: literalURL("https://github.com/tudor-city-ventures/tinfoil-kit"),
         sourceLabel: "GitHub",
         searchableInLocalMode: false,
         tiers: [
@@ -140,7 +140,7 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
                 id: "tinfoilkit-v1",
                 filename: "TinfoilKit.tar.gz",
                 installedName: "TinfoilKit",
-                url: URL(string: "https://github.com/tudor-city-ventures/tinfoil-kit/releases/download/v1.0.0/TinfoilKit.tar.gz")!,
+                url: literalURL("https://github.com/tudor-city-ventures/tinfoil-kit/releases/download/v1.0.0/TinfoilKit.tar.gz"),
                 expectedBytes: 12_213_157,
                 minLevel: 1,
                 extractTarGz: true),
@@ -150,8 +150,8 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
         id: .kiwix,
         name: "Kiwix Library",
         subtitle: "Modular offline ZIM archives (WikiMed, Stack Exchange, iFixit, Wikipedia) readable with the open-source Kiwix Mac app.",
-        websiteURL: URL(string: "https://library.kiwix.org")!,
-        sourceURL: URL(string: "https://github.com/kiwix/kiwix-apple")!,
+        websiteURL: literalURL("https://library.kiwix.org"),
+        sourceURL: literalURL("https://github.com/kiwix/kiwix-apple"),
         sourceLabel: "Kiwix",
         searchableInLocalMode: false,
         tiers: [
@@ -164,37 +164,37 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
             OfflineDatasetFile(
                 id: "kiwix-wikimed",
                 filename: "wikipedia_en_medicine_mini_2026-10.zim",
-                url: URL(string: "https://download.kiwix.org/zim/wikipedia/wikipedia_en_medicine_mini_2026-10.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/wikipedia/wikipedia_en_medicine_mini_2026-10.zim"),
                 expectedBytes: 174_400_000,
                 minLevel: 1),
             OfflineDatasetFile(
                 id: "kiwix-security-se",
                 filename: "security.stackexchange.com_en_all_2026-10.zim",
-                url: URL(string: "https://download.kiwix.org/zim/stack_exchange/security.stackexchange.com_en_all_2026-10.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/stack_exchange/security.stackexchange.com_en_all_2026-10.zim"),
                 expectedBytes: 439_800_000,
                 minLevel: 2),
             OfflineDatasetFile(
                 id: "kiwix-wiki-top",
                 filename: "wikipedia_en_top_nopic_2026-09.zim",
-                url: URL(string: "https://download.kiwix.org/zim/wikipedia/wikipedia_en_top_nopic_2026-09.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/wikipedia/wikipedia_en_top_nopic_2026-09.zim"),
                 expectedBytes: 2_745_900_000,
                 minLevel: 3),
             OfflineDatasetFile(
                 id: "kiwix-ifixit",
                 filename: "ifixit_en_all_2025-12.zim",
-                url: URL(string: "https://download.kiwix.org/zim/ifixit/ifixit_en_all_2025-12.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/ifixit/ifixit_en_all_2025-12.zim"),
                 expectedBytes: 3_570_700_000,
                 minLevel: 3),
             OfflineDatasetFile(
                 id: "kiwix-unix-se",
                 filename: "unix.stackexchange.com_en_all_2026-10.zim",
-                url: URL(string: "https://download.kiwix.org/zim/stack_exchange/unix.stackexchange.com_en_all_2026-10.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/stack_exchange/unix.stackexchange.com_en_all_2026-10.zim"),
                 expectedBytes: 1_316_300_000,
                 minLevel: 4),
             OfflineDatasetFile(
                 id: "kiwix-wiki-all",
                 filename: "wikipedia_en_all_nopic_2026-06.zim",
-                url: URL(string: "https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-06.zim")!,
+                url: literalURL("https://download.kiwix.org/zim/wikipedia/wikipedia_en_all_nopic_2026-06.zim"),
                 expectedBytes: 52_690_700_000,
                 minLevel: 4),
         ])
@@ -202,9 +202,9 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
     public static let devdocs = OfflineDataset(
         id: .devdocs,
         name: "DevDocs",
-        subtitle: "Offline developer & API documentation JSON bundles (CLI, Web, Python, SQL, Systems). Searchable locally in Local Mode.",
-        websiteURL: URL(string: "https://devdocs.io")!,
-        sourceURL: URL(string: "https://github.com/freeCodeCamp/devdocs")!,
+        subtitle: "Offline developer & API documentation JSON bundles (CLI, Web, Python, SQL, Systems). Searchable on this Mac in Local chats.",
+        websiteURL: literalURL("https://devdocs.io"),
+        sourceURL: literalURL("https://github.com/freeCodeCamp/devdocs"),
         sourceLabel: "GitHub",
         searchableInLocalMode: true,
         tiers: [
@@ -243,8 +243,8 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
         id: .courtlistener,
         name: "CourtListener Bulk Data",
         subtitle: "Free Law Project public-domain U.S. courts, judges, citation graphs, and case law opinions (compressed CSV).",
-        websiteURL: URL(string: "https://www.courtlistener.com/help/api/bulk/")!,
-        sourceURL: URL(string: "https://github.com/freelawproject/courtlistener")!,
+        websiteURL: literalURL("https://www.courtlistener.com/help/api/bulk/"),
+        sourceURL: literalURL("https://github.com/freelawproject/courtlistener"),
         sourceLabel: "Docs",
         searchableInLocalMode: false,
         tiers: [
@@ -257,31 +257,31 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
             OfflineDatasetFile(
                 id: "cl-courts",
                 filename: "courts-2026-09-30.csv.bz2",
-                url: URL(string: "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/courts-2026-09-30.csv.bz2")!,
+                url: literalURL("https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/courts-2026-09-30.csv.bz2"),
                 expectedBytes: 80_000,
                 minLevel: 1),
             OfflineDatasetFile(
                 id: "cl-people",
                 filename: "people-db-people-2026-09-30.csv.bz2",
-                url: URL(string: "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/people-db-people-2026-09-30.csv.bz2")!,
+                url: literalURL("https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/people-db-people-2026-09-30.csv.bz2"),
                 expectedBytes: 460_000,
                 minLevel: 1),
             OfflineDatasetFile(
                 id: "cl-citations",
                 filename: "citation-map-2026-09-30.csv.bz2",
-                url: URL(string: "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/citation-map-2026-09-30.csv.bz2")!,
+                url: literalURL("https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/citation-map-2026-09-30.csv.bz2"),
                 expectedBytes: 533_110_000,
                 minLevel: 2),
             OfflineDatasetFile(
                 id: "cl-clusters",
                 filename: "opinion-clusters-2026-09-30.csv.bz2",
-                url: URL(string: "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinion-clusters-2026-09-30.csv.bz2")!,
+                url: literalURL("https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinion-clusters-2026-09-30.csv.bz2"),
                 expectedBytes: 2_467_610_000,
                 minLevel: 3),
             OfflineDatasetFile(
                 id: "cl-opinions",
                 filename: "opinions-2026-09-30.csv.bz2",
-                url: URL(string: "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinions-2026-09-30.csv.bz2")!,
+                url: literalURL("https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/bulk-data/opinions-2026-09-30.csv.bz2"),
                 expectedBytes: 55_252_640_000,
                 minLevel: 4),
         ])
@@ -290,8 +290,15 @@ public struct OfflineDataset: Identifiable, Equatable, Sendable {
         OfflineDatasetFile(
             id: "devdocs-\(slug)",
             filename: filename ?? "\(slug).json",
-            url: URL(string: "https://documents.devdocs.io/\(slug)/db.json")!,
+            url: literalURL("https://documents.devdocs.io/\(slug)/db.json"),
             expectedBytes: bytes,
             minLevel: level)
     }
+}
+
+/// Builds one of this file's download or website addresses. Each one is written
+/// here, with only a fixed DevDocs slug filled in.
+private func literalURL(_ address: String) -> URL {
+    // Every address in this file is a complete https address with no spaces, so it always parses.
+    URL(string: address)!
 }

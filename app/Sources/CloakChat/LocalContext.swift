@@ -878,6 +878,7 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
                     await analyzer.cancelAndFinishNow()
                     throw ReadError.empty(name)
                 }
+                // 16 kHz mono 32-bit float is a standard format, so AVAudioFormat always makes it.
                 let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
                     ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
                 let reader = try AVAssetReader(asset: asset)
@@ -1254,7 +1255,7 @@ public enum PersonalDataConnectors {
             switch self {
             case .notDetermined: "Not requested"
             case .authorized: "Allowed"
-            case .denied: "Denied in System Settings"
+            case .denied: "Denied"
             case .restricted: "Restricted"
             }
         }

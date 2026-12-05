@@ -960,7 +960,7 @@ public final class LocalFolderRAGIndex: @unchecked Sendable {
         var firstRange: Range<String.Index>?
         for term in terms {
             if let range = lower.range(of: term) {
-                if firstRange == nil || range.lowerBound < firstRange!.lowerBound {
+                if firstRange.map({ range.lowerBound < $0.lowerBound }) ?? true {
                     firstRange = range
                 }
             }

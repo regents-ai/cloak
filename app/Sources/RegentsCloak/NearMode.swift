@@ -183,7 +183,7 @@ final class NearMode {
     /// certain to stop: disabled by Security Profile, no key kept, or Tor on while Cloak is not running.
     var sendBlock: String? {
         if !settings.securityProfile.allowsNear {
-            return "NEAR AI Gateway is disabled with the '\(settings.securityProfile.title)' security profile."
+            return settings.securityProfile.refusalMessage(for: "NEAR AI")
         }
         if hasKey == nil { return "Checking NEAR key…" }
         if hasKey == false { return "Add your NEAR key to send." }
@@ -232,7 +232,7 @@ final class NearMode {
         model: String? = nil
     ) async throws(NearStop) -> (text: String, tokens: Tokens?, signature: NearResponseSignature?) {
         guard settings.securityProfile.allowsNear else {
-            throw NearStop(kind: .request, sent: false, text: "NEAR AI Gateway is disabled with the '\(settings.securityProfile.title)' security profile.")
+            throw NearStop(kind: .request, sent: false, text: settings.securityProfile.refusalMessage(for: "NEAR AI"))
         }
         let targetModel = model ?? conversation.nearModel ?? selectedModelID
         let generation = checkGeneration

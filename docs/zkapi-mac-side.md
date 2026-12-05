@@ -170,9 +170,9 @@ All four are constants in one place, to be set again from step 7's measurements.
 
 The agent has no route: `cloak-pay` accepts only the host's vsock address (`zz_cloak_pay.go:195`).
 
-## 3. The Wallet sheet
+## 3. Funds
 
-It keeps today's frame (540 wide, grouped form, the Refresh symbol and Done) and the existing `NearPayment` and `LlamaPayment` for those chats. For Anon and Agent chats:
+It keeps today's frame (540 wide, grouped form, the Refresh symbol and Done) and the existing `NearPayment` and `LlamaPayment` for those chats. For Anon Inference and Agent chats:
 
 | State | Contents |
 |---|---|
@@ -192,7 +192,7 @@ It keeps today's frame (540 wide, grouped form, the Refresh symbol and Done) and
 
 - The info symbol beside **Expires** carries the long words: "After this day anyone can send this deposit to the service's operator, spent or not."
 - The vault rounds expiry up to a UTC day boundary (`ZkApiVault.sol:116-119`), so the sheet shows local date and time, not a bare day that could be off by one.
-- Outside the sheet, the Wallet toolbar button takes a warning badge in `near`, and Chat shows its existing `Notice` in the last three days.
+- Outside the sheet, the Funds toolbar button takes a warning badge in `near`, and Chat shows its existing `Notice` in the last three days.
 - The model picker shows each model's cap ("up to $1.00 a request"), because the list has no token prices. A read of the list that stops says so in the row, with Try Again.
 - A read of the wallet that stops says why at the top of the sheet, with Try Again, until a read works; while nothing has been read, the sheet shows a spinner only until a read stops. Withdraw pressed before the deposit was read stays on and stops as "Not read", with Try Again for the read.
 
@@ -402,7 +402,7 @@ One fact for his standing decision at `release.md:275-277`, not a new question: 
 - Whether the deployed vault matches the source at the pinned commit; the contract facts are from source.
 - What `GET /admin/status` returns; the design does not use it.
 - `X-OA-Verification-Status` does not reach the Mac (`plan.md:915-917`). Whether the Mac should see it is open.
-- The default Anon model: `deepseek/deepseek-v4-flash-0731` may not be in this service's list.
+- The default Anon Inference model: `deepseek/deepseek-v4-flash-0731` may not be in this service's list.
 - How fast a request with no deposit is refused.
 - A second deposit while one is open, the expiry itself and the pause are untried (`plan.md`, "Still not tried").
 - Whether Sean's Development wallet holds funds, and how Keychain Access shows its key.

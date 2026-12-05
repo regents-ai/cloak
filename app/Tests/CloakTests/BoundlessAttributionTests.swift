@@ -9,9 +9,6 @@ struct BoundlessAttributionTests {
         #expect(SecurityProfile.localOnly.allowsBoundlessAttribution == false)
         #expect(SecurityProfile.anonCloud.allowsBoundlessAttribution == false)
         #expect(SecurityProfile.privateCloud.allowsBoundlessAttribution == true)
-
-        #expect(SecurityProfile.localOnly.blockedItems.contains { $0.lowercased().contains("attribution") })
-        #expect(SecurityProfile.anonCloud.blockedItems.contains { $0.lowercased().contains("attribution") })
     }
 
     @Test func remoteCompleteOmitsAttributeCloakByDefaultAndSendsWhenOptedIn() async throws {

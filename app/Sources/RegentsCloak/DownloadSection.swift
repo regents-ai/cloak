@@ -9,32 +9,36 @@ import SwiftUI
 struct DownloadSection: View {
     let download: ModelDownload
     @State private var confirmingCancel = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let host = download.hosts.joined(separator: " and ")
         Section("Download \(download.model.label)") {
-            Text("Cloak needs this model to start Tor. When prompt rewriting is enabled, it rewrites prompts on this Mac before sending them.")
+            Text("Cloak needs this model to start Tor. With rewriting on, it rewrites prompts on this Mac before they're sent.")
                 .font(.callout)
             LabeledContent("Size", value: Self.text(download.total))
             LabeledContent("From", value: host)
-            Text("This download goes straight from this Mac to \(host) and its download servers, so they see this Mac's internet address. Messages Cloak sends take another route.")
+            Text("This download goes straight to \(host) and its servers, which see this Mac's internet address. Messages take another route.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             if download.isUnderWay || download.done > 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: Double(download.done), total: Double(max(download.total, 1)))
                         .accessibilityLabel("Download")
-                        .accessibilityValue("\(Self.text(download.done)) of \(Self.text(download.total))")
+                        .accessibilityValue(Self.progress(download))
                     HStack {
-                        Text(Self.status(download.state))
+                        StatusPill(Self.status(download.state), Self.tone(download.state))
                         Spacer()
-                        Text("\(Self.text(download.done)) of \(Self.text(download.total))")
+                        Text(Self.progress(download))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(reduceMotion ? nil : Motion.settle, value: Self.progress(download))
                             .accessibilityHidden(true)
                     }
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 }
+                .transition(.opacity)
             }
             if let note = Self.note(download) {
                 Label(note, systemImage: "exclamationmark.circle.fill")
@@ -59,7 +63,8 @@ struct DownloadSection: View {
                 }
             }
         }
-        .confirmationDialog("Cancel the download?", isPresented: $confirmingCancel) {
+        .animation(reduceMotion ? nil : Motion.settle, value: download.isUnderWay)
+        .confirmationDialog("Cancel download", isPresented: $confirmingCancel) {
             Button("Cancel Download", role: .destructive) { download.cancel() }
             Button("Keep Downloading", role: .cancel) {}
         } message: {
@@ -67,20 +72,54 @@ struct DownloadSection: View {
         }
     }
 
-    /// What the download is doing: here, and in the help and VoiceOver's
-    /// words for its row in Settings' Local Llama while it is under way.
+    /// What the download is doing: here, in Chat's download card, and in the
+    /// help and VoiceOver's words for its row in Settings' Local Models
+    /// while it is under way.
     static func status(_ state: ModelDownload.State) -> String {
         switch state {
         case .downloading: "Downloading"
-        case .waitingForNetwork: "Waiting for the network"
+        case .waitingForNetwork: "No network"
         case .retrying: "Trying again"
         case .stopped(.mismatch), .stopped(.failed): "Stopped"
         case .stopped(.paused), .stopped(nil), .installed: "Paused"
         }
     }
 
+    /// The colour of `status`'s word.
+    static func tone(_ state: ModelDownload.State) -> Tone {
+        switch state {
+        case .downloading: .working
+        case .waitingForNetwork, .retrying: .attention
+        case .stopped(.mismatch), .stopped(.failed): .blocked
+        case .stopped(.paused), .stopped(nil), .installed: .off
+        }
+    }
+
+    /// How far the download has come, then its speed and the time left once
+    /// the speed is known: "3.2 of 10.2 GB · 24 MB/s · 12 min left".
+    static func progress(_ download: ModelDownload) -> String {
+        let (scale, unit, digits) = download.total >= 1_000_000_000 ? (1e9, "GB", 1) : (1e6, "MB", 0)
+        let amount = { (bytes: Int) in (Double(bytes) / scale).formatted(.number.precision(.fractionLength(digits))) }
+        let progress = "\(amount(download.done)) of \(amount(download.total)) \(unit)"
+        guard download.state == .downloading, let speed = download.bytesPerSecond, let seconds = download.secondsLeft else { return progress }
+        return "\(progress) · \(Self.speed(speed)) · \(timeLeft(seconds)) left"
+    }
+
+    /// Bytes a second in megabytes: "24 MB/s", or "0.4 MB/s" under one.
+    private static func speed(_ bytesPerSecond: Double) -> String {
+        let megabytes = bytesPerSecond / 1e6
+        return "\(megabytes.formatted(.number.precision(.fractionLength(megabytes < 1 ? 1 : 0)))) MB/s"
+    }
+
+    /// Seconds to the minute past a minute: "1 hr, 5 min", "12 min", "40 sec".
+    private static func timeLeft(_ seconds: Double) -> String {
+        let rounded = seconds >= 60 ? (seconds / 60).rounded(.up) * 60 : max(seconds.rounded(.up), 1)
+        return Duration.seconds(rounded).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
+    }
+
     /// Why `download` stopped, said without claiming a cause it cannot know:
-    /// here and under its row in Settings' Local Llama.
+    /// here, in Chat's download card and under its row in Settings' Local
+    /// Models.
     static func note(_ download: ModelDownload) -> String? {
         let host = download.hosts.joined(separator: " and ")
         return switch download.state {

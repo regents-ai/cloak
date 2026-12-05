@@ -15,6 +15,7 @@ struct DiagnosticReportSheet: View {
     @State private var report: DiagnosticReport.Result?
     @State private var copied = false
 
+    // Literal addresses, so each one always parses.
     private static let githubNewIssueURL = URL(string: "https://github.com/regents-ai/cloak/issues/new")!
     private static let patchbayURL = URL(string: "https://regents.sh/patchbay/cloak")!
 
@@ -27,26 +28,18 @@ struct DiagnosticReportSheet: View {
                     .foregroundStyle(.tint)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Redacted Diagnostic Report")
+                    Text("Diagnostic Report")
                         .font(.headline)
-                    Text("Zero telemetry — nothing leaves your Mac unless you copy and share it.")
+                    Text("Nothing leaves your Mac unless you copy and share it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let report {
                     HStack(spacing: 6) {
-                        badge(
-                            symbol: "checkmark.shield",
-                            tint: .green,
-                            label: "Redacted"
-                        )
+                        StatusPill("Redacted", .ready, symbol: "checkmark.shield")
                         if report.crash != nil {
-                            badge(
-                                symbol: "exclamationmark.triangle.fill",
-                                tint: .orange,
-                                label: "Crash included"
-                            )
+                            StatusPill("Crash included", .attention, symbol: "exclamationmark.triangle.fill")
                         }
                     }
                 }
@@ -63,7 +56,7 @@ struct DiagnosticReportSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        Text("Usernames, IPs, wallet addresses, keys, and chat transcripts are excluded or scrubbed. Review every line below before sharing:")
+                        Text("Names, IP addresses, wallet addresses, keys and chats are removed. Check every line before you share it.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -71,7 +64,7 @@ struct DiagnosticReportSheet: View {
 
                     ScrollView {
                         Text(report.text)
-                            .font(.system(size: 11.5, design: .monospaced))
+                            .font(.system(.subheadline, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(12)
@@ -111,8 +104,7 @@ struct DiagnosticReportSheet: View {
 
                 if let report {
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(report.text, forType: .string)
+                        Clipboard.copy(report.text)
                         copied = true
                         Task {
                             try? await Task.sleep(for: .seconds(2))
@@ -153,7 +145,7 @@ struct DiagnosticReportSheet: View {
             let capabilities = [
                 "Chip: \(hardware.summaryBadge) (M5+: \(hardware.isM5OrNewer), Inkling-2-Small ready: \(hardware.canRunInkling2Small))",
                 "Security Profile: \(settings.securityProfile.title)",
-                "Privacy Shield: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neuralPII=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
+                "Firewall: secrets=\(settings.doorBlockSecrets), mask=\(settings.doorMaskEntities), neural=\(settings.doorNeuralPII) [\(neuralState), onError=\(settings.doorNeuralPIIFailurePolicy.rawValue)]",
                 "Local Model Guidance: \(hardware.localModelGuidance.headline)",
             ].joined(separator: "\n")
             report = await DiagnosticReport.generate(
@@ -169,14 +161,5 @@ struct DiagnosticReportSheet: View {
                 capabilitiesSummary: capabilities
             )
         }
-    }
-
-    private func badge(symbol: String, tint: Color, label: String) -> some View {
-        Label(label, systemImage: symbol)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.14), in: Capsule())
     }
 }

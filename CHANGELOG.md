@@ -4,6 +4,25 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- First run is one Welcome page with **Get started** and **Connect apps**. Cloak offers the 3.1 GB starter model first and the larger one once you have an answer.
+- A model download shows the time left and the speed, lets you type your first question while it runs, and sends a Mac notification when the model is ready.
+- An empty chat shows starter prompts, the model's name and its status.
+- Cloak reopens in the mode you last used. A new install starts in Local.
+- The cloud modes are named NEAR AI, Private Cloud and Anon Inference, and every screen uses one name for each thing: Local, Firewall, Connected Apps, Quick Bar, Funds, Darkbloom Earn.
+- After your first answer, one card offers the Quick Bar shortcut and Launch at login. Both are optional.
+- Cloak notifies you when an answer is ready while it is in the background.
+- Search your chats with Command-F and pin the ones you return to.
+- The menu bar panel starts with **Continue Chat** when there is a chat to go back to.
+- A message you were typing is kept with its chat, across switching chats and quitting.
+- After an update, Chat shows the release's changes once. The up-to-date window lists them too.
+- State words are coloured pills throughout: green ready, blue in progress, orange needs attention, red blocked, grey off. Each mode has its own colour.
+- The protections on a chat fold into one green pill that opens the list.
+- Headings are shorter, help text is briefer, and technical detail sits behind an info button.
+- Connected Apps has a clearer layout with one row per app.
+- Every icon-only button has a spoken name, and text follows the Mac's text size.
+- Cloak starts faster: its own start-up work drops from about 200 ms to about 125 ms. Opening Settings and the Local Models list no longer waits on macOS for the login-item state or free disk space.
+- Fixed "Today: Today: $0.00" in the menu bar panel, buttons that led nowhere, and several ways Cloak could quit on unexpected data.
+
 ## v0.6.11 (Beta) — 2026-12-04
 
 - Inspect a cloud request while Cloak waits for its reply. Send disappears during dispatch, and a failed attempt offers a clearly labeled retry.

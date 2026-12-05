@@ -40,6 +40,9 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     public var continuedFromLocalID: UUID?
     /// Short title of the linked local conversation when `continuedFromLocalID != nil`.
     public var continuedFromTitle: String?
+    /// The message written in its box and not sent, sealed with the rest of
+    /// it; absent while the box is blank. Never sent anywhere.
+    public var draft: String?
 
     public init(
         id: UUID = UUID(),

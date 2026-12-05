@@ -2,7 +2,7 @@ import CloakControl
 import Foundation
 
 /// Plain-English Private Cloud intent presets that hide underlying payment/provider
-/// plumbing (`NEAR AI Gateway`, `Venice Base USDC`, `Boundless Tempo`, `zkAPI`)
+/// plumbing (`NEAR AI`, `Venice Base USDC`, `Boundless Tempo`, `zkAPI`)
 /// while always remaining transparent about which verified rail was selected.
 public enum SmartPrivatePreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case fast
@@ -67,16 +67,16 @@ public enum PrivateCloudRail: String, CaseIterable, Hashable, Equatable, Sendabl
 
     public var title: String {
         switch self {
-        case .near: "NEAR TEE"
+        case .near: "NEAR AI"
         case .venice: "Venice · Base"
         case .boundless: "Boundless · Tempo"
-        case .zkapi: "zkAPI · Unlinkable"
+        case .zkapi: "Anon Inference"
         }
     }
 
     public var privacyBadge: String {
         switch self {
-        case .near: "Hardware-attested TEE"
+        case .near: "Hardware-attested"
         case .venice: "Zero-retention · Base USDC"
         case .boundless: "Local rewrite · Tempo USDC.e"
         case .zkapi: "Unlinkable ZK proofs · Tor"
@@ -267,9 +267,9 @@ public struct SmartPrivateDecision: Equatable, Sendable {
 /// Security-Profile-permitted Private Cloud rails.
 public enum SmartPrivateRouter {
     /// Preference order per preset across Cloak's Private Cloud rails:
-    /// - `fast`: NEAR TEE (direct attested speed) -> Venice (Base USDC) -> Boundless -> zkAPI
-    /// - `coding`: NEAR TEE -> Boundless (strong open coder catalog) -> Venice -> zkAPI
-    /// - `reasoning`: zkAPI (strongest anonymity + Tier 25 reasoning) -> NEAR TEE -> Boundless -> Venice
+    /// - `fast`: NEAR AI (direct attested speed) -> Venice (Base USDC) -> Boundless -> zkAPI
+    /// - `coding`: NEAR AI -> Boundless (strong open coder catalog) -> Venice -> zkAPI
+    /// - `reasoning`: zkAPI (strongest anonymity + Tier 25 reasoning) -> NEAR AI -> Boundless -> Venice
     public static func preferredOrder(for preset: SmartPrivatePreset) -> [PrivateCloudRail] {
         switch preset {
         case .fast: [.near, .venice, .boundless, .zkapi]
@@ -342,7 +342,7 @@ public enum SmartPrivateRouter {
             rail: suggested,
             ready: false,
             summary: profile == .localOnly
-                ? "Private Cloud routing is disabled under 'Local Mac only'."
+                ? "Cloud routing is off under Local only."
                 : "Add funds or a NEAR API key to use \(preset.shortTitle.lowercased()) cloud routing.")
     }
 

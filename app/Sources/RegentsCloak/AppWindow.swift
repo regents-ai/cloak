@@ -27,7 +27,9 @@ final class AppWindow: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        let isFirst = self.window == nil
         let window = self.window ?? make()
+        Speed.untilDrawn("\(isFirst ? "first open" : "reopen") of \(window.title)")
         if self.window == nil {
             window.isReleasedWhenClosed = false
             window.delegate = self

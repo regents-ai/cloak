@@ -11,6 +11,8 @@ struct VoiceNotesView: View {
     let supervisor: Supervisor
     let downloads: [ModelDownload]
     let openInChat: (String) -> Void
+    /// Shows Settings → Local Models → Models, where a model for summaries is downloaded.
+    let openModels: () -> Void
 
     @State private var voice = LocalVoice()
     @State private var notes: [VoiceNote] = []
@@ -67,7 +69,7 @@ struct VoiceNotesView: View {
                         Button {
                             stopAndSaveRecording()
                         } label: {
-                            Label("Stop & Save Note", systemImage: "stop.circle.fill")
+                            Label("Stop & Save", systemImage: "stop.circle.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
@@ -84,7 +86,7 @@ struct VoiceNotesView: View {
                         Button {
                             startLiveRecording()
                         } label: {
-                            Label("Record Offline Voice Note", systemImage: "mic.fill")
+                            Label("Record", systemImage: "mic.fill")
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.regular)
@@ -93,7 +95,7 @@ struct VoiceNotesView: View {
                         Button {
                             importAudioFile()
                         } label: {
-                            Label(isImportingAudio ? "Transcribing…" : "Import Audio / Video…", systemImage: "waveform.badge.plus")
+                            Label(isImportingAudio ? "Transcribing…" : "Import Recording…", systemImage: "waveform.badge.plus")
                         }
                         .controlSize(.regular)
                         .disabled(isImportingAudio)
@@ -105,10 +107,11 @@ struct VoiceNotesView: View {
                         try? FileManager.default.createDirectory(at: VoiceNotesStore.shared.folder, withIntermediateDirectories: true)
                         NSWorkspace.shared.open(VoiceNotesStore.shared.folder)
                     } label: {
-                        Image(systemName: "folder")
+                        Label("Open folder", systemImage: "folder")
+                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.borderless)
-                    .tip("Open local voice notes folder in Finder (owner-only, excluded from iCloud & Spotlight).")
+                    .tip("Show the voice notes folder in Finder. Only you can read it, and iCloud and Spotlight skip it.")
                 }
 
                 if voice.isListening {
@@ -117,7 +120,7 @@ struct VoiceNotesView: View {
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                         ScrollView {
-                            Text(liveTranscript.isEmpty ? "Speak naturally — live transcript appears here 100% on-device…" : liveTranscript)
+                            Text(liveTranscript.isEmpty ? "Start speaking. The transcript appears here." : liveTranscript)
                                 .font(.callout)
                                 .foregroundStyle(liveTranscript.isEmpty ? .tertiary : .primary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,7 +137,7 @@ struct VoiceNotesView: View {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Transcribing audio strictly on this Mac via SpeechAnalyzer…")
+                        Text("Transcribing on this Mac…")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -154,6 +157,16 @@ struct VoiceNotesView: View {
                     }
                 }
 
+                if readyLocalModel == nil, !notes.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Summaries need a model for Local.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button("Open Models", action: openModels)
+                            .controlSize(.mini)
+                    }
+                }
+
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.caption)
@@ -168,9 +181,15 @@ struct VoiceNotesView: View {
             }
             .padding(.vertical, 4)
         } header: {
-            Text("Offline Voice Notes & Meeting Transcription")
+            Text("Voice Notes")
         } footer: {
-            Text("Powered by Apple macOS 26 offline SpeechAnalyzer and your local Apple Silicon models. Audio, transcripts, and summaries stay strictly on this Mac (0600, excluded from Spotlight & Time Machine).")
+            HStack(spacing: 2) {
+                Text("Audio, transcripts and summaries stay on this Mac, readable only by you.")
+                InfoButton(
+                    "Voice Notes",
+                    note: "macOS's offline SpeechAnalyzer transcribes, and a model you downloaded for Local summarizes. Files are owner-only (0600) and excluded from Spotlight and Time Machine."
+                )
+            }
         }
     }
 
@@ -183,16 +202,19 @@ struct VoiceNotesView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("Search transcripts, summaries, and action items…", text: $searchQuery)
+                        .accessibilityHidden(true)
+                    TextField("Search", text: $searchQuery)
                         .textFieldStyle(.plain)
                     if !searchQuery.isEmpty {
                         Button {
                             searchQuery = ""
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
+                            Label("Clear search", systemImage: "xmark.circle.fill")
+                                .labelStyle(.iconOnly)
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .tip("Clear search")
                     }
                 }
                 .padding(.horizontal, 8)
@@ -203,10 +225,10 @@ struct VoiceNotesView: View {
 
             if filteredNotes.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(notes.isEmpty ? "No offline voice notes yet." : "No voice notes match \"\(searchQuery)\".")
+                    Text(notes.isEmpty ? "No voice notes yet." : "No voice notes match \"\(searchQuery)\".")
                         .font(.callout.weight(.medium))
                     Text(notes.isEmpty
-                        ? "Record a live meeting or voice memo above, or import an .m4a / .mp3 / .wav / .mov recording to transcribe and summarize locally."
+                        ? "Record a meeting or memo above, or import a recording. Everything is transcribed on this Mac."
                         : "Try a shorter keyword or clear the search box.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -219,7 +241,7 @@ struct VoiceNotesView: View {
             }
         } header: {
             HStack {
-                Text("Saved Notes (\(filteredNotes.count))")
+                Text("Saved Notes")
                 Spacer()
             }
         }
@@ -234,6 +256,7 @@ struct VoiceNotesView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: note.source == .liveMic ? "mic.circle.fill" : "waveform.circle.fill")
                     .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(note.title)
                         .font(.callout.weight(.semibold))
@@ -251,14 +274,14 @@ struct VoiceNotesView: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button(isSummarizing ? "Summarizing…" : (note.summary == nil ? "Summarize Locally" : "Re-summarize")) {
+                Button(isSummarizing ? "Summarizing…" : (note.summary == nil ? "Summarize" : "Summarize Again")) {
                     summarizeNote(note)
                 }
                 .controlSize(.small)
                 .disabled(isSummarizing || readyLocalModel == nil)
                 .tip(readyLocalModel == nil
-                    ? "Download a local model under Settings → Local Models → Models to summarize offline."
-                    : "Generate a summary and action items 100% locally on this Mac.")
+                    ? "Download a model for Local in Settings to summarize."
+                    : "Writes a summary and action items on this Mac.")
 
                 Button("Open in Chat") {
                     let prompt = "Here is my offline voice note transcript (\"\(note.title)\"):\n\n\(note.transcript)\n\n"
@@ -269,7 +292,8 @@ struct VoiceNotesView: View {
                 Button {
                     copyNote(note)
                 } label: {
-                    Image(systemName: "doc.on.doc")
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 .tip("Copy summary and transcript")
@@ -277,7 +301,8 @@ struct VoiceNotesView: View {
                 Button(role: .destructive) {
                     deleteNote(note.id)
                 } label: {
-                    Image(systemName: "trash")
+                    Label("Delete", systemImage: "trash")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 .tip("Delete voice note permanently")
@@ -287,7 +312,7 @@ struct VoiceNotesView: View {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("Summarizing locally on Apple Silicon…")
+                    Text("Summarizing on this Mac…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -296,7 +321,7 @@ struct VoiceNotesView: View {
             if let summary = note.summary, !summary.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text("Local Summary")
+                        Text("Summary")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                         if let modelUsed = note.modelUsed {
@@ -319,6 +344,7 @@ struct VoiceNotesView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .padding(.top, 2)
+                                    .accessibilityHidden(true)
                                 Text(item)
                                     .font(.caption)
                                     .textSelection(.enabled)
@@ -340,7 +366,7 @@ struct VoiceNotesView: View {
                     }
                 } label: {
                     Label(
-                        isExpanded ? "Hide Transcript" : "Show Transcript (\(note.transcript.count) chars)",
+                        isExpanded ? "Hide Transcript" : "Show Transcript",
                         systemImage: isExpanded ? "chevron.down" : "chevron.right"
                     )
                     .font(.caption.weight(.medium))
@@ -385,7 +411,7 @@ struct VoiceNotesView: View {
         let text = liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         liveTranscript = ""
         guard !text.isEmpty else {
-            statusMessage = "Recording stopped with no speech detected."
+            statusMessage = "No speech heard, so nothing was saved."
             return
         }
         let formatter = DateFormatter()
@@ -400,7 +426,7 @@ struct VoiceNotesView: View {
         do {
             notes = try VoiceNotesStore.shared.save(note)
             expandedTranscriptIDs.insert(note.id)
-            statusMessage = "Saved offline voice note locally."
+            statusMessage = "Voice note saved."
         } catch {
             errorMessage = "Couldn't save voice note: \(error.localizedDescription)"
         }
@@ -408,8 +434,8 @@ struct VoiceNotesView: View {
 
     private func importAudioFile() {
         let panel = NSOpenPanel()
-        panel.title = "Import Audio or Video for Offline Transcription"
-        panel.message = "Transcribed 100% locally on this Mac using Apple SpeechAnalyzer. Audio never leaves your Mac."
+        panel.title = "Import Recording"
+        panel.message = "Transcribed on this Mac. The audio never leaves it."
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.audio, .movie, .mpeg4Audio, .mp3, .wav, .aiff]
@@ -430,7 +456,7 @@ struct VoiceNotesView: View {
                 )
                 notes = try VoiceNotesStore.shared.save(note)
                 expandedTranscriptIDs.insert(note.id)
-                statusMessage = "Transcribed \"\(note.title)\" offline on this Mac."
+                statusMessage = "Transcribed \"\(note.title)\" on this Mac."
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -439,7 +465,7 @@ struct VoiceNotesView: View {
 
     private func summarizeNote(_ note: VoiceNote) {
         guard let model = readyLocalModel else {
-            errorMessage = "Download a local model first to summarize offline."
+            errorMessage = "Download a model for Local first to summarize."
             return
         }
         summarizingNoteID = note.id
@@ -462,9 +488,9 @@ struct VoiceNotesView: View {
                     actionItems: parsed.actionItems,
                     modelUsed: modelLabel
                 )
-                statusMessage = "Summarized locally with \(modelLabel)."
+                statusMessage = "Summarized on this Mac with \(modelLabel)."
             } catch {
-                errorMessage = "Local summary failed: \(error.localizedDescription)"
+                errorMessage = "Summary failed: \(error.localizedDescription)"
             }
         }
     }
@@ -478,8 +504,7 @@ struct VoiceNotesView: View {
             sections.append("## Action Items\n" + note.actionItems.map { "- \($0)" }.joined(separator: "\n"))
         }
         sections.append("## Transcript\n\(note.transcript)")
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(sections.joined(separator: "\n\n"), forType: .string)
+        Clipboard.copy(sections.joined(separator: "\n\n"))
         statusMessage = "Copied \"\(note.title)\" to clipboard."
     }
 

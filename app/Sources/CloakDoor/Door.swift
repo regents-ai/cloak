@@ -166,9 +166,9 @@ public struct AgentRequest: Identifiable, Sendable {
     public internal(set) var shielded: Int?
     /// Recognized placeholders restored locally in the assistant reply.
     public internal(set) var restoredPlaceholderCount: Int = 0
-    /// Detected credential kinds when the secret tripwire blocked this request before sending.
+    /// Detected credential kinds when the secret check blocked this request before sending.
     public internal(set) var blockedSecret: String?
-    /// Non-nil when Neural PII inspection was unavailable and this request either blocked or ran in explicit regex-only degraded mode.
+    /// Non-nil when Smart masking was unavailable and this request either blocked or ran in explicit regex-only degraded mode.
     public internal(set) var privacyDegraded: String?
     /// Reserved spend ceiling while in flight (micro-USD), if wallet-billed.
     public internal(set) var reservedMicroUSD: UInt64?
@@ -236,7 +236,7 @@ enum Pass {
 /// docs/plan.md). The owner's agent in the guest sends its requests the same
 /// way, from the guest's door port, each conversation with a box pass of its
 /// own (`pass(for:paying:)`, decision 12), and each paid as its chat is: a
-/// V chat's through the payer, a Token Inference chat's through the guest's
+/// V chat's through the payer, a Private Cloud chat's through the guest's
 /// sender, Tor and the one Tempo wallet (decisions 10, 25 and 26).
 /// Open only while Cloak is Running. No message's text is logged or written
 /// to disk: an app's requests are counted, and its last one timed, and the
@@ -263,7 +263,7 @@ public final class Door {
         case address
     }
 
-    /// Interactive prompt delivered when `CloakDoor`'s Secret Tripwire catches
+    /// Interactive prompt delivered when `CloakDoor`'s secret check catches
     /// credentials or private keys in a Connected App request.
     public struct TripwirePrompt: Identifiable, Sendable, Equatable {
         public let id: UUID
@@ -298,7 +298,7 @@ public final class Door {
     }
 
     /// Optional interactive hook called when a Mac Connected App triggers the
-    /// Secret Tripwire. When nil (headless/CLI/disabled), Door fails closed immediately.
+    /// secret check. When nil (headless/CLI/disabled), Door fails closed immediately.
     @ObservationIgnored public var onSecretTripwire: (@MainActor (TripwirePrompt) async -> TripwireDecision)?
 
     /// Where Mac apps connected through `CloakDoor` route their requests.
@@ -315,31 +315,21 @@ public final class Door {
 
         public var providerName: String {
             switch self {
-            case .local: "On this Mac"
-            case .near: "NEAR"
+            case .local: "Local"
+            case .near: "NEAR AI"
             case .venice: "Venice"
             case .tempo: "Boundless"
-            case .zkapi: "zkAPI"
+            case .zkapi: "Anon Inference"
             }
         }
 
         public var title: String {
             switch self {
-            case .local: "On this Mac (Local · $0)"
-            case .near: "NEAR · Hardware TEE (\(Near.encryptionLabel))"
+            case .local: "Local · Free"
+            case .near: "NEAR AI"
             case .venice: "Venice · Base USDC / Key"
             case .tempo: "Boundless · Tempo USDC.e"
-            case .zkapi: "zkAPI · Unlinkable ETH"
-            }
-        }
-
-        public var shortTitle: String {
-            switch self {
-            case .local: "On this Mac"
-            case .near: "NEAR (\(Near.encryptionLabel))"
-            case .venice: "Venice"
-            case .tempo: "Boundless"
-            case .zkapi: "zkAPI"
+            case .zkapi: "Anon Inference · Unlinkable ETH"
             }
         }
 
@@ -374,7 +364,7 @@ public final class Door {
         let localComplete: @Sendable (Data) async throws -> Data
         /// OpenAI `/v1/models` JSON returned when `macRoute() == .near`.
         let nearModels: @Sendable () async throws -> Data
-        /// Executes an OpenAI `/v1/chat/completions` JSON request through NEAR TEE when `macRoute() == .near`.
+        /// Executes an OpenAI `/v1/chat/completions` JSON request through NEAR AI when `macRoute() == .near`.
         let nearComplete: @Sendable (Data) async throws -> Data
         /// OpenAI `/v1/models` JSON returned when `macRoute() == .venice`.
         let veniceModels: @Sendable () async throws -> Data
@@ -394,9 +384,9 @@ public final class Door {
         let spendPolicy: @Sendable () -> SpendPolicy
         /// Conservative per-request max spend estimate (micro-USD) reserved before send.
         let requestMaxMicroUSD: @Sendable (Payment) -> UInt64
-        /// Pre-send Privacy Shield policy (secret tripwire + reversible alias masking).
+        /// Pre-send Firewall policy (secret check + reversible alias masking).
         let privacyPolicy: @Sendable () -> PrivacyShieldPolicy
-        /// Optional project-scoped Privacy Shield resolver (`projectID` from `AgentAppPolicy`).
+        /// Optional project-scoped Firewall resolver (`projectID` from `AgentAppPolicy`).
         let privacyPolicyForProject: @Sendable (UUID?) -> (policy: PrivacyShieldPolicy, projectName: String?)
         /// Human-readable transport summary for receipts ("What Cloak sent").
         let routeTransportDescription: @Sendable (MacRoute) -> String
@@ -459,7 +449,7 @@ public final class Door {
             }
             self.nearModels = nearModels
             self.nearComplete = nearComplete ?? { _ in
-                throw Failure(503, "near_unavailable", "NEAR AI Gateway is not configured for Connected Apps.")
+                throw Failure(503, "near_unavailable", "NEAR AI is not set up for Connected Apps.")
             }
             self.veniceModels = veniceModels ?? {
                 throw Failure(503, "venice_unavailable", "Venice AI is not configured for Connected Apps.")
@@ -651,6 +641,7 @@ public final class Door {
     @ObservationIgnored private var redactionMaps: [UUID: RedactionMap] = [:]
     /// Ephemeral one-shot probe pass fingerprint used only during `verifyConnection()`.
     @ObservationIgnored private var probeFingerprint: Data?
+    // A literal UUID, so it always parses.
     private static let probeAppID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     /// Serializes memory read-rewrite-commit per app so concurrent requests
     /// from the same app never desynchronize digests from transcripts.
@@ -1573,7 +1564,7 @@ public final class Door {
     }
 
     /// Checks the request, resolves route & model (honoring per-app overrides
-    /// and allowed alternatives), applies project-scoped Privacy Shield,
+    /// and allowed alternatives), applies the project's Firewall,
     /// rewords user messages locally when required, checks global + per-app
     /// spending limits, and captures an immutable "What Cloak sent" receipt.
     private func prepare(
@@ -1602,7 +1593,7 @@ public final class Door {
         var effectivePrimaryRoute = primaryRoute
         var scrubbedSecretCount = 0
         var reroutedLocallyOnTripwire = false
-        // Enforce Privacy Shield on BOTH Mac Connected Apps AND the built-in Guest Agent Box
+        // Enforce the Firewall on BOTH Mac Connected Apps AND the built-in Guest Agent Box
         // so autonomous agent tool results (e.g. reading `.env` or private keys) can never leak.
         if policy.blockSecrets {
             let findings = PrivacyShield.scanRequestJSONForSecrets(Data(openAIBytes))
@@ -1685,7 +1676,7 @@ public final class Door {
             } else if let first = ordered.first {
                 effectiveModel = first
             } else {
-                throw Failure(503, "near_unavailable", "NEAR AI Gateway lists no models right now.")
+                throw Failure(503, "near_unavailable", "NEAR AI lists no models right now.")
             }
         } else if route == .venice {
             if let forced, ids.contains(forced) {
@@ -1728,7 +1719,7 @@ public final class Door {
         let rewrittenLocally: Bool
         if route == .local || route == .near {
             // NEAR sends the encrypted request to the enclave checked by its proof.
-            // Both still pass through Privacy Shield below.
+            // Both still pass through the Firewall below.
             identity = route == .local ? "local" : "near"
             messages = asked.messages.map { Array(asked.bytes[$0.value.span]) }
             rewrittenLocally = false
@@ -1959,7 +1950,7 @@ public final class Door {
                 priorTurnCount: priorCount,
                 projectName: projectName,
                 privateTermsCount: effectivePolicy.privateTerms.count,
-                localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied Privacy Shield before sending.")
+                localContextExcludedNote: "Sent by \(appRecord?.name ?? "Connected App") through Cloak. Cloak applied the Firewall before sending.")
             let prepared = PreparedCloudRequest(
                 conversationID: app,
                 turnID: listed,

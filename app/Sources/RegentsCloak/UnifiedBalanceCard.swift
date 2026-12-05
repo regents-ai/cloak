@@ -61,6 +61,9 @@ struct UnifiedBalanceCard: View {
     let summary: UnifiedBalanceSummary
     var primaryActionTitle: String? = nil
     var primaryAction: (() -> Void)? = nil
+    /// The total's size, between the title styles, which grows with the
+    /// Mac's text size.
+    @ScaledMetric(relativeTo: .title) private var totalSize: CGFloat = 24
 
     private var isETHOnly: Bool {
         summary.chains.count == 1 && summary.chains.first?.id == .ethereum
@@ -82,7 +85,7 @@ struct UnifiedBalanceCard: View {
         Section {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(totalHeadline)
-                    .font(.system(size: 24, weight: .semibold, design: .rounded).monospacedDigit())
+                    .font(.system(size: totalSize, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundStyle(.primary)
 
                 if let ethText = secondaryETHText {

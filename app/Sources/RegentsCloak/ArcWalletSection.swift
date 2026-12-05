@@ -83,7 +83,8 @@ struct ArcFundsSections: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: settings.securityProfile.symbol)
                         .foregroundStyle(.orange)
-                    Text("Arc & Circle Bridge is disabled with the '\(settings.securityProfile.title)' security profile because Arc is a transparent public ledger. Switch to Cloud allowed in General to enable it.")
+                        .accessibilityHidden(true)
+                    Text("\(settings.securityProfile.title) turns off Arc and Circle Bridge, because Arc is a public ledger. Choose \(SecurityProfile.privateCloud.title) in Settings → General to use them.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -95,10 +96,17 @@ struct ArcFundsSections: View {
                 Image(systemName: "eye")
                     .foregroundStyle(.orange)
                     .padding(.top, 1)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Public Ledger — Arc Privacy Sector Not Yet Live")
-                        .font(.callout.weight(.semibold))
-                    Text("Arc (chainID 5042, USDC gas, ~0.5s finality) is currently a transparent EVM ledger. Cloak isolates this wallet key from Tempo, Base, and zkAPI, and uses Circle Gateway / CCTP V2 to move USDC into Base (e.g. to fund Venice AI).")
+                    HStack(spacing: 2) {
+                        Text("Public Ledger")
+                            .font(.callout.weight(.semibold))
+                        InfoButton(
+                            "Public Ledger",
+                            note: "Arc (chain ID 5042) uses USDC for gas and settles in about 0.5 s. Cloak keeps this key apart from Tempo, Base and \(Chat.Kind.v.name), and moves USDC to Base through Circle Gateway and CCTP V2, for example to fund Venice."
+                        )
+                    }
+                    Text("Arc is a public ledger for now, so anyone can see this wallet's transfers. Its key is kept apart from your other wallets.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -112,6 +120,7 @@ struct ArcFundsSections: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
                     Text(stop.detail)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -128,6 +137,7 @@ struct ArcFundsSections: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
+                        .accessibilityHidden(true)
                     Text(notice)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -176,7 +186,7 @@ struct ArcFundsSections: View {
             presence: arc.presence,
             readingLabel: "Reading Arc wallet…",
             unreadableLabel: "Cloak couldn't read the Arc wallet from Keychain.",
-            absentHeader: "Arc Mainnet Wallet (chainID 5042)",
+            absentHeader: "Arc Wallet",
             absentDescription: "Creates an isolated self-custodial Arc wallet in this Mac's Keychain (USDC gas, Circle Gateway & CCTP V2).",
             createButtonLabel: "Create Arc Wallet",
             canCreate: true,
@@ -196,7 +206,7 @@ struct ArcFundsSections: View {
                         }
                     }
                 }
-                LabeledContent("Arc Wallet USDC") {
+                LabeledContent("Balance") {
                     if let st = arc.status {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text("\(st.erc20USDC.formattedUSD) USDC")
@@ -212,11 +222,11 @@ struct ArcFundsSections: View {
                     } else if arc.reading {
                         ProgressView().controlSize(.small)
                     } else {
-                        Button("Check Live RPC") { Task { await arc.refresh() } }
+                        Button("Check Balance") { Task { await arc.refresh() } }
                             .controlSize(.small)
                     }
                 }
-                LabeledContent("Circle Gateway Unified") {
+                LabeledContent("Gateway") {
                     if let st = arc.status {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text("\(st.gatewayTotalUSDC.formattedUSD) USDC")
@@ -236,7 +246,7 @@ struct ArcFundsSections: View {
                 }
                 HStack(spacing: 8) {
                     ExportPrivateKeyButton(
-                        title: "Arc Mainnet Wallet",
+                        title: "Arc Wallet",
                         address: address,
                         loadKey: { try ArcWalletKeychain.key() })
                     Spacer()
@@ -249,9 +259,15 @@ struct ArcFundsSections: View {
                     .disabled(arc.working)
                 }
             } header: {
-                Text("Arc Mainnet Wallet")
+                HStack(spacing: 2) {
+                    Text("Arc Wallet")
+                    InfoButton(
+                        "Arc Wallet",
+                        note: "Arc's native USDC uses 18 decimals. The ERC-20 USDC at 0x3600…0000 uses 6."
+                    )
+                }
             } footer: {
-                Text("Gas on Arc is paid natively in USDC (18-dec native / 6-dec ERC-20 at 0x3600…0000). Keys stay strictly in this Mac's Keychain (never synced to iCloud).")
+                Text("Arc gas is paid in USDC. Keys stay in this Mac's Keychain and never sync to iCloud.")
                     .foregroundStyle(.secondary)
             }
 
@@ -398,7 +414,7 @@ struct ArcFundsSections: View {
                 }
 
                 if bridgeProtocol == .cctpV2 && arc.pendingCCTPBurn == nil {
-                    DisclosureGroup("Resume prior CCTP V2 burn by txHash", isExpanded: $showRecoveryInput) {
+                    DisclosureGroup("Resume Burn", isExpanded: $showRecoveryInput) {
                         HStack(spacing: 6) {
                             TextField("0x… 66-char Arc burn txHash", text: $recoveryBurnTxHash)
                                 .labelsHidden()
@@ -416,11 +432,11 @@ struct ArcFundsSections: View {
                     .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Circle Bridge · Arc → Base USDC")
+                Text("Circle Bridge")
             } footer: {
-                let feeNote = arc.status?.cctpArcToBaseFastFeeBps.map { "Live IRIS v2 Arc → Base fast fee: \($0) bps." }
-                    ?? "Circle Gateway settles Arc deposits in ~0.5s and mints on Base via EIP-712 BurnIntent."
-                Text("\(feeNote) Leave a small amount of Arc USDC for gas (~$0.01). No Private Cloud AI settles natively on Arc yet — bridge Arc USDC directly into your Venice Base Wallet to pay per prompt.")
+                let feeNote = arc.status?.cctpArcToBaseFastFeeBps.map { "Fast bridge fee to Base right now: \($0) bps." }
+                    ?? "Circle settles Arc deposits in about 0.5 s and sends the USDC to Base."
+                Text("\(feeNote) Leave a little Arc USDC for gas (about $0.01). Private Cloud can't pay on Arc yet, so bridge Arc USDC to your Venice Wallet to pay per prompt.")
                     .foregroundStyle(.secondary)
             }
 
@@ -456,7 +472,7 @@ struct ArcFundsSections: View {
                     )
                 }
             } header: {
-                Text("Direct Arc Transfer")
+                Text("Transfer")
             }
         }
     }

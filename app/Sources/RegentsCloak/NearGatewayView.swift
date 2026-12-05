@@ -2,7 +2,7 @@ import AppKit
 import CloakChat
 import SwiftUI
 
-/// Top-level tabs shown inside NEAR AI Gateway mode (`Chat.Kind.near`).
+/// Top-level tabs shown inside NEAR AI mode (`Chat.Kind.near`).
 enum NearGatewayTab: String, CaseIterable, Identifiable {
     case chat
     case traces
@@ -19,8 +19,8 @@ enum NearGatewayTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// Sleek horizontal tab bar rendered at the top of NEAR AI Gateway mode:
-/// `Chat` (with live hardware TEE status dot), `Traces` (with count pill), and `Insights`.
+/// Sleek horizontal tab bar rendered at the top of NEAR AI mode:
+/// `Chat` (with live hardware check dot), `Traces` (with count pill), and `Insights`.
 struct NearGatewayTabBar: View {
     @Binding var selection: NearGatewayTab
     let chat: Chat
@@ -69,7 +69,7 @@ struct NearGatewayTabBar: View {
                     badgeHighlighted: tab == .traces && chat.nearMode.traces.exportedCount > 0,
                     highContrast: contrast == .increased
                 ) {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : Motion.quick) {
                         selection = tab
                     }
                 }
@@ -156,7 +156,7 @@ private struct NearGatewayTabItem: View {
 
 // MARK: - Traces Tab
 
-/// Dedicated Trace Commons workspace inside NEAR AI Gateway mode.
+/// Dedicated Trace Commons workspace inside NEAR AI mode.
 /// Manages local Letta Trajectory v1 exports into Cloak's owner-only `Traces`
 /// folder (excluded from Time Machine & Spotlight) for handoff to the NEAR AI
 /// Gateway app — keeping Cloak's end-to-end encryption intact and uploading nothing from Cloak.
@@ -206,6 +206,7 @@ struct NearGatewayTracesView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
                         Text(err)
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -223,16 +224,13 @@ struct NearGatewayTracesView: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { traces.refresh() }
-        .alert(
-            "Remove \(traces.exportedCount) exported \(traces.exportedCount == 1 ? "trace" : "traces")?",
-            isPresented: $confirmingDisable
-        ) {
+        .alert("Remove Traces", isPresented: $confirmingDisable) {
             Button("Remove Traces", role: .destructive) {
                 traces.setEnabled(false, deleteFiles: true)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The copies in Cloak's Traces folder are deleted. Traces NEAR AI Gateway already submitted stay with Trace Commons until you withdraw them there.")
+            Text("Deletes the \(traces.exportedCount) \(traces.exportedCount == 1 ? "copy" : "copies") in Cloak's Traces folder. Traces the NEAR AI Gateway app already sent stay with Trace Commons until you withdraw them there.")
         }
     }
 
@@ -252,13 +250,13 @@ struct NearGatewayTracesView: View {
                 MetricTile(
                     label: "NOT EXPORTED",
                     value: "\(notExportedChats.count)",
-                    subtitle: notExportedBytes > 0 ? formattedBytes(notExportedBytes) : "Eligible NEAR chats",
+                    subtitle: notExportedBytes > 0 ? formattedBytes(notExportedBytes) : "Ready to export",
                     fill: cardFill,
                     stroke: cardStroke
                 )
                 VStack(alignment: .leading, spacing: 6) {
                     Text("SHARE TRACES")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
                         .tracking(0.6)
                         .foregroundStyle(.secondary)
                     HStack {
@@ -302,9 +300,15 @@ struct NearGatewayTracesView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Exported Traces Folder")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Add Cloak's local Traces folder under **Exported traces** in NEAR AI Gateway. The Gateway runs secret redaction, shows Before/After review, and uploads for NEAR AI credit.")
+                    HStack(spacing: 2) {
+                        Text("Traces Folder")
+                            .font(.subheadline.weight(.semibold))
+                        InfoButton(
+                            "Traces Folder",
+                            note: "The NEAR AI Gateway app removes secrets from each trace, shows a before and after review, and pays NEAR AI credit for uploads. Cloak itself uploads nothing."
+                        )
+                    }
+                    Text("Add this folder under **Exported traces** in the NEAR AI Gateway app. You review each trace there before it uploads.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -355,16 +359,11 @@ struct NearGatewayTracesView: View {
     private var chatsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("NEAR AI Gateway Chats")
+                Text("Chats")
                     .font(.headline)
                 Spacer(minLength: 0)
                 if !pendingExportChats.isEmpty, chat.settings.nearShareTraces {
-                    let hasUpdates = pendingExportChats.count > notExportedChats.count
-                    Button(
-                        hasUpdates
-                            ? "Export & Update All (\(pendingExportChats.count))"
-                            : "Export All Ready (\(pendingExportChats.count))"
-                    ) {
+                    Button("Export All (\(pendingExportChats.count))") {
                         for conversation in pendingExportChats {
                             traces.export(conversation)
                         }
@@ -375,9 +374,9 @@ struct NearGatewayTracesView: View {
 
             if nearChats.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("No NEAR AI Gateway chats yet")
+                    Text("No chats yet")
                         .font(.subheadline.weight(.medium))
-                    Text("Start a chat in NEAR AI Gateway mode to review token usage and optionally export traces.")
+                    Text("Start a NEAR AI chat to see its token use and export traces.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Button("Go to Chat") { openChat(nil) }
@@ -415,14 +414,19 @@ struct NearGatewayTracesView: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.shield")
                     .foregroundStyle(.secondary)
-                Text("Privacy & Trace Commons (v1.0.19)")
+                    .accessibilityHidden(true)
+                Text("Privacy")
                     .font(.subheadline.weight(.semibold))
+                InfoButton(
+                    "Privacy",
+                    note: "NEAR AI chats stay end-to-end encrypted (\(Near.encryptionLabel)). Exported files use Letta Trajectory v1 (source \"cloak\", naming the chat's NEAR TEE model), hold only answered turns, and stay out of Time Machine and Spotlight. Trace Commons v1.0.19 also takes traces from Codex, Claude Code, OpenCode, Cline, Gemini CLI and Antigravity."
+                )
             }
-            Text("Cloak keeps every NEAR AI Gateway chat end-to-end encrypted (\(Near.encryptionLabel)) and never uploads traces itself. Exported files use Letta Trajectory v1 (`source: \"cloak\"`, recording the chat's NEAR TEE model) with only answered turns, kept out of Time Machine and Spotlight. Local, Token Inference, zkAPI Anon Inference, and Agent chats are never exported.")
+            Text("Cloak never uploads traces itself. \(Chat.Kind.llama.name), \(Chat.Kind.token.name), \(Chat.Kind.v.name) and \(Chat.Kind.agentName) chats are never exported.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Source & protocol updates: [github.com/TraceCommons/trace-commons](https://github.com/TraceCommons/trace-commons) (supports native adapters for Codex, Claude Code, OpenCode, Cline, Gemini CLI, and Antigravity, plus Exported Traces).")
+            Text("[Trace Commons on GitHub](https://github.com/TraceCommons/trace-commons)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -458,15 +462,7 @@ private struct TraceChatRow: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         if exported != nil {
-                            Text(hasNewTurns ? "Updated" : "Exported")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(hasNewTurns ? .orange : .green)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(
-                                    (hasNewTurns ? Color.orange : Color.green).opacity(0.14),
-                                    in: Capsule()
-                                )
+                            StatusPill(hasNewTurns ? "Updated" : "Exported", hasNewTurns ? .attention : .ready)
                         }
                     }
                     HStack(spacing: 8) {
@@ -511,7 +507,7 @@ private struct TraceChatRow: View {
 
 // MARK: - Insights Tab
 
-/// Local NEAR AI Gateway insights: live Intel TDX + NVIDIA GPU enclave status,
+/// Local NEAR AI insights: live Intel TDX + NVIDIA GPU enclave status,
 /// call/token totals counted strictly on this Mac, session breakdown, and NEAR
 /// AI Gateway / NEAR AI Red links.
 struct NearGatewayInsightsView: View {
@@ -569,7 +565,7 @@ struct NearGatewayInsightsView: View {
     private var privateAICard: some View {
         let mode = chat.nearMode
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Private AI")
+            Text("Status")
                 .font(.headline)
 
             VStack(alignment: .leading, spacing: 12) {
@@ -599,42 +595,40 @@ struct NearGatewayInsightsView: View {
                         .font(.callout)
 
                         if let proof = mode.proof {
-                            let servers = proof.modelServers == 1 ? "1 enclave server" : "\(proof.modelServers) enclave servers"
+                            let servers = proof.modelServers == 1 ? "1 server" : "\(proof.modelServers) servers"
                             let gpus = proof.gpus == 1 ? "1 GPU" : "\(proof.gpus) GPUs"
-                            Label("Intel TDX + NVIDIA TEE verified · \(servers), \(gpus)", systemImage: "checkmark.shield.fill")
-                                .font(.caption)
-                                .foregroundStyle(.green)
-                            if let tls = proof.tlsSummary {
-                                let posture = proof.isHybridPostQuantumTLS ? "Hybrid Post-Quantum" : "Classical ECC"
-                                let suite = proof.tlsCipherSuite.map { " · \($0)" } ?? ""
-                                Label(
-                                    "Transport: \(tls) (\(posture))\(suite)",
-                                    systemImage: proof.isHybridPostQuantumTLS ? "lock.shield.fill" : "lock.fill"
-                                )
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(proof.isHybridPostQuantumTLS ? Color.teal : Color.secondary)
+                            let connection = proof.tlsSummary.map { tls in
+                                " Connection: \(tls) (\(proof.isHybridPostQuantumTLS ? "hybrid post-quantum" : "classical ECC"))\(proof.tlsCipherSuite.map { " · \($0)" } ?? "")."
+                            } ?? ""
+                            HStack(spacing: 6) {
+                                StatusPill("Verified", .ready)
+                                Text("\(servers), \(gpus)\(proof.isHybridPostQuantumTLS ? " · post-quantum encryption" : "")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                InfoButton("Hardware", note: "Intel TDX and NVIDIA GPU enclaves (TEEs) verified.\(connection)")
                             }
                         } else if mode.checking != nil {
-                            Label("Checking NEAR's hardware attestation…", systemImage: "shield")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            StatusPill("Checking", .working)
                         } else if let stop = mode.checkStop {
-                            Label("Hardware check stopped: \(stop.title)", systemImage: "exclamationmark.shield.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
+                            HStack(spacing: 6) {
+                                StatusPill("Stopped", .attention)
+                                Text(stop.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         } else {
-                            Label(
-                                mode.route == nil ? "Start Cloak to verify over Tor" : "Hardware attestation runs before every message",
-                                systemImage: "shield"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                StatusPill("Not checked", .off)
+                                Text(mode.route == nil ? "Start Cloak to check over Tor." : "Checked before every message.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
 
                     Spacer(minLength: 8)
 
-                    Button("Verify Now") {
+                    Button("Check Now") {
                         Task { await mode.check() }
                     }
                     .controlSize(.small)
@@ -653,7 +647,7 @@ struct NearGatewayInsightsView: View {
     private var usageSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Local Usage")
+                Text("Usage")
                     .font(.headline)
                 Spacer(minLength: 0)
                 Text("Counted on this Mac")
@@ -697,9 +691,9 @@ struct NearGatewayInsightsView: View {
 
             if nearChats.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("No sessions recorded yet")
+                    Text("No sessions yet")
                         .font(.subheadline.weight(.medium))
-                    Text("Token counts and verified call metrics appear here as you chat in NEAR AI Gateway mode.")
+                    Text("Token counts appear here as you chat with NEAR AI.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Button("Start Chatting") { openChat(nil) }
@@ -733,6 +727,7 @@ struct NearGatewayInsightsView: View {
                                         .font(.caption)
                                         .foregroundStyle(.green)
                                         .tip("Exported to Cloak's Traces folder")
+                                        .accessibilityLabel("Exported")
                                 }
                                 if let tokens = conversation.tokens {
                                     Text("\(formattedTokenCount(tokens.input)) in · \(formattedTokenCount(tokens.output)) out")
@@ -743,6 +738,7 @@ struct NearGatewayInsightsView: View {
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -764,9 +760,15 @@ struct NearGatewayInsightsView: View {
     private var nearAIRedCard: some View {
         let gatewayInstalled = chat.nearMode.traces.installedGatewayAppURL != nil
         return VStack(alignment: .leading, spacing: 8) {
-            Text("NEAR AI Red & Gateway")
-                .font(.headline)
-            Text("NEAR AI Gateway (v1.0.19) adds NEAR AI Red — abliterated DeepSeek V4.1 Flash and Qwen 3.8 in NEAR AI's enclaves for security work — plus coding-agent trace capture (Codex, Claude Code, OpenCode, Cline, Gemini CLI, and Antigravity) and NEAR AI credit payouts.")
+            HStack(spacing: 2) {
+                Text("Gateway App")
+                    .font(.headline)
+                InfoButton(
+                    "Gateway App",
+                    note: "NEAR AI Gateway v1.0.19. NEAR AI Red runs abliterated DeepSeek V4.1 Flash and Qwen 3.8 in NEAR AI's enclaves. Trace capture covers Codex, Claude Code, OpenCode, Cline, Gemini CLI and Antigravity."
+                )
+            }
+            Text("NEAR's Gateway app adds NEAR AI Red models for security work, trace capture from coding agents, and NEAR AI credit.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -818,7 +820,7 @@ private struct MetricTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.caption2.weight(.semibold))
                 .tracking(0.6)
                 .foregroundStyle(.secondary)
             Text(value)

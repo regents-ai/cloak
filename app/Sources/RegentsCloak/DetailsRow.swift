@@ -24,7 +24,7 @@ struct DetailsRow: View {
                 }
             }
             .font(.callout)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.15), value: picks.picks)
+            .animation(reduceMotion ? nil : Motion.quick, value: picks.picks)
             .transition(.opacity)
         }
     }
@@ -398,7 +398,7 @@ private struct Pad: View {
 
     /// How the dot settles in its cell; at once under Reduce Motion.
     private var settle: Animation? {
-        reduceMotion ? nil : .spring(duration: 0.25, bounce: 0)
+        reduceMotion ? nil : Motion.settle
     }
 
     private func word(_ text: String, on: Bool) -> some View {
@@ -477,6 +477,7 @@ private struct Wrap: SwiftUI.Layout {
 extension Color {
     /// A colour from `#rrggbb`.
     fileprivate init(hex: String) {
+        // A swatch is checked to be `#rrggbb` when it is read, so the digits always parse.
         let value = Int(hex.dropFirst(), radix: 16)!
         self.init(
             .sRGB, red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255,

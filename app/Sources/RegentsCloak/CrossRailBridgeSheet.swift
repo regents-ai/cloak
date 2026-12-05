@@ -69,7 +69,7 @@ struct CrossRailBridgeSheet: View {
             return wallet.presence.address != nil ? "Refresh to read" : "No Tempo wallet yet"
         case .ethereumETH:
             if let wei = payer.funding?.ethBalance, let text = Ether.text(wei: wei) { return text }
-            return payer.funding?.address != nil ? "Refresh to read" : "Start Tor / zkAPI to read"
+            return payer.funding?.address != nil ? "Refresh to read" : "Start Cloak to read"
         }
     }
 
@@ -122,6 +122,7 @@ struct CrossRailBridgeSheet: View {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
                                 Text(errorMessage)
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
@@ -137,6 +138,7 @@ struct CrossRailBridgeSheet: View {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
+                                    .accessibilityHidden(true)
                                 Text(successNotice)
                                     .font(.callout)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -190,10 +192,11 @@ struct CrossRailBridgeSheet: View {
             Image(systemName: "arrow.left.arrow.right.circle.fill")
                 .font(.title2)
                 .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Bridge to other chains")
+                Text("Bridge")
                     .font(.headline)
-                Text("Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and zkAPI ETH.")
+                Text("Move funds between Arc USDC, Venice Base USDC, Boundless Tempo USDC.e, and Anon Inference ETH.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -219,7 +222,8 @@ struct CrossRailBridgeSheet: View {
                     origin = destination
                     destination = prevOrigin
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right")
+                    Label("Swap", systemImage: "arrow.left.arrow.right")
+                        .labelStyle(.iconOnly)
                 }
                 .controlSize(.small)
                 .help("Swap source and destination rails")
@@ -341,12 +345,7 @@ struct CrossRailBridgeSheet: View {
                     Text(quote.formattedTotalFeeUSD)
                         .font(.callout.monospacedDigit())
                     if quote.executionKind == .baseEip3009Permit {
-                        Text("Gasless EIP-3009")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.green)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Color.green.opacity(0.14), in: Capsule())
+                        StatusPill("Gasless", .ready)
                     }
                 }
             }
@@ -367,6 +366,7 @@ struct CrossRailBridgeSheet: View {
                 Image(systemName: "eye")
                     .foregroundStyle(.orange)
                     .padding(.top, 1)
+                    .accessibilityHidden(true)
                 Text(CrossRailBridgePolicy.privacyNotice(from: origin, to: destination))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -384,20 +384,20 @@ struct CrossRailBridgeSheet: View {
                 Spacer()
                 Button("Discard") { liveQuote = nil }
                     .disabled(executing)
-                Button(origin == .ethereumETH ? "Quote in zkAPI Tor Wallet…" : "Confirm & Bridge") {
+                Button(origin == .ethereumETH ? "Quote in Anon Inference…" : "Confirm & Bridge") {
                     Task { await execute(quote) }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(executing)
             }
         } header: {
-            Text("Review Bridge Quote")
+            Text("Quote")
         }
     }
 
     @ViewBuilder
     private var recentTransfersSection: some View {
-        Section("Recent Bridge Transfers") {
+        Section("Recent Transfers") {
             ForEach(records.prefix(6)) { record in
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -408,7 +408,7 @@ struct CrossRailBridgeSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 6)
-                    statusBadge(record.status)
+                    statusPill(record.status)
                     Button {
                         Task { await refreshStatus(for: record.requestId) }
                     } label: {
@@ -425,21 +425,16 @@ struct CrossRailBridgeSheet: View {
         }
     }
 
-    private func statusBadge(_ status: String) -> some View {
-        let lower = status.lowercased()
-        let tint: Color = if lower == "success" {
-            .green
-        } else if lower == "failure" || lower == "failed" || lower == "refund" || lower == "refunded" {
-            .red
-        } else {
-            .orange
+    /// A transfer's state, in Relay's own word, coloured by what it means:
+    /// one waiting on the person's confirm in Funds wants attention.
+    private func statusPill(_ status: String) -> StatusPill {
+        switch status.lowercased() {
+        case "success": StatusPill("Success", .ready)
+        case "failure", "failed": StatusPill("Failed", .blocked)
+        case "refund", "refunded": StatusPill("Refunded", .attention)
+        case "awaiting_eth_confirm": StatusPill("To confirm", .attention)
+        default: StatusPill(status.capitalized, .working)
         }
-        return Text(status.capitalized)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(tint.opacity(0.14), in: Capsule())
     }
 
     private func pickBestInitialOrigin() {
@@ -574,7 +569,7 @@ struct CrossRailBridgeSheet: View {
                 }
                 saveRecord(quote: quote, recipient: recipient, status: "awaiting_eth_confirm", originTxHash: nil)
                 await payer.quoteTransfer(to: depAddr, wei: quote.amountInAtomic)
-                successNotice = "Prepared zkAPI Tor ETH transfer to Relay deposit \(depAddr.prefix(10))…. Confirm the quote in Funds → zkAPI to complete."
+                successNotice = "Prepared an Anon Inference ETH transfer over Tor to Relay deposit \(depAddr.prefix(10))…. Confirm the quote in Funds → Anon Inference to complete."
                 liveQuote = nil
                 openZkAPITab?()
                 return

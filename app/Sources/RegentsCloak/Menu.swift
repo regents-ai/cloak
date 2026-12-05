@@ -36,6 +36,8 @@ struct PinnedAppCloud {
     let canSwitch: Bool
     let needsProvider: Bool
     let detail: String
+    /// The detail's colour where it shows as a pill.
+    let tone: Tone
 
     @MainActor
     init(app: AgentApp, door: Door, settings: AppSettings) {
@@ -48,15 +50,15 @@ struct PinnedAppCloud {
         needsProvider = !paused && allowed && route == nil
 
         if paused {
-            detail = "Paused"
+            (detail, tone) = ("Paused", .attention)
         } else if !allowed {
-            detail = "Cloud blocked in Settings"
+            (detail, tone) = ("Cloud off", .off)
         } else if enabled, let route {
-            detail = route == primary ? route.providerName : "\(route.providerName) fallback"
+            (detail, tone) = (route == primary ? route.providerName : "\(route.providerName) instead", .ready)
         } else if primary.isCloud && !app.policy.localOnly {
-            detail = "\(primary.providerName) blocked in Settings"
+            (detail, tone) = ("\(primary.providerName) off", .off)
         } else {
-            detail = "On this Mac only"
+            (detail, tone) = ("Local", .off)
         }
     }
 }
@@ -146,6 +148,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
                 menuStatusSnapshot: menuStatusSnapshot,
                 showDarkbloom: { AppDelegate.current.showDarkbloom() }
@@ -155,6 +158,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 showChat: showChat, showConnectedApps: showConnectedApps, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
                 showDetails: showDetails, showSettings: showSettings, checkForUpdates: checkForUpdates,
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
+                lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
                 menuStatusSnapshot: menuStatusSnapshot
             )
@@ -193,7 +197,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         #if DARKBLOOM
         // Lightweight background poll so the animated bloom icon stays accurate
-        // even when Settings → Inference Serving is closed.
+        // even when Settings → Darkbloom Earn is closed.
         Task { [weak self] in
             while !Task.isCancelled {
                 let serving = await Self.probeDarkbloomServing()
@@ -238,7 +242,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @concurrent private static func probeDarkbloomServing() async -> Bool {
         // Read ~/.darkbloom/daemon-state.json directly (< 0.1 ms) instead of
         // polling GET /control/v1/state (~2.5s serialized RPC on darkbloom
-        // desktop serve), which otherwise stalls Settings → Inference Serving.
+        // desktop serve), which otherwise stalls Settings → Darkbloom Earn.
         return Darkbloom.isDaemonAlive()
     }
     #endif
@@ -259,7 +263,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func addPinnedApps() {
         let pinned = door.apps.filter(\.policy.pinnedToMenuBar)
         guard !pinned.isEmpty else { return }
-        menu.addItem(.sectionHeader(title: "Private cloud through Cloak"))
+        menu.addItem(.sectionHeader(title: "Pinned Apps"))
         for app in pinned {
             let cloud = PinnedAppCloud(app: app, door: door, settings: settings)
             if cloud.needsProvider {
@@ -344,6 +348,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
         addPinnedApps()
+        if AppDelegate.current.lastChat != nil {
+            menu.addItem(Action("Continue Chat", symbol: "arrow.uturn.forward") { AppDelegate.current.continueLastChat() })
+        }
         menu.addItem(Action("Open Chat", symbol: "bubble.left", run: showChat))
         menu.addItem(Action("Connected Apps", symbol: "cable.connector", run: showConnectedApps))
         let pauseTitle = settings.doorPaused ? "Resume Connected Apps" : "Pause Connected Apps"
@@ -355,10 +362,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
         #if DARKBLOOM
         if indicator.isDarkbloomServing {
-            menu.addItem(Action("Serving while idle…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() })
+            menu.addItem(Action("Darkbloom Earn…", symbol: "server.rack") { AppDelegate.current.showDarkbloom() })
         }
         #endif
-        menu.addItem(Action("Models & Settings…", symbol: "gearshape", key: ",", run: showSettings))
+        menu.addItem(Action("Settings…", symbol: "gearshape", key: ",", run: showSettings))
         if settings.securityProfile.allowsAnyCloud {
             menu.addItem(.separator())
             switch phase {
@@ -380,7 +387,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(Action(SkillPilotLink.title, symbol: "arrow.up.right.square") {
             NSWorkspace.shared.open(SkillPilotLink.destination)
         })
-        menu.addItem(Action("Take a Tour…", symbol: "sparkles", run: showTour))
+        menu.addItem(Action("Welcome…", symbol: "sparkles", run: showTour))
         menu.addItem(Action("Check for Updates…", symbol: "arrow.down.circle", run: checkForUpdates))
         menu.addItem(Action("Quit", symbol: "power", key: "q") { NSApp.terminate(nil) })
         menu.addItem(footer)
@@ -763,7 +770,7 @@ enum MenuBarIcon {
         }
         image.isTemplate = !useColor
         var parts = ["Cloak", phase.title]
-        if darkbloomServing { parts.append("Serving Darkbloom") }
+        if darkbloomServing { parts.append("Darkbloom Earn on") }
         if unread { parts.append("Unread reply") }
         image.accessibilityDescription = parts.joined(separator: ", ")
         return image
@@ -804,7 +811,7 @@ enum MenuBarIcon {
 }
 
 extension Phase {
-    /// The state's symbol in Details and Chat: one shape per state, so the
+    /// The state's symbol in Chat: one shape per state, so the
     /// state never rests on colour alone, and a restart's own while its
     /// shutdown runs.
     var symbol: String {

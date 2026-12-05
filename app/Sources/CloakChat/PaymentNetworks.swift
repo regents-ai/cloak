@@ -70,7 +70,7 @@ public struct PaymentNetwork: Codable, Equatable, Hashable, Identifiable, Sendab
         supportedProtocols: [.zkapiETHDeposit, .circleCCTP, .circleGateway],
         gatewayStandardDepositETA: "~13–19 min",
         supportsOnChainPrivacy: false,
-        roleSummary: "ETH deposits for unlinkable zkAPI Anon Inference; USDC transfers via CCTP/Gateway."
+        roleSummary: "ETH deposits for unlinkable Anon Inference; USDC transfers via CCTP/Gateway."
     )
 
     public static let base = PaymentNetwork(

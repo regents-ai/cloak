@@ -1,7 +1,7 @@
 import Foundation
 
-/// A saved, per-project workspace profile that isolates local folders, Privacy Shield
-/// private terms, preferred inference rail, and optional Local Mode project notes across
+/// A saved, per-project workspace profile that isolates local folders, Firewall
+/// private terms, preferred inference rail, and optional Local project notes across
 /// Chat and Connected Apps (`CloakDoor`). Completely unlocked during beta.
 public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendable {
     public enum RoutePreference: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -17,11 +17,11 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
         public var title: String {
             switch self {
             case .keepCurrent: "Keep current mode"
-            case .local: "Local AI ($0 · on this Mac)"
-            case .near: "NEAR AI Gateway (TEE)"
+            case .local: "Local ($0 · on this Mac)"
+            case .near: "NEAR AI"
             case .venice: "Venice (Base USDC)"
             case .boundless: "Boundless (Tempo USDC.e)"
-            case .zkapi: "zkAPI Anon Inference"
+            case .zkapi: "Anon Inference"
             }
         }
 
@@ -29,17 +29,17 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
             switch self {
             case .keepCurrent: "Any mode"
             case .local: "Local ($0)"
-            case .near: "NEAR TEE"
+            case .near: "NEAR AI"
             case .venice: "Venice"
             case .boundless: "Boundless"
-            case .zkapi: "zkAPI Anon"
+            case .zkapi: "Anon Inference"
             }
         }
     }
 
     public var id: UUID
     public var name: String
-    /// Read-only local folders strictly scoped to this project in Local Mode.
+    /// Read-only local folders strictly scoped to this project in Local.
     public var approvedFolders: [String]
     /// Comma- or newline-separated confidential names, organizations, or repo slugs
     /// automatically shielded by `CloakDoor`'s `PrivacyShield` when this project is active.
@@ -48,7 +48,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
     public var route: RoutePreference
     /// Optional Connected Apps model override when this project is active.
     public var doorModelOverride: String
-    /// Short local-only project brief injected strictly in Local Mode (never sent to cloud rails).
+    /// Short local-only project brief injected strictly in Local (never sent to cloud rails).
     public var localNotes: String
     public var createdAt: Date
     public var updatedAt: Date
@@ -85,7 +85,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
             .filter { $0.count >= 2 }
     }
 
-    /// Formatted local-only project context block for Local Mode prompts (never sent to cloud).
+    /// Formatted local-only project context block for Local prompts (never sent to cloud).
     public var localContextBlock: String? {
         let trimmed = localNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -130,7 +130,7 @@ public struct ProjectProfile: Codable, Equatable, Hashable, Identifiable, Sendab
 /// Pure helpers combining an optional active `ProjectProfile` with global Cloak defaults
 /// while preserving strict isolation between projects.
 public enum ProjectProfileResolver {
-    /// When a project profile is active, Local Mode searches ONLY that project's approved
+    /// When a project profile is active, Local searches ONLY that project's approved
     /// folders so files from other projects or global folders are never mixed in.
     public static func effectiveApprovedFolders(
         active: ProjectProfile?,

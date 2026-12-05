@@ -359,7 +359,7 @@ Cloak keeps no raw copy and no envelope.
 
 ## 5. The screens, kept minimal
 
-The Stripe or Coinbase look: symbols on the surface, words in tooltips, titles and labels of one or two words. The words "private", "protected" and "equivalent" appear nowhere. They would appear only inside the name "NEAR Private AI", and that name is not needed here.
+The Stripe or Coinbase look: symbols on the surface, words in tooltips, titles and labels of one or two words. The words "private", "protected" and "equivalent" appear nowhere.
 
 **The sharing state**, one name per state, stored in settings:
 
@@ -388,7 +388,7 @@ The Stripe or Coinbase look: symbols on the surface, words in tooltips, titles a
 
 **Screens and exact words**
 
-1. **NEAR wallet sheet.** A row labelled **Share traces** with a switch, off at first. The tooltip on the label: "Share chosen NEAR chats with the Trace Commons". When on, a second row **Credit** shows `pending · settled` in NEAR AI credit, and its tooltip says "Credit comes after review". A `ellipsis.circle` menu on the row holds **Training** (the switch from screen 4) and **Sign out**.
+1. **Funds sheet.** In its NEAR AI part, a row labelled **Share traces** with a switch, off at first. The tooltip on the label: "Share chosen NEAR chats with the Trace Commons". When on, a second row **Credit** shows `pending · settled` in NEAR AI credit, and its tooltip says "Credit comes after review". A `ellipsis.circle` menu on the row holds **Training** (the switch from screen 4) and **Sign out**.
 2. **Sign-in.** Turning the switch on opens the browser at near.ai and shows the `signIn` state. There is no separate screen. Cancel by turning the switch off.
 3. **Terms.** A sheet titled **Terms**:
    - The full text, drawn natively from the blocks.
@@ -405,7 +405,7 @@ The Stripe or Coinbase look: symbols on the surface, words in tooltips, titles a
    - A summary line of symbols with counts, for example `envelope 2`, `folder 1`, `key 1`, with words in tooltips: "Emails", "File paths", "Keys".
    - Buttons **Share** and **Cancel**.
    - A refusal (a canary failure, a leftover secret, too large) replaces the After column with one plain sentence. Share stays absent, because nothing can be sent.
-6. **Status.** The symbol on each chat row, from the table above. Status is read when the wallet sheet opens and when a chat's menu opens. There is no timer.
+6. **Status.** The symbol on each chat row, from the table above. Status is read when the Funds sheet opens and when a chat's menu opens. There is no timer.
 7. **Withdraw.** The menu item **Withdraw**, with symbol `arrow.uturn.backward`, on a shared chat.
    - Without a current account session, it opens the second browser login first.
    - The confirmation is NEAR's text for that case (`contributor/withdraw.rs:210-230`): the title "Withdraw this trace?", NEAR's body sentences, and buttons **Withdraw** and **Cancel**.

@@ -113,8 +113,7 @@ final class ClipboardSecretGuard {
         if let text = pb.string(forType: .string) {
             let (cleaned, count) = Self.scrubText(text)
             if count > 0 {
-                pb.clearContents()
-                pb.setString(cleaned, forType: .string)
+                Clipboard.copy(cleaned)
                 lastChangeCount = pb.changeCount
             }
         }
@@ -205,6 +204,8 @@ private struct ClipboardGuardToastView: View {
     let clear: () -> Void
     let dismiss: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// Close's circle, which grows with its symbol.
+    @ScaledMetric(relativeTo: .caption2) private var closeSide: CGFloat = 20
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -212,6 +213,7 @@ private struct ClipboardGuardToastView: View {
                 Image(systemName: "doc.on.clipboard.fill")
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Secret on Clipboard")
                         .font(.callout.weight(.semibold))
@@ -222,13 +224,15 @@ private struct ClipboardGuardToastView: View {
                 }
                 Spacer(minLength: 4)
                 Button(action: dismiss) {
-                    Image(systemName: "xmark")
+                    Label("Close", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: closeSide, height: closeSide)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .tip("Close")
             }
             HStack(spacing: 7) {
                 Button(action: scrub) {

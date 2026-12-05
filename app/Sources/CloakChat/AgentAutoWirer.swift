@@ -240,7 +240,7 @@ public enum AgentAutoWirer {
                 toolName: tool.name,
                 mode: .nativeConfig,
                 configPath: target.path,
-                summary: "Added Cloak's localhost OpenAI configuration block to ~/.config/goose/config.yaml.",
+                summary: "Added Cloak's OpenAI settings for this Mac to ~/.config/goose/config.yaml.",
                 launchHint: "Run `goose session` — requests now route through Cloak."
             )
 

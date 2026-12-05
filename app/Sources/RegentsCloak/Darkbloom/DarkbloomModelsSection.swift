@@ -13,6 +13,8 @@ struct DarkbloomModelsSection: View {
 
     @State private var showAllModels = false
     @State private var hoveringDownloadPrompt = false
+    /// The chevron's column, which grows with its title.
+    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
     var body: some View {
         let fitting = mode.eligibleModels
@@ -41,19 +43,19 @@ struct DarkbloomModelsSection: View {
                 }
                 if hiddenCount > 0 || showAllModels && fitting.count > 3 {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { showAllModels.toggle() }
+                        withAnimation(Motion.settle) { showAllModels.toggle() }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .rotationEffect(.degrees(showAllModels ? 90 : 0))
-                                .frame(width: 12)
+                                .frame(width: chevronWidth)
                                 .accessibilityHidden(true)
                             Text(
                                 showAllModels
-                                    ? "Show fewer models"
-                                    : "Show \(hiddenCount) more fitting \(hiddenCount == 1 ? "model" : "models")"
+                                    ? "Show fewer"
+                                    : "Show \(hiddenCount) more"
                             )
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -74,10 +76,10 @@ struct DarkbloomModelsSection: View {
             }
         } header: {
             HStack(spacing: 6) {
-                Text("Model to Serve")
-                InfoButton("About Model to Serve", note: modelNote)
+                Text("Model")
+                InfoButton("About Model", note: modelNote)
                 if idleMaxRAMGB > 0 {
-                    Text("≤ \(idleMaxRAMGB) GB cap")
+                    Text("Up to \(idleMaxRAMGB) GB")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -86,7 +88,7 @@ struct DarkbloomModelsSection: View {
                         .background(Color.primary.opacity(0.06), in: Capsule())
                 }
                 if MacHardwareProfile.current.isM5OrNewer {
-                    Text("\(MacHardwareProfile.current.brandString) · NAX")
+                    Text(MacHardwareProfile.current.brandString)
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.tint)
                         .padding(.horizontal, 6)
@@ -143,19 +145,9 @@ struct DarkbloomModelsSection: View {
                                 .fontWeight(isSelected ? .medium : .regular)
                                 .lineLimit(1)
                             if mode.isModelServing(entry) {
-                                Text("Serving")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.14), in: Capsule())
+                                StatusPill("Serving", .ready)
                             } else if isTopEarner {
-                                Text("Top Earner")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.14), in: Capsule())
+                                StatusPill("Top Earner", .ready)
                             }
                         }
                         Text(modelSubtitle(entry, price: price))
@@ -254,8 +246,8 @@ struct DarkbloomModelsSection: View {
                 color: Color.accentColor.opacity(flashDownload ? 0.85 : (hoveringDownloadPrompt ? 0.45 : 0)),
                 radius: flashDownload ? 10 : 6
             )
-            .animation(.easeInOut(duration: 0.18), value: flashDownload)
-            .animation(.easeInOut(duration: 0.18), value: hoveringDownloadPrompt)
+            .animation(Motion.quick, value: flashDownload)
+            .animation(Motion.quick, value: hoveringDownloadPrompt)
         } else {
             Button("Download") { mode.downloadModel(model.id) }
                 .controlSize(.small)

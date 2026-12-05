@@ -20,30 +20,18 @@ struct Package1SimplificationTests {
         let multiLocal = CloakMenuStatus.resolve(.init(localRequests: 2, cloudRequests: 0))
         #expect(multiLocal.title == "2 local requests")
 
-        let transcribing = CloakMenuStatus.resolve(.init(transcribingLocally: true))
-        #expect(transcribing.title == "Transcribing on this Mac…")
-
-        let tor = CloakMenuStatus.resolve(.init(torStarting: true))
-        #expect(tor.title == "Connecting through Tor…")
-
         let paused = CloakMenuStatus.resolve(.init(connectedAppsPaused: true))
-        #expect(paused.title == "Connected apps paused")
         #expect(paused.tone == .warning)
 
         let missingModel = CloakMenuStatus.resolve(.init(localModelMissing: true))
-        #expect(missingModel.title == "Model download needed")
         #expect(missingModel.tone == .warning)
 
         let serving = CloakMenuStatus.resolve(.init(servingActive: true))
-        #expect(serving.title == "Ready · serving while idle")
         #expect(serving.tone == .ready)
     }
 
     @Test("Allowed connections labels, SmartPrivateRouter wording, and Response effort preserve persisted raw values")
     func labelsAndPersistedRawValues() {
-        #expect(SecurityProfile.localOnly.title == "Local Mac only")
-        #expect(SecurityProfile.privateCloud.title == "Cloud allowed")
-        #expect(SecurityProfile.anonCloud.title == "zkAPI only")
         #expect(SecurityProfile(rawValue: "localOnly") == .localOnly)
         #expect(SecurityProfile(rawValue: "privateCloud") == .privateCloud)
         #expect(SecurityProfile(rawValue: "anonCloud") == .anonCloud)

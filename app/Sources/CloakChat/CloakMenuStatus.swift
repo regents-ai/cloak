@@ -72,34 +72,34 @@ public enum CloakMenuStatus {
             return Presentation(title: "\(total) local requests", tone: .active)
         }
         if snapshot.transcribingLocally {
-            return Presentation(title: "Transcribing on this Mac…", tone: .active)
+            return Presentation(title: "Transcribing", tone: .active)
         }
         if snapshot.torStarting {
             let detail = snapshot.torStartingStep?.trimmingCharacters(in: .whitespacesAndNewlines)
             return Presentation(
-                title: (detail?.isEmpty == false ? detail! : "Connecting through Tor…"),
+                title: detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Connecting Tor…",
                 tone: .active)
         }
         if snapshot.cloudRequests == 1 {
             return Presentation(title: "1 cloud request", tone: .active)
         }
         if snapshot.localRequests == 1 {
-            return Presentation(title: "Answering on this Mac…", tone: .active)
+            return Presentation(title: "Answering", tone: .active)
         }
         if snapshot.connectedAppsPaused {
-            return Presentation(title: "Connected apps paused", tone: .warning)
+            return Presentation(title: "Apps paused", tone: .warning)
         }
         if snapshot.torNeedsAttention {
-            return Presentation(title: "Tor needs attention", tone: .error)
+            return Presentation(title: "Tor stopped", tone: .error)
         }
         if snapshot.modelDownloading {
-            return Presentation(title: "Downloading model…", tone: .active)
+            return Presentation(title: "Downloading", tone: .active)
         }
         if snapshot.localModelMissing {
-            return Presentation(title: "Model download needed", tone: .warning)
+            return Presentation(title: "Model missing", tone: .warning)
         }
         if snapshot.servingActive {
-            return Presentation(title: "Ready · serving while idle", tone: .ready)
+            return Presentation(title: "Earning", tone: .ready)
         }
         return Presentation(title: "Ready", tone: .ready)
     }

@@ -22,15 +22,16 @@ struct DetailsView: View {
     @State private var showingTrustProofs = false
     @State private var showVerifySteps = false
     @State private var technical = false
+    /// The disclosure chevrons' column, which grows with their titles.
+    @ScaledMetric(relativeTo: .caption) private var chevronWidth: CGFloat = 12
 
     var body: some View {
         let status = supervisor.status
         Form {
             Section {
-                LabeledContent("Tor & isolated VM") {
+                LabeledContent("Tor") {
                     HStack(spacing: 10) {
-                        Label(supervisor.phase == .paused ? "Stopped" : supervisor.phase.title, systemImage: supervisor.phase.symbol)
-                            .foregroundStyle(status.state == .needsAttention ? Color.orange : Color.primary)
+                        StatusPill(supervisor.phase == .paused ? "Stopped" : supervisor.phase.title, phaseTone(status.state))
                         switch supervisor.phase {
                         case .running, .preparing:
                             Button("Stop Tor") { supervisor.send(.pause) }
@@ -85,15 +86,18 @@ struct DetailsView: View {
                             .foregroundStyle(.orange)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Recent crash report found (\(crash.processName))")
-                                .font(.callout.weight(.medium))
-                            Text("Recorded locally on \(crash.date.formatted(date: .abbreviated, time: .shortened)). Cloak collects zero telemetry — you can inspect and copy a redacted report to share.")
+                            HStack(spacing: 6) {
+                                Text("Crash Report")
+                                    .font(.callout.weight(.medium))
+                                StatusPill(crash.processName, .attention)
+                            }
+                            Text("Saved on this Mac on \(crash.date.formatted(date: .abbreviated, time: .shortened)). Cloak never sends it; you can copy a safe version.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        Button("Inspect Report…") { showingDiagnostics = true }
+                        Button("View Report…") { showingDiagnostics = true }
                             .controlSize(.small)
                     }
                     .padding(.vertical, 2)
@@ -101,28 +105,43 @@ struct DetailsView: View {
             }
             Section {
                 LabeledContent("Release", value: status.release)
-                LabeledContent("Rewriter", value: supervisor.resting ? "\(status.model.label), unloaded" : status.model.label)
-                LabeledContent("Memory", value: memory.map { $0.total.map(Memory.text) ?? "Can't be measured" } ?? "Measuring…")
-                LabeledContent("Last check", value: lastCheck(status.check))
+                LabeledContent("Rewriter") {
+                    HStack(spacing: 6) {
+                        Text(status.model.label)
+                        if supervisor.resting {
+                            StatusPill("Unloaded", .off)
+                        }
+                    }
+                }
+                LabeledContent("Memory") {
+                    switch memory.map(\.total) {
+                    case .some(let total?): Text(Memory.text(total))
+                    case .some(nil): StatusPill("Unknown", .off)
+                    case nil: StatusPill("Measuring", .working)
+                    }
+                }
+                LabeledContent("Last check") {
+                    lastCheck(status.check)
+                }
                 LabeledContent("Trust & Proofs") {
                     Button {
                         showingTrustProofs = true
                     } label: {
-                        Label("Inspect Attestations & Receipts…", systemImage: "checkmark.shield")
+                        Label("Open…", systemImage: "checkmark.shield")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
                 LabeledContent("Diagnostics") {
-                    Button("Create Redacted Report…") { showingDiagnostics = true }
+                    Button("Create Report…") { showingDiagnostics = true }
                         .controlSize(.small)
                 }
-                LabeledContent("Welcome Tour") {
-                    Button("Open Tour…", action: showTour)
+                LabeledContent("Welcome") {
+                    Button("Open…", action: showTour)
                         .controlSize(.small)
                 }
-                LabeledContent("Credits & Licenses") {
-                    Button("Open Credits…") { AppDelegate.current.showCredits() }
+                LabeledContent("Credits") {
+                    Button("Open…") { AppDelegate.current.showCredits() }
                         .controlSize(.small)
                 }
             }
@@ -133,16 +152,16 @@ struct DetailsView: View {
             negotiatedCryptoSection
             Section {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { technical.toggle() }
+                    withAnimation(Motion.settle) { technical.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(technical ? 90 : 0))
-                            .frame(width: 12)
+                            .frame(width: chevronWidth)
                             .accessibilityHidden(true)
-                        Text("Technical details")
+                        Text("Technical Details")
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
                     }
@@ -160,7 +179,7 @@ struct DetailsView: View {
                 }
             }
         }
-        .onReturn { download.refresh() }
+        .onReturn { download.refreshAsync() }
         .sheet(isPresented: $showingDiagnostics) {
             DiagnosticReportSheet(
                 supervisor: supervisor,
@@ -205,7 +224,12 @@ struct DetailsView: View {
                             HStack(spacing: 6) {
                                 Text(pack.title)
                                     .font(.callout.weight(.medium))
-                                runtimePackBadge(packState, archiveSize: pack.archiveSize)
+                                runtimePackPill(packState)
+                                if case .installed(let bytes) = packState {
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             Text(pack.summary)
                                 .font(.caption)
@@ -219,6 +243,7 @@ struct DetailsView: View {
                         HStack(spacing: 8) {
                             ProgressView(value: Double(done), total: Double(total))
                                 .controlSize(.small)
+                                .accessibilityLabel("Download")
                             Text("\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -227,7 +252,7 @@ struct DetailsView: View {
                         HStack(spacing: 6) {
                             ProgressView()
                                 .controlSize(.mini)
-                            Text("Verifying SHA-256 and unpacking…")
+                            Text("Checking and unpacking…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -241,57 +266,23 @@ struct DetailsView: View {
                 .padding(.vertical, 2)
             }
         } header: {
-            Text("On-Demand Runtimes")
+            Text("Runtimes")
         } footer: {
-            Text("Downloaded only when needed and verified against SHA-256 pins embedded in Cloak's Apple-notarized manifest.")
+            HStack(spacing: 2) {
+                Text("Downloaded only when needed, and checked against fingerprints built into Cloak.")
+                InfoButton("About Runtimes", note: "Each download is checked against a SHA-256 pin in Cloak's Apple-notarized manifest.")
+            }
         }
     }
 
-    @ViewBuilder
-    private func runtimePackBadge(_ state: RuntimePackManager.PackState, archiveSize: Int) -> some View {
+    private func runtimePackPill(_ state: RuntimePackManager.PackState) -> StatusPill {
         switch state {
-        case .bundled:
-            Text("Bundled")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-        case .installed(let bytes):
-            Text("Installed · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.green)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.green.opacity(0.12), in: Capsule())
-        case .notInstalled:
-            Text("\(ByteCountFormatter.string(fromByteCount: Int64(archiveSize), countStyle: .file)) download")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.primary.opacity(0.06), in: Capsule())
-        case .downloading:
-            Text("Downloading")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-        case .extracting:
-            Text("Verifying")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(Color.accentColor)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
-        case .failed:
-            Text("Failed")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(Color.orange.opacity(0.14), in: Capsule())
+        case .bundled: StatusPill("Bundled", .ready)
+        case .installed: StatusPill("Installed", .ready)
+        case .notInstalled: StatusPill("Not installed", .off)
+        case .downloading: StatusPill("Downloading", .working)
+        case .extracting: StatusPill("Checking", .working)
+        case .failed: StatusPill("Failed", .attention)
         }
     }
 
@@ -308,7 +299,7 @@ struct DetailsView: View {
             .controlSize(.small)
             .disabled(inUse)
         case .notInstalled, .failed:
-            Button("Download") {
+            Button("Download \(ByteCountFormatter.string(fromByteCount: Int64(pack.archiveSize), countStyle: .file))") {
                 supervisor.runtimePacks.startDownload(pack.id)
             }
             .controlSize(.small)
@@ -323,48 +314,29 @@ struct DetailsView: View {
     @ViewBuilder
     private var negotiatedCryptoSection: some View {
         Section {
-            if let latest = near.cryptoSessions.first {
-                LabeledContent("NEAR TLS transport") {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Label(
-                            "\(latest.tlsProtocol) · \(latest.tlsKeyExchange)",
-                            systemImage: latest.isHybridPostQuantum ? "lock.shield.fill" : "lock.fill"
-                        )
-                        .font(.callout.monospaced())
-                        .foregroundStyle(latest.isHybridPostQuantum ? Color.teal : Color.primary)
-                        Text(
-                            "\(latest.isHybridPostQuantum ? "Hybrid post-quantum" : "Classical ECC") · \(latest.routeLabel)"
-                                + (latest.tlsCipherSuite.map { " · \($0)" } ?? "")
-                        )
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-                }
-                if near.cryptoSessions.count > 1 {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Recent local sessions (\(near.cryptoSessions.count), in-memory only)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        ForEach(near.cryptoSessions.prefix(4)) { entry in
-                            Text(
-                                "\(entry.recordedAt.formatted(date: .omitted, time: .shortened)) · \(entry.routeLabel) · \(entry.tlsProtocol) · \(entry.tlsKeyExchange)"
-                            )
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
+            LabeledContent("NEAR") {
+                if let latest = near.cryptoSessions.first {
+                    HStack(spacing: 2) {
+                        StatusPill(
+                            latest.isHybridPostQuantum ? "Post-quantum" : "Classical",
+                            latest.isHybridPostQuantum ? .ready : .off)
+                        InfoButton("About NEAR encryption") {
+                            BulletNote(
+                                [latest.tlsProtocol, latest.tlsKeyExchange, latest.tlsCipherSuite, latest.routeLabel]
+                                    .compactMap(\.self).joined(separator: " · "),
+                                bullets: near.cryptoSessions.dropFirst().prefix(4).map { entry in
+                                    "\(entry.recordedAt.formatted(date: .omitted, time: .shortened)) · \(entry.routeLabel) · \(entry.tlsProtocol) · \(entry.tlsKeyExchange)"
+                                })
                         }
                     }
-                }
-            } else {
-                LabeledContent("NEAR TLS transport") {
-                    Text("No NEAR session recorded yet")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                } else {
+                    StatusPill("None yet", .off)
                 }
             }
         } header: {
-            Text("Negotiated Crypto (Local Only)")
+            Text("Encryption")
         } footer: {
-            Text("Recorded directly from cloak-near's TLS handshake in memory on this Mac. Zero telemetry.")
+            Text("Read from NEAR's connection and kept in memory on this Mac. Nothing is sent.")
         }
     }
 
@@ -372,7 +344,7 @@ struct DetailsView: View {
     private var verificationSection: some View {
         Section {
             if let v = verification {
-                LabeledContent("App Binary SHA-256") {
+                LabeledContent("Fingerprint") {
                     if let sha = v.binarySHA256 {
                         HStack(spacing: 4) {
                             Text(sha)
@@ -381,27 +353,18 @@ struct DetailsView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: 230, alignment: .trailing)
-                            CopyButton("Copy SHA-256", side: 26, text: sha)
+                            CopyButton("Copy fingerprint", side: 26, text: sha)
                                 .overhanging()
                         }
                     } else {
-                        Text("Unavailable")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Unavailable", .off)
                     }
                 }
-                LabeledContent("Apple Signature (CDHash)") {
+                LabeledContent("Apple Signature") {
                     if let cdHash = v.cdHash {
                         HStack(spacing: 6) {
                             if let team = v.teamID {
-                                Text("Team \(team)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(team == ReleaseVerification.expectedTeamID ? .green : .orange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        (team == ReleaseVerification.expectedTeamID ? Color.green : Color.orange).opacity(0.14),
-                                        in: Capsule()
-                                    )
+                                StatusPill("Team \(team)", team == ReleaseVerification.expectedTeamID ? .ready : .attention)
                             }
                             Text(cdHash)
                                 .font(.caption.monospaced())
@@ -409,38 +372,31 @@ struct DetailsView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: 165, alignment: .trailing)
-                            CopyButton("Copy CDHash", side: 26, text: cdHash)
+                            CopyButton("Copy signature hash", side: 26, text: cdHash)
                                 .overhanging()
                         }
                     } else {
-                        Text("Unsigned dev build")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Unsigned", .off)
                     }
                 }
-                LabeledContent("Post-Quantum Key (ML-DSA-65)") {
+                LabeledContent("Release Key") {
                     if let fp = v.pqPublicKeyFingerprint {
                         HStack(spacing: 4) {
-                            Text("Pinned")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.14), in: Capsule())
+                            StatusPill("Pinned", .ready)
                             Text(fp)
                                 .font(.caption.monospaced())
                                 .textSelection(.enabled)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: 165, alignment: .trailing)
-                            CopyButton("Copy ML-DSA-65 key fingerprint", side: 26, text: fp)
+                            CopyButton("Copy release key fingerprint", side: 26, text: fp)
                                 .overhanging()
                         }
                     } else {
-                        Text("Not enrolled in this build")
-                            .foregroundStyle(.secondary)
+                        StatusPill("Not enrolled", .off)
                     }
                 }
-                LabeledContent("Compare Against") {
+                LabeledContent("Compare") {
                     HStack(spacing: 8) {
                         Button {
                             NSWorkspace.shared.open(ReleaseVerification.githubReleasesURL)
@@ -451,22 +407,22 @@ struct DetailsView: View {
                         Button {
                             NSWorkspace.shared.open(ReleaseVerification.websiteInstallURL)
                         } label: {
-                            Label("regents.sh/cloak/install", systemImage: "arrow.up.right.square")
+                            Label("Website", systemImage: "arrow.up.right.square")
                         }
                         .controlSize(.small)
                     }
                 }
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { showVerifySteps.toggle() }
+                    withAnimation(Motion.settle) { showVerifySteps.toggle() }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(showVerifySteps ? 90 : 0))
-                            .frame(width: 12)
+                            .frame(width: chevronWidth)
                             .accessibilityHidden(true)
-                        Text("Verify independently in macOS Terminal")
+                        Text("Terminal Commands")
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
                     }
@@ -479,7 +435,7 @@ struct DetailsView: View {
 
                 if showVerifySteps {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Don't rely on an app alone to verify itself. Run macOS's built-in tools in Terminal and match the output against GitHub Releases (SHA256SUMS.txt) and regents.sh/cloak/install:")
+                        Text("An app can't vouch for itself. Run these in Terminal and match the results with GitHub Releases and the website.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -490,7 +446,7 @@ struct DetailsView: View {
                                     .foregroundStyle(.secondary)
                                 HStack(spacing: 6) {
                                     Text(item.command)
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .font(.system(.subheadline, design: .monospaced))
                                         .textSelection(.enabled)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -506,22 +462,38 @@ struct DetailsView: View {
                     .padding(.vertical, 2)
                 }
             } else {
-                LabeledContent("App Binary SHA-256") {
-                    Text("Calculating…")
-                        .foregroundStyle(.secondary)
+                LabeledContent("Fingerprint") {
+                    StatusPill("Calculating", .working)
                 }
             }
         } header: {
-            Text("Release Verification")
+            Text("Verification")
         } footer: {
-            Text("Computed live from this app bundle on disk. Compare with SHA256SUMS.txt on GitHub Releases and regents.sh/cloak/install.")
+            Text("Read from this copy of Cloak just now. Compare it with GitHub Releases and the website.")
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func lastCheck(_ check: StatusDocument.Check?) -> String {
-        guard let check else { return "Not yet" }
-        let time = check.at.formatted(date: .omitted, time: .shortened)
-        return check.passed ? "Passed at \(time)" : "Failed at \(time)"
+    /// The last check's outcome, with its time beside it.
+    @ViewBuilder
+    private func lastCheck(_ check: StatusDocument.Check?) -> some View {
+        if let check {
+            HStack(spacing: 6) {
+                Text(check.at.formatted(date: .omitted, time: .shortened))
+                    .monospacedDigit()
+                check.passed ? StatusPill("Checked", .ready) : StatusPill("Failed", .blocked)
+            }
+        } else {
+            StatusPill("Not yet", .off)
+        }
+    }
+
+    private func phaseTone(_ state: CloakControl.State) -> Tone {
+        switch state {
+        case .running: .ready
+        case .preparing, .stopping: .working
+        case .ready, .paused: .off
+        case .needsAttention: .blocked
+        }
     }
 }

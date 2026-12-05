@@ -1363,7 +1363,7 @@ struct V03Tests {
         await door.close()
     }
 
-    // MARK: - Supervisor Local Only Authoritative Choke Point
+    // MARK: - Supervisor Local only Authoritative Choke Point
 
     @Test func supervisorAllowStartFalseEnforcesLocalOnlyAcrossCommandsAndControlChannel() async throws {
         let dir = URL(filePath: "/tmp").appending(path: "cloak-local-only-sup-\(UUID().uuidString.prefix(8))")
@@ -1391,7 +1391,7 @@ struct V03Tests {
 
         let cliReply = await supervisor.handle(CloakControl.Request(.start))
         #expect(cliReply.refusal == .localOnly)
-        #expect(cliReply.refusal?.title.contains("Local Only") == true)
+        #expect(cliReply.refusal?.title.contains("Local only") == true)
         #expect(supervisor.phase == initialPhase)
     }
 }

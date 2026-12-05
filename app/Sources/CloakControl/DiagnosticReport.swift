@@ -234,6 +234,7 @@ public enum DiagnosticReport {
                             }
                         let symbol = (frame["symbol"] as? String) ?? "0x\(String(frame["imageOffset"] as? Int ?? 0, radix: 16))"
                         let offset = frame["symbolLocation"].map { " + \($0)" } ?? ""
+                        // A Swift string always has a UTF-8 form, so utf8String is never nil.
                         out.append(String(format: "  %2d  %-26s %@", i, (imageName as NSString).utf8String!, "\(symbol)\(offset)"))
                     }
                 }

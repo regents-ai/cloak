@@ -1,7 +1,7 @@
 import Foundation
 import os
 
-/// One scheduled macOS reminder before a zkAPI 30-day deposit expires.
+/// One scheduled macOS reminder before an Anon Inference 30-day deposit expires.
 public struct ExpiryReminder: Equatable, Sendable {
     public let id: String
     public let daysBefore: Int
@@ -18,7 +18,7 @@ public struct ExpiryReminder: Equatable, Sendable {
     }
 }
 
-/// Safeguards a Paranoid (V) zkAPI deposit against its 30-day contract expiry
+/// Safeguards an Anon Inference deposit against its 30-day contract expiry
 /// (Decision R6b):
 /// 1. Schedules native macOS reminders 10, 5, and 2 days before expiry
 ///    (days 20, 25, and 28 of a 30-day deposit) and clears them once withdrawn.
@@ -149,22 +149,22 @@ public final class ExpiryGuard {
         let schedule: [(id: String, daysBefore: Int, title: String, body: String)] = [
             (
                 notificationIDs[0], 10,
-                "zkAPI deposit expires in 10 days",
+                "Anon Inference deposit expires in 10 days",
                 "Withdraw your unspent ETH in Cloak Funds before \(formatted)."
             ),
             (
                 notificationIDs[1], 5,
-                "zkAPI deposit expires in 5 days",
+                "Anon Inference deposit expires in 5 days",
                 "Open Cloak Funds and withdraw your deposit before \(formatted)."
             ),
             (
                 notificationIDs[2], 2,
-                "Action needed: zkAPI deposit expires in 2 days",
+                "Action needed: Anon Inference deposit expires in 2 days",
                 "Withdraw now in Cloak Funds so unspent ETH isn't claimed after expiry."
             ),
             (
                 notificationIDs[3], 1,
-                "URGENT: zkAPI deposit expires in 24 hours",
+                "URGENT: Anon Inference deposit expires in 24 hours",
                 "Final reminder — withdraw your unspent ETH in Cloak Funds before \(formatted) so the operator cannot claim it."
             ),
         ]
@@ -270,7 +270,7 @@ public final class ExpiryGuard {
                 if self.parts.withdrawBlock() == .paused {
                     self.logger.notice("auto-withdraw deferred: vault paused by operator")
                     self.parts.notifyAttention(
-                        "zkAPI withdrawals are temporarily paused by the operator. Check Cloak Funds before your deposit expires.")
+                        "Anon Inference withdrawals are paused by the operator. Check Cloak Funds before your deposit expires.")
                     return
                 }
                 if self.parts.withdrawBlock() != nil {
@@ -291,7 +291,7 @@ public final class ExpiryGuard {
                 if self.parts.withdrawBlock() == .paused {
                     self.logger.notice("auto-withdraw deferred after fee check: vault paused by operator")
                     self.parts.notifyAttention(
-                        "zkAPI withdrawals are temporarily paused by the operator. Check Cloak Funds before your deposit expires.")
+                        "Anon Inference withdrawals are paused by the operator. Check Cloak Funds before your deposit expires.")
                     return
                 }
                 if self.parts.isBusy() || self.parts.withdrawBlock() != nil {
@@ -304,7 +304,7 @@ public final class ExpiryGuard {
                     self.attemptedExpiry = expiry
                     self.logger.notice("auto-withdraw deferred before quoting: could not estimate live Ethereum gas fee")
                     self.parts.notifyAttention(
-                        "Cloak couldn't check Ethereum gas fees for automatic zkAPI withdrawal. Open Funds to withdraw before expiry.")
+                        "Cloak couldn't check Ethereum gas fees for automatic Anon Inference withdrawal. Open Funds to withdraw before expiry.")
                     return
                 }
                 if let shortfall = Decimal(string: estimate.shortfallWei, locale: Locale(identifier: "en_US_POSIX")),
@@ -314,7 +314,7 @@ public final class ExpiryGuard {
                     self.logger.notice("auto-withdraw skipped before quoting: wallet balance short of live gas reserve by \(estimate.shortfallWei, privacy: .public) wei")
                     let needed = self.parts.formatWei(estimate.shortfallWei) ?? "a small amount of ETH"
                     self.parts.notifyAttention(
-                        "Add at least \(needed) more ETH for Ethereum gas in Cloak Funds, then withdraw your expiring zkAPI deposit.")
+                        "Add at least \(needed) more ETH for Ethereum gas in Cloak Funds, then withdraw your expiring Anon Inference deposit.")
                     return
                 }
                 self.attemptedExpiry = expiry
@@ -323,19 +323,19 @@ public final class ExpiryGuard {
                 self.logger.notice("auto-withdrawing zkAPI deposit approaching expiry")
                 guard await self.parts.quoteWithdrawal() else {
                     self.parts.notifyAttention(
-                        "Cloak couldn't prepare your automatic zkAPI withdrawal. Open Funds to withdraw before expiry.")
+                        "Cloak couldn't prepare your automatic Anon Inference withdrawal. Open Funds to withdraw before expiry.")
                     return
                 }
                 if let block = self.parts.withdrawalConfirmBlock() {
                     self.parts.cancelReview()
                     self.logger.notice("auto-withdraw blocked: \(String(describing: block), privacy: .public)")
                     self.parts.notifyAttention(
-                        "Add a small amount of ETH for Ethereum gas in Cloak Funds, then withdraw your expiring zkAPI deposit.")
+                        "Add a small amount of ETH for Ethereum gas in Cloak Funds, then withdraw your expiring Anon Inference deposit.")
                     return
                 }
                 if await self.parts.confirmWithdrawal() {
                     self.parts.notifyAttention(
-                        "Automatic zkAPI withdrawal needs your attention in Cloak Funds before the 30-day limit.")
+                        "Automatic Anon Inference withdrawal needs your attention in Cloak Funds before the 30-day limit.")
                 }
                 return
             }

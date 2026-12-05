@@ -13,7 +13,7 @@ import os
 /// - Uses Cloak's pinned host `cloak-sender` (`supervisor.exchangeDirect`) so Arc RPC
 ///   balance reads, USDC transfers, Circle Gateway deposits/intents, and CCTP V2 burns
 ///   work immediately without booting the Linux VM.
-/// - Explicitly enforces `SecurityProfile` (blocked in `Local Only` and `Anon Cloud`)
+/// - Explicitly enforces `SecurityProfile` (blocked in `Local only` and `Anon only`)
 ///   and surfaces Arc's public-ledger boundary (`supportsOnChainPrivacy == false`).
 @MainActor
 @Observable
@@ -96,8 +96,8 @@ final class ArcMode {
     }
 
     /// Clears live network state when switching to a stricter Security Profile
-    /// (`Local Only` or `Anon Cloud`) and discards any in-flight RPC refresh.
-    /// Persisted bridge recovery records remain safely on disk for when Private Cloud resumes.
+    /// (`Local only` or `Anon only`) and discards any in-flight RPC refresh.
+    /// Persisted bridge recovery records remain safely on disk for when All modes resumes.
     func clearSensitiveState() {
         refreshGeneration &+= 1
         reading = false
