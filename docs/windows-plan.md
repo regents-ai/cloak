@@ -312,6 +312,7 @@ Every row was checked against the Windows code on 5 December 2026: nothing on Wi
 | 85 | Tray | A pinned app whose own route is not an allowed cloud route but whose allowed alternative is gets the switch with "{provider} fallback" (`Menu.swift:42`) | Choose provider… |
 | 86 | Connected Apps | Smart Private Cloud failover moves a request to another allowed provider after a rate limit or server error (`CloakChat/SmartPrivateRouter.swift:268`) | The switch is saved; the door does not act on it |
 | 87 | Connected Apps | A paid request's spending hold is sized from the request and its answer is capped to fit the limit (`CloakDoor/Door.swift:2189`) | A fixed $0.05 hold, so a per-request limit under $0.05 refuses every paid request |
+| 88 | Connected Apps | A request without a model is refused with "model is required." (`CloakDoor/Asked.swift:78`) | An OpenAI-shaped request without a model is sent with Local Models' model filled in |
 
 ### Closed since 5 December 2026
 

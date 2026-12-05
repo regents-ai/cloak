@@ -1700,7 +1700,8 @@ function LimitField({
           onChange={(e) => onChange(e.target.value)}
           placeholder="Inherit global"
           aria-invalid={!limitValid(value)}
-          className="cloak-input font-mono-cloak tabular-nums w-[120px]"
+          className="cloak-input font-mono-cloak tabular-nums w-[156px]"
+          style={limitValid(value) ? undefined : { borderColor: "var(--status-red)" }}
         />
       </div>
     </div>
