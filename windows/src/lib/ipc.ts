@@ -45,6 +45,7 @@ import type {
   VeniceConnectionCheckDto,
   WireOutcome,
 } from "../types/cloak";
+import type { ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
@@ -307,6 +308,9 @@ class BrowserMockBackend {
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
+  // Saved chats live in this page's memory only.
+  private chatSaving = false;
+  private savedChats = new Map<string, SavedChat>();
 
   constructor() {
     const now = Date.now();
@@ -975,6 +979,35 @@ class BrowserMockBackend {
 
   scrubPreview(text: string, maskEntities: boolean): ScrubPreviewResult {
     return browserScrub(text, maskEntities, this.state.privateWords);
+  }
+
+  readChats(): SavedChats {
+    return {
+      saving: this.chatSaving,
+      chats: structuredClone([...this.savedChats.values()]).sort((a, b) => b.created - a.created),
+    };
+  }
+
+  createChat(id: string, created: number): boolean {
+    if (!this.chatSaving) return false;
+    this.savedChats.set(id, { id, created, messages: [], unreadable: false });
+    return true;
+  }
+
+  deleteChat(id: string): void {
+    this.savedChats.delete(id);
+  }
+
+  setChatSaving(saving: boolean): void {
+    this.chatSaving = saving;
+    if (!saving) this.savedChats.clear();
+  }
+
+  saveChatMessage(chat: string, message: ChatMessage): void {
+    const saved = this.savedChats.get(chat);
+    if (saved && !saved.messages.some((m) => m.id === message.id)) {
+      saved.messages.push(structuredClone(message));
+    }
   }
 
   sendChatTurn(request: ChatTurnRequest): ChatTurnResponse {
@@ -1825,6 +1858,27 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("send_chat_turn", { request })
       : Promise.resolve(mock.sendChatTurn(request)),
+
+  readChats: (): Promise<SavedChats> =>
+    isTauriRuntime() ? invoke("read_chats") : Promise.resolve(mock.readChats()),
+
+  createChat: (id: string, created: number): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("create_chat", { id, created })
+      : Promise.resolve(mock.createChat(id, created)),
+
+  deleteChat: (id: string): Promise<void> =>
+    isTauriRuntime() ? invoke("delete_chat", { id }) : Promise.resolve(mock.deleteChat(id)),
+
+  setChatSaving: (saving: boolean): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_chat_saving", { saving })
+      : Promise.resolve(mock.setChatSaving(saving)),
+
+  saveChatMessage: (chat: string, message: ChatMessage): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("save_chat_message", { chat, message })
+      : Promise.resolve(mock.saveChatMessage(chat, message)),
 
   toggleQuickBar: (): Promise<void> =>
     isTauriRuntime() ? invoke("toggle_quick_bar") : Promise.resolve(),

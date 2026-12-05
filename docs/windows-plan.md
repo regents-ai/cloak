@@ -168,6 +168,15 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 50. `start_zkapi_vm() -> Phase3RuntimeStatusDto`
 51. `stop_zkapi_vm() -> Phase3RuntimeStatusDto`
 
+### Saved chats (`camelCase` JSON)
+52. `read_chats() -> SavedChatsDto` (`saving: boolean`, `chats: SavedChatDto[]` newest first; each has `id`, `created` in milliseconds, `messages` oldest first, and `unreadable: boolean`, which is `true` with no messages when Windows can't open any of the chat's messages for this account)
+53. `create_chat(id: string, created: number) -> boolean` (writes the chat only while saving is on and says whether it did; Chat calls it with the chat's first saved message)
+54. `delete_chat(id: string) -> void` (removes the chat and its messages)
+55. `set_chat_saving(saving: boolean) -> void` (on: chats and turns from then on are written; off: every saved chat is deleted)
+56. `save_chat_message(chat: string, message: ChatMessage) -> void` (seals the message with DPAPI, bound to its chat and message id; a message for a chat that is not on disk writes nothing)
+
+Chats live in `chat-history.sqlite3` in the app data folder: `chat_saving` holds one row while saving is on, and `chat_messages` rows go with their `chats` row. Foreign keys and secure delete are on. The first open at schema version 1 (`PRAGMA user_version`) drops the single-chat tables, which never shipped. Chat titles are the first 16 words of the first message, worked out on screen.
+
 ### Verify the installed Windows app
 
 On a Windows machine with Hyper-V enabled, install the x64 setup executable or MSI. Windows requires administrator or Hyper-V Administrators access to manage VMs. [Microsoft’s Hyper-V access requirements](https://learn.microsoft.com/en-us/virtualization/api/hcs/reference/hcshresult)
@@ -194,8 +203,8 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | --- | --- | --- |
 | 1 | Chat remembers earlier messages; provider locks on the first message | Done in this change |
 | 2 | Replies rendered as Markdown with a copy control on code blocks; failed requests shown as failures with retry | Done in this change |
-| 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Open |
-| 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Open |
+| 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Done in this change: chat list beside the transcript, New Chat or Ctrl+N moves to the model list, each chat can be deleted |
+| 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Done in this change: another provider or cloud model opens a new chat; Local AI changes model in place |
 | 5 | Inspect what was sent while waiting for a cloud reply, with a running timer on the send (Mac 0.6.11) | Open |
 | 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Open |
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |

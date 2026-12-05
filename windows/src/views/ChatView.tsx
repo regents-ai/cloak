@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -28,10 +29,11 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
-import type { ChatFailure, ChatHistory, ChatMessage, ChatResend } from "../lib/chatHistory";
+import { isEmptyChat, type ChatFailure, type ChatHistory, type ChatMessage, type ChatResend } from "../lib/chatHistory";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
-import { StatusPill } from "../components/Controls";
+import { ChatList } from "../components/ChatList";
+import { Modal, StatusPill } from "../components/Controls";
 
 interface ChatViewProps {
   history: ChatHistory;
@@ -207,9 +209,11 @@ export function ChatView({
     if (def === "tempo" && !tempoAvailable) return "local";
     return def;
   });
-  const { messages } = history;
+  const chat = history.openChat;
+  const { messages, sending } = chat;
   // A chat keeps the provider it started with, also after saved history loads.
-  // The picker only chooses the provider for an empty chat.
+  // The picker only chooses the provider for an empty chat; in a started chat
+  // another provider or cloud model opens the empty chat instead.
   const chatStarted = messages.length > 0;
   const route = messages[0]?.route ?? pickedRoute;
   // A cloud chat also keeps its model. Local AI can change model mid-chat.
@@ -225,11 +229,12 @@ export function ChatView({
   const [useRag, setUseRag] = useState(true);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [modelFocus, setModelFocus] = useState(0);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const modelSelectRef = useRef<HTMLSelectElement | null>(null);
 
   useEffect(() => {
     setSelectedModels((prev) => ({
@@ -307,20 +312,11 @@ export function ChatView({
   }, [state.securityProfile, tempoAvailable, zkapiReady]);
 
   const modelChoices = useMemo<ModelChoice[]>(() => {
-    if (chatModel !== undefined) {
-      return [{ key: `${route}::${chatModel}`, label: chatModel, model: chatModel }];
-    }
-    if (route === "near") {
-      return NEAR_MODELS.map((m) => ({ key: `near::${m}`, label: m, model: m }));
-    }
-    if (route === "venice") {
-      return VENICE_MODELS.map((m) => ({ key: `venice::${m}`, label: m, model: m }));
-    }
-    if (route === "tempo") {
-      return TEMPO_MODELS.map((m) => ({ key: `tempo::${m}`, label: m, model: m }));
-    }
-    if (route === "zkapi") {
-      return ZKAPI_MODELS.map((m) => ({ key: `zkapi::${m}`, label: m, model: m }));
+    if (route !== "local") {
+      const models = { near: NEAR_MODELS, venice: VENICE_MODELS, tempo: TEMPO_MODELS, zkapi: ZKAPI_MODELS }[route];
+      // A started chat lists its own model even when it is no longer offered.
+      const list = chatModel === undefined || models.includes(chatModel) ? models : [chatModel, ...models];
+      return list.map((m) => ({ key: `${route}::${m}`, label: m, model: m }));
     }
     const list: ModelChoice[] = [];
     for (const srv of localServers) {
@@ -354,14 +350,53 @@ export function ChatView({
   }, [route, chatModel, localServers, state.defaultModel]);
 
   const activeModel = useMemo(() => {
+    if (chatModel !== undefined) return chatModel;
     const picked = selectedModels[route];
     if (picked && modelChoices.some((c) => c.model === picked)) {
       return picked;
     }
     return modelChoices[0]?.model ?? state.defaultModel;
-  }, [selectedModels, route, modelChoices, state.defaultModel]);
+  }, [chatModel, selectedModels, route, modelChoices, state.defaultModel]);
+
+  /** Opens the empty chat on `nextRoute`. The open chat keeps its history. */
+  const openNewChat = (nextRoute: DoorRoute, nextModel?: string) => {
+    if (history.busy) return;
+    history.newChat();
+    setPickedRoute(nextRoute);
+    if (nextModel !== undefined) {
+      setSelectedModels((prev) => ({ ...prev, [nextRoute]: nextModel }));
+    }
+  };
+
+  /** New Chat moves focus to the model list, so the person can pick provider and model. */
+  const startNewChat = () => {
+    if (history.busy) return;
+    history.newChat();
+    setModelFocus((n) => n + 1);
+  };
+
+  useEffect(() => {
+    if (modelFocus > 0) modelSelectRef.current?.focus();
+  }, [modelFocus]);
+
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === "n" && deleting === null) {
+      e.preventDefault();
+      startNewChat();
+    }
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onShortcut(e);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const handleModelChange = async (nextModel: string) => {
+    if (chatModel !== undefined) {
+      if (nextModel !== chatModel) openNewChat(route, nextModel);
+      return;
+    }
     setSelectedModels((prev) => ({ ...prev, [route]: nextModel }));
     if (route === "local") {
       const choice = modelChoices.find((c) => c.model === nextModel);
@@ -370,10 +405,19 @@ export function ChatView({
           await cloakIpc.setLocalServer(choice.serverBaseUrl, choice.model);
           await onRefreshState();
         } catch (err) {
-          setError(String(err));
+          setError({ chat: chat.id, text: String(err) });
         }
       }
     }
+  };
+
+  const closeDelete = useCallback(() => setDeleting(null), []);
+
+  const deleteChat = async () => {
+    if (deleting === null) return;
+    const id = deleting;
+    setDeleting(null);
+    if (await history.remove(id)) onAnnounce("Chat deleted");
   };
 
   useEffect(() => {
@@ -392,8 +436,9 @@ export function ChatView({
   }, [prompt, state.firewallSnapshot.maskEntities, state.privateWords]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    // "nearest" scrolls the transcript only, never the area around it.
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [chat.id, messages.length]);
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
@@ -505,10 +550,15 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag]);
 
-  /** One request for `question`. `before` is the transcript the model may see again. */
-  const ask = async (resend: ChatResend, question: ChatMessage, before: ChatMessage[], fresh: boolean) => {
-    const turn = history.beginTurn();
-    setSending(true);
+  /** One request for `question` in `chatId`. `before` is the transcript the model may see again. */
+  const ask = async (
+    chatId: string,
+    resend: ChatResend,
+    question: ChatMessage,
+    before: ChatMessage[],
+    fresh: boolean,
+  ) => {
+    const turn = history.beginTurn(chatId);
     setError(null);
     if (fresh) turn.show(question);
 
@@ -550,9 +600,9 @@ export function ChatView({
         onAnnounce("Request failed");
       }
     } catch (err) {
-      setError(String(err));
+      setError({ chat: chatId, text: String(err) });
     } finally {
-      setSending(false);
+      turn.end();
     }
   };
 
@@ -568,13 +618,13 @@ export function ChatView({
     };
     setPrompt("");
     setPreview(null);
-    await ask({ route, model: activeModel, prompt: trimmed, allowScrubAndSend }, question, messages, true);
+    await ask(chat.id, { route, model: activeModel, prompt: trimmed, allowScrubAndSend }, question, messages, true);
   };
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
-    history.dismiss(failedId);
-    await ask(failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false);
+    history.dismiss(chat.id, failedId);
+    await ask(chat.id, failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false);
   };
 
   const hasCloudSecrets =
@@ -583,532 +633,531 @@ export function ChatView({
     (preview?.secretCount ?? 0) > 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4">
-      {/* Top Mode & Model Selector Bar */}
-      <header
-        className="flex flex-wrap items-center justify-between gap-3 pb-3"
-        style={{ borderBottom: "1px solid var(--border-hairline)" }}
-      >
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
-          {chatModes.map((m) => {
-            const selected = route === m.route;
-            const locked = chatStarted && !selected;
-            return (
-              <button
-                key={m.route}
-                type="button"
-                disabled={!m.enabled || locked}
-                aria-pressed={selected}
-                title={locked ? "Clear chat to switch" : m.tooltip}
-                onClick={() => setPickedRoute(m.route)}
-                className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
-                style={
-                  selected
-                    ? {
-                        background: "var(--cta-bg)",
-                        color: "var(--cta-text)",
-                      }
-                    : {
-                        background: "var(--bg-card)",
-                        border: "1px solid var(--border-hairline)",
-                        color: "var(--text-primary)",
-                      }
-                }
-              >
-                <span>{m.label}</span>
-                {m.badge && (
-                  <span
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+    <div className="flex h-full min-h-0 gap-4">
+      <ChatList
+        chats={history.chats.filter((c) => !isEmptyChat(c))}
+        openId={chat.id}
+        newChatOpen={isEmptyChat(chat)}
+        saving={history.saving}
+        busy={history.busy}
+        onNewChat={startNewChat}
+        onSelect={history.select}
+        onDelete={setDeleting}
+      />
+
+      <div className="@container flex min-w-0 flex-1 flex-col gap-4">
+        {/* Top Mode & Model Selector Bar */}
+        <header className="pb-1.5" style={{ borderBottom: "1px solid var(--border-hairline)" }}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
+              {chatModes.map((m) => {
+                const selected = route === m.route;
+                const opensChat = chatStarted && !selected;
+                return (
+                  <button
+                    key={m.route}
+                    type="button"
+                    disabled={!m.enabled}
+                    aria-pressed={selected}
+                    title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip}
+                    onClick={() => {
+                      if (opensChat) openNewChat(m.route);
+                      else if (!chatStarted) setPickedRoute(m.route);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
                     style={
-                      m.badge === "Live"
+                      selected
                         ? {
-                            background: "var(--status-green-bg)",
-                            color: "var(--status-green)",
+                            background: "var(--cta-bg)",
+                            color: "var(--cta-text)",
                           }
                         : {
-                            background: "var(--bg-hover)",
-                            color: "var(--text-muted)",
+                            background: "var(--bg-card)",
+                            border: "1px solid var(--border-hairline)",
+                            color: "var(--text-primary)",
                           }
                     }
                   >
-                    {m.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
-          <label htmlFor="chat-model-select" className="sr-only">
-            Active model
-          </label>
-          <select
-            id="chat-model-select"
-            value={activeModel}
-            disabled={chatModel !== undefined}
-            title={chatModel === undefined ? undefined : "Clear chat to change model"}
-            onChange={(e) => void handleModelChange(e.target.value)}
-            className="cloak-input max-w-[260px] py-1 text-[12px]"
-          >
-            {modelChoices.map((c) => (
-              <option key={c.key} value={c.model}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-          {(messages.length > 0 || history.saving) && !confirmClear && (
-            <button type="button" className="cloak-btn-secondary" disabled={history.busy} onClick={() => setConfirmClear(true)}>
-              Clear chat
-            </button>
-          )}
-        </div>
-      </header>
-      {confirmClear && <div role="group" aria-label="Clear chat" className="flex items-center gap-3">
-        <span>Delete this conversation from this PC?</span>
-        <button type="button" className="cloak-btn-danger" disabled={history.busy}
-          onClick={async () => { if (await history.change(null)) { setConfirmClear(false); onAnnounce("Chat cleared"); } }}>
-          Delete chat
-        </button>
-        <button type="button" className="cloak-btn-secondary" disabled={history.busy} onClick={() => setConfirmClear(false)}>Cancel</button>
-      </div>}
-
-      {/* Main Split: Transcript + Active Guarantees Rail */}
-      <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[1fr_256px]">
-        {/* Left: Transcript & Composer */}
-        <div className="flex min-h-0 flex-col gap-3">
-          <div
-            className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
-            aria-label="Conversation transcript"
-          >
-            {messages.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center py-8 text-center space-y-4">
-                <CloakTileLogo size={40} />
-                <div className="space-y-1 max-w-md">
-                  <h1 className="text-[17px] font-semibold tracking-tight">
-                    Private Chat · {DOOR_ROUTE_META[route].label}
-                  </h1>
-                  <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                    {route === "local"
-                      ? "Runs 100% locally on this PC. Zero bytes leave your machine."
-                      : "Cloak Privacy Shield scans every prompt locally before cloud dispatch."}
-                  </p>
-                </div>
-                <div className="flex flex-wrap justify-center gap-2 max-w-lg">
-                  {STARTER_PROMPTS.map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => setPrompt(item.prompt)}
-                      className="cloak-btn-secondary text-[12px]"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <>
-                {messages.map((msg, i) => msg.failure ? (
-                  <FailedReply
-                    key={msg.id}
-                    msg={msg}
-                    failure={msg.failure}
-                    newest={i === messages.length - 1}
-                    busy={sending || history.busy}
-                    onRetry={(failure) => void retry(msg.id, failure)}
-                    onDismiss={() => history.dismiss(msg.id)}
-                  />
-                ) : (
-                  <article
-                    key={msg.id}
-                    aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
-                    className={`rounded-[9px] p-3.5 space-y-2 ${
-                      msg.role === "user" ? "ml-10" : "mr-6"
-                    }`}
-                    style={
-                      msg.blocked
-                        ? {
-                            background: "var(--status-red-bg)",
-                            border: "1px solid var(--status-red-border)",
-                          }
-                        : msg.role === "user"
-                          ? {
-                              background: "var(--bg-card-subtle)",
-                              border: "1px solid var(--border-strong)",
-                            }
-                          : {
-                              background: "var(--bg-card)",
-                              border: "1px solid var(--border-hairline)",
-                            }
-                    }
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                      <span className="font-semibold">
-                        {msg.role === "user" ? "You" : `${DOOR_ROUTE_META[msg.route].label} · ${msg.model}`}
-                      </span>
-                      {msg.role === "assistant" && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {msg.blocked ? (
-                            <StatusPill
-                              tone="red"
-                              icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}
-                            >
-                              Blocked before send
-                            </StatusPill>
-                          ) : (
-                            <StatusPill
-                              tone="green"
-                              icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
-                            >
-                              {msg.route === "local" ? "On-device" : msg.signatureStatus ?? "Scrubbed"}
-                            </StatusPill>
-                          )}
-                          {msg.costMicroUsd !== undefined && msg.costMicroUsd > 0 && (
-                            <span
-                              className="tabular-nums"
-                              style={{ color: "var(--text-muted)" }}
-                            >
-                              {formatMicroUsd(msg.costMicroUsd)}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {msg.role === "user" ? (
-                      <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
-                        {msg.text}
-                      </p>
-                    ) : (
-                      <AnswerText text={msg.text} />
-                    )}
-
-                    {msg.attestationSummary && (
-                      <div
-                        className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[11.5px]"
-                        style={{
-                          background: "var(--status-green-bg)",
-                          border: "1px solid var(--status-green-border)",
-                          color: "var(--status-green)",
-                        }}
+                    <span>{m.label}</span>
+                    {m.badge && (
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={
+                          m.badge === "Live"
+                            ? {
+                                background: "var(--status-green-bg)",
+                                color: "var(--status-green)",
+                              }
+                            : {
+                                background: "var(--bg-hover)",
+                                color: "var(--text-muted)",
+                              }
+                        }
                       >
-                        <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                        <span className="font-medium">{msg.attestationSummary}</span>
-                      </div>
+                        {m.badge}
+                      </span>
                     )}
+                  </button>
+                );
+              })}
+            </div>
 
-                    {msg.citations && msg.citations.length > 0 && (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className="inline-flex items-center gap-1 text-[11px] font-medium"
-                            style={{ color: "var(--text-muted)" }}
-                          >
-                            <BookOpen aria-hidden="true" className="h-3 w-3" />
-                            Sources:
-                          </span>
-                          {msg.citations.map((cit, i) => {
-                            const key = `${msg.id}-cit-${i}`;
-                            const isOpen = Boolean(expandedCitations[key]);
-                            return (
-                              <button
-                                key={key}
-                                type="button"
-                                aria-expanded={isOpen}
-                                onClick={() =>
-                                  setExpandedCitations((prev) => ({
-                                    ...prev,
-                                    [key]: !prev[key],
-                                  }))
-                                }
-                                className="font-mono-cloak inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors duration-150"
-                                style={{
-                                  background: isOpen
-                                    ? "var(--bg-active)"
-                                    : "var(--bg-card-subtle)",
-                                  border: "1px solid var(--border-strong)",
-                                  color: "var(--text-primary)",
-                                }}
-                              >
-                                <span>
-                                  {cit.relativePath}#{cit.citation}
-                                </span>
-                                <ChevronDown
-                                  aria-hidden="true"
-                                  className="h-3 w-3 transition-transform duration-150"
-                                  style={{
-                                    transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
-                                  }}
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {msg.citations.map((cit, i) => {
-                          const key = `${msg.id}-cit-${i}`;
-                          if (!expandedCitations[key]) return null;
-                          return (
-                            <div
-                              key={`${key}-snippet`}
-                              className="rounded-[7px] px-3 py-2 text-[12px] space-y-1"
-                              style={{
-                                background: "var(--bg-card-subtle)",
-                                border: "1px solid var(--border-hairline)",
-                              }}
-                            >
-                              <p
-                                className="font-mono-cloak text-[11px] font-semibold"
-                                style={{ color: "var(--text-muted)" }}
-                              >
-                                {cit.relativePath} · {cit.citation}
-                              </p>
-                              <p style={{ color: "var(--text-secondary)" }}>
-                                {cit.snippet}
-                              </p>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {msg.guarantees && msg.guarantees.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {msg.guarantees.map((g) => (
-                          <span
-                            key={g}
-                            className="rounded-full px-2 py-0.5 text-[11px]"
-                            style={{
-                              background: "var(--bg-hover)",
-                              color: "var(--text-secondary)",
-                            }}
-                          >
-                            {g}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </article>
+            <div className="flex items-center gap-2">
+              <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+              <label htmlFor="chat-model-select" className="sr-only">
+                Active model
+              </label>
+              <select
+                ref={modelSelectRef}
+                id="chat-model-select"
+                value={activeModel}
+                aria-describedby={chatModel === undefined ? undefined : "chat-model-hint"}
+                onChange={(e) => void handleModelChange(e.target.value)}
+                className="cloak-input max-w-[260px] py-1 text-[12px]"
+              >
+                {modelChoices.map((c) => (
+                  <option key={c.key} value={c.model}>
+                    {c.label}
+                  </option>
                 ))}
-                <div ref={endRef} />
-              </>
-            )}
+              </select>
+              <button
+                type="button"
+                className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                disabled={!chatStarted || history.busy}
+                title="Delete this chat"
+                onClick={() => setDeleting(chat.id)}
+              >
+                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                Delete
+              </button>
+            </div>
           </div>
+          {/* One line kept for the hint, so the transcript never moves when it shows. */}
+          <p
+            id="chat-model-hint"
+            className="mt-1 h-4 truncate text-right text-[11.5px] leading-4"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {chatModel !== undefined && `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`}
+          </p>
+        </header>
 
-          {preview && (preview.secretCount > 0 || preview.entityCount > 0) && (
+        {/* Main Split: Transcript + Active Guarantees Rail. Narrow, the rail sits below and the area scrolls. */}
+        <div className="grid min-h-0 flex-1 grid-rows-[100%_auto] gap-4 overflow-y-auto overscroll-contain @3xl:grid-cols-[1fr_256px] @3xl:grid-rows-1">
+          {/* Left: Transcript & Composer */}
+          <div className="flex min-h-0 flex-col gap-3">
             <div
-              role="status"
-              className="rounded-[9px] p-3 space-y-2 text-[12px]"
-              style={
-                preview.secretCount > 0
-                  ? {
-                      background: "var(--status-red-bg)",
-                      border: "1px solid var(--status-red-border)",
-                    }
-                  : {
-                      background: "var(--status-amber-bg)",
-                      border: "1px solid var(--status-amber-border)",
-                    }
-              }
+              className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
+              aria-label="Conversation transcript"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  {preview.secretCount > 0 ? (
-                    <ShieldAlert
-                      aria-hidden="true"
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--status-red)" }}
+              {messages.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center py-8 text-center space-y-4">
+                  <CloakTileLogo size={40} />
+                  <div className="space-y-1 max-w-md">
+                    <h1 className="text-[17px] font-semibold tracking-tight">
+                      Private Chat · {DOOR_ROUTE_META[route].label}
+                    </h1>
+                    <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                      {route === "local"
+                        ? "Runs 100% locally on this PC. Zero bytes leave your machine."
+                        : "Cloak Privacy Shield scans every prompt locally before cloud dispatch."}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap justify-center gap-2 max-w-lg">
+                    {STARTER_PROMPTS.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => setPrompt(item.prompt)}
+                        className="cloak-btn-secondary text-[12px]"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {messages.map((msg, i) => msg.failure ? (
+                    <FailedReply
+                      key={msg.id}
+                      msg={msg}
+                      failure={msg.failure}
+                      newest={i === messages.length - 1}
+                      busy={sending || history.busy}
+                      onRetry={(failure) => void retry(msg.id, failure)}
+                      onDismiss={() => history.dismiss(chat.id, msg.id)}
                     />
                   ) : (
-                    <Sparkles
-                      aria-hidden="true"
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: "var(--status-amber)" }}
-                    />
-                  )}
-                  <span>
-                    {preview.secretCount > 0
-                      ? `Live Privacy Shield: ${preview.secretCount} secret(s) detected (${preview.secretKinds.join(", ")})`
-                      : `Live Privacy Shield: ${preview.entityCount} personal detail(s) will be masked`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrompt(preview.scrubbed);
-                    onAnnounce("Scrubbed prompt in place");
-                  }}
-                  className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"
-                >
-                  <Eraser aria-hidden="true" className="h-3 w-3" />
-                  Apply scrub
-                </button>
-              </div>
-              <p
-                className="font-mono-cloak rounded-[6px] px-2.5 py-1.5 text-[11.5px] break-words"
-                style={{
-                  background: "var(--bg-card)",
-                  border: "1px solid var(--border-hairline)",
-                }}
-              >
-                {preview.scrubbed}
-              </p>
-            </div>
-          )}
+                    <article
+                      key={msg.id}
+                      aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
+                      className={`rounded-[9px] p-3.5 space-y-2 ${
+                        msg.role === "user" ? "ml-10" : "mr-6"
+                      }`}
+                      style={
+                        msg.blocked
+                          ? {
+                              background: "var(--status-red-bg)",
+                              border: "1px solid var(--status-red-border)",
+                            }
+                          : msg.role === "user"
+                            ? {
+                                background: "var(--bg-card-subtle)",
+                                border: "1px solid var(--border-strong)",
+                              }
+                            : {
+                                background: "var(--bg-card)",
+                                border: "1px solid var(--border-hairline)",
+                              }
+                      }
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                        <span className="font-semibold">
+                          {msg.role === "user" ? "You" : `${DOOR_ROUTE_META[msg.route].label} · ${msg.model}`}
+                        </span>
+                        {msg.role === "assistant" && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {msg.blocked ? (
+                              <StatusPill
+                                tone="red"
+                                icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}
+                              >
+                                Blocked before send
+                              </StatusPill>
+                            ) : (
+                              <StatusPill
+                                tone="green"
+                                icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
+                              >
+                                {msg.route === "local" ? "On-device" : msg.signatureStatus ?? "Scrubbed"}
+                              </StatusPill>
+                            )}
+                            {msg.costMicroUsd !== undefined && msg.costMicroUsd > 0 && (
+                              <span
+                                className="tabular-nums"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {formatMicroUsd(msg.costMicroUsd)}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
 
-          {error && (
-            <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>
-              {error}
-            </p>
-          )}
+                      {msg.role === "user" ? (
+                        <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
+                          {msg.text}
+                        </p>
+                      ) : (
+                        <AnswerText text={msg.text} />
+                      )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendTurn(false);
-            }}
-            className="cloak-card p-3 space-y-2.5"
-          >
-            <label htmlFor="chat-composer" className="sr-only">
-              Message prompt
-            </label>
-            <textarea
-              id="chat-composer"
-              rows={3}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void sendTurn(false);
-                }
-              }}
-              placeholder={
-                route === "local"
-                  ? "Ask anything locally on this PC… (Ctrl+Enter to send)"
-                  : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`
-              }
-              className="cloak-input w-full resize-none"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                {ragFolders.length > 0 && (
-                  <button
-                    type="button"
-                    aria-pressed={useRag}
-                    onClick={() => setUseRag((v) => !v)}
-                    title="Attach local SQLite FTS5 excerpts from your indexed folders (local only)"
-                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"
-                    style={
-                      useRag
-                        ? {
+                      {msg.attestationSummary && (
+                        <div
+                          className="flex items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-[11.5px]"
+                          style={{
                             background: "var(--status-green-bg)",
                             border: "1px solid var(--status-green-border)",
                             color: "var(--status-green)",
-                          }
-                        : {
-                            background: "var(--bg-card-subtle)",
-                            border: "1px solid var(--border-hairline)",
-                            color: "var(--text-secondary)",
-                          }
-                    }
-                  >
-                    <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
-                    <span>Local notes ({ragFolders.length})</span>
-                  </button>
-                )}
-                <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                  Pre-send secret scan runs 100% locally in 0ms.
-                </span>
-              </div>
+                          }}
+                        >
+                          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                          <span className="font-medium">{msg.attestationSummary}</span>
+                        </div>
+                      )}
 
-              <div className="flex items-center gap-2">
-                {hasCloudSecrets && (
+                      {msg.citations && msg.citations.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] font-medium"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              <BookOpen aria-hidden="true" className="h-3 w-3" />
+                              Sources:
+                            </span>
+                            {msg.citations.map((cit, i) => {
+                              const key = `${msg.id}-cit-${i}`;
+                              const isOpen = Boolean(expandedCitations[key]);
+                              return (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  aria-expanded={isOpen}
+                                  onClick={() =>
+                                    setExpandedCitations((prev) => ({
+                                      ...prev,
+                                      [key]: !prev[key],
+                                    }))
+                                  }
+                                  className="font-mono-cloak inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors duration-150"
+                                  style={{
+                                    background: isOpen
+                                      ? "var(--bg-active)"
+                                      : "var(--bg-card-subtle)",
+                                    border: "1px solid var(--border-strong)",
+                                    color: "var(--text-primary)",
+                                  }}
+                                >
+                                  <span>
+                                    {cit.relativePath}#{cit.citation}
+                                  </span>
+                                  <ChevronDown
+                                    aria-hidden="true"
+                                    className="h-3 w-3 transition-transform duration-150"
+                                    style={{
+                                      transform: isOpen ? "rotate(180deg)" : "rotate(0deg)",
+                                    }}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {msg.citations.map((cit, i) => {
+                            const key = `${msg.id}-cit-${i}`;
+                            if (!expandedCitations[key]) return null;
+                            return (
+                              <div
+                                key={`${key}-snippet`}
+                                className="rounded-[7px] px-3 py-2 text-[12px] space-y-1"
+                                style={{
+                                  background: "var(--bg-card-subtle)",
+                                  border: "1px solid var(--border-hairline)",
+                                }}
+                              >
+                                <p
+                                  className="font-mono-cloak text-[11px] font-semibold"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  {cit.relativePath} · {cit.citation}
+                                </p>
+                                <p style={{ color: "var(--text-secondary)" }}>
+                                  {cit.snippet}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {msg.guarantees && msg.guarantees.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {msg.guarantees.map((g) => (
+                            <span
+                              key={g}
+                              className="rounded-full px-2 py-0.5 text-[11px]"
+                              style={{
+                                background: "var(--bg-hover)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              {g}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                  <div ref={endRef} />
+                </>
+              )}
+            </div>
+
+            {preview && (preview.secretCount > 0 || preview.entityCount > 0) && (
+              <div
+                role="status"
+                className="rounded-[9px] p-3 space-y-2 text-[12px]"
+                style={
+                  preview.secretCount > 0
+                    ? {
+                        background: "var(--status-red-bg)",
+                        border: "1px solid var(--status-red-border)",
+                      }
+                    : {
+                        background: "var(--status-amber-bg)",
+                        border: "1px solid var(--status-amber-border)",
+                      }
+                }
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {preview.secretCount > 0 ? (
+                      <ShieldAlert
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--status-red)" }}
+                      />
+                    ) : (
+                      <Sparkles
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--status-amber)" }}
+                      />
+                    )}
+                    <span>
+                      {preview.secretCount > 0
+                        ? `Live Privacy Shield: ${preview.secretCount} secret(s) detected (${preview.secretKinds.join(", ")})`
+                        : `Live Privacy Shield: ${preview.entityCount} personal detail(s) will be masked`}
+                    </span>
+                  </div>
                   <button
                     type="button"
-                    disabled={sending || history.busy}
-                    onClick={() => void sendTurn(true)}
-                    className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                    onClick={() => {
+                      setPrompt(preview.scrubbed);
+                      onAnnounce("Scrubbed prompt in place");
+                    }}
+                    className="cloak-btn-secondary inline-flex items-center gap-1 text-[11.5px]"
                   >
-                    <Eraser aria-hidden="true" className="h-3.5 w-3.5" />
-                    Scrub &amp; Send
+                    <Eraser aria-hidden="true" className="h-3 w-3" />
+                    Apply scrub
                   </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={sending || history.busy || !prompt.trim()}
-                  className="cloak-btn-primary inline-flex items-center gap-1.5"
-                >
-                  <Send aria-hidden="true" className="h-3.5 w-3.5" />
-                  {sending ? "Sending…" : hasCloudSecrets ? "Test Block" : "Send"}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-
-        {/* Right: Active Guarantees Rail */}
-        <aside
-          aria-label="Active privacy guarantees"
-          className="cloak-card flex flex-col justify-between p-4 space-y-4 self-start"
-        >
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[13px] font-semibold tracking-tight">
-                Active Guarantees
-              </h2>
-              <Lock aria-hidden="true" className="h-3.5 w-3.5" style={{ color: "var(--status-green)" }} />
-            </div>
-
-            <ul className="space-y-2.5">
-              {guarantees.map((item) => (
-                <li
-                  key={item.label}
-                  className="rounded-[7px] p-2.5 space-y-0.5"
+                </div>
+                <p
+                  className="font-mono-cloak rounded-[6px] px-2.5 py-1.5 text-[11.5px] break-words"
                   style={{
-                    background: "var(--bg-card-subtle)",
+                    background: "var(--bg-card)",
                     border: "1px solid var(--border-hairline)",
                   }}
                 >
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
-                    <CheckCircle2
-                      aria-hidden="true"
-                      className="h-3 w-3 shrink-0"
-                      style={{
-                        color: item.ok ? "var(--status-green)" : "var(--status-amber)",
-                      }}
-                    />
-                    <span>{item.label}</span>
-                  </div>
-                  <p className="text-[12px] font-medium pl-4.5 break-words">{item.value}</p>
-                </li>
-              ))}
-            </ul>
+                  {preview.scrubbed}
+                </p>
+              </div>
+            )}
+
+            {error?.chat === chat.id && (
+              <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>
+                {error.text}
+              </p>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendTurn(false);
+              }}
+              className="cloak-card p-3 space-y-2.5"
+            >
+              <label htmlFor="chat-composer" className="sr-only">
+                Message prompt
+              </label>
+              <textarea
+                id="chat-composer"
+                rows={3}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void sendTurn(false);
+                  }
+                }}
+                placeholder={
+                  route === "local"
+                    ? "Ask anything locally on this PC… (Ctrl+Enter to send)"
+                    : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`
+                }
+                className="cloak-input w-full resize-none"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {ragFolders.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={useRag}
+                      onClick={() => setUseRag((v) => !v)}
+                      title="Attach local SQLite FTS5 excerpts from your indexed folders (local only)"
+                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"
+                      style={
+                        useRag
+                          ? {
+                              background: "var(--status-green-bg)",
+                              border: "1px solid var(--status-green-border)",
+                              color: "var(--status-green)",
+                            }
+                          : {
+                              background: "var(--bg-card-subtle)",
+                              border: "1px solid var(--border-hairline)",
+                              color: "var(--text-secondary)",
+                            }
+                      }
+                    >
+                      <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                      <span>Local notes ({ragFolders.length})</span>
+                    </button>
+                  )}
+                  <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    Pre-send secret scan runs 100% locally in 0ms.
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {hasCloudSecrets && (
+                    <button
+                      type="button"
+                      disabled={sending || history.busy}
+                      onClick={() => void sendTurn(true)}
+                      className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                    >
+                      <Eraser aria-hidden="true" className="h-3.5 w-3.5" />
+                      Scrub &amp; Send
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={sending || history.busy || !prompt.trim()}
+                    className="cloak-btn-primary inline-flex items-center gap-1.5"
+                  >
+                    <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                    {sending ? "Sending…" : hasCloudSecrets ? "Test Block" : "Send"}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
 
-          {state.securityProfile === "localOnly" ? (
-            <div
-              className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
-              style={{
-                background: "var(--bg-card-subtle)",
-                border: "1px solid var(--border-hairline)",
-              }}
-            >
-              <p style={{ color: "var(--text-secondary)" }}>
-                Cloud routes are locked off by <strong>Local PC only</strong>.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenGeneral}
-                className="cloak-btn-secondary w-full"
-              >
-                Change in General
-              </button>
+          {/* Right: Active Guarantees Rail */}
+          <aside
+            aria-label="Active privacy guarantees"
+            className="cloak-card flex flex-col justify-between p-4 space-y-4 self-start"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-semibold tracking-tight">
+                  Active Guarantees
+                </h2>
+                <Lock aria-hidden="true" className="h-3.5 w-3.5" style={{ color: "var(--status-green)" }} />
+              </div>
+
+              <ul className="space-y-2.5">
+                {guarantees.map((item) => (
+                  <li
+                    key={item.label}
+                    className="rounded-[7px] p-2.5 space-y-0.5"
+                    style={{
+                      background: "var(--bg-card-subtle)",
+                      border: "1px solid var(--border-hairline)",
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+                      <CheckCircle2
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0"
+                        style={{
+                          color: item.ok ? "var(--status-green)" : "var(--status-amber)",
+                        }}
+                      />
+                      <span>{item.label}</span>
+                    </div>
+                    <p className="text-[12px] font-medium pl-4.5 break-words">{item.value}</p>
+                  </li>
+                ))}
+              </ul>
             </div>
-          ) : (
-            !zkapiReady && (
+
+            {state.securityProfile === "localOnly" ? (
               <div
                 className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
                 style={{
@@ -1117,20 +1166,55 @@ export function ChatView({
                 }}
               >
                 <p style={{ color: "var(--text-secondary)" }}>
-                  Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                  Cloud routes are locked off by <strong>Local PC only</strong>.
                 </p>
                 <button
                   type="button"
-                  onClick={onOpenPrivateCloud}
+                  onClick={onOpenGeneral}
                   className="cloak-btn-secondary w-full"
                 >
-                  Open Private Cloud
+                  Change in General
                 </button>
               </div>
-            )
-          )}
-        </aside>
+            ) : (
+              !zkapiReady && (
+                <div
+                  className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
+                  style={{
+                    background: "var(--bg-card-subtle)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <p style={{ color: "var(--text-secondary)" }}>
+                    Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenPrivateCloud}
+                    className="cloak-btn-secondary w-full"
+                  >
+                    Open Private Cloud
+                  </button>
+                </div>
+              )
+            )}
+          </aside>
+        </div>
       </div>
+
+      <Modal open={deleting !== null} title="Delete chat?" onClose={closeDelete} maxWidth="max-w-sm">
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          It's removed from this PC and can't be brought back.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={closeDelete}>
+            Cancel
+          </button>
+          <button type="button" className="cloak-btn-danger" onClick={() => void deleteChat()}>
+            Delete
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

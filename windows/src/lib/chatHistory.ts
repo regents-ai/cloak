@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import type { ChatTurnFailure, ChatTurnRequest, DoorRoute, RagCitationDto } from "../types/cloak";
-import { isTauriRuntime } from "./ipc";
+import { cloakIpc } from "./ipc";
 
 /** What a failed turn needs to ask the same question again. */
 export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend">;
@@ -31,76 +30,200 @@ export interface ChatMessage {
   failure?: ChatFailure;
 }
 
-interface StoredHistory {
-  sessionId: string | null;
+/** A chat as saved on this PC. */
+export interface SavedChat {
+  id: string;
+  /** Milliseconds since the epoch. */
+  created: number;
   messages: ChatMessage[];
+  /** Windows couldn’t open its messages, so it carries none and can only be deleted. */
   unreadable: boolean;
 }
 
+export interface SavedChats {
+  saving: boolean;
+  chats: SavedChat[];
+}
+
+export interface Chat extends SavedChat {
+  /** Written to this PC, so its new turns are saved. */
+  stored: boolean;
+  /** A request is waiting for its reply. */
+  sending: boolean;
+}
+
+interface Chats {
+  /** Newest first. */
+  list: Chat[];
+  openId: string;
+  saving: boolean;
+  busy: boolean;
+}
+
+/** The first message's first 16 words, on one line. */
+export function chatTitle(chat: Chat): string {
+  const first = chat.messages[0];
+  return first ? first.text.split(/\s+/).filter(Boolean).slice(0, 16).join(" ") : "New chat";
+}
+
+export function isEmptyChat(chat: Chat): boolean {
+  return !chat.unreadable && chat.messages.length === 0;
+}
+
+/** Opens the empty chat, made if there is none. */
+function openEmpty(chats: Chats): Chats {
+  const empty = chats.list.find(isEmptyChat);
+  if (empty) return { ...chats, openId: empty.id };
+  const chat: Chat = {
+    id: crypto.randomUUID(),
+    created: Date.now(),
+    messages: [],
+    unreadable: false,
+    stored: false,
+    sending: false,
+  };
+  return { ...chats, list: [chat, ...chats.list], openId: chat.id };
+}
+
+/** Keeps the chats `stay` accepts, opening the empty chat if the open one went. */
+function keepOnly(chats: Chats, stay: (chat: Chat) => boolean): Chats {
+  const list = chats.list.filter(stay);
+  return list.some(c => c.id === chats.openId) ? { ...chats, list } : openEmpty({ ...chats, list });
+}
+
 export function useChatHistory() {
-  const native = isTauriRuntime();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(native);
+  const [chats, setChats] = useState(() => openEmpty({ list: [], openId: "", saving: false, busy: true }));
   const [error, setError] = useState("");
-  const cleared = useRef(0);
+  // The latest chats for replies that land after the person moved on.
+  const latest = useRef(chats);
+  const writes = useRef<Promise<unknown>>(Promise.resolve());
+
+  function commit(change: (chats: Chats) => Chats) {
+    latest.current = change(latest.current);
+    setChats(latest.current);
+  }
+
+  function updateChat(id: string, change: (chat: Chat) => Chat) {
+    commit(s => ({ ...s, list: s.list.map(c => (c.id === id ? change(c) : c)) }));
+  }
+
+  function find(id: string): Chat | undefined {
+    return latest.current.list.find(c => c.id === id);
+  }
+
+  // Writes reach the disk one at a time, in the order the person acted, so a
+  // delete always lands after the chat's own write.
+  function write<T>(run: () => Promise<T>): Promise<T> {
+    const next = writes.current.then(run);
+    writes.current = next.catch(() => undefined);
+    return next;
+  }
 
   useEffect(() => {
-    if (!native) return;
     let current = true;
-    invoke<StoredHistory>("read_chat_history").then(saved => {
+    cloakIpc.readChats().then(saved => {
       if (!current) return;
-      setSessionId(saved.sessionId);
-      setMessages(saved.messages);
-      if (saved.unreadable) setError("Windows couldn’t open some saved messages for this account.");
+      commit(s => openEmpty({
+        ...s,
+        saving: saved.saving,
+        list: saved.chats.map(chat => ({ ...chat, stored: true, sending: false })),
+      }));
     }).catch(() => {
       if (current) setError("Cloak couldn’t open saved chat history. New messages will stay in memory.");
-    }).finally(() => { if (current) setBusy(false); });
+    }).finally(() => { if (current) commit(s => ({ ...s, busy: false })); });
     return () => { current = false; };
-  }, [native]);
+  }, []);
 
-  // Each reply has the same consent and clear boundary as its originating prompt.
-  function beginTurn() {
-    const started = cleared.current;
+  /** Writes the chat with its first saved message, while saving is on. */
+  async function keep(chatId: string): Promise<boolean> {
+    const chat = find(chatId);
+    if (!chat || !latest.current.saving) return false;
+    if (chat.stored) return true;
+    const kept = await write(() => cloakIpc.createChat(chat.id, chat.created));
+    if (kept) updateChat(chatId, c => ({ ...c, stored: true }));
+    return kept;
+  }
+
+  // A reply lands in the chat it was asked in, and only a turn sent while
+  // saving is on is saved. Once the chat is deleted, both stop.
+  function beginTurn(chatId: string) {
+    const saving = latest.current.saving;
+    updateChat(chatId, c => ({ ...c, sending: true }));
     return {
       show(message: ChatMessage) {
-        if (started === cleared.current) setMessages(prev => [...prev, message]);
+        updateChat(chatId, c => ({ ...c, messages: [...c.messages, message] }));
       },
       async save(message: ChatMessage) {
-        if (!sessionId || started !== cleared.current) return;
+        if (!saving) return;
         try {
-          await invoke("save_chat_message", { sessionId, message });
+          if (await keep(chatId)) await write(() => cloakIpc.saveChatMessage(chatId, message));
         } catch {
-          if (started === cleared.current) setError("Cloak couldn’t save this message. It will stay in memory.");
+          if (find(chatId)) setError("Cloak couldn’t save this message. It will stay in memory.");
         }
+      },
+      end() {
+        updateChat(chatId, c => ({ ...c, sending: false }));
       },
     };
   }
 
-  function dismiss(id: string) {
-    setMessages(prev => prev.filter(m => m.id !== id));
+  function newChat() {
+    if (!latest.current.busy) commit(openEmpty);
   }
 
-  async function change(saving: boolean | null): Promise<boolean> {
-    setBusy(true);
+  function select(id: string) {
+    commit(s => ({ ...s, openId: id }));
+  }
+
+  function dismiss(chatId: string, messageId: string) {
+    updateChat(chatId, c => ({ ...c, messages: c.messages.filter(m => m.id !== messageId) }));
+  }
+
+  /** Removes the chat at once, then from this PC. A chat still being written is deleted after it. */
+  async function remove(id: string): Promise<boolean> {
+    const chat = find(id);
+    if (!chat || latest.current.busy) return false;
+    commit(s => keepOnly(s, c => c.id !== id));
     try {
-      const next = native ? await invoke<string | null>("change_chat_history", { saving }) : null;
-      if (saving !== true) {
-        cleared.current++;
-        setMessages([]);
-      }
-      setSessionId(next);
+      await write(() => cloakIpc.deleteChat(id));
+      return true;
+    } catch {
+      commit(s => ({ ...s, list: [...s.list, { ...chat, sending: false }].sort((a, b) => b.created - a.created) }));
+      setError("Cloak couldn’t delete this chat. Try again.");
+      return false;
+    }
+  }
+
+  /** Turning saving off deletes every saved chat, here and on this PC. */
+  async function change(saving: boolean): Promise<boolean> {
+    commit(s => ({ ...s, busy: true }));
+    try {
+      await write(() => cloakIpc.setChatSaving(saving));
+      commit(s => (saving ? { ...s, saving } : keepOnly({ ...s, saving }, c => !c.stored)));
       setError("");
       return true;
     } catch {
       setError("Cloak couldn’t change chat history. Try again.");
       return false;
     } finally {
-      setBusy(false);
+      commit(s => ({ ...s, busy: false }));
     }
   }
 
-  return { messages, saving: sessionId !== null, busy, error, beginTurn, dismiss, change };
+  const openChat = chats.list.find(c => c.id === chats.openId) as Chat;
+  return {
+    chats: chats.list,
+    openChat,
+    saving: chats.saving,
+    busy: chats.busy,
+    error,
+    beginTurn,
+    newChat,
+    select,
+    dismiss,
+    remove,
+    change,
+  };
 }
 
 export type ChatHistory = ReturnType<typeof useChatHistory>;

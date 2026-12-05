@@ -3878,8 +3878,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            chat_history::read_chat_history,
-            chat_history::change_chat_history,
+            chat_history::read_chats,
+            chat_history::create_chat,
+            chat_history::delete_chat,
+            chat_history::set_chat_saving,
             chat_history::save_chat_message,
             websites::start_website_import,
             websites::control_website_import,

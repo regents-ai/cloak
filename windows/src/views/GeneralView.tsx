@@ -329,7 +329,7 @@ export function GeneralView({
               Save chat history
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Save new chats on this PC, encrypted for your Windows account. Blocked turns stay in memory. Turning this off deletes your saved chat.
+              Save new chats on this PC, encrypted for your Windows account. Blocked turns stay in memory. Turning this off deletes your saved chats.
             </p>
           </div>
           <Switch

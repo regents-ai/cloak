@@ -430,7 +430,7 @@ function MainShell() {
             state={state}
             launchAtLogin={launchAtLogin}
             saveChatHistory={history.saving}
-            historyBusy={history.busy || !isTauriRuntime()}
+            historyBusy={history.busy}
             onChangeLaunchAtLogin={(v) => {
               setLaunchAtLogin(v);
               announce(v ? "Launch at login enabled" : "Launch at login disabled");
