@@ -117,7 +117,12 @@ extension NearStop {
             case 429: "NEAR is limiting your account. Wait, then send again."
             default: "NEAR answered with error \(code ?? 0)."
             }
-        case .reply: "NEAR's answer didn't open, so it isn't shown."
+        case .reply:
+            switch signatureFailure {
+            case .invalid: "The signature didn't match this reply, so Cloak blocked it."
+            case .requiredButUnavailable: "This policy requires a verified signature, so Cloak blocked the reply."
+            case nil: "NEAR's answer didn't open, so it isn't shown."
+            }
         case .helper: "Reinstall Cloak."
         case .ended: "The part of Cloak that talks to NEAR quit."
         case .key: "The keychain didn't give Cloak your NEAR key."

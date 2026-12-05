@@ -457,11 +457,12 @@ public struct NearStop: Error, Sendable, Equatable {
     /// Technical detail for the log; never the key or a message's text.
     public let text: String
 
-    /// The helper reports these reply errors before returning any answer text.
+    /// The helper (`guest/near/src/chat.rs`, `Stop::Reply`) prefixes refused
+    /// replies with `"the reply was refused: "` before returning any answer text.
     public var signatureFailure: SignatureFailure? {
         guard kind == .reply else { return nil }
-        if text.hasPrefix("response signature failed verification:") { return .invalid }
-        if text.hasPrefix("required response signature unavailable:") { return .requiredButUnavailable }
+        if text.hasPrefix("the reply was refused: response signature failed verification:") { return .invalid }
+        if text.hasPrefix("the reply was refused: required response signature unavailable:") { return .requiredButUnavailable }
         return nil
     }
 

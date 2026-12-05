@@ -22,6 +22,7 @@ All notable changes to Cloak are documented in this file.
 - Every icon-only button has a spoken name, and text follows the Mac's text size.
 - Cloak starts faster: its own start-up work drops from about 200 ms to about 125 ms. Opening Settings and the Local Models list no longer waits on macOS for the login-item state or free disk space.
 - Fixed "Today: Today: $0.00" in the menu bar panel, buttons that led nowhere, and several ways Cloak could quit on unexpected data.
+- Fixed blocked NEAR AI signature errors so invalid or missing required signatures display the blocked signature warning instead of a generic reply error.
 
 ## v0.6.11 (Beta) — 2026-12-04
 

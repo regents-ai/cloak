@@ -258,4 +258,71 @@ struct NearCatalogAndSignatureTests {
         let records = try #require(JSONSerialization.jsonObject(with: traceBytes) as? [[String: String]])
         #expect(records.first?["model"] == "z-ai/glm-5.3-flash")
     }
+
+    @Test func nearAskPreservesBlockedSignatureFailuresFromHelperStopReplyWireFormat() async throws {
+        // Exact wire strings produced by `guest/near/src/chat.rs` (`impl fmt::Display for Stop`,
+        // `Stop::Reply`) and serialized by `guest/near/src/helper.rs` (`stopped`).
+        let cases: [(wireText: String, expected: NearStop.SignatureFailure?)] = [
+            (
+                "the reply was refused: response signature failed verification: ed25519 signature did not verify",
+                .invalid
+            ),
+            (
+                "the reply was refused: required response signature unavailable: signature endpoint returned HTTP 404",
+                .requiredButUnavailable
+            ),
+            (
+                "the reply was refused: the v4 response envelope could not be authenticated",
+                nil
+            ),
+        ]
+
+        for entry in cases {
+            let folder = URL(filePath: "/tmp").appending(path: "cloak-near-sigblock-\(UUID().uuidString.prefix(8))")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+
+            let helper = folder.appending(path: "cloak-near")
+            let stoppedJSON = """
+                {"answer":"stopped","sent":true,"stop":"reply","text":"\(entry.wireText)"}
+                """
+            let script = """
+                #!/bin/sh
+                IFS= read -r _line
+                printf '%s\\n' '\(stoppedJSON)'
+                """
+            try Data(script.utf8).write(to: helper)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+            let sha256 = SHA256.hash(data: try Data(contentsOf: helper)).map { String(format: "%02x", $0) }.joined()
+            let near = Near(helper: helper, sha256: sha256)
+            defer { near.stop() }
+
+            let turn = Turn(original: "check signature block", reworded: nil)
+            do {
+                _ = try await near.ask(
+                    model: "z-ai/glm-5.3-flash",
+                    route: .direct,
+                    proofAge: .tenMinutes,
+                    key: { "sk-test" },
+                    turn: turn.id,
+                    in: Conversation(turns: [turn]),
+                    requireSignature: true
+                )
+                Issue.record("Expected Near.ask to throw NearStop for wire text: \(entry.wireText)")
+            } catch let stop as NearStop {
+                #expect(stop.kind == .reply)
+                #expect(stop.sent == true)
+                #expect(stop.text == entry.wireText)
+                #expect(stop.signatureFailure == entry.expected)
+            }
+        }
+
+        // Non-.reply stop kinds must never classify as a reply signature failure.
+        let nonReply = NearStop(
+            kind: .send,
+            sent: true,
+            text: "the reply was refused: response signature failed verification: forged"
+        )
+        #expect(nonReply.signatureFailure == nil)
+    }
 }
