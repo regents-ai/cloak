@@ -280,7 +280,7 @@ Every row was checked against the Windows code on 5 December 2026: nothing on Wi
 | 39 | Connected Apps | Setup guide picker and name chips when connecting an app (`AgentsView.swift:2153`) | Name field and detected tools |
 | 40 | Connected Apps | Clear Receipts and Manage Funds (`AgentsView.swift:821`, `:850`) | Receipts list |
 | 41 | Connected Apps | Recover a quarantined ledger: Reveal Backup, Reset Ledger & Resume (`AgentsView.swift:566`) | Notice only |
-| 42 | Connected Apps | Download, retry or remove the on-device personal-details model (`AgentsView.swift:641`) | Fail-closed switch only |
+| 42 | Connected Apps | Download, retry or remove the on-device personal-details model, and the switch that blocks cloud requests when it is on but not loaded (`AgentsView.swift:641`, `AppSettings.swift:1263`) | None: Windows has no such model, so details are found by patterns only. The switch was taken off the Apps & Firewall screen because it blocked nothing; its saved setting stays in the shared firewall state and returns to the screen with the model |
 | 43 | Connected Apps | Change the port (`SettingsView.swift:3516`) | Shown, not editable |
 | 45 | Local Models | Pause, continue or cancel a download (`DownloadSection.swift:51`) | Progress and Delete |
 | 46 | Local Models | Unload after idle to free memory (`SettingsView.swift:3629`) | Stop button |

@@ -45,6 +45,7 @@ All notable changes to Cloak are documented in this file.
 - Each model in Windows **Local Models** links to its page on Hugging Face.
 - The Windows **Bridge** window says that Arc is a public ledger whenever a transfer starts or ends there.
 - Windows **General** has a **Changelog** link beside **Check for updates**.
+- Windows **Apps & Firewall** no longer shows the **Require inspection** switch, which had no effect without the on-device personal-details model.
 - Windows keyboard shortcuts: Ctrl+, opens General, Ctrl+N starts a chat from any screen, Ctrl+1 to Ctrl+4 open a Local AI, NEAR TEE, Direct Venice or zkAPI chat, Ctrl+S starts or stops the Sealed VM, and Ctrl+/ opens the tour.
 - In a Windows cloud chat, press the eye beside **Send** to review exactly what will go to the provider before anything leaves the PC: the message with private details masked, the earlier messages included, and how it is paid for. If anything changed since you looked, Cloak shows the new version instead of sending.
 - Windows NEAR, Direct Venice and Boundless chats have a **Tor** switch under the message box, the same setting as in Apps & Firewall. zkAPI chats show that cover traffic is always on.

@@ -1169,14 +1169,6 @@ export function AppsFirewallView({
               checked={fw.maskEntities}
               onChange={(v) => void onUpdateRule({ maskEntities: v })}
             />
-            <RuleToggleRow
-              title="Require inspection"
-              description="Blocks cloud requests when the optional on-device personal-details model is unavailable, instead of using basic checks only."
-              checked={fw.neuralPiiFailurePolicyIsBlock}
-              onChange={(v) =>
-                void onUpdateRule({ neuralPiiFailurePolicyIsBlock: v })
-              }
-            />
 
             <div
               className="flex flex-wrap items-center justify-between gap-3 py-3"
