@@ -37,6 +37,7 @@ import {
   type VeniceConnectionCheckDto,
 } from "../types/cloak";
 import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
+import { NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import {
   CopySnippet,
   Disclosure,
@@ -55,12 +56,6 @@ interface PrivateCloudViewProps {
   onOpenGeneral: () => void;
   onAnnounce: (msg: string) => void;
 }
-
-const NEAR_ATTEST_MODELS = [
-  "Qwen/Qwen3.8-27B",
-  "deepseek-ai/DeepSeek-V3.1",
-  "z-ai/glm-5.3-flash",
-];
 
 export function PrivateCloudView({
   state,
@@ -86,7 +81,7 @@ export function PrivateCloudView({
   // NEAR API Key & TEE Verification
   const [nearKeyDraft, setNearKeyDraft] = useState("");
   const [savingNearKey, setSavingNearKey] = useState(false);
-  const [nearModel, setNearModel] = useState(NEAR_ATTEST_MODELS[0]);
+  const [nearModel, setNearModel] = useState(NEAR_DEFAULT_MODEL);
   const [verifyingNear, setVerifyingNear] = useState(false);
   const [nearProof, setNearProof] = useState<NearAttestationResultDto | null>(null);
   const [nearError, setNearError] = useState<string | null>(null);
@@ -760,9 +755,9 @@ export function PrivateCloudView({
               onChange={(e) => setNearModel(e.target.value)}
               className="cloak-input py-1 text-[12px]"
             >
-              {NEAR_ATTEST_MODELS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+              {NEAR_CATALOG.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
                 </option>
               ))}
             </select>

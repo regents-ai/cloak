@@ -77,7 +77,7 @@ const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 const MAX_RAG_CONTEXT_CHARS: usize = 4_000;
 /// Maximum characters of earlier conversation messages sent with a Chat turn.
 const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
-/// The notification-area icon whose menu is rebuilt on every state change.
+/// The notification-area icon whose menu is rebuilt when what it shows changes.
 const TRAY_ID: &str = "cloak-tray";
 /// Techtree's Skills service, opened by the tray's "Improve a Skill" (the Mac's `SkillPilotLink`).
 const SKILL_PILOT_URL: &str = "https://regents.sh/techtree/services/skills";
@@ -1601,12 +1601,20 @@ pub fn scrub_with_cloak_core(
 }
 
 fn sync_tray_and_emit(app: &AppHandle, snapshot: &AppStateSnapshot) {
-    if let (Some(tray), Some(runtime)) = (
+    if let (Some(tray), Some(runtime), Some(shown)) = (
         app.tray_by_id(TRAY_ID),
         app.try_state::<Arc<CloakRuntime>>(),
-    ) && let Ok(menu) = tray_menu(app, &runtime, snapshot)
-    {
-        let _ = tray.set_menu(Some(menu));
+        app.try_state::<TrayShown>(),
+    ) {
+        // An unchanged menu is left alone, so one that is open is not replaced under the pointer.
+        let contents = tray_contents(&runtime, snapshot);
+        if let Ok(mut shown) = shown.0.lock()
+            && *shown != contents
+            && let Ok(menu) = tray_menu(app, &contents)
+        {
+            let _ = tray.set_menu(Some(menu));
+            *shown = contents;
+        }
     }
     let _ = app.emit(EVENT_STATE_CHANGED, snapshot);
 }
@@ -2169,15 +2177,7 @@ async fn send_chat_turn(
     let scrub_secrets = request.allow_scrub_and_send && scrub.secret_count > 0;
     let messages = cloud_chat_messages(rag_context.as_deref(), history, trimmed, scrub_secrets);
 
-    let requested_model = if request.model.trim().is_empty() || request.model == "cloak-local" {
-        match request.route {
-            DoorRoute::Near => DEFAULT_NEAR_MODEL.to_string(),
-            DoorRoute::Venice => "qwen3-235b-a22b".to_string(),
-            _ => request.model.clone(),
-        }
-    } else {
-        request.model.clone()
-    };
+    let requested_model = request.model.clone();
 
     let raw_openai_body = serde_json::to_vec(&json!({
         "model": requested_model,
@@ -4015,6 +4015,7 @@ fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 /// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The door has
 /// no fallback routes, so the app's cloud route is its own route, or the default, when the
 /// security profile allows it.
+#[derive(PartialEq)]
 enum PinnedAppCloud {
     /// No allowed cloud route yet: the cloud providers the security profile allows.
     ChooseProvider(Vec<cloak_core::DoorRoute>),
@@ -4063,29 +4064,62 @@ fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedApp
     }
 }
 
+/// Everything the tray menu shows that can change.
+#[derive(PartialEq)]
+struct TrayContents {
+    pinned: Vec<PinnedApp>,
+    status: String,
+    door_paused: bool,
+}
+
+#[derive(PartialEq)]
+struct PinnedApp {
+    id: Uuid,
+    name: String,
+    cloud: PinnedAppCloud,
+}
+
+/// The contents of the tray menu as it was last set.
+struct TrayShown(Mutex<TrayContents>);
+
+fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayContents {
+    let cfg = runtime.door_state.config();
+    TrayContents {
+        pinned: runtime
+            .door_state
+            .list_apps()
+            .into_iter()
+            .filter(|app| app.policy.pinned_to_menu_bar)
+            .map(|app| PinnedApp {
+                cloud: pinned_app_cloud(&app.policy, &cfg),
+                id: app.id,
+                name: app.name,
+            })
+            .collect(),
+        status: format!(
+            "Firewall: {} · {}",
+            snapshot.firewall_level.title(),
+            snapshot.security_profile.short_title()
+        ),
+        door_paused: snapshot.door_paused,
+    }
+}
+
 /// The tray menu. Pinned apps lead it, as they follow the status line in the Mac's menu bar.
 fn tray_menu<M: Manager<tauri::Wry>>(
     manager: &M,
-    runtime: &CloakRuntime,
-    snapshot: &AppStateSnapshot,
+    contents: &TrayContents,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(manager)?;
-    let cfg = runtime.door_state.config();
-    let pinned: Vec<_> = runtime
-        .door_state
-        .list_apps()
-        .into_iter()
-        .filter(|app| app.policy.pinned_to_menu_bar)
-        .collect();
-    if !pinned.is_empty() {
+    if !contents.pinned.is_empty() {
         menu.append(&MenuItem::new(
             manager,
             "Private cloud through Cloak",
             false,
             None::<&str>,
         )?)?;
-        for app in &pinned {
-            match pinned_app_cloud(&app.policy, &cfg) {
+        for app in &contents.pinned {
+            match &app.cloud {
                 PinnedAppCloud::ChooseProvider(routes) => {
                     let providers =
                         Submenu::new(manager, format!("{} · Choose provider…", app.name), true)?;
@@ -4108,20 +4142,15 @@ fn tray_menu<M: Manager<tauri::Wry>>(
                     manager,
                     format!("app-cloud:{}", app.id),
                     format!("{} · {detail}", app.name),
-                    can_switch,
-                    enabled,
+                    *can_switch,
+                    *enabled,
                     None::<&str>,
                 )?)?,
             }
         }
         menu.append(&PredefinedMenuItem::separator(manager)?)?;
     }
-    let status = format!(
-        "Firewall: {} · {}",
-        snapshot.firewall_level.title(),
-        snapshot.security_profile.short_title()
-    );
-    let pause = if snapshot.door_paused {
+    let pause = if contents.door_paused {
         "Resume Connected Apps"
     } else {
         "Pause Connected Apps"
@@ -4136,7 +4165,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(
             None::<&str>,
         )?,
         &PredefinedMenuItem::separator(manager)?,
-        &MenuItem::with_id(manager, "status", status, false, None::<&str>)?,
+        &MenuItem::with_id(manager, "status", &contents.status, false, None::<&str>)?,
         &MenuItem::with_id(manager, "toggle_pause", pause, true, None::<&str>)?,
         &PredefinedMenuItem::separator(manager)?,
         &MenuItem::with_id(
@@ -4192,7 +4221,9 @@ fn setup_tray(
     runtime: &CloakRuntime,
     initial: &AppStateSnapshot,
 ) -> tauri::Result<()> {
-    let menu = tray_menu(app, runtime, initial)?;
+    let contents = tray_contents(runtime, initial);
+    let menu = tray_menu(app, &contents)?;
+    app.manage(TrayShown(Mutex::new(contents)));
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Regents Cloak — Local & Cloud AI Firewall")
         .menu(&menu)

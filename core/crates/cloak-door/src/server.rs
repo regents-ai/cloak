@@ -917,6 +917,7 @@ mod tests {
     struct MockUpstream {
         calls: AtomicUsize,
         last_body: Mutex<Option<Vec<u8>>>,
+        last_route: Mutex<Option<DoorRoute>>,
     }
 
     impl MockUpstream {
@@ -924,6 +925,7 @@ mod tests {
             Self {
                 calls: AtomicUsize::new(0),
                 last_body: Mutex::new(None),
+                last_route: Mutex::new(None),
             }
         }
     }
@@ -944,11 +946,12 @@ mod tests {
 
         fn complete<'a>(
             &'a self,
-            _route: DoorRoute,
+            route: DoorRoute,
             openai_body: Vec<u8>,
         ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
+                *self.last_route.lock().unwrap() = Some(route);
                 let parsed: Value = serde_json::from_slice(&openai_body).unwrap();
                 let user_text = parsed["messages"]
                     .as_array()
@@ -1144,6 +1147,42 @@ mod tests {
         let activity = state.list_recent_activity();
         assert!(!activity.is_empty());
         assert!(!serde_json::to_string(&activity).unwrap().contains(aws));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn local_only_app_never_reaches_its_cloud_route() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Near;
+
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let created = state.create_app("Codex");
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ask = || async {
+            let resp = client
+                .post(format!("{}/v1/chat/completions", server.base_url()))
+                .header("Authorization", format!("Bearer {}", created.one_time_api_key))
+                .header("Content-Type", "application/json")
+                .body(r#"{"model":"qwen","messages":[{"role":"user","content":"hello"}]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            mock.last_route.lock().unwrap().take()
+        };
+
+        let mut policy = created.app.policy.clone();
+        policy.route = Some(DoorRoute::Near);
+        state.set_app_policy(created.app.id, policy.clone());
+        assert_eq!(ask().await, Some(DoorRoute::Near));
+
+        policy.local_only = true;
+        state.set_app_policy(created.app.id, policy);
+        assert_eq!(ask().await, Some(DoorRoute::Local));
 
         server.shutdown().await;
     }

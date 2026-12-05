@@ -866,7 +866,7 @@ export function ChatView({
                 ref={modelSelectRef}
                 id="chat-model-select"
                 value={activeChoice?.key ?? ""}
-                aria-describedby={chatModel === undefined ? undefined : "chat-model-hint"}
+                aria-describedby="chat-model-hint"
                 onFocus={() => onModelsShown()}
                 onChange={(e) => void handleModelChange(e.target.value)}
                 className="cloak-input max-w-[260px] py-1 text-[12px]"
@@ -909,13 +909,15 @@ export function ChatView({
               </button>
             </div>
           </div>
-          {/* One line kept for the hint, so the transcript never moves when it shows. */}
+          {/* One line kept for the model's price or the hint, so the transcript never moves. */}
           <p
             id="chat-model-hint"
             className="mt-1 h-4 truncate text-right text-[11.5px] leading-4"
             style={{ color: "var(--text-muted)" }}
           >
-            {chatModel !== undefined && `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`}
+            {chatModel !== undefined
+              ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`
+              : activeChoice?.detail}
           </p>
         </header>
 
