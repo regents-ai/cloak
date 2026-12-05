@@ -322,15 +322,17 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     for (const file of Object.values(files)) await fs.unlink(file);
     await fs.rmdir(attachDir);
 
-    const askChat = (route, attachments, history) => getPage().evaluate(async request => {
+    const chatTurn = (route, attachments, history) => ({
+      turnId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
+      prompt: "Reply with the single word OK.", history, attachments, allowScrubAndSend: false, useRag: false,
+    });
+    const sendChat = request => getPage().evaluate(async request => {
       const internals = window.__TAURI_INTERNALS__;
       const onReply = "__CHANNEL__:" + internals.transformCallback(() => {});
       try { return await internals.invoke("send_chat_turn", { request, onReply }); }
       catch (error) { return { refused: String(error) }; }
-    }, {
-      turnId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
-      prompt: "Reply with the single word OK.", history, attachments, allowScrubAndSend: false, useRag: false,
-    });
+    }, request);
+    const askChat = (route, attachments, history) => sendChat(chatTurn(route, attachments, history));
     const answeredLocally = await askChat("local", [wide], []);
     assert.ok(!answeredLocally.refused && !answeredLocally.failure && answeredLocally.reply.trim(),
       "A local turn with an attached file was not answered: " + JSON.stringify(answeredLocally));
@@ -345,6 +347,16 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
       assert.match(String(cloud.refused), /Attached files stay on this PC/,
         "A cloud turn carrying an attached file was not refused: " + JSON.stringify(cloud));
     }
+    // A cloud request can be reviewed before it goes, and one that no longer matches its review is refused before sending.
+    const draft = chatTurn("near", [], []);
+    const review = await invoke("review_chat_turn", { request: draft });
+    assert.equal(review.state, "ready", "A NEAR request could not be reviewed: " + JSON.stringify(review));
+    assert.equal(review.request.message, draft.prompt, "The review did not show the message that would be sent.");
+    assert.match(review.fingerprint, /^[0-9a-f]{64}$/, "The review gave no fingerprint for the request.");
+    const changed = await sendChat({ ...draft, prompt: "Reply with the single word NO.", reviewed: review.fingerprint });
+    assert.match(String(changed.refused), /changed after preview/,
+      "A request edited after its review was not refused: " + JSON.stringify(changed));
+    proof.checks.push("A NEAR request was shown for review with nothing sent, and the same request edited after its review was refused before sending.");
     await invoke("set_security_profile", { profile: gateway.securityProfile });
     proof.checks.push("Text files were read on this PC (a long one cut to 12,000 characters, a UTF-16 one whole), a PDF and a binary file were refused, the local model answered a turn with a file attached, and a NEAR turn carrying a file, now or in an earlier message, was refused before sending.");
     await invoke("set_app_paused", { appId: connected.app.id, paused: true });
