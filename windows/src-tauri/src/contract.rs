@@ -754,6 +754,16 @@ impl From<&cloak_core::RagHit> for RagCitationDto {
     }
 }
 
+/// Why a Chat turn ended without an answer. Its `reply` then says what went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatTurnFailure {
+    /// Cloak stopped before contacting the provider.
+    NotSent,
+    /// The request went out, and the provider returned an error or an empty completion.
+    MayHaveSent,
+}
+
 /// Result of a Chat or Quick Bar turn with Privacy Shield pre-check metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -764,6 +774,8 @@ pub struct ChatTurnResponse {
     pub reply: String,
     pub blocked: bool,
     pub block_reason: Option<String>,
+    /// Set when the turn failed; `None` for an answer or a blocked turn.
+    pub failure: Option<ChatTurnFailure>,
     pub secrets_detected: u32,
     pub secret_kinds: Vec<String>,
     pub entities_masked: u32,

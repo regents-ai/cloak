@@ -15,5 +15,7 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
+    // Math fonts stay files: the app's content policy loads fonts only from the app itself.
+    assetsInlineLimit: (file) => (/\.(woff2?|ttf)$/.test(file) ? false : undefined),
   },
 });

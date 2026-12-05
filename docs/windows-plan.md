@@ -130,6 +130,7 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 - `ChatTurnRequest`: adds optional `useRag?: boolean` (defaults to `true` when RAG folders are attached).
 - `ChatTurnRequest`: requires `history: ChatHistoryMessage[]` (`role: "user" | "assistant"`, `content: string`), the conversation's earlier answered messages, oldest first; Quick Bar and saved-page questions send `[]`. The back end keeps the newest messages within 24,000 characters (`MAX_CHAT_HISTORY_CHARS`), dropping whole messages from the oldest, and sends them between the notes and the new prompt. The secret scan covers them with the prompt and notes, so a secret in an earlier message blocks a cloud turn before sending; Scrub & Send scrubs them too.
 - `ChatTurnResponse`: adds optional `citations?: RagCitationDto[]` (`relativePath`, `citation`, `snippet`) and `attestationSummary?: string | null` (populated on live NEAR TEE turns).
+- `ChatTurnResponse`: requires `failure: "notSent" | "mayHaveSent" | null`. `null` means an answer, or a blocked turn (`blocked: true`). `"notSent"` means Cloak stopped before contacting the provider: no key, no wallet, sidecar or VM not available, Tor not running, or no local server answered. `"mayHaveSent"` means the request went out and the provider returned an error or an empty completion. On a failure, `reply` says what went wrong; Chat shows it as a notice with a retry, never saves it, and never sends it back as history.
 
 ---
 
@@ -192,7 +193,7 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | # | Gap | Status |
 | --- | --- | --- |
 | 1 | Chat remembers earlier messages; provider locks on the first message | Done in this change |
-| 2 | Replies rendered as Markdown, with a copy button | Open |
+| 2 | Replies rendered as Markdown with a copy control on code blocks; failed requests shown as failures with retry | Done in this change |
 | 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Open |
 | 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Open |
 | 5 | Inspect what was sent while waiting for a cloud reply; Send hidden while a request is active; labelled retry after a failure (Mac 0.6.11) | Open |
@@ -200,3 +201,4 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |
 | 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
 | 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Open |
+| 10 | Math in replies (LaTeX) | Done in this change |

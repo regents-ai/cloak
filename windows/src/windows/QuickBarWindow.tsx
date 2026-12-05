@@ -306,11 +306,19 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
               <span className="text-[11.5px] font-semibold">
                 {reply.model}
               </span>
-              <StatusPill tone={reply.blocked ? "red" : "green"}>
-                {reply.blocked ? "Blocked" : reply.route === "local" ? "On-device" : "Scrubbed"}
+              <StatusPill tone={reply.blocked ? "red" : reply.failure ? "amber" : "green"}>
+                {reply.blocked
+                  ? "Blocked"
+                  : reply.failure
+                    ? "Not answered"
+                    : reply.route === "local" ? "On-device" : "Scrubbed"}
               </StatusPill>
             </div>
-            <p className="whitespace-pre-wrap leading-relaxed" style={{ color: "var(--text-primary)" }}>
+            <p
+              role={reply.failure ? "alert" : undefined}
+              className="whitespace-pre-wrap leading-relaxed"
+              style={{ color: reply.failure ? "var(--status-red)" : "var(--text-primary)" }}
+            >
               {reply.reply}
             </p>
           </div>

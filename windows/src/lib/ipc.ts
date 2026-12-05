@@ -9,6 +9,7 @@ import type {
   BridgeQuoteRequestDto,
   BridgeTransferRecordDto,
   ChainBalanceSummaryDto,
+  ChatTurnFailure,
   ChatTurnRequest,
   ChatTurnResponse,
   ConnectedAppDto,
@@ -258,6 +259,33 @@ function browserScrub(
 
   return { scrubbed, secretCount, secretKinds, entityCount };
 }
+
+/** Every kind of formatting a reply can carry, shown in the preview's Local AI answer. */
+const PREVIEW_FORMATTING = [
+  "## Formatting",
+  "",
+  "- Runs on this PC",
+  "  - Weights stay in the local model folder",
+  "  - Nothing is sent to the cloud",
+  "- Costs **$0.00**, with *no* account and ~~no tracking~~",
+  "",
+  "| Route | Leaves this PC | Cost |",
+  "| --- | --- | ---: |",
+  "| Local AI | No | $0.00 |",
+  "| NEAR TEE | Encrypted | Per prompt |",
+  "",
+  "```ts",
+  'const reply = await cloak.ask("Summarize my notes");',
+  "```",
+  "",
+  "> Links and images show as text: [Setup guide](https://example.com/guide) and ![Network diagram](https://example.com/diagram.png).",
+  "",
+  "Inline math \\(E = mc^2\\) and a block:",
+  "",
+  "$$",
+  "\\int_0^1 x^2 \\, dx = \\frac{1}{3}",
+  "$$",
+].join("\n");
 
 class BrowserMockBackend {
   private state: AppStateSnapshot;
@@ -998,7 +1026,39 @@ class BrowserMockBackend {
         signatureStatus: null,
         guarantees: ["0 bytes sent to cloud", "Raw secret never logged or persisted"],
         timestamp,
+        failure: null,
       };
+    }
+
+    // Preview failures: Direct Venice without a saved key stops before sending; with a
+    // key while Tor routing is on and Tor is stopped, the request fails after it goes out.
+    if (request.route === "venice") {
+      const failure: ChatTurnFailure | null = !this.credentialsStatus.hasVeniceKey
+        ? "notSent"
+        : fw.tokenTor && this.phase3Status.torState !== "running"
+          ? "mayHaveSent"
+          : null;
+      if (failure) {
+        return {
+          id,
+          route: request.route,
+          model: request.model,
+          reply:
+            failure === "notSent"
+              ? `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`
+              : "Direct Venice request failed: Tor stopped before Venice answered.\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+          blocked: false,
+          blockReason: null,
+          secretsDetected: scrub.secretCount,
+          secretKinds: scrub.secretKinds,
+          entitiesMasked: scrub.entityCount,
+          costMicroUsd: 0,
+          signatureStatus: null,
+          guarantees: [fw.tokenTor ? "Tor SOCKS5 routing enforced" : "Direct HTTPS zero-retention rail"],
+          timestamp,
+          failure,
+        };
+      }
     }
 
     const isLocal = request.route === "local";
@@ -1067,10 +1127,11 @@ class BrowserMockBackend {
       route: request.route,
       model: request.model,
       reply: isLocal
-        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.`
+        ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`
         : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`,
       blocked: false,
       blockReason: null,
+      failure: null,
       secretsDetected: scrub.secretCount,
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,

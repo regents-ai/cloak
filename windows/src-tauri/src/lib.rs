@@ -49,10 +49,10 @@ use uuid::Uuid;
 use crate::contract::{
     ActivityEntryDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
-    ChatHistoryMessage, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto, CreatedAppResponse,
-    DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
-    FirewallPreset, FirewallRewriteMode, FirewallRulePatch, GgufCatalogSnapshotDto,
-    GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
+    ChatHistoryMessage, ChatTurnFailure, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto,
+    CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
+    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
+    GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, Phase3RuntimeStatusDto, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, ScrubPreviewResult, SecurityProfile, SpendPolicyDto, SpendPolicyPatch,
     SpendSnapshot, TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
@@ -2049,6 +2049,7 @@ async fn send_chat_turn(
             reply: reason.clone(),
             blocked: true,
             block_reason: Some(reason),
+            failure: None,
             secrets_detected: scrub.secret_count,
             secret_kinds: scrub.secret_kinds,
             entities_masked: scrub.entity_count,
@@ -2066,7 +2067,12 @@ async fn send_chat_turn(
 
     // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
     if request.route == DoorRoute::Local {
-        let (reply_text, used_model, mut guarantees) = dispatch_local_loopback(
+        let LocalReply {
+            reply,
+            model: used_model,
+            mut guarantees,
+            failure,
+        } = dispatch_local_loopback(
             &runtime,
             &cfg,
             &request.model,
@@ -2105,9 +2111,10 @@ async fn send_chat_turn(
             id: turn_id,
             route: DoorRoute::Local,
             model: used_model,
-            reply: reply_text,
+            reply,
             blocked: false,
             block_reason: None,
+            failure,
             secrets_detected: scrub.secret_count,
             secret_kinds: scrub.secret_kinds,
             entities_masked: 0,
@@ -2162,9 +2169,7 @@ async fn send_chat_turn(
 
     // 7. Live cloud rail dispatch (NEAR TEE, Direct Venice, Boundless Tempo MPP, zkAPI MicroVM).
     let managed_tor_socks = runtime.tor_manager.socks_addr();
-    let (reply_text, sig_status, attestation_summary, guarantees, summary_line) = match request
-        .route
-    {
+    let cloud = match request.route {
         DoorRoute::Near => {
             let near_key = runtime
                 .credentials
@@ -2210,11 +2215,7 @@ async fn send_chat_turn(
                             } else {
                                 (res.reply_bytes, 0)
                             };
-                            let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(
-                                || {
-                                    "NEAR TEE returned an empty completion payload.".to_string()
-                                },
-                            );
+                            let answer = extract_assistant_text(&restored_bytes);
                             let att = res.proof.summary();
                             g.push(att.clone());
                             if let Some(ref sig) = res.signature_status {
@@ -2223,43 +2224,45 @@ async fn send_chat_turn(
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
-                            (
-                                answer,
-                                res.signature_status,
-                                Some(att),
-                                g,
-                                format!("Answered live via NEAR TEE ({requested_model})"),
-                            )
+                            CloudReply {
+                                failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
+                                reply: answer.unwrap_or_else(|| {
+                                    "NEAR TEE returned an empty completion payload.".to_string()
+                                }),
+                                signature_status: res.signature_status,
+                                attestation_summary: Some(att),
+                                guarantees: g,
+                                activity_summary: format!(
+                                    "Answered live via NEAR TEE ({requested_model})"
+                                ),
+                            }
                         }
-                        Err(err) => (
+                        Err(err) => CloudReply::failed(
+                            ChatTurnFailure::MayHaveSent,
                             format!(
                                 "NEAR TEE request stopped before completing: {}\n\nCheck your NEAR API key, model name (`{}`), or Tor setting in Private Cloud.",
                                 err.message, requested_model
                             ),
-                            None,
-                            None,
                             g,
                             format!("NEAR TEE error ({})", err.code),
                         ),
                     }
                 }
-                (None, _) => (
+                (None, _) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
                     format!(
                         "NEAR API key is not saved yet.\n\nOpen **Private Cloud → NEAR AI · Confidential TEE**, paste your NEAR AI Cloud API key (encrypted at rest via Windows DPAPI / AEAD), and verify TEE attestation. Redacted wire preview: \"{}\"",
                         truncate_preview(&scrub.scrubbed, 160)
                     ),
-                    None,
-                    None,
                     g,
                     "NEAR API key required".to_string(),
                 ),
-                (Some(_), Err(err)) => (
+                (Some(_), Err(err)) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
                     format!(
                         "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v4 TEE chats.",
                         err.message
                     ),
-                    None,
-                    None,
                     g,
                     "cloak-near sidecar missing".to_string(),
                 ),
@@ -2296,39 +2299,40 @@ async fn send_chat_turn(
                             } else {
                                 (raw_reply, 0)
                             };
-                            let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(
-                                || "Venice returned an empty completion payload.".to_string(),
-                            );
+                            let answer = extract_assistant_text(&restored_bytes);
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
-                            (
-                                answer,
-                                None,
-                                None,
-                                g,
-                                format!("Answered live via Direct Venice ({requested_model})"),
-                            )
+                            CloudReply {
+                                failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
+                                reply: answer.unwrap_or_else(|| {
+                                    "Venice returned an empty completion payload.".to_string()
+                                }),
+                                signature_status: None,
+                                attestation_summary: None,
+                                guarantees: g,
+                                activity_summary: format!(
+                                    "Answered live via Direct Venice ({requested_model})"
+                                ),
+                            }
                         }
-                        Err(err) => (
+                        Err(err) => CloudReply::failed(
+                            ChatTurnFailure::MayHaveSent,
                             format!(
                                 "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
                                 err.message
                             ),
-                            None,
-                            None,
                             g,
                             format!("Venice error ({})", err.code),
                         ),
                     }
                 }
-                None => (
+                None => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
                     format!(
                         "Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: \"{}\"",
                         truncate_preview(&scrub.scrubbed, 160)
                     ),
-                    None,
-                    None,
                     g,
                     "Venice API key required".to_string(),
                 ),
@@ -2363,21 +2367,19 @@ async fn send_chat_turn(
                         Some(p) => format!("`cloak-sender` detected at {}", p.display()),
                         None => "`cloak-sender` sidecar not bundled yet".to_string(),
                     };
-                    (
+                    CloudReply::failed(
+                        ChatTurnFailure::NotSent,
                         format!(
                             "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_status}).\n\nCreate or import a Tempo wallet via `.cloakvault` in **Private Cloud → Encrypted Wallets**."
                         ),
-                        None,
-                        None,
                         g,
                         "Boundless Tempo wallet required".to_string(),
                     )
                 }
-                Some(_) if fw.token_tor && runtime.active_tor_socks().is_none() => (
+                Some(_) if fw.token_tor && runtime.active_tor_socks().is_none() => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
                     "Tor routing is required for Boundless Tempo MPP, but no local Tor SOCKS5 daemon is running yet.\n\nStart Tor in **Private Cloud → zkAPI · Tor Daemon** or adjust Tor rules in **Apps & Firewall → Customize rules**."
                         .to_string(),
-                    None,
-                    None,
                     g,
                     "Tor required for Boundless Tempo".to_string(),
                 ),
@@ -2412,41 +2414,43 @@ async fn send_chat_turn(
                                     } else {
                                         (raw_reply, 0)
                                     };
-                                let answer = extract_assistant_text(&restored_bytes)
-                                    .unwrap_or_else(|| {
-                                        "Boundless Tempo returned an empty completion payload."
-                                            .to_string()
-                                    });
+                                let answer = extract_assistant_text(&restored_bytes);
                                 if restored_count > 0 {
                                     g.push(format!("{restored_count} alias(es) restored locally"));
                                 }
-                                (
-                                    answer,
-                                    None,
-                                    None,
-                                    g,
-                                    format!("Answered live via Boundless Tempo ({requested_model})"),
-                                )
+                                CloudReply {
+                                    failure: answer
+                                        .is_none()
+                                        .then_some(ChatTurnFailure::MayHaveSent),
+                                    reply: answer.unwrap_or_else(|| {
+                                        "Boundless Tempo returned an empty completion payload."
+                                            .to_string()
+                                    }),
+                                    signature_status: None,
+                                    attestation_summary: None,
+                                    guarantees: g,
+                                    activity_summary: format!(
+                                        "Answered live via Boundless Tempo ({requested_model})"
+                                    ),
+                                }
                             }
-                            Err(err) => (
+                            Err(err) => CloudReply::failed(
+                                ChatTurnFailure::MayHaveSent,
                                 format!(
                                     "Boundless Tempo request failed: {}\n\nCheck your Tempo USDC.e balance or Tor daemon in Private Cloud.",
                                     err.message
                                 ),
-                                None,
-                                None,
                                 g,
                                 format!("Boundless Tempo error ({})", err.code),
                             ),
                         }
                     }
-                    Err(err) => (
+                    Err(err) => CloudReply::failed(
+                        ChatTurnFailure::NotSent,
                         format!(
                             "Boundless Tempo sidecar unavailable: {}\n\nStage `cloak-sender.exe` (`windows/scripts/stage-sidecars.ps1`) to enable live Tempo MPP chats.",
                             err
                         ),
-                        None,
-                        None,
                         g,
                         "cloak-sender sidecar unavailable".to_string(),
                     ),
@@ -2478,40 +2482,42 @@ async fn send_chat_turn(
                         } else {
                             (raw_reply, 0)
                         };
-                        let answer = extract_assistant_text(&restored_bytes).unwrap_or_else(|| {
-                            "zkAPI sealed MicroVM returned an empty completion payload.".to_string()
-                        });
+                        let answer = extract_assistant_text(&restored_bytes);
                         if restored_count > 0 {
                             g.push(format!("{restored_count} alias(es) restored locally"));
                         }
-                        (
-                            answer,
-                            None,
-                            None,
-                            g,
-                            format!("Answered live via zkAPI sealed VM ({requested_model})"),
-                        )
+                        CloudReply {
+                            failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
+                            reply: answer.unwrap_or_else(|| {
+                                "zkAPI sealed MicroVM returned an empty completion payload."
+                                    .to_string()
+                            }),
+                            signature_status: None,
+                            attestation_summary: None,
+                            guarantees: g,
+                            activity_summary: format!(
+                                "Answered live via zkAPI sealed VM ({requested_model})"
+                            ),
+                        }
                     }
-                    Err(err) => (
+                    Err(err) => CloudReply::failed(
+                        ChatTurnFailure::MayHaveSent,
                         format!(
                             "zkAPI sealed MicroVM request failed: {}\n\nVerify Tor is bootstrapped (100%) and your sealed Ethereum zkAPI deposit is funded in **Private Cloud**.",
                             err.message
                         ),
-                        None,
-                        None,
                         g,
                         format!("zkAPI error ({})", err.code),
                     ),
                 },
                 None => {
                     let p3 = runtime.phase3_runtime_status();
-                    (
+                    CloudReply::failed(
+                        ChatTurnFailure::NotSent,
                         format!(
                             "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux MicroVM to be running.\n\nCurrent status: {}.\n\nOpen **Private Cloud → zkAPI · Phase 3 Runtime** to check Hyper-V preflight, start Tor, and boot the sealed VM.",
                             p3.vm_summary
                         ),
-                        None,
-                        None,
                         g,
                         "zkAPI sealed VM stopped".to_string(),
                     )
@@ -2538,10 +2544,10 @@ async fn send_chat_turn(
         entities_masked: protected.masked_count as u32,
         secret_kinds: scrub.secret_kinds.clone(),
         cost_micro_usd: 0,
-        summary: summary_line,
+        summary: cloud.activity_summary,
         destination_host: request.route.destination_host().to_string(),
-        privacy_mode: guarantees.join(" · "),
-        signature_status: sig_status.clone(),
+        privacy_mode: cloud.guarantees.join(" · "),
+        signature_status: cloud.signature_status.clone(),
         redacted_wire_preview: truncate_preview(&scrub.scrubbed, 260),
     });
 
@@ -2552,19 +2558,57 @@ async fn send_chat_turn(
         id: turn_id,
         route: request.route,
         model: requested_model,
-        reply: reply_text,
+        reply: cloud.reply,
         blocked: false,
         block_reason: None,
+        failure: cloud.failure,
         secrets_detected: scrub.secret_count,
         secret_kinds: scrub.secret_kinds,
         entities_masked: protected.masked_count as u32,
         cost_micro_usd: 0,
-        signature_status: sig_status,
-        guarantees,
+        signature_status: cloud.signature_status,
+        guarantees: cloud.guarantees,
         timestamp: now,
         citations,
-        attestation_summary,
+        attestation_summary: cloud.attestation_summary,
     })
+}
+
+/// What a cloud rail produced for one Chat turn.
+struct CloudReply {
+    reply: String,
+    signature_status: Option<String>,
+    attestation_summary: Option<String>,
+    guarantees: Vec<String>,
+    activity_summary: String,
+    failure: Option<ChatTurnFailure>,
+}
+
+impl CloudReply {
+    /// A turn that ended without an answer; `reply` says why.
+    fn failed(
+        failure: ChatTurnFailure,
+        reply: String,
+        guarantees: Vec<String>,
+        activity_summary: String,
+    ) -> Self {
+        Self {
+            reply,
+            signature_status: None,
+            attestation_summary: None,
+            guarantees,
+            activity_summary,
+            failure: Some(failure),
+        }
+    }
+}
+
+/// What Local AI produced for one Chat turn.
+struct LocalReply {
+    reply: String,
+    model: String,
+    guarantees: Vec<String>,
+    failure: Option<ChatTurnFailure>,
 }
 
 fn extract_assistant_text(openai_reply_bytes: &[u8]) -> Option<String> {
@@ -2649,7 +2693,7 @@ async fn dispatch_local_loopback(
     requested_model: &str,
     messages: &[Value],
     local_secret_count: u32,
-) -> (String, String, Vec<String>) {
+) -> LocalReply {
     let managed = runtime.managed_llama.status();
     let mut target: Option<(String, String, String)> = if managed.running
         && let Some(ref url) = managed.base_url
@@ -2701,20 +2745,30 @@ async fn dispatch_local_loopback(
             "stream": false
         }))
         .unwrap_or_default();
+        let guarantees = vec![
+            "100% on-device (0 bytes left this PC)".to_string(),
+            format!("{kind} loopback ({base_url})"),
+            "$0.00 spend".to_string(),
+        ];
 
-        if let Ok(resp_bytes) = client.chat_completions(&body).await
-            && let Some(content) = extract_assistant_text(&resp_bytes)
-        {
-            return (
-                content,
+        return match client.chat_completions(&body).await {
+            Ok(resp_bytes) => {
+                let answer = extract_assistant_text(&resp_bytes);
+                LocalReply {
+                    failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
+                    reply: answer
+                        .unwrap_or_else(|| format!("{kind} returned an empty completion payload.")),
+                    model,
+                    guarantees,
+                }
+            }
+            Err(err) => LocalReply {
+                reply: format!("{kind} request failed: {err}"),
                 model,
-                vec![
-                    "100% on-device (0 bytes left this PC)".to_string(),
-                    format!("{kind} loopback ({base_url})"),
-                    "$0.00 spend".to_string(),
-                ],
-            );
-        }
+                guarantees,
+                failure: Some(ChatTurnFailure::MayHaveSent),
+            },
+        };
     }
 
     let secret_note = if local_secret_count > 0 {
@@ -2723,17 +2777,18 @@ async fn dispatch_local_loopback(
         String::new()
     };
 
-    (
-        format!(
+    LocalReply {
+        reply: format!(
             "No local AI server responded on 127.0.0.1 yet{secret_note}.\n\nStart Ollama (`127.0.0.1:11434`), LM Studio (`127.0.0.1:1234`), or `llama-server` (`127.0.0.1:8080`) on this PC and click **Rescan 127.0.0.1** in **Local Models** — Cloak auto-discovers loopback servers with zero cloud traffic."
         ),
-        requested_model.to_string(),
-        vec![
+        model: requested_model.to_string(),
+        guarantees: vec![
             "100% on-device (0 bytes left this PC)".to_string(),
             "Waiting for 127.0.0.1 local server".to_string(),
             "$0.00 spend".to_string(),
         ],
-    )
+        failure: Some(ChatTurnFailure::NotSent),
+    }
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {

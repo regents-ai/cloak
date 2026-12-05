@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  TriangleAlert,
 } from "lucide-react";
 import {
   DOOR_ROUTE_META,
@@ -17,6 +18,7 @@ import {
   routeAllowedInProfile,
   type AppStateSnapshot,
   type ChatHistoryMessage,
+  type ChatTurnFailure,
   type ChatTurnResponse,
   type DiscoveredLocalServerDto,
   type DoorRoute,
@@ -26,7 +28,8 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
-import type { ChatHistory, ChatMessage } from "../lib/chatHistory";
+import type { ChatFailure, ChatHistory, ChatMessage, ChatResend } from "../lib/chatHistory";
+import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { StatusPill } from "../components/Controls";
 
@@ -95,17 +98,92 @@ interface ModelChoice {
   serverBaseUrl?: string | null;
 }
 
-/** Answered exchanges the model sees again. Blocked or unanswered prompts stay out. */
+/** Answered exchanges the model sees again. Blocked, failed or unanswered prompts stay out. */
 function earlierMessages(messages: ChatMessage[]): ChatHistoryMessage[] {
   return messages.flatMap((msg, i): ChatHistoryMessage[] => {
     const reply = messages[i + 1];
-    return msg.role === "user" && reply?.role === "assistant" && !reply.blocked
+    return msg.role === "user" && reply?.role === "assistant" && !reply.blocked && !reply.failure
       ? [
           { role: "user", content: msg.text },
           { role: "assistant", content: reply.text },
         ]
       : [];
   });
+}
+
+function retryLabel(route: DoorRoute, failure: ChatTurnFailure): string {
+  if (route === "local") return "Ask Again";
+  return failure === "mayHaveSent" ? "Send Again" : "Retry";
+}
+
+function sentLine(route: DoorRoute, failure: ChatTurnFailure): string {
+  if (failure === "notSent") return "Nothing was sent.";
+  const reached = `Your message may have reached ${DOOR_ROUTE_META[route].label}.`;
+  // Local AI costs nothing, so a second send can't be charged.
+  return route === "local" ? reached : `${reached} Sending again may be charged twice.`;
+}
+
+/** A turn that ended without an answer. It is never saved and never sent back to the model. */
+function FailedReply({
+  msg,
+  failure,
+  newest,
+  busy,
+  onRetry,
+  onDismiss,
+}: {
+  msg: ChatMessage;
+  failure: ChatFailure;
+  newest: boolean;
+  busy: boolean;
+  onRetry: (failure: ChatFailure) => void;
+  onDismiss: () => void;
+}) {
+  const charged = msg.route !== "local" && failure.kind === "mayHaveSent";
+  return (
+    <article
+      aria-label="Failed request"
+      className="mr-6 rounded-[9px] p-3.5 space-y-2"
+      style={{
+        background: "var(--status-amber-bg)",
+        border: "1px solid var(--status-amber-border)",
+      }}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+        <span className="font-semibold">
+          {DOOR_ROUTE_META[msg.route].label} · {msg.model}
+        </span>
+        <StatusPill tone="amber" icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}>
+          Not answered
+        </StatusPill>
+      </div>
+      <AnswerText text={msg.text} />
+      <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+        {sentLine(msg.route, failure.kind)}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {/* Only the newest failure can be asked again, so its answer lands right after its question. */}
+        {newest && (
+          <button
+            type="button"
+            className="cloak-btn-primary"
+            disabled={busy}
+            title={
+              charged
+                ? "The last request may already have reached the provider. Sending again can incur another charge."
+                : undefined
+            }
+            onClick={() => onRetry(failure)}
+          >
+            {retryLabel(msg.route, failure.kind)}
+          </button>
+        )}
+        <button type="button" className="cloak-btn-secondary" onClick={onDismiss}>
+          Dismiss
+        </button>
+      </div>
+    </article>
+  );
 }
 
 export function ChatView({
@@ -428,33 +506,17 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag]);
 
-  const sendTurn = async (allowScrubAndSend: boolean) => {
-    const trimmed = prompt.trim();
-    if (!trimmed || sending || history.busy) return;
-    const earlier = earlierMessages(messages);
+  /** One request for `question`. `before` is the transcript the model may see again. */
+  const ask = async (resend: ChatResend, question: ChatMessage, before: ChatMessage[], fresh: boolean) => {
     const turn = history.beginTurn();
     setSending(true);
     setError(null);
-
-    const userMsg: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
-      route,
-      model: activeModel,
-    };
-    turn.show(userMsg);
-    if (route === "local") await turn.save(userMsg);
-    setPrompt("");
-    setPreview(null);
+    if (fresh) turn.show(question);
 
     try {
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn({
-        route,
-        model: activeModel,
-        prompt: trimmed,
-        history: earlier,
-        allowScrubAndSend,
+        ...resend,
+        history: earlierMessages(before),
         useRag: ragFolders.length > 0 ? useRag : false,
       });
 
@@ -472,23 +534,48 @@ export function ChatView({
         attestationSummary: resp.attestationSummary,
         citations: resp.citations,
         guarantees: resp.guarantees,
+        failure: resp.failure ? { kind: resp.failure, question, resend } : undefined,
       };
       turn.show(reply);
       // The firewall verdict covers the full request, including attached notes.
-      // Keep a refused cloud exchange entirely in memory.
+      // Keep a refused cloud exchange entirely in memory. Any other question is
+      // saved (again on retry, which keeps one copy); a failed reply never is.
       if (!resp.blocked) {
-        if (route !== "local") await turn.save(userMsg);
-        await turn.save(reply);
+        await turn.save(question);
+        if (!resp.failure) await turn.save(reply);
       }
       await onRefreshState();
       if (resp.blocked) {
         onAnnounce("Secret blocked before cloud dispatch");
+      } else if (resp.failure) {
+        onAnnounce("Request failed");
       }
     } catch (err) {
       setError(String(err));
     } finally {
       setSending(false);
     }
+  };
+
+  const sendTurn = async (allowScrubAndSend: boolean) => {
+    const trimmed = prompt.trim();
+    if (!trimmed || sending || history.busy) return;
+    const question: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
+      route,
+      model: activeModel,
+    };
+    setPrompt("");
+    setPreview(null);
+    await ask({ route, model: activeModel, prompt: trimmed, allowScrubAndSend }, question, messages, true);
+  };
+
+  /** Asks a failed question again in place: the notice goes, the question stays once. */
+  const retry = async (failedId: string, failure: ChatFailure) => {
+    history.dismiss(failedId);
+    await ask(failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false);
   };
 
   const hasCloudSecrets =
@@ -624,7 +711,17 @@ export function ChatView({
               </div>
             ) : (
               <>
-                {messages.map((msg) => (
+                {messages.map((msg, i) => msg.failure ? (
+                  <FailedReply
+                    key={msg.id}
+                    msg={msg}
+                    failure={msg.failure}
+                    newest={i === messages.length - 1}
+                    busy={sending || history.busy}
+                    onRetry={(failure) => void retry(msg.id, failure)}
+                    onDismiss={() => history.dismiss(msg.id)}
+                  />
+                ) : (
                   <article
                     key={msg.id}
                     aria-label={msg.role === "user" ? "Your message" : "Assistant reply"}
@@ -681,9 +778,13 @@ export function ChatView({
                       )}
                     </div>
 
-                    <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
-                      {msg.text}
-                    </p>
+                    {msg.role === "user" ? (
+                      <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
+                        {msg.text}
+                      </p>
+                    ) : (
+                      <AnswerText text={msg.text} />
+                    )}
 
                     {msg.attestationSummary && (
                       <div

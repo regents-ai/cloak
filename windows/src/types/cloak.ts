@@ -182,6 +182,9 @@ export interface RagCitationDto {
   snippet: string;
 }
 
+/** Why a turn ended without an answer: before contacting the provider, or after. */
+export type ChatTurnFailure = "notSent" | "mayHaveSent";
+
 export interface ChatTurnResponse {
   id: string;
   route: DoorRoute;
@@ -189,6 +192,7 @@ export interface ChatTurnResponse {
   reply: string;
   blocked: boolean;
   blockReason: string | null;
+  failure: ChatTurnFailure | null;
   secretsDetected: number;
   secretKinds: string[];
   entitiesMasked: number;

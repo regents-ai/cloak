@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { DoorRoute, RagCitationDto } from "../types/cloak";
+import type { ChatTurnFailure, ChatTurnRequest, DoorRoute, RagCitationDto } from "../types/cloak";
 import { isTauriRuntime } from "./ipc";
+
+/** What a failed turn needs to ask the same question again. */
+export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend">;
+
+/** Why a reply failed, and the question to ask again. */
+export interface ChatFailure {
+  kind: ChatTurnFailure;
+  question: ChatMessage;
+  resend: ChatResend;
+}
 
 export interface ChatMessage {
   id: string;
@@ -17,6 +27,8 @@ export interface ChatMessage {
   attestationSummary?: string | null;
   citations?: RagCitationDto[];
   guarantees?: string[];
+  /** Set only on a failed reply, which is never saved. */
+  failure?: ChatFailure;
 }
 
 interface StoredHistory {
@@ -65,6 +77,10 @@ export function useChatHistory() {
     };
   }
 
+  function dismiss(id: string) {
+    setMessages(prev => prev.filter(m => m.id !== id));
+  }
+
   async function change(saving: boolean | null): Promise<boolean> {
     setBusy(true);
     try {
@@ -84,7 +100,7 @@ export function useChatHistory() {
     }
   }
 
-  return { messages, saving: sessionId !== null, busy, error, beginTurn, change };
+  return { messages, saving: sessionId !== null, busy, error, beginTurn, dismiss, change };
 }
 
 export type ChatHistory = ReturnType<typeof useChatHistory>;
