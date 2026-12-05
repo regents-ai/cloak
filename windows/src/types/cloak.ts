@@ -405,7 +405,7 @@ export const BRIDGE_ASSET_META: Record<
     shortLabel: "Arc",
     symbol: "USDC",
     isUsdStablecoin: true,
-    gasSummary: "Native USDC gas on Arc Mainnet (chain 5042)",
+    gasSummary: "Paid in Arc USDC, no ETH needed",
     presets: ["5", "10", "25"],
   },
   baseUSDC: {
@@ -413,7 +413,7 @@ export const BRIDGE_ASSET_META: Record<
     shortLabel: "Base",
     symbol: "USDC",
     isUsdStablecoin: true,
-    gasSummary: "Gasless EIP-3009 permit — $0 Base ETH required",
+    gasSummary: "Gasless EIP-3009 permit ($0.00 Base ETH needed)",
     presets: ["5", "10", "25"],
   },
   tempoUSDCe: {
@@ -421,7 +421,7 @@ export const BRIDGE_ASSET_META: Record<
     shortLabel: "Tempo",
     symbol: "USDC.e",
     isUsdStablecoin: true,
-    gasSummary: "Native USDC.e gas on Tempo (chain 4217)",
+    gasSummary: "Paid in Tempo USDC.e, no ETH needed",
     presets: ["5", "10", "25"],
   },
   ethereumETH: {
@@ -429,7 +429,7 @@ export const BRIDGE_ASSET_META: Record<
     shortLabel: "Ethereum",
     symbol: "ETH",
     isUsdStablecoin: false,
-    gasSummary: "Tor-isolated deposit handoff on Ethereum Mainnet (chain 1)",
+    gasSummary: "Paid in Ethereum ETH via zkAPI Tor wallet",
     presets: ["0.005", "0.01", "0.025"],
   },
 };
@@ -608,14 +608,14 @@ export const SECURITY_PROFILE_META: Record<
   localOnly: {
     title: "Local PC only",
     summary:
-      "Permission policy: blocks all cloud AI traffic and cloud wallets. Only models on this PC (built-in GGUF or 127.0.0.1 local servers), local Connected Apps, and explicit model downloads are allowed.",
+      "Permission policy: blocks all cloud AI traffic and cloud wallets. Only models on this PC (built-in or 127.0.0.1 local servers), local Connected Apps, and explicit model downloads are allowed.",
     allowed: [
-      "Chat on this PC (built-in llama.cpp GGUF models + 127.0.0.1 local servers)",
+      "Chat on this PC (built-in models + 127.0.0.1 local servers)",
       "Connected Apps routed to this PC ($0) with Privacy Shield",
       "Local folders, Obsidian notes, and explicit model downloads",
     ],
     blocked: [
-      "NEAR TEE, Direct Venice, Boundless Tempo, and zkAPI cloud requests",
+      "NEAR, Venice, Boundless, and zkAPI cloud requests",
       "Cloud wallet RPC reads and cloud Connected Apps billing",
       "App-attribution headers and cloud integrations",
     ],
@@ -627,7 +627,7 @@ export const SECURITY_PROFILE_META: Record<
     allowed: [
       "Everything in Local PC only",
       "zkAPI (fresh one-time ZK keys over Tor + Cover Traffic + local rewriting locked ON)",
-      "Connected Apps routed to this PC ($0) or zkAPI (Phase 3 Hyper-V microVM)",
+      "Connected Apps routed to this PC ($0) or zkAPI",
     ],
     blocked: [
       "Account-linked NEAR and single-wallet Venice / Boundless routes",
@@ -638,11 +638,11 @@ export const SECURITY_PROFILE_META: Record<
   privateCloud: {
     title: "Cloud allowed",
     summary:
-      "Permission policy: allows models on this PC plus cloud providers (NEAR TEE, Direct Venice, Boundless Tempo, zkAPI) and Connected Apps on any route. Each provider enforces its own privacy, attestation, and spending rules.",
+      "Permission policy: allows models on this PC plus cloud providers (NEAR, Venice, Boundless, zkAPI) and Connected Apps on any route. Each provider has its own distinct privacy protections and payment method.",
     allowed: [
-      "On this PC and Cloud providers (NEAR TEE, Direct Venice, Boundless Tempo, zkAPI)",
+      "On this PC and Cloud providers (NEAR, Venice, Boundless, zkAPI) — each keeps its own distinct protections",
       "Connected Apps on every route (local or cloud) with Cloak Firewall",
-      "Optional per-provider Tor routing and Ed25519 signature verification",
+      "Optional Tor routing for each provider and NEAR reply signature checks",
     ],
     blocked: [
       "No routes blocked — each cloud provider still enforces its own privacy, attestation, and spending rules",
@@ -667,11 +667,11 @@ export const FIREWALL_PRESET_META: Record<
   strict: {
     title: "Strict",
     summary:
-      "Also routes every cloud rail (including NEAR) through Tor, requires NEAR response signatures, and auto-rewrites wording.",
+      "Routes cloud requests through Tor, requires signed NEAR replies, and rewrites prompts on this PC.",
     bullets: [
       "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
-      "NEAR Ed25519 response signatures required (fail-closed)",
-      "Automatic local prompt rewriting ON (plus Neural PII fail-closed policy)",
+      "Blocks NEAR replies without a valid signature",
+      "Automatic local prompt rewriting ON",
     ],
   },
   paranoid: {
@@ -692,12 +692,12 @@ export const DOOR_ROUTE_META: Record<
 > = {
   local: {
     label: "Local AI",
-    shortLabel: "Local PC",
+    shortLabel: "On this PC",
     note: "100% on-device llama.cpp / 127.0.0.1 · $0",
   },
   near: {
     label: "NEAR TEE",
-    shortLabel: "NEAR TEE",
+    shortLabel: "NEAR",
     note: "Intel TDX + GPU enclave · E2EE v4 · Ed25519 signatures",
   },
   venice: {

@@ -221,7 +221,7 @@ export function AppsFirewallView({
     try {
       await cloakIpc.unwireCodingTool(tool.id);
       await onRefreshAll();
-      onAnnounce(`Disconnected ${tool.name} and restored backup config`);
+      onAnnounce(`Disconnected ${tool.name} and restored its settings`);
     } catch (err) {
       setWireError(String(err));
     } finally {
@@ -253,7 +253,7 @@ export function AppsFirewallView({
       setCreatedApp(res);
       setNewAppName("");
       await onRefreshAll();
-      onAnnounce(`Issued scoped Cloak key for ${res.app.name}`);
+      onAnnounce(`Created a key for ${res.app.name}`);
     } catch (err) {
       setAddError(String(err));
     }
@@ -374,9 +374,6 @@ export function AppsFirewallView({
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">Apps &amp; Firewall</h1>
-        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          Connect local coding agents to <code className="font-mono-cloak">127.0.0.1:{state.doorPort}</code>, tune Cloak Firewall, and inspect redacted receipts.
-        </p>
       </header>
 
       {/* ================================================================
@@ -385,14 +382,8 @@ export function AppsFirewallView({
       <section aria-labelledby="card-apps-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Card 1 · Localhost AI Gateway
-            </p>
-            <h2 id="card-apps-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Apps on this PC
+            <h2 id="card-apps-heading" className="text-[15px] font-semibold tracking-tight">
+              Connected Apps
             </h2>
           </div>
           <button
@@ -449,7 +440,7 @@ export function AppsFirewallView({
               <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
                 {state.doorPaused
                   ? "New and queued Connected App requests are blocked. Local Chat stays ready."
-                  : `Listening strictly on 127.0.0.1:${state.doorPort} with fail-closed Privacy Shield and Origin checks.`}
+                  : "Only apps on this PC can connect, and every request passes Privacy Shield first."}
               </p>
             </div>
           </div>
@@ -477,7 +468,7 @@ export function AppsFirewallView({
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[13px] font-semibold">
-              Detected coding agents ({tools.length})
+              Coding agents ({tools.length})
             </h3>
             <div className="inline-flex items-center gap-1" role="group" aria-label="Filter coding agents">
               {(
@@ -520,7 +511,7 @@ export function AppsFirewallView({
             {filteredTools.length === 0 ? (
               <div className="px-3.5 py-4 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 {toolFilter === "all"
-                  ? "No supported coding agent CLIs detected on this PC yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue, or Zed — or issue a custom app key below."
+                  ? "No coding agents found on this PC yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect an app… for any other tool."
                   : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}
               </div>
             ) : (
@@ -687,11 +678,11 @@ export function AppsFirewallView({
         {/* Connected Apps with Scoped Keys */}
         <div className="space-y-2">
           <h3 className="text-[13px] font-semibold">
-            Scoped app keys ({apps.length})
+            App keys ({apps.length})
           </h3>
           {apps.length === 0 ? (
             <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-              No custom apps connected yet. Use Connect 1-Click above or issue a scoped API key for any OpenAI/Anthropic script.
+              No custom apps connected yet. Use Connect 1-Click above, or add a key for any OpenAI or Anthropic script.
             </p>
           ) : (
             <div
@@ -812,7 +803,7 @@ export function AppsFirewallView({
                 Default route for Connected Apps
               </label>
               <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Gated fail-closed by Where AI can run ({state.securityProfile === "localOnly" ? "Local PC only" : state.securityProfile === "anonCloud" ? "zkAPI only" : "Cloud allowed"}).
+                Limited by Allowed connections ({state.securityProfile === "localOnly" ? "Local PC only" : state.securityProfile === "anonCloud" ? "zkAPI only" : "Cloud allowed"}).
               </p>
             </div>
             <select
@@ -828,7 +819,7 @@ export function AppsFirewallView({
                 return (
                   <option key={route} value={route} disabled={!allowed}>
                     {DOOR_ROUTE_META[route].label}
-                    {!allowed ? " (blocked by profile)" : ""}
+                    {!allowed ? " (not allowed)" : ""}
                   </option>
                 );
               })}
@@ -847,7 +838,7 @@ export function AppsFirewallView({
                   Smart Private Cloud failover
                 </label>
                 <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                  Fails over on 429/5xx cooldowns only across routes permitted by your Security Profile. Never widens Local PC only or zkAPI only.
+                  If a cloud provider is busy or down, Cloak tries the next one your Allowed connections permit. Never goes beyond Local PC only or zkAPI only.
                 </p>
               </div>
               <Switch
@@ -868,13 +859,7 @@ export function AppsFirewallView({
       <section aria-labelledby="card-firewall-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Card 2 · Privacy Shield &amp; Spend Cap
-            </p>
-            <h2 id="card-firewall-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
+            <h2 id="card-firewall-heading" className="text-[15px] font-semibold tracking-tight">
               Cloak Firewall
             </h2>
           </div>
@@ -907,7 +892,7 @@ export function AppsFirewallView({
           </div>
         </div>
 
-        {/* Fail-closed spend ledger quarantine banner */}
+        {/* Spend ledger quarantine banner */}
         {state.spendSnapshot.corruptLedgerReason && (
           <div
             role="alert"
@@ -918,10 +903,10 @@ export function AppsFirewallView({
             }}
           >
             <p className="text-[13px] font-semibold" style={{ color: "var(--status-amber)" }}>
-              Spending Ledger Quarantined (HTTP 503 fail-closed)
+              Spending blocked
             </p>
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              {state.spendSnapshot.corruptLedgerReason} Paid cloud traffic stays blocked until explicitly recovered.
+              Cloak could not verify your spending history. {state.spendSnapshot.corruptLedgerReason} Paid cloud requests stay blocked until it is recovered.
             </p>
           </div>
         )}
@@ -956,7 +941,7 @@ export function AppsFirewallView({
               Private words
             </label>
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Comma-separated names, companies, or private repo slugs replaced with placeholders before cloud sends.
+              Names, companies or project names, separated by commas. Cloak replaces them with placeholders before anything leaves this PC.
             </p>
           </div>
           <input
@@ -1075,7 +1060,7 @@ export function AppsFirewallView({
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-[12px] font-medium block">Allowed payment networks</span>
+            <span className="text-[12px] font-medium block">Allowed networks</span>
             <div className="flex flex-wrap gap-1.5">
               {ALL_PAYMENT_NETWORKS.map((net) => {
                 const active = state.spendPolicy.allowedNetworks.includes(net.id);
@@ -1109,7 +1094,7 @@ export function AppsFirewallView({
 
           {state.spendSnapshot.recentReceipts.length > 0 && (
             <div className="space-y-1.5 pt-1">
-              <p className="text-[12px] font-medium">Recent payment receipts</p>
+              <p className="text-[12px] font-medium">Receipts</p>
               <div
                 className="divide-y rounded-[6px]"
                 style={{
@@ -1151,21 +1136,20 @@ export function AppsFirewallView({
         {/* Expandable: Customize firewall rules */}
         <Disclosure
           title="Customize firewall rules"
-          subtitle="Granular Privacy Shield, Tor, and rewriting controls"
           open={showCustomizeRules}
           onToggle={() => setShowCustomizeRules((v) => !v)}
         >
           <div className="divide-y" style={{ borderColor: "var(--border-hairline)" }}>
             <RuleToggleRow
               title="Block secrets"
-              description="Checks prompts, system instructions, and tool payloads locally before dispatch. Raw secrets are never logged or restored."
+              description="Stops a request when Cloak detects a credential or recovery phrase. Secrets are never logged or restored."
               checked={fw.blockSecrets}
               onChange={(v) => void onUpdateRule({ blockSecrets: v })}
             />
             {fw.blockSecrets && (
               <RuleToggleRow
-                title="Interactive alert banner (Secret Tripwire)"
-                description="Shows a non-activating floating HUD (Block, Scrub & Send, or Reroute Local) when a secret is caught. Fails closed to Block on timeout."
+                title="Interactive alert banner"
+                description="Shows a brief floating banner (Block, Scrub & Send, or Reroute Local) when a secret is caught. Automatically blocks on timeout."
                 checked={fw.tripwireHud}
                 onChange={(v) => void onUpdateRule({ tripwireHud: v })}
                 extraAction={
@@ -1181,13 +1165,13 @@ export function AppsFirewallView({
             )}
             <RuleToggleRow
               title="Replace personal details"
-              description="Replaces emails, EVM addresses, ENS names, user paths, IPs, and your Private words with in-memory placeholders."
+              description="Replaces emails, wallet addresses, ENS names, user paths, IP addresses and your Private words with placeholders."
               checked={fw.maskEntities}
               onChange={(v) => void onUpdateRule({ maskEntities: v })}
             />
             <RuleToggleRow
-              title="Neural PII fail-closed policy"
-              description="Blocks cloud transmission (HTTP 503) if optional on-device Neural PII is unavailable, instead of silently degrading to regex-only."
+              title="Require inspection"
+              description="Blocks cloud requests when the optional on-device personal-details model is unavailable, instead of using basic checks only."
               checked={fw.neuralPiiFailurePolicyIsBlock}
               onChange={(v) =>
                 void onUpdateRule({ neuralPiiFailurePolicyIsBlock: v })
@@ -1237,13 +1221,13 @@ export function AppsFirewallView({
                 />
                 <RuleToggleRow
                   title="Tor for NEAR AI"
-                  description="Hides your IP from NEAR and Intel TDX attestation servers."
+                  description="Hides your IP from NEAR and Intel attestation servers."
                   checked={fw.nearTor}
                   onChange={(v) => void onUpdateRule({ nearTor: v })}
                 />
                 <RuleToggleRow
                   title="Require NEAR response signature"
-                  description="Fail closed if NEAR omits an Ed25519 signature (tampered signatures are always rejected)."
+                  description="Blocks NEAR replies that arrive unsigned. Replies with a bad signature are always blocked."
                   checked={fw.nearRequireSignature}
                   onChange={(v) => void onUpdateRule({ nearRequireSignature: v })}
                 />
@@ -1251,7 +1235,7 @@ export function AppsFirewallView({
                   title="Cover traffic"
                   description={
                     state.securityProfile === "anonCloud"
-                      ? "Locked ON under zkAPI only. Blurs prompt timing over Tor."
+                      ? "Locked ON under zkAPI only. Fetches random public pages over Tor to blur prompt timing."
                       : "Periodically fetches random public pages over Tor while Cloak runs."
                   }
                   checked={fw.cover}
@@ -1275,7 +1259,7 @@ export function AppsFirewallView({
               <div>
                 <p className="text-[13px] font-medium">Restore names in replies</p>
                 <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  Restores recognized placeholders in displayed replies. Secret values and tool_calls arguments are never restored.
+                  Restores recognized placeholders in replies you see. Secret values and tool-call arguments are never restored.
                 </p>
               </div>
               <StatusPill tone={fw.maskEntities ? "green" : "neutral"}>
@@ -1292,14 +1276,8 @@ export function AppsFirewallView({
       <section aria-labelledby="card-activity-heading" className="cloak-card p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Card 3 · What Cloak blocked or sent
-            </p>
-            <h2 id="card-activity-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Recent Activity
+            <h2 id="card-activity-heading" className="text-[15px] font-semibold tracking-tight">
+              Activity
             </h2>
           </div>
           <p className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
@@ -1309,7 +1287,7 @@ export function AppsFirewallView({
 
         {activity.length === 0 ? (
           <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-            Nothing sent yet. Memory-only receipts appear here as apps or Chat send requests.
+            Nothing sent yet. Requests from apps and Chat show here, kept in memory only.
           </p>
         ) : (
           <div
@@ -1382,8 +1360,7 @@ export function AppsFirewallView({
           Collapsed Bottom Disclosure — Advanced & Connection Details
          ================================================================ */}
       <Disclosure
-        title="Advanced & Connection Details"
-        subtitle={`127.0.0.1:${state.doorPort} · MCP Privacy Firewall · Git Hook`}
+        title="Advanced"
         open={showAdvanced}
         onToggle={() => setShowAdvanced((v) => !v)}
       >
@@ -1412,7 +1389,7 @@ export function AppsFirewallView({
               <StatusPill tone={state.doorRunning ? "green" : "amber"}>
                 {state.doorRunning
                   ? `Open on 127.0.0.1:${state.doorPort}`
-                  : "Gateway stopped"}
+                  : "Closed"}
               </StatusPill>
               {doorCheck && (
                 <span className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
@@ -1436,20 +1413,20 @@ export function AppsFirewallView({
 
           <div className="space-y-1">
             <span className="text-[12px] font-medium block">
-              MCP Privacy Firewall ({state.firewallLevel === "paranoid" ? "Paranoid --read-only default" : "Stdio proxy"})
+              MCP Privacy Firewall
             </span>
             <CopySnippet
               value={mcpSnippet}
-              label="cloak mcp-proxy command"
+              label="MCP Privacy Firewall command"
               onCopied={onAnnounce}
             />
           </div>
 
           <div className="space-y-1">
-            <span className="text-[12px] font-medium block">Git Pre-Commit Secret Check</span>
+            <span className="text-[12px] font-medium block">Git Pre-Commit Check</span>
             <CopySnippet
               value="cloak scrub --install-hook"
-              label="cloak scrub --install-hook"
+              label="Git Pre-Commit Check command"
               onCopied={onAnnounce}
             />
           </div>
@@ -1460,7 +1437,7 @@ export function AppsFirewallView({
       <Modal
         open={showAddModal}
         title="Connect an app"
-        subtitle={`Issues a scoped API key for http://127.0.0.1:${state.doorPort}`}
+        subtitle="Creates an API key this app uses to reach Cloak."
         onClose={() => setShowAddModal(false)}
       >
         {createdApp ? (
@@ -1472,10 +1449,10 @@ export function AppsFirewallView({
                 border: "1px solid var(--status-green-border)",
               }}
             >
-              Issued scoped key for <strong>{createdApp.app.name}</strong>. Copy it now — Cloak stores only its hash and never displays the full key again.
+              Copy the API key for <strong>{createdApp.app.name}</strong> now: Cloak shows it only once. Click Rules… next to it later to change its destination or spending limit.
             </div>
             <div className="space-y-1">
-              <span className="text-[12px] font-medium block">One-time Cloak API Key</span>
+              <span className="text-[12px] font-medium block">API Key</span>
               <CopySnippet
                 value={createdApp.oneTimeApiKey}
                 label="Cloak API key"
@@ -1496,7 +1473,7 @@ export function AppsFirewallView({
           <form onSubmit={(e) => void handleCreateApp(e)} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="connect-app-name" className="text-[13px] font-medium block">
-                App or script name
+                Name
               </label>
               <input
                 id="connect-app-name"
@@ -1529,7 +1506,7 @@ export function AppsFirewallView({
                 Cancel
               </button>
               <button type="submit" className="cloak-btn-primary">
-                Issue Scoped Key
+                Create Key
               </button>
             </div>
           </form>
@@ -1553,7 +1530,7 @@ export function AppsFirewallView({
       <Modal
         open={Boolean(inspectingEntry)}
         title="What Cloak sent"
-        subtitle="Immutable memory-only redacted receipt — raw secrets are structurally omitted."
+        subtitle="Kept in memory only. Secrets are never included."
         onClose={() => setInspectingEntry(null)}
       >
         {inspectingEntry && (
@@ -1566,7 +1543,7 @@ export function AppsFirewallView({
               />
               <ReceiptMeta label="Destination" value={inspectingEntry.destinationHost} />
               <ReceiptMeta label="Cost" value={formatMicroUsd(inspectingEntry.costMicroUsd)} />
-              <ReceiptMeta label="Privacy posture" value={inspectingEntry.privacyMode} />
+              <ReceiptMeta label="Privacy" value={inspectingEntry.privacyMode} />
               <ReceiptMeta
                 label="Signature"
                 value={inspectingEntry.signatureStatus ?? "Not applicable"}
@@ -1575,7 +1552,7 @@ export function AppsFirewallView({
 
             {inspectingEntry.secretKinds.length > 0 && (
               <div className="space-y-1">
-                <span className="text-[12px] font-semibold">Detected secret classes</span>
+                <span className="text-[12px] font-semibold">Secrets found</span>
                 <div className="flex flex-wrap gap-1.5">
                   {inspectingEntry.secretKinds.map((kind) => (
                     <StatusPill key={kind} tone="red">
@@ -1587,7 +1564,7 @@ export function AppsFirewallView({
             )}
 
             <div className="space-y-1">
-              <span className="text-[12px] font-semibold">Redacted wire preview</span>
+              <span className="text-[12px] font-semibold">Redacted preview</span>
               <pre
                 className="font-mono-cloak whitespace-pre-wrap rounded-[8px] p-3 text-[12px]"
                 style={{

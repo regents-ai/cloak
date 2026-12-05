@@ -66,23 +66,14 @@ export function GeneralView({
     <div className="mx-auto max-w-[820px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">General</h1>
-        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          Two plain-English rules govern every AI chat, coding agent, MCP server, and Git hook on this PC.
-        </p>
       </header>
 
-      {/* Rule 1: Where AI can run */}
+      {/* Rule 1: Allowed connections */}
       <section aria-labelledby="rule-1-heading" className="cloak-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Rule 1 · Allowed connections
-            </p>
-            <h2 id="rule-1-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Where AI can run
+            <h2 id="rule-1-heading" className="text-[15px] font-semibold tracking-tight">
+              Allowed connections
             </h2>
           </div>
           <StatusPill
@@ -137,7 +128,7 @@ export function GeneralView({
 
           <div className="space-y-2">
             <p className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
-              {state.securityProfile === "privateCloud" ? "Guardrails" : "Blocked fail-closed"}
+              {state.securityProfile === "privateCloud" ? "Guardrails" : "Blocked"}
             </p>
             <ul className="space-y-1.5">
               {profileMeta.blocked.map((item) => (
@@ -163,13 +154,7 @@ export function GeneralView({
       <section aria-labelledby="rule-2-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Rule 2 · Protection level
-            </p>
-            <h2 id="rule-2-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
+            <h2 id="rule-2-heading" className="text-[15px] font-semibold tracking-tight">
               Cloak Firewall
             </h2>
           </div>
@@ -188,7 +173,7 @@ export function GeneralView({
                   onClick={() => void onSelectPreset("standard")}
                   className="cloak-btn-secondary"
                 >
-                  Reset to Standard
+                  Reset
                 </button>
               </>
             ) : (
@@ -277,10 +262,10 @@ export function GeneralView({
         <div className="flex items-center justify-between gap-4 p-4">
           <div className="min-w-0">
             <h2 id="prefs-heading" className="text-[14px] font-semibold">
-              Floating Quick Bar
+              Quick Bar
             </h2>
             <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-              Summon Cloak over any Windows app for instant 0ms local secret scrubbing and private replies.
+              Ask Cloak from any app, or clean secrets out of pasted text before you share it.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -307,7 +292,7 @@ export function GeneralView({
               className="cloak-btn-secondary inline-flex items-center gap-1.5"
             >
               <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
-              Preview Tripwire
+              Preview Alert
             </button>
           </div>
         </div>

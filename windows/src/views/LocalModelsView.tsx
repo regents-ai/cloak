@@ -39,13 +39,7 @@ interface LocalModelsViewProps {
   onAnnounce: (msg: string) => void;
 }
 
-const STANDARD_LOOPBACK_PORTS = [
-  { name: "Ollama", endpoint: "127.0.0.1:11434" },
-  { name: "LM Studio", endpoint: "127.0.0.1:1234" },
-  { name: "llama-server", endpoint: "127.0.0.1:8080" },
-  { name: "Splash", endpoint: "127.0.0.1:8000" },
-  { name: "Jan", endpoint: "127.0.0.1:1337" },
-];
+const STANDARD_LOCAL_SERVERS = ["Ollama", "LM Studio", "llama-server", "Splash", "Jan"];
 
 function extractHostPort(baseUrl: string): string {
   try {
@@ -170,8 +164,8 @@ export function LocalModelsView({
       setLastScannedAt(new Date().toLocaleTimeString());
       onAnnounce(
         found.length > 0
-          ? `Discovered ${found.length} loopback AI server(s)`
-          : "No local AI servers detected on 127.0.0.1"
+          ? `Found ${found.length} local AI server(s)`
+          : "No local AI servers found"
       );
     } catch (err) {
       setServerError(String(err));
@@ -203,7 +197,7 @@ export function LocalModelsView({
       const next = await cloakIpc.setLocalServer(null, modelName);
       onStateUpdated(next);
       await onRefreshServers();
-      onAnnounce(`Selected built-in GGUF model ${modelName}`);
+      onAnnounce(`Using built-in model ${modelName}`);
     } catch (err) {
       setServerError(String(err));
     } finally {
@@ -217,7 +211,7 @@ export function LocalModelsView({
     try {
       await cloakIpc.downloadGgufModel(model.id);
       await refreshCatalogAndRuntime();
-      onAnnounce(`Downloaded and verified SHA-256 for ${model.name}`);
+      onAnnounce(`Downloaded and checked ${model.name}`);
     } catch (err) {
       setCatalogError(String(err));
     } finally {
@@ -236,7 +230,7 @@ export function LocalModelsView({
         return next;
       });
       await refreshCatalogAndRuntime();
-      onAnnounce(`Deleted local weights for ${model.name}`);
+      onAnnounce(`Deleted ${model.name} from this PC`);
     } catch (err) {
       setCatalogError(String(err));
     } finally {
@@ -268,7 +262,7 @@ export function LocalModelsView({
       const status = await cloakIpc.stopManagedLlama();
       setManagedLlama(status);
       await onRefreshServers();
-      onAnnounce("Stopped managed llama-server");
+      onAnnounce("Stopped the local model");
     } catch (err) {
       setCatalogError(String(err));
     } finally {
@@ -290,7 +284,7 @@ export function LocalModelsView({
       setManualFolderPath("");
       setShowManualFolderModal(false);
       onAnnounce(
-        `Indexed ${added.name} (${added.fileCount} files, ${added.chunkCount} chunks)`
+        `Indexed ${added.name} (${added.fileCount} files, ${added.chunkCount} passages)`
       );
     } catch (err) {
       setRagError(String(err));
@@ -315,7 +309,7 @@ export function LocalModelsView({
     try {
       const updated = await cloakIpc.reindexRagFolder(folder.id);
       await onRefreshRag();
-      onAnnounce(`Reindexed ${updated.name} (${updated.chunkCount} chunks)`);
+      onAnnounce(`Reindexed ${updated.name} (${updated.chunkCount} passages)`);
     } catch (err) {
       setRagError(String(err));
     } finally {
@@ -423,8 +417,8 @@ export function LocalModelsView({
                     disabled={llamaBusy || !catalog?.llamaServerAvailable || !model.filename.toLowerCase().endsWith(".gguf")}
                     title={
                       catalog?.llamaServerAvailable
-                        ? "Launch managed loopback llama-server for this GGUF"
-                        : "llama-server.exe not detected yet"
+                        ? "Run this model on this PC"
+                        : "Engine unavailable"
                     }
                     onClick={() => void handleStartLlama(model)}
                     className="cloak-btn-primary inline-flex items-center gap-1"
@@ -437,7 +431,7 @@ export function LocalModelsView({
                   type="button"
                   disabled={isDeleting || isRunningHere}
                   aria-label={`Delete ${model.name}`}
-                  title={isRunningHere ? "Stop llama-server before deleting" : "Delete local GGUF file"}
+                  title={isRunningHere ? "Stop the model before deleting it" : "Delete from this PC"}
                   onClick={() => void handleDeleteModel(model)}
                   className="cloak-btn-secondary inline-flex items-center gap-1"
                 >
@@ -499,7 +493,7 @@ export function LocalModelsView({
               Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
             </span>
             <span>
-              Working RAM/VRAM: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
+              Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
             </span>
             <span>
               Tested context: <strong>{model.testedContext}</strong>
@@ -515,7 +509,7 @@ export function LocalModelsView({
                   color: "var(--status-green)",
                 }}
               >
-                mmproj Vision
+                Vision
               </span>
             )}
             {model.capabilities.map((cap) => (
@@ -540,9 +534,6 @@ export function LocalModelsView({
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
         <h1 className="text-[22px] font-semibold tracking-tight">Local Models</h1>
-        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
-          SHA-256-pinned GGUF runtime (<code className="font-mono-cloak">llama.cpp b12858</code> + <code className="font-mono-cloak">libmtmd</code>), loopback server auto-discovery, and offline Obsidian/folder RAG.
-        </p>
       </header>
 
       {/* ================================================================
@@ -551,14 +542,8 @@ export function LocalModelsView({
       <section aria-labelledby="gguf-catalog-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Managed Loopback Runtime · SHA-256 Verified Downloads
-            </p>
-            <h2 id="gguf-catalog-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Built-in GGUF Models
+            <h2 id="gguf-catalog-heading" className="text-[15px] font-semibold tracking-tight">
+              Built-in Models
             </h2>
           </div>
 
@@ -639,8 +624,8 @@ export function LocalModelsView({
 
             {specialistModels.length > 0 && (
               <Disclosure
-                title="More models & specialist variants"
-                subtitle={`${specialistModels.length} GGUF packages (incl. Inkling 2 Mini Cyber IQ4_NL & Q6_K)`}
+                title="More models"
+                subtitle={`${specialistModels.length} models`}
                 open={showMoreModels}
                 onToggle={() => setShowMoreModels((v) => !v)}
               >
@@ -665,14 +650,8 @@ export function LocalModelsView({
       <section aria-labelledby="loopback-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              127.0.0.1 Only · Zero Duplicate Downloads
-            </p>
-            <h2 id="loopback-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Local Server Auto-Discovery
+            <h2 id="loopback-heading" className="text-[15px] font-semibold tracking-tight">
+              Local Servers
             </h2>
           </div>
 
@@ -685,7 +664,7 @@ export function LocalModelsView({
                 }
                 className="cloak-btn-secondary"
               >
-                Switch to built-in GGUF
+                Use Built-in
               </button>
             )}
             <button
@@ -698,13 +677,13 @@ export function LocalModelsView({
                 aria-hidden="true"
                 className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`}
               />
-              {scanning ? "Scanning…" : "Rescan 127.0.0.1"}
+              {scanning ? "Scanning…" : "Rescan"}
             </button>
           </div>
         </div>
 
         <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          Probes loopback ports only (zero LAN or internet traffic).{" "}
+          Looks only on this PC, never your network or the internet.{" "}
           {lastScannedAt ? `Last scanned at ${lastScannedAt}.` : ""}
         </p>
 
@@ -723,25 +702,22 @@ export function LocalModelsView({
             }}
           >
             <p className="text-[13px] font-medium">
-              No local OpenAI-compatible AI server detected on 127.0.0.1 yet.
+              No local AI server found yet.
             </p>
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Start any local server below and click <strong>Rescan 127.0.0.1</strong> to route Chat and Connected Apps through your existing weights at $0:
+              Start one of these apps, then click <strong>Rescan</strong> to use its models in Chat and Connected Apps for $0:
             </p>
             <div className="flex flex-wrap gap-2 pt-0.5">
-              {STANDARD_LOOPBACK_PORTS.map((port) => (
+              {STANDARD_LOCAL_SERVERS.map((name) => (
                 <span
-                  key={port.name}
+                  key={name}
                   className="inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px]"
                   style={{
                     background: "var(--bg-card)",
                     border: "1px solid var(--border-hairline)",
                   }}
                 >
-                  <span className="font-medium">{port.name}</span>
-                  <code className="font-mono-cloak tabular-nums" style={{ color: "var(--text-muted)" }}>
-                    {port.endpoint}
-                  </code>
+                  <span className="font-medium">{name}</span>
                 </span>
               ))}
             </div>
@@ -793,7 +769,7 @@ export function LocalModelsView({
 
                   {srv.models.length === 0 ? (
                     <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                      Server responded on {hostPort} with no models loaded yet.
+                      This server has no models loaded yet.
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
@@ -849,14 +825,8 @@ export function LocalModelsView({
       <section aria-labelledby="rag-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p
-              className="text-[11px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              100% Offline SQLite FTS5 · ReadDirectoryChangesW Live Watch
-            </p>
-            <h2 id="rag-heading" className="mt-0.5 text-[15px] font-semibold tracking-tight">
-              Local Folders &amp; Obsidian Notes (RAG)
+            <h2 id="rag-heading" className="text-[15px] font-semibold tracking-tight">
+              Local Folders
             </h2>
           </div>
 
@@ -884,7 +854,7 @@ export function LocalModelsView({
         </div>
 
         <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-          Indexes Markdown, Obsidian frontmatter <code className="font-mono-cloak">#tags</code>, <code className="font-mono-cloak">[[wikilinks]]</code>, and plain text locally while skipping <code className="font-mono-cloak">.env</code>, keys, <code className="font-mono-cloak">.git</code>, and <code className="font-mono-cloak">.obsidian</code>. Your local files never leave this PC.
+          Indexes Markdown and plain-text notes, with their tags and links. Skips <code className="font-mono-cloak">.env</code> files, keys, <code className="font-mono-cloak">.git</code> and <code className="font-mono-cloak">.obsidian</code>. Your files never leave this PC.
         </p>
 
         {ragError && (
@@ -902,7 +872,7 @@ export function LocalModelsView({
               color: "var(--text-secondary)",
             }}
           >
-            No local folders or Obsidian vaults attached yet. Click <strong>Add folder…</strong> to index notes for grounded Local Chat answers with exact line citations.
+            No folders yet. Click <strong>Add folder…</strong> so Local Chat can answer from your notes and cite the exact lines.
           </div>
         ) : (
           <div
@@ -986,7 +956,7 @@ export function LocalModelsView({
                       <strong>{folder.fileCount}</strong> files
                     </span>
                     <span>
-                      <strong>{folder.chunkCount}</strong> chunks
+                      <strong>{folder.chunkCount}</strong> passages
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Hash aria-hidden="true" className="h-3 w-3" />
@@ -994,7 +964,7 @@ export function LocalModelsView({
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Link2 aria-hidden="true" className="h-3 w-3" />
-                      <strong>{folder.wikilinkCount}</strong> wikilinks
+                      <strong>{folder.wikilinkCount}</strong> links
                     </span>
                     {folder.lastIndexedAt && (
                       <span style={{ color: "var(--text-muted)" }}>
@@ -1015,7 +985,7 @@ export function LocalModelsView({
         >
           <form onSubmit={(e) => void handleSearchRag(e)} className="space-y-1.5">
             <label htmlFor="rag-search-input" className="text-[12.5px] font-semibold block">
-              Instant local search preview (BM25 · 0 bytes leave this PC)
+              Search notes
             </label>
             <div className="flex gap-2">
               <input
@@ -1026,8 +996,8 @@ export function LocalModelsView({
                 disabled={ragFolders.length === 0}
                 placeholder={
                   ragFolders.length === 0
-                    ? "Attach a folder above to test local search…"
-                    : "Search notes, #tags, or [[wikilinks]]…"
+                    ? "Add a folder to search it…"
+                    : "Search words, #tags or [[links]]…"
                 }
                 className="cloak-input flex-1"
               />
@@ -1046,7 +1016,7 @@ export function LocalModelsView({
             <div className="space-y-2">
               {searchHits.length === 0 ? (
                 <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-                  No local chunks matched &ldquo;{searchQuery}&rdquo;.
+                  No matches for &ldquo;{searchQuery}&rdquo;.
                 </p>
               ) : (
                 searchHits.map((hit, idx) => (
@@ -1076,7 +1046,7 @@ export function LocalModelsView({
                         className="tabular-nums text-[11px]"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        BM25 {hit.score.toFixed(2)}
+                        Score {hit.score.toFixed(2)}
                       </span>
                     </div>
 
@@ -1123,8 +1093,8 @@ export function LocalModelsView({
       {/* Manual Folder Path Modal (Fallback + Power-User Entry) */}
       <Modal
         open={showManualFolderModal}
-        title="Add local folder or Obsidian vault"
-        subtitle="Indexed 100% locally in SQLite FTS5 — .env, private keys, and .git are excluded."
+        title="Add Folder"
+        subtitle="Indexed on this PC. Skips .env files, private keys and .git."
         onClose={() => setShowManualFolderModal(false)}
       >
         <form
@@ -1136,7 +1106,7 @@ export function LocalModelsView({
         >
           <div className="space-y-1.5">
             <label htmlFor="manual-rag-path" className="text-[13px] font-medium block">
-              Folder path on this PC
+              Folder path
             </label>
             <input
               id="manual-rag-path"
