@@ -216,7 +216,7 @@ export function WelcomeTour({
                   boxed
                   icon={<ShieldCheck aria-hidden="true" className="h-5 w-5" style={{ color: "var(--status-blue)" }} />}
                   title="Privacy Shield"
-                  detail={`Secret Tripwire blocks leaked API keys, private words are masked, and in Chat the eye shows exactly what Cloak sent to ${providers}.`}
+                  detail={`Secret Tripwire blocks leaked API keys, private words are masked, and you can review exact cloud prompts before sending to ${providers}.`}
                   action={
                     <button type="button" className="cloak-btn-secondary" disabled={!cloudAllowed} onClick={() => onOpen("cloud")}>
                       Private Cloud…

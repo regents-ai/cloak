@@ -14,6 +14,7 @@ import type {
   ChatTurnFailure,
   ChatTurnRequest,
   ChatTurnResponse,
+  ChatTurnReview,
   ConnectedAppDto,
   CreatedAppResponse,
   DetectedCodingTool,
@@ -35,6 +36,7 @@ import type {
   RagCitationDto,
   RagFolderDto,
   RagHitDto,
+  ResponseEffort,
   ScrubPreviewResult,
   SecurityProfile,
   SentRequest,
@@ -280,6 +282,16 @@ function browserScrub(
   return { scrubbed, secretCount, secretKinds, entityCount };
 }
 
+/** Why the secret scan stopped a cloud turn, as the back end words it. */
+function secretBlockReason(scrub: ScrubPreviewResult): string {
+  const secrets = scrub.secretCount === 1 ? "1 secret" : `${scrub.secretCount} secrets`;
+  return `Blocked before leaving this PC: detected ${secrets} (${scrub.secretKinds.join(", ")}). Scrub secrets or switch to Local AI.`;
+}
+
+/** Said when a reviewed request changed before it was sent, as the back end words it. */
+const REVIEW_CHANGED =
+  "The text, route, or context changed after preview. Review the updated request before sending.";
+
 /** Waits `ms`, ending early when `stop` fires: true if the wait ran its course. */
 function waitUnlessStopped(ms: number, stop: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -457,6 +469,7 @@ class BrowserMockBackend {
       chatModels: {},
       privateWords: "",
       localVoiceAutoSpeak: false,
+      responseEffort: "medium",
       welcomed: false,
       spendPolicy: {
         enabled: true,
@@ -595,12 +608,14 @@ class BrowserMockBackend {
         kind: "Ollama",
         baseUrl: "http://127.0.0.1:11434",
         models: ["qwen3:8b", "inkling2-mini:2.6bpw", "llama3.3:70b-q4"],
+        effortModels: ["qwen3:8b", "inkling2-mini:2.6bpw"],
         active: true,
       },
       {
         kind: "LM Studio",
         baseUrl: "http://127.0.0.1:1234",
         models: ["qwen3.5-4b-instruct", "deepseek-r1-distill-qwen-14b"],
+        effortModels: ["qwen3.5-4b-instruct", "deepseek-r1-distill-qwen-14b"],
         active: false,
       },
     ];
@@ -681,7 +696,7 @@ class BrowserMockBackend {
           downloadGb: 8.4,
           workingMemoryGb: 10.2,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools"],
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: true,
           installed: true,
@@ -698,7 +713,7 @@ class BrowserMockBackend {
           downloadGb: 3.1,
           workingMemoryGb: 4.6,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools"],
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: true,
@@ -732,7 +747,7 @@ class BrowserMockBackend {
           downloadGb: 7.8,
           workingMemoryGb: 9.4,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools"],
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -749,7 +764,7 @@ class BrowserMockBackend {
           downloadGb: 13.6,
           workingMemoryGb: 16.0,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools"],
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -766,7 +781,7 @@ class BrowserMockBackend {
           downloadGb: 20.4,
           workingMemoryGb: 23.6,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools"],
+          capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -997,6 +1012,11 @@ class BrowserMockBackend {
 
   setLocalVoiceAutoSpeak(enabled: boolean): AppStateSnapshot {
     this.state.localVoiceAutoSpeak = enabled;
+    return this.recompute();
+  }
+
+  setResponseEffort(effort: ResponseEffort): AppStateSnapshot {
+    this.state.responseEffort = effort;
     return this.recompute();
   }
 
@@ -1233,32 +1253,54 @@ class BrowserMockBackend {
     this.chatStops.get(turnId)?.abort();
   }
 
+  /** The checks and secret scan a turn gets before anything leaves, shared by a review and a send. */
+  private prepareTurn(request: ChatTurnRequest): ScrubPreviewResult {
+    const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
+    if (request.route !== "local" && attached.length > 0) {
+      throw new Error("Invalid input: Attached files stay on this PC. Use them in a Local AI chat.");
+    }
+    return browserScrub(
+      [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
+      this.state.firewallSnapshot.maskEntities,
+      this.state.privateWords,
+    );
+  }
+
+  private blocksBeforeSend(request: ChatTurnRequest, scrub: ScrubPreviewResult): boolean {
+    return (
+      request.route !== "local" &&
+      this.state.firewallSnapshot.blockSecrets &&
+      scrub.secretCount > 0 &&
+      !request.allowScrubAndSend
+    );
+  }
+
+  reviewChatTurn(request: ChatTurnRequest): ChatTurnReview {
+    if (request.route === "local") throw new Error("Invalid input: Local AI requests stay on this PC.");
+    const scrub = this.prepareTurn(request);
+    if (this.blocksBeforeSend(request, scrub)) return { state: "blocked", reason: secretBlockReason(scrub) };
+    const sent = this.sentRequestFor(request, scrub);
+    const earlier = request.history.map((m) => ({
+      role: m.role,
+      content: browserScrub(m.content, this.state.firewallSnapshot.maskEntities, this.state.privateWords).scrubbed,
+    }));
+    const fingerprint = JSON.stringify([sent.route, sent.viaTor, sent.model, sent.message, earlier]);
+    return { state: "ready", request: sent, earlier, fingerprint };
+  }
+
   private async answerChatTurn(
     request: ChatTurnRequest,
     onReply: (piece: string) => void,
     stop: AbortSignal,
   ): Promise<ChatTurnResponse> {
-    const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
-    if (request.route !== "local" && attached.length > 0) {
-      throw new Error("Invalid input: Attached files stay on this PC. Use them in a Local AI chat.");
-    }
     const fw = this.state.firewallSnapshot;
-    const scrub = browserScrub(
-      [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
-      fw.maskEntities,
-      this.state.privateWords,
-    );
+    const scrub = this.prepareTurn(request);
     const earlier = `Received ${request.history.length} earlier message${request.history.length === 1 ? "" : "s"} from this chat.`;
     const id = request.turnId;
     const timestamp = new Date().toISOString();
 
-    if (
-      request.route !== "local" &&
-      fw.blockSecrets &&
-      scrub.secretCount > 0 &&
-      !request.allowScrubAndSend
-    ) {
-      const reason = `Blocked before leaving this PC: detected ${scrub.secretCount} secret(s) (${scrub.secretKinds.join(", ")}). Scrub secrets or switch to Local AI.`;
+    if (this.blocksBeforeSend(request, scrub)) {
+      const reason = secretBlockReason(scrub);
       this.activity.unshift({
         id,
         timestamp,
@@ -1296,6 +1338,14 @@ class BrowserMockBackend {
         failure: null,
         stopped: false,
       };
+    }
+
+    // A reviewed request goes out only as the person saw it.
+    if (request.route !== "local" && request.reviewed !== undefined) {
+      const review = this.reviewChatTurn({ ...request, reviewed: undefined });
+      if (review.state !== "ready" || review.fingerprint !== request.reviewed) {
+        throw new Error(`Invalid input: ${REVIEW_CHANGED}`);
+      }
     }
 
     // Preview failures: Direct Venice without a saved key stops before sending; with a
@@ -2236,6 +2286,11 @@ export const cloakIpc = {
       ? invoke("set_local_voice_auto_speak", { enabled })
       : Promise.resolve(mock.setLocalVoiceAutoSpeak(enabled)),
 
+  setResponseEffort: (effort: ResponseEffort): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_response_effort", { effort })
+      : Promise.resolve(mock.setResponseEffort(effort)),
+
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>
     isTauriRuntime() ? invoke("mark_welcomed") : Promise.resolve(mock.markWelcomed()),
@@ -2324,6 +2379,12 @@ export const cloakIpc = {
     pieces.onmessage = onReply;
     return invoke("send_chat_turn", { request, onReply: pieces });
   },
+
+  /** The exact request a cloud turn would send, worked out on this PC with nothing sent. */
+  reviewChatTurn: (request: ChatTurnRequest): Promise<ChatTurnReview> =>
+    isTauriRuntime()
+      ? invoke("review_chat_turn", { request })
+      : Promise.resolve().then(() => mock.reviewChatTurn(request)),
 
   /** The text of a file attached to a Chat message, read on this PC. */
   readChatAttachment: (path: string): Promise<ChatAttachment> =>

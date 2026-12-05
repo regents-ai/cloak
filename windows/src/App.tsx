@@ -24,6 +24,7 @@ import {
   type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
+  type ResponseEffort,
   type SecurityProfile,
   type SpendPolicyPatch,
   type TripwireDecision,
@@ -262,6 +263,14 @@ function MainShell() {
       const next = await cloakIpc.setLocalVoiceAutoSpeak(enabled);
       setState(next);
       announce(enabled ? "New replies will be read aloud" : "New replies won’t be read aloud");
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
+  const handleSetResponseEffort = async (effort: ResponseEffort) => {
+    try {
+      setState(await cloakIpc.setResponseEffort(effort));
     } catch (err) {
       announce(String(err));
     }
@@ -582,7 +591,10 @@ function MainShell() {
             phase3Status={phase3Status}
             onRefreshState={refreshAll}
             onRefreshLocalServers={refreshLocalServers}
+            onUpdateRule={handleUpdateRule}
+            onSetResponseEffort={handleSetResponseEffort}
             onOpenGeneral={() => setSection("general")}
+            onOpenLocalModels={() => setSection("local")}
             onOpenPrivateCloud={() => setSection("cloud")}
             onAnnounce={announce}
             openRequest={chatRequest}

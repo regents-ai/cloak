@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
+  AudioWaveform,
   BookOpen,
+  Brain,
   CheckCircle2,
   ChevronDown,
   CircleStop,
   Cpu,
   Eraser,
+  Eye,
+  Gauge,
   Hash,
+  LoaderCircle,
   Lock,
   Paperclip,
   Send,
@@ -18,7 +23,9 @@ import {
   TriangleAlert,
   Undo2,
   Volume2,
+  Waypoints,
   X,
+  Zap,
 } from "lucide-react";
 import {
   DOOR_ROUTE_META,
@@ -28,13 +35,18 @@ import {
   type ChatAttachment,
   type ChatHistoryMessage,
   type ChatTurnFailure,
+  type ChatTurnRequest,
   type ChatTurnResponse,
+  type ChatTurnReview,
   type DiscoveredLocalServerDto,
   type DoorRoute,
+  type FirewallRulePatch,
+  type GgufModelStatusDto,
   type ManagedLlamaStatusDto,
   type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
+  type ResponseEffort,
   type ScrubPreviewResult,
   type TokenCounts,
 } from "../types/cloak";
@@ -75,7 +87,14 @@ import { AttachmentChip } from "../components/ChatAttachments";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
-import { PendingTurnRow, SentButton, SentDialog, SignatureLine, signatureBorder } from "../components/ChatTurnDetails";
+import {
+  PendingTurnRow,
+  ReviewDialog,
+  SentButton,
+  SentDialog,
+  SignatureLine,
+  signatureBorder,
+} from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
 
 interface ChatViewProps {
@@ -87,7 +106,10 @@ interface ChatViewProps {
   phase3Status: Phase3RuntimeStatusDto | null;
   onRefreshState: () => Promise<void>;
   onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>;
+  onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
+  onSetResponseEffort: (effort: ResponseEffort) => Promise<void>;
   onOpenGeneral: () => void;
+  onOpenLocalModels: () => void;
   onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
   openRequest: ChatOpenRequest | null;
@@ -134,6 +156,14 @@ const STARTER_PROMPTS = [
   },
 ];
 
+/** A turn ready to send: the question shown in the chat and its request. */
+interface DraftTurn {
+  question: ChatMessage;
+  resend: ChatResend;
+}
+
+type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
+
 interface ModelChoice {
   key: string;
   label: string;
@@ -141,6 +171,10 @@ interface ModelChoice {
   model: string;
   /** The loopback server a Local AI model runs on. */
   serverBaseUrl?: string;
+  /** The id of one of Cloak's built-in models. */
+  builtInId?: string;
+  /** The model reads a response effort. */
+  effort?: boolean;
 }
 
 function cloudChoices(route: CloudRoute, rows: ModelRow[]): ModelChoice[] {
@@ -289,6 +323,92 @@ function ReadAloudButton({ reading, onClick }: { reading: boolean; onClick: () =
   );
 }
 
+/**
+ * A round switch under the message box, green while on, as the Mac's
+ * `CompactPrivacyToggleButton` (`MenuPanel.swift:1103`). Without `onToggle` it
+ * only shows a setting that cannot be changed here.
+ */
+function PrivacyToggle({
+  label,
+  on,
+  busy = false,
+  tip,
+  icon,
+  onToggle,
+}: {
+  label: string;
+  on: boolean;
+  busy?: boolean;
+  tip: string;
+  icon: ReactNode;
+  onToggle?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={`${label}: ${on ? "on" : "off"}`}
+      aria-disabled={onToggle ? undefined : true}
+      title={tip}
+      onClick={onToggle}
+      className={`inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-colors duration-150 ${onToggle ? "cursor-pointer" : "cursor-default"}`}
+      style={
+        on
+          ? {
+              background: "var(--status-green-bg)",
+              border: "1px solid var(--status-green-border)",
+              color: "var(--status-green)",
+            }
+          : {
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+              color: "var(--text-secondary)",
+            }
+      }
+    >
+      {busy ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : icon}
+    </button>
+  );
+}
+
+/** The Mac's response efforts (`LocalLlama.swift:82`), with its symbols. */
+const EFFORTS: Record<ResponseEffort, { title: string; detail: string; icon: typeof Zap }> = {
+  low: { title: "Quick", detail: "Brief reasoning for quick everyday replies", icon: Zap },
+  medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing", icon: Gauge },
+  high: { title: "Thorough", detail: "Thorough reasoning for hard math, debugging, and architecture", icon: Brain },
+};
+
+/** The Mac's Response effort menu (`ChatView.swift:2822`), for a local model that reads one. */
+function EffortMenu({ effort, onChange }: { effort: ResponseEffort; onChange: (effort: ResponseEffort) => void }) {
+  const { detail, icon: Icon } = EFFORTS[effort];
+  return (
+    <span className="relative inline-flex items-center">
+      <Icon
+        aria-hidden="true"
+        className="pointer-events-none absolute left-2.5 h-3.5 w-3.5"
+        style={{ color: "var(--text-secondary)" }}
+      />
+      <select
+        aria-label="Response effort"
+        title={`Response effort: ${detail}`}
+        value={effort}
+        onChange={(e) => onChange(e.target.value as ResponseEffort)}
+        className="appearance-none rounded-full py-1 pl-7 pr-2.5 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+        style={{
+          background: "var(--bg-card-subtle)",
+          border: "1px solid var(--border-hairline)",
+          color: "var(--text-secondary)",
+        }}
+      >
+        {(Object.keys(EFFORTS) as ResponseEffort[]).map((value) => (
+          <option key={value} value={value}>
+            {EFFORTS[value].title}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+}
+
 export function ChatView({
   history,
   state,
@@ -298,7 +418,10 @@ export function ChatView({
   phase3Status,
   onRefreshState,
   onRefreshLocalServers,
+  onUpdateRule,
+  onSetResponseEffort,
   onOpenGeneral,
+  onOpenLocalModels,
   onOpenPrivateCloud,
   onAnnounce,
   openRequest,
@@ -333,6 +456,12 @@ export function ChatView({
   const [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<unknown>>());
   const [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null);
+  /** Cloak's built-in models, as Local Models lists them. */
+  const [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]);
+  /** Built-in models being downloaded now, by id. */
+  const [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
+  /** The built-in model Cloak is starting, by name. */
+  const [starting, setStarting] = useState<string | null>(null);
   const [looking, setLooking] = useState(false);
   const lookGen = useRef(0);
   const [useRag, setUseRag] = useState(true);
@@ -341,6 +470,10 @@ export function ChatView({
   const [deleting, setDeleting] = useState<string | null>(null);
   /** The turn whose sent request is open. */
   const [sentFor, setSentFor] = useState<string | null>(null);
+  /** The open review of the message box; `stale` once it changed after the review was shown. */
+  const [review, setReview] = useState<{ ready: ReadyReview; stale: boolean } | null>(null);
+  /** Cloak is working out the request to review. */
+  const [reviewBusy, setReviewBusy] = useState(false);
   const [modelFocus, setModelFocus] = useState(0);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
@@ -491,14 +624,52 @@ export function ChatView({
     const gen = ++lookGen.current;
     setLooking(true);
     try {
-      const [, status] = await Promise.all([onRefreshLocalServers(), cloakIpc.getManagedLlamaStatus()]);
-      if (gen === lookGen.current) setManaged(status);
+      const [, status, catalog] = await Promise.all([
+        onRefreshLocalServers(),
+        cloakIpc.getManagedLlamaStatus(),
+        cloakIpc.listGgufCatalog(),
+      ]);
+      if (gen === lookGen.current) {
+        setManaged(status);
+        setBuiltIns(catalog.models);
+      }
     } catch (err) {
       setError({ chat: chat.id, text: String(err) });
     } finally {
       if (gen === lookGen.current) setLooking(false);
     }
   };
+
+  // A download from Local Models shows as Downloading… here, and its model as Ready once it is checked.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    void cloakIpc
+      .onModelDownloadProgress((ev) => {
+        const underWay = ev.phase === "downloading" || ev.phase === "verifying";
+        setDownloading((prev) => {
+          if (prev.has(ev.modelId) === underWay) return prev;
+          const next = new Set(prev);
+          if (underWay) next.add(ev.modelId);
+          else next.delete(ev.modelId);
+          return next;
+        });
+        if (ev.phase === "complete") {
+          cloakIpc
+            .listGgufCatalog()
+            .then((catalog) => setBuiltIns(catalog.models))
+            .catch(() => undefined);
+        }
+      })
+      .then((fn) => {
+        if (gone) fn();
+        else unlisten = fn;
+      });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, []);
 
   /** The model list is in view: read what it shows when it has not read yet, as the Mac does when its list opens. */
   const onModelsShown = useEffectEvent(() => {
@@ -538,16 +709,26 @@ export function ChatView({
     switch (route) {
       case "local": {
         if (looking) return { rows: [], red: [], status: "Looking for models on this PC…", note: null };
+        // As on the Mac (`ChatView.swift:3546`): the recommended model and those on this PC, downloading or running; all of them when none is.
+        const offered = builtIns.filter((m) => m.installed || m.filename.toLowerCase().endsWith(".gguf"));
+        const kept = offered.filter(
+          (m) => m.recommended || m.installed || downloading.has(m.id) || (managed?.running && managed.modelId === m.id),
+        );
         const rows: ModelChoice[] = [
-          ...(managed?.running && managed.modelName && managed.baseUrl
-            ? [{
-                key: `local::${managed.baseUrl}::${managed.modelName}`,
-                label: managed.modelName,
-                detail: "Ready",
-                model: managed.modelName,
-                serverBaseUrl: managed.baseUrl,
-              }]
-            : []),
+          ...(kept.length > 0 ? kept : offered).map((m) => {
+            const tags = [m.installed ? "Ready" : downloading.has(m.id) ? "Downloading…" : "Download needed"];
+            if (m.hasVisionMmproj) tags.push("Vision");
+            if (m.capabilities.includes("Coding tools")) tags.push("Tools");
+            const detail = tags.join(" · ");
+            return {
+              key: `builtin::${m.id}`,
+              label: `${m.name} · ${detail}`,
+              detail,
+              model: m.name,
+              builtInId: m.id,
+              effort: m.capabilities.includes("Thinking depth"),
+            };
+          }),
           ...localServers.flatMap((srv) =>
             srv.models.map((m) => ({
               key: `local::${srv.baseUrl}::${m}`,
@@ -555,6 +736,7 @@ export function ChatView({
               detail: srv.baseUrl,
               model: m,
               serverBaseUrl: srv.baseUrl,
+              effort: srv.effortModels.includes(m),
             })),
           ),
         ];
@@ -587,7 +769,7 @@ export function ChatView({
         return { rows, red: [], status: rows.length === 0 ? "Start Cloak to load zkAPI models." : null, note: null };
       }
     }
-  }, [route, looking, managed, localServers, lists, nearFailed]);
+  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed]);
 
   /** The model a turn is sent with; empty when Venice or zkAPI has listed none yet. */
   const activeModel = (() => {
@@ -767,12 +949,29 @@ export function ChatView({
     const choice = shownChoices.find((c) => c.key === key);
     if (!choice) return;
     if (route === "local") {
-      if (choice.serverBaseUrl === undefined) return;
+      const builtIn = builtIns.find((m) => m.id === choice.builtInId);
+      // A built-in model not on this PC yet opens Local Models to download it, as on the Mac.
+      if (builtIn && !builtIn.installed) {
+        onOpenLocalModels();
+        return;
+      }
+      const running = builtIn !== undefined && managed?.running && managed.modelId === builtIn.id ? managed.baseUrl : null;
       try {
-        await cloakIpc.setLocalServer(choice.serverBaseUrl, choice.model);
+        if (builtIn && running === null) {
+          setStarting(builtIn.name);
+          const status = await cloakIpc.startManagedLlama(builtIn.id);
+          setManaged(status);
+          onAnnounce(status.summary);
+        } else {
+          const baseUrl = running ?? choice.serverBaseUrl;
+          if (baseUrl === undefined) return;
+          await cloakIpc.setLocalServer(baseUrl, choice.model);
+        }
         await onRefreshState();
       } catch (err) {
         setError({ chat: chat.id, text: String(err) });
+      } finally {
+        setStarting(null);
       }
       return;
     }
@@ -786,6 +985,7 @@ export function ChatView({
 
   const closeDelete = useCallback(() => setDeleting(null), []);
   const closeSent = useCallback(() => setSentFor(null), []);
+  const closeReview = useCallback(() => setReview(null), []);
   // The dialog follows its turn from waiting to the reply that answers it.
   const sentReply = sentFor === null ? undefined : messages.find((m) => m.sentRequest?.turnId === sentFor);
   const sentShown =
@@ -928,13 +1128,31 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag]);
 
-  /** One request for `question` in `chatId`. `before` is the transcript the model may see again. */
+  /** The request for `resend`, with the transcript `before` the model may see again. */
+  const turnRequest = (
+    resend: ChatResend,
+    before: ChatMessage[],
+    turnId: string,
+    reviewed?: string,
+  ): ChatTurnRequest => ({
+    ...resend,
+    turnId,
+    history: earlierMessages(before),
+    useRag: ragFolders.length > 0 ? useRag : false,
+    reviewed,
+  });
+
+  /**
+   * One request for `question` in `chatId`. `before` is the transcript the model
+   * may see again; `reviewed` is the fingerprint of the request the person reviewed.
+   */
   const ask = async (
     chatId: string,
     resend: ChatResend,
     question: ChatMessage,
     before: ChatMessage[],
     fresh: boolean,
+    reviewed?: string,
   ) => {
     const turnId = crypto.randomUUID();
     const turn = history.beginTurn(chatId, turnId, resend.route, resend.model);
@@ -943,12 +1161,7 @@ export function ChatView({
 
     try {
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
-        {
-          ...resend,
-          turnId,
-          history: earlierMessages(before),
-          useRag: ragFolders.length > 0 ? useRag : false,
-        },
+        turnRequest(resend, before, turnId, reviewed),
         turn.write,
       );
 
@@ -1013,10 +1226,11 @@ export function ChatView({
     }
   };
 
-  const sendTurn = async (allowScrubAndSend: boolean) => {
+  /** The turn in the message box, or null when there is nothing to send now. */
+  const draftTurn = async (allowScrubAndSend: boolean): Promise<DraftTurn | null> => {
     const files = draftFiles;
     const trimmed = prompt.trim() || (files.length > 0 ? ATTACHMENTS_ONLY_PROMPT : "");
-    if (!trimmed || sending || history.busy) return;
+    if (!trimmed || sending || history.busy) return null;
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
@@ -1025,26 +1239,78 @@ export function ChatView({
     }
     if (typeof model !== "string") {
       setError({ chat: chat.id, text: model.stop });
-      return;
+      return null;
     }
-    const question: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
-      route,
-      model,
-      attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
+    return {
+      question: {
+        id: crypto.randomUUID(),
+        role: "user",
+        text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
+        route,
+        model,
+        attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
+      },
+      resend: { route, model, prompt: trimmed, allowScrubAndSend, attachments: files },
     };
+  };
+
+  /** Sends `draft` and empties the message box. */
+  const send = async (draft: DraftTurn, reviewed?: string) => {
     setPrompt("");
     setPreview(null);
     setSentCount((n) => n + 1);
-    await ask(
-      chat.id,
-      { route, model, prompt: trimmed, allowScrubAndSend, attachments: files },
-      question,
-      messages,
-      true,
-    );
+    await ask(chat.id, draft.resend, draft.question, messages, true, reviewed);
+  };
+
+  const sendTurn = async (allowScrubAndSend: boolean) => {
+    const draft = await draftTurn(allowScrubAndSend);
+    if (draft) await send(draft);
+  };
+
+  /** What `draft` would send, worked out on this PC with nothing sent; a blocked one shows why. */
+  const reviewOf = async (draft: DraftTurn): Promise<ReadyReview | null> => {
+    const result = await cloakIpc.reviewChatTurn(turnRequest(draft.resend, messages, crypto.randomUUID()));
+    if (result.state === "ready") return result;
+    setError({ chat: chat.id, text: result.reason });
+    return null;
+  };
+
+  /** Opens, or refreshes, the review of the message box (`Chat.swift:1904`). */
+  const openReview = async () => {
+    setReviewBusy(true);
+    try {
+      const draft = await draftTurn(false);
+      const ready = draft && (await reviewOf(draft));
+      setReview(ready ? { ready, stale: false } : null);
+    } catch (err) {
+      setReview(null);
+      setError({ chat: chat.id, text: String(err) });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  /** Sends the reviewed request only while it still matches what was shown; otherwise shows the new one (`Chat.swift:1948`). */
+  const sendReviewed = async () => {
+    if (!review) return;
+    setReviewBusy(true);
+    try {
+      const draft = await draftTurn(false);
+      const fresh = draft && (await reviewOf(draft));
+      if (!draft || !fresh) {
+        setReview(null);
+      } else if (fresh.fingerprint !== review.ready.fingerprint) {
+        setReview({ ready: fresh, stale: true });
+      } else {
+        setReview(null);
+        void send(draft, fresh.fingerprint);
+      }
+    } catch (err) {
+      setReview(null);
+      setError({ chat: chat.id, text: String(err) });
+    } finally {
+      setReviewBusy(false);
+    }
   };
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
@@ -1057,6 +1323,24 @@ export function ChatView({
     route !== "local" &&
     state.firewallSnapshot.blockSecrets &&
     (preview?.secretCount ?? 0) > 0;
+
+  /** The Tor switch this provider follows: NEAR has its own, Venice and Boundless share one (`ChatView.swift:2620`, `:3827`). */
+  const torRule: "nearTor" | "tokenTor" | null =
+    route === "near" ? "nearTor" : route === "venice" || route === "tempo" ? "tokenTor" : null;
+  const torOn = torRule !== null && state.firewallSnapshot[torRule];
+  const torReady = Boolean(credentialsStatus?.torSocksAvailable);
+  const torTip =
+    torRule === "nearTor"
+      ? torOn
+        ? torReady
+          ? "Tor is ON for NEAR — NEAR and Intel see a Tor exit IP (slower). Click to turn off."
+          : "Tor is ON for NEAR (start Tor in Private Cloud to send). Click to switch back to direct."
+        : "Tor is OFF for NEAR — NEAR and Intel see this PC's IP. Click to route through Tor."
+      : torOn
+        ? torReady
+          ? `Tor is ON — hides your IP from ${route === "venice" ? "Venice" : "Boundless"} (slower). Click to switch to direct HTTPS.`
+          : "Tor is ON (start Tor in Private Cloud to send). Click to switch to direct HTTPS."
+        : "Tor is OFF — faster direct HTTPS (provider sees your IP). Click to route through Tor.";
 
   return (
     <div className="flex h-full min-h-0 gap-4">
@@ -1137,6 +1421,7 @@ export function ChatView({
                 id="chat-model-select"
                 value={activeChoice?.key ?? ""}
                 aria-describedby="chat-model-hint"
+                disabled={starting !== null}
                 onFocus={() => onModelsShown()}
                 onChange={(e) => void handleModelChange(e.target.value)}
                 className="cloak-input max-w-[260px] py-1 text-[12px]"
@@ -1185,9 +1470,11 @@ export function ChatView({
             className="mt-1 h-4 truncate text-right text-[11.5px] leading-4"
             style={{ color: "var(--text-muted)" }}
           >
-            {chatModel !== undefined
-              ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`
-              : activeChoice?.detail}
+            {starting !== null
+              ? `Starting ${starting}…`
+              : chatModel !== undefined
+                ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`
+                : activeChoice?.detail}
           </p>
         </header>
 
@@ -1622,6 +1909,9 @@ export function ChatView({
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  {route === "local" && activeChoice?.effort && (
+                    <EffortMenu effort={state.responseEffort} onChange={(effort) => void onSetResponseEffort(effort)} />
+                  )}
                   {route === "local" && (
                     <button
                       type="button"
@@ -1663,12 +1953,39 @@ export function ChatView({
                       <span>Local notes ({ragFolders.length})</span>
                     </button>
                   )}
-                  <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    Pre-send secret scan runs 100% locally in 0ms.
-                  </span>
+                  {torRule !== null && (
+                    <PrivacyToggle
+                      label="Tor"
+                      on={torOn}
+                      busy={torOn && phase3Status?.torState === "bootstrapping"}
+                      tip={torTip}
+                      icon={<Waypoints aria-hidden="true" className="h-3.5 w-3.5" />}
+                      onToggle={() => void onUpdateRule({ [torRule]: !torOn })}
+                    />
+                  )}
+                  {route === "zkapi" && (
+                    <PrivacyToggle
+                      label="Cover Traffic"
+                      on
+                      tip="Cover Traffic is always ON for zkAPI — the Sealed VM sends random public Tor fetches to blur prompt timing."
+                      icon={<AudioWaveform aria-hidden="true" className="h-3.5 w-3.5" />}
+                    />
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {route !== "local" && prompt.trim() !== "" && (
+                    <button
+                      type="button"
+                      aria-label="Review cloud request"
+                      title="Review cloud request"
+                      disabled={sending || history.busy || reviewBusy}
+                      onClick={() => void openReview()}
+                      className="cloak-btn-secondary inline-flex items-center justify-center px-2"
+                    >
+                      <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   {hasCloudSecrets && (
                     <button
                       type="button"
@@ -1802,6 +2119,15 @@ export function ChatView({
           </button>
         </div>
       </Modal>
+
+      <ReviewDialog
+        review={review?.ready ?? null}
+        stale={review?.stale ?? false}
+        busy={reviewBusy}
+        onRefresh={() => void openReview()}
+        onSend={() => void sendReviewed()}
+        onClose={closeReview}
+      />
 
       <SentDialog
         key={sentFor}

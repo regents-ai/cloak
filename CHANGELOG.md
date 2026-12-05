@@ -43,6 +43,10 @@ All notable changes to Cloak are documented in this file.
 - Windows pop-ups keep your place while you type, close with Escape or a click outside, and return to the button that opened them.
 - The Windows **General**, **Apps & Firewall**, **Local Models** and **Private Cloud** screens use plain words and shorter headings, matching the Mac app where both have the same control.
 - Windows keyboard shortcuts: Ctrl+, opens General, Ctrl+N starts a chat from any screen, Ctrl+1 to Ctrl+4 open a Local AI, NEAR TEE, Direct Venice or zkAPI chat, Ctrl+S starts or stops the Sealed VM, and Ctrl+/ opens the tour.
+- In a Windows cloud chat, press the eye beside **Send** to review exactly what will go to the provider before anything leaves the PC: the message with private details masked, the earlier messages included, and how it is paid for. If anything changed since you looked, Cloak shows the new version instead of sending.
+- Windows NEAR, Direct Venice and Boundless chats have a **Tor** switch under the message box, the same setting as in Apps & Firewall. zkAPI chats show that cover traffic is always on.
+- The Windows Local AI model list includes Cloak's built-in models, each marked **Ready**, **Downloading…** or **Download needed**, and **Vision** or **Tools** where they apply. Pick a downloaded one to start it, or one that isn't downloaded to open Local Models.
+- Windows Local AI chats with a model that can use it have a **Response effort** menu under the message box: Quick, Standard or Thorough, as on the Mac. The choice is kept for all local models and never goes to cloud providers.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.

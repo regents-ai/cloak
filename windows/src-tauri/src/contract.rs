@@ -6,7 +6,7 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::BridgeAsset;
+pub use cloak_core::{BridgeAsset, ResponseEffort};
 use cloak_core::{
     AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
@@ -509,6 +509,8 @@ pub struct AppStateSnapshot {
     pub chat_models: BTreeMap<DoorRoute, String>,
     pub private_words: String,
     pub local_voice_auto_speak: bool,
+    /// How long local models that read it think before answering.
+    pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
     pub welcomed: bool,
     pub spend_snapshot: SpendSnapshot,
@@ -812,6 +814,33 @@ pub struct ChatTurnRequest {
     pub allow_scrub_and_send: bool,
     #[serde(default)]
     pub use_rag: Option<bool>,
+    /// The fingerprint `review_chat_turn` gave when the person reviewed this
+    /// request; a cloud request that no longer matches it is not sent.
+    #[serde(default)]
+    pub reviewed: Option<String>,
+}
+
+/// One earlier message of a reviewed request, as the provider receives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewMessageDto {
+    pub role: ChatRole,
+    pub content: String,
+}
+
+/// Result of `review_chat_turn`: the exact request a cloud Chat turn would send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ChatTurnReviewDto {
+    Ready {
+        request: Box<SentRequestDto>,
+        /// The earlier messages sent with it, oldest first.
+        earlier: Vec<ReviewMessageDto>,
+        /// Hands the reviewed request to `send_chat_turn` as `reviewed`.
+        fingerprint: String,
+    },
+    /// The secret scan stops the turn before anything leaves this PC.
+    Blocked { reason: String },
 }
 
 /// Minimal line-cited local RAG reference attached to a Chat turn.
@@ -1010,6 +1039,8 @@ pub struct DiscoveredLocalServerDto {
     pub kind: String,
     pub base_url: String,
     pub models: Vec<String>,
+    /// The models here that read a response effort.
+    pub effort_models: Vec<String>,
     pub active: bool,
 }
 
@@ -1449,6 +1480,20 @@ impl BridgeTransferRecordDto {
     }
 }
 
+/// Whether a local model reads a response effort, by the Mac's rule for model
+/// names (`LocalModelCatalog.externalCapabilities`); spaces are ignored so
+/// "Qwen 3.5" counts as Qwen3.
+pub fn takes_response_effort(model: &str) -> bool {
+    let name: String = model
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    ["inkling", "qwen3", "deepseek-r1", "daisyrose", "gpt-oss"]
+        .iter()
+        .any(|family| name.contains(family))
+}
+
 /// Curated GGUF model catalog row with SHA-256 provenance and disk install state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1504,6 +1549,9 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
         }
         if spec.role == ModelRole::MoreModels {
             capabilities.push("Cybersecurity".to_string());
+        }
+        if takes_response_effort(&spec.display_name) {
+            capabilities.push("Thinking depth".to_string());
         }
 
         Self {

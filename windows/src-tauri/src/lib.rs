@@ -55,17 +55,18 @@ use uuid::Uuid;
 use crate::contract::{
     ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
-    ChatAttachment, ChatHistoryMessage, ChatTurnFailure, ChatTurnRequest, ChatTurnResponse,
-    ConnectedAppDto,
+    ChatAttachment, ChatHistoryMessage, ChatRole, ChatTurnFailure, ChatTurnRequest,
+    ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto,
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
     DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
-    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ScrubPreviewResult,
-    SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
+    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
+    ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
     TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
     VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
+    takes_response_effort,
 };
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
@@ -489,6 +490,7 @@ impl CloakRuntime {
                 .collect(),
             private_words: cfg.private_words.clone(),
             local_voice_auto_speak: cfg.local_voice_auto_speak,
+            response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
@@ -1781,6 +1783,22 @@ async fn set_local_voice_auto_speak(
     Ok(snapshot)
 }
 
+/// Saves the response effort local models that read one are asked for.
+#[tauri::command]
+async fn set_response_effort(
+    effort: ResponseEffort,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.response_effort = effort;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
 /// Records that the welcome tour has been shown, so it opens by itself only once.
 #[tauri::command]
 async fn mark_welcomed(
@@ -2145,28 +2163,71 @@ async fn unless_stopped<T>(
     }
 }
 
-async fn answer_chat_turn(
+/// The exact request a cloud Chat turn would send, worked out on this PC by
+/// the same steps as `send_chat_turn`. Nothing is sent and nothing is recorded.
+#[tauri::command]
+async fn review_chat_turn(
     request: ChatTurnRequest,
-    on_reply: &Channel<String>,
-    stopped: watch::Receiver<bool>,
-    app: &AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ChatTurnReviewDto, AppError> {
+    if request.route == DoorRoute::Local {
+        return Err(AppError::InvalidInput(
+            "Local AI requests stay on this PC.".to_string(),
+        ));
+    }
+    let cfg = runtime.door_state.config();
+    let turn = prepare_turn(&request, &cfg, &runtime).await?;
+    if blocks_before_send(
+        &request,
+        cfg.firewall_snapshot.block_secrets,
+        turn.scrub.secret_count,
+    ) {
+        return Ok(ChatTurnReviewDto::Blocked {
+            reason: secret_block_reason(&turn.scrub),
+        });
+    }
+    let cloud = prepare_cloud_request(&request, &cfg, &turn)?;
+    Ok(ChatTurnReviewDto::Ready {
+        earlier: protected_earlier(&cloud.body).ok_or_else(unreadable_message)?,
+        request: Box::new(cloud.sent),
+        fingerprint: cloud.fingerprint,
+    })
+}
+
+/// Said when a reviewed request changed before it was sent (`Chat.swift:1984`).
+const REVIEW_CHANGED: &str =
+    "The text, route, or context changed after preview. Review the updated request before sending.";
+
+/// What a Chat turn carries before anything leaves this PC: its earlier
+/// messages, the local notes found for it, and the secret scan of all of it.
+struct PreparedTurn<'r> {
+    prompt: &'r str,
+    history: &'r [ChatHistoryMessage],
+    rag_hits: Vec<cloak_core::RagHit>,
+    rag_context: Option<String>,
+    scrub: ScrubPreviewResult,
+}
+
+/// Checks a Chat turn against the security profile, the attached-files rule
+/// and the spend ledger, then finds its local notes and scans everything it
+/// would send. Nothing leaves this PC and nothing is recorded.
+async fn prepare_turn<'r>(
+    request: &'r ChatTurnRequest,
+    cfg: &CloakConfig,
     runtime: &Arc<CloakRuntime>,
-) -> Result<ChatTurnResponse, AppError> {
-    let trimmed = request.prompt.trim();
-    if trimmed.is_empty() {
+) -> Result<PreparedTurn<'r>, AppError> {
+    let prompt = request.prompt.trim();
+    if prompt.is_empty() {
         return Err(AppError::InvalidInput("Prompt cannot be empty.".to_string()));
     }
-
-    let cfg = runtime.door_state.config();
-    let profile = cfg.security_profile();
     let core_route: cloak_core::DoorRoute = request.route.into();
 
     // 1. Fail-closed SecurityProfile check BEFORE any rewrite, RAG, or upstream dispatch.
-    if let Some(refusal) = profile.route_refusal(core_route) {
+    if let Some(refusal) = cfg.security_profile().route_refusal(core_route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
     // Attached files stay on this PC: only Local AI reads them, as on the Mac.
-    if !attachments_stay_local(&request) {
+    if !attachments_stay_local(request) {
         return Err(AppError::InvalidInput(
             "Attached files stay on this PC. Use them in a Local AI chat.".to_string(),
         ));
@@ -2181,10 +2242,9 @@ async fn answer_chat_turn(
     }
 
     // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device).
-    let use_rag = request.use_rag.unwrap_or(true);
-    let rag_hits = if use_rag {
+    let rag_hits = if request.use_rag.unwrap_or(true) {
         let rt_rag = Arc::clone(runtime);
-        let q = trimmed.to_string();
+        let q = prompt.to_string();
         tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
             .await
             .ok()
@@ -2193,39 +2253,177 @@ async fn answer_chat_turn(
     } else {
         Vec::new()
     };
-    let rag_context = if rag_hits.is_empty() {
-        None
-    } else {
-        Some(LocalFolderRagIndex::format_context_block(
-            &rag_hits,
-            MAX_RAG_CONTEXT_CHARS,
-        ))
+    let rag_context = (!rag_hits.is_empty())
+        .then(|| LocalFolderRagIndex::format_context_block(&rag_hits, MAX_RAG_CONTEXT_CHARS));
+
+    let history = recent_history(&request.history);
+    let scan = chat_scan_text(prompt, &request.attachments, rag_context.as_deref(), history);
+    let scrub = scrub_with_cloak_core(
+        &scan,
+        cfg.firewall_snapshot.mask_entities,
+        &cfg.private_words,
+    );
+    Ok(PreparedTurn {
+        prompt,
+        history,
+        rag_hits,
+        rag_context,
+        scrub,
+    })
+}
+
+/// The exact request a cloud rail sends for a turn, and what the person is
+/// shown of it. `review_chat_turn` and `send_chat_turn` both build it here.
+struct CloudRequest {
+    /// The protected body; every rail sends these bytes as they are.
+    body: Vec<u8>,
+    masked_count: usize,
+    redaction_map: RedactionMap,
+    /// Placeholders in the reply are put back on this PC.
+    restores: bool,
+    sent: SentRequestDto,
+    fingerprint: String,
+}
+
+/// Builds the cloud request for a prepared turn: its messages, then the body
+/// Privacy Shield protects, then what the person is shown of it.
+fn prepare_cloud_request(
+    request: &ChatTurnRequest,
+    cfg: &CloakConfig,
+    turn: &PreparedTurn,
+) -> Result<CloudRequest, AppError> {
+    let scrub_secrets = request.allow_scrub_and_send && turn.scrub.secret_count > 0;
+    let messages = cloud_chat_messages(
+        turn.rag_context.as_deref(),
+        turn.history,
+        turn.prompt,
+        scrub_secrets,
+    );
+
+    // Venice's reply streams in as it is written. NEAR's helper and the zkAPI
+    // VM answer whole, and so does Boundless Tempo's payment exchange.
+    let raw_openai_body = serde_json::to_vec(&json!({
+        "model": request.model,
+        "messages": messages,
+        "stream": request.route == DoorRoute::Venice
+    }))
+    .map_err(|e| AppError::InvalidInput(format!("Could not encode chat payload: {e}")))?;
+
+    let mut shield_policy = cfg.privacy_shield_policy();
+    if request.allow_scrub_and_send {
+        // User explicitly confirmed Scrub & Send; secrets were already scrubbed above.
+        shield_policy.block_secrets = false;
+    }
+    let mut redaction_map = RedactionMap::new();
+    let protected =
+        PrivacyShield::protect_request_json(&raw_openai_body, &mut redaction_map, &shield_policy)
+            .map_err(|err| match err {
+                PrivacyShieldError::SecretBlocked { message, .. } => {
+                    AppError::SecurityProfileBlocked(message)
+                }
+                other => AppError::InvalidInput(other.to_string()),
+            })?;
+
+    let (spending_method, spending_detail) = request.route.spending();
+    let mut note_files: Vec<String> = Vec::new();
+    for hit in &turn.rag_hits {
+        if !note_files.contains(&hit.relative_path) {
+            note_files.push(hit.relative_path.clone());
+        }
+    }
+    let fw = &cfg.firewall_snapshot;
+    let sent = SentRequestDto {
+        turn_id: request.turn_id.to_string(),
+        sent_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        route: request.route,
+        model: request.model.clone(),
+        destination: request.route.destination_host().to_string(),
+        via_tor: match request.route {
+            DoorRoute::Near => fw.near_tor,
+            DoorRoute::Zkapi => true,
+            _ => fw.token_tor,
+        },
+        message: protected_prompt(&protected.data).ok_or_else(unreadable_message)?,
+        masked_count: protected.masked_count as u32,
+        masked_kinds: masked_kinds(&redaction_map),
+        secrets_scrubbed: if scrub_secrets { turn.scrub.secret_count } else { 0 },
+        secret_kinds: if scrub_secrets {
+            turn.scrub.secret_kinds.clone()
+        } else {
+            Vec::new()
+        },
+        earlier_messages: turn.history.len() as u32,
+        note_files,
+        spending_method: spending_method.to_string(),
+        spending_detail: spending_detail.to_string(),
     };
-    let citations: Option<Vec<RagCitationDto>> = if rag_hits.is_empty() {
-        None
+    let fingerprint = request_fingerprint(&sent, &protected.data);
+    Ok(CloudRequest {
+        body: protected.data,
+        masked_count: protected.masked_count,
+        redaction_map,
+        restores: shield_policy.mask_entities,
+        sent,
+        fingerprint,
+    })
+}
+
+/// What a reviewed request is held to at sending: its route, whether it goes
+/// over Tor, and every byte of the body the provider receives.
+fn request_fingerprint(sent: &SentRequestDto, body: &[u8]) -> String {
+    let mut bytes = format!("{:?} {}\n", sent.route, sent.via_tor).into_bytes();
+    bytes.extend_from_slice(body);
+    sha256_hex(&bytes)
+}
+
+/// Whether a turn goes out as the person reviewed it. A turn sent without a
+/// review has nothing to match.
+fn matches_review(request: &ChatTurnRequest, cloud: &CloudRequest) -> bool {
+    request
+        .reviewed
+        .as_ref()
+        .is_none_or(|reviewed| *reviewed == cloud.fingerprint)
+}
+
+/// Why the secret scan stopped a cloud turn.
+fn secret_block_reason(scrub: &ScrubPreviewResult) -> String {
+    let secrets = if scrub.secret_count == 1 {
+        "1 secret".to_string()
     } else {
-        Some(rag_hits.iter().map(RagCitationDto::from).collect())
+        format!("{} secrets", scrub.secret_count)
     };
+    format!(
+        "Blocked before leaving this PC: detected {secrets} ({}). Scrub secrets or switch to Local AI.",
+        scrub.secret_kinds.join(", ")
+    )
+}
+
+fn unreadable_message() -> AppError {
+    AppError::InvalidInput("Could not read the outgoing message.".to_string())
+}
+
+async fn answer_chat_turn(
+    request: ChatTurnRequest,
+    on_reply: &Channel<String>,
+    stopped: watch::Receiver<bool>,
+    app: &AppHandle,
+    runtime: &Arc<CloakRuntime>,
+) -> Result<ChatTurnResponse, AppError> {
+    let cfg = runtime.door_state.config();
+    let profile = cfg.security_profile();
+    let turn = prepare_turn(&request, &cfg, runtime).await?;
+    let citations: Option<Vec<RagCitationDto>> = (!turn.rag_hits.is_empty())
+        .then(|| turn.rag_hits.iter().map(RagCitationDto::from).collect());
 
     let fw = &cfg.firewall_snapshot;
-    let history = recent_history(&request.history);
-    let combined_for_scan =
-        chat_scan_text(trimmed, &request.attachments, rag_context.as_deref(), history);
-    let scrub = scrub_with_cloak_core(&combined_for_scan, fw.mask_entities, &cfg.private_words);
     let now = Utc::now().to_rfc3339();
     let turn_id = request.turn_id.to_string();
 
     // 4. Fail-closed Secret Tripwire for cloud routes when Block secrets is ON.
-    if blocks_before_send(&request, fw.block_secrets, scrub.secret_count) {
+    if blocks_before_send(&request, fw.block_secrets, turn.scrub.secret_count) {
+        let scrub = turn.scrub;
         let kinds_joined = scrub.secret_kinds.join(", ");
-        let reason = format!(
-            "Blocked before leaving this PC: detected {} ({kinds_joined}). Scrub secrets or switch to Local AI.",
-            if scrub.secret_count == 1 {
-                "1 secret".to_string()
-            } else {
-                format!("{} secrets", scrub.secret_count)
-            }
-        );
+        let reason = secret_block_reason(&scrub);
 
         runtime.record_ui_activity(ActivityEntryDto {
             id: turn_id.clone(),
@@ -2295,8 +2493,9 @@ async fn answer_chat_turn(
 
     // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
     if request.route == DoorRoute::Local {
-        let prompt = with_attachments(trimmed, &request.attachments);
-        let messages = chat_messages(rag_context.as_deref(), history, &prompt);
+        let scrub = turn.scrub;
+        let prompt = with_attachments(turn.prompt, &request.attachments);
+        let messages = chat_messages(turn.rag_context.as_deref(), turn.history, &prompt);
         let answering = dispatch_local_loopback(
             runtime,
             &cfg,
@@ -2372,73 +2571,25 @@ async fn answer_chat_turn(
         });
     }
 
-    // 6. Prepare scrubbed + alias-protected OpenAI request payload for cloud rails.
-    let scrub_secrets = request.allow_scrub_and_send && scrub.secret_count > 0;
-    let messages = cloud_chat_messages(rag_context.as_deref(), history, trimmed, scrub_secrets);
-
-    let requested_model = request.model.clone();
-
-    // Venice's reply streams in as it is written. NEAR's helper and the zkAPI
-    // VM answer whole, and so does Boundless Tempo's payment exchange.
-    let raw_openai_body = serde_json::to_vec(&json!({
-        "model": requested_model,
-        "messages": messages,
-        "stream": request.route == DoorRoute::Venice
-    }))
-    .map_err(|e| AppError::InvalidInput(format!("Could not encode chat payload: {e}")))?;
-
-    let mut shield_policy = cfg.privacy_shield_policy();
-    if request.allow_scrub_and_send {
-        // User explicitly confirmed Scrub & Send; secrets were already scrubbed above.
-        shield_policy.block_secrets = false;
+    // 6. The scrubbed, alias-protected request, built by the same steps as a
+    // review. A reviewed request goes out only as the person saw it.
+    let prepared = prepare_cloud_request(&request, &cfg, &turn)?;
+    if !matches_review(&request, &prepared) {
+        return Err(AppError::InvalidInput(REVIEW_CHANGED.to_string()));
     }
-    let mut redaction_map = RedactionMap::new();
-    let protected =
-        PrivacyShield::protect_request_json(&raw_openai_body, &mut redaction_map, &shield_policy)
-            .map_err(|err| match err {
-                PrivacyShieldError::SecretBlocked { message, .. } => {
-                    AppError::SecurityProfileBlocked(message)
-                }
-                other => AppError::InvalidInput(other.to_string()),
-            })?;
-
+    let scrub = turn.scrub;
     // What the provider receives, shown to the person while the turn waits. It is
     // emitted just before each rail's request leaves this PC, and never for a turn
     // that stops before then.
-    let (spending_method, spending_detail) = request.route.spending();
-    let mut note_files: Vec<String> = Vec::new();
-    for hit in &rag_hits {
-        if !note_files.contains(&hit.relative_path) {
-            note_files.push(hit.relative_path.clone());
-        }
-    }
-    let sent_request = SentRequestDto {
-        turn_id: turn_id.clone(),
-        sent_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        route: request.route,
-        model: requested_model.clone(),
-        destination: request.route.destination_host().to_string(),
-        via_tor: match request.route {
-            DoorRoute::Near => fw.near_tor,
-            DoorRoute::Zkapi => true,
-            _ => fw.token_tor,
-        },
-        message: protected_prompt(&protected.data).ok_or_else(|| {
-            AppError::InvalidInput("Could not read the outgoing message.".to_string())
-        })?,
-        masked_count: protected.masked_count as u32,
-        masked_kinds: masked_kinds(&redaction_map),
-        secrets_scrubbed: if scrub_secrets { scrub.secret_count } else { 0 },
-        secret_kinds: if scrub_secrets {
-            scrub.secret_kinds.clone()
-        } else {
-            Vec::new()
-        },
-        earlier_messages: history.len() as u32,
-        note_files,
-        spending_method: spending_method.to_string(),
-        spending_detail: spending_detail.to_string(),
-    };
+    let CloudRequest {
+        body,
+        masked_count,
+        redaction_map,
+        restores,
+        sent: sent_request,
+        ..
+    } = prepared;
+    let requested_model = request.model.clone();
     let sent = AtomicBool::new(false);
     let announce_sending = || {
         sent.store(true, Ordering::SeqCst);
@@ -2464,8 +2615,8 @@ async fn answer_chat_turn(
             } else {
                 g.push("Direct HTTPS to attested TEE".to_string());
             }
-            if protected.masked_count > 0 {
-                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            if masked_count > 0 {
+                g.push(format!("{masked_count} detail(s) alias-masked"));
             }
             if let Some(ref cites) = citations {
                 g.push(format!("{} local citation(s)", cites.len()));
@@ -2480,7 +2631,7 @@ async fn answer_chat_turn(
                             .ask(
                                 &requested_model,
                                 &key,
-                                &protected.data,
+                                &body,
                                 fw.near_tor,
                                 600,
                                 false,
@@ -2492,7 +2643,7 @@ async fn answer_chat_turn(
                         None => stopped_reply("NEAR TEE", g),
                         Some(Ok(res)) => {
                             let tokens = completion_tokens(&res.reply_bytes);
-                            let (restored_bytes, restored_count) = if shield_policy.mask_entities {
+                            let (restored_bytes, restored_count) = if restores {
                                 PrivacyShield::restore_completion_json(
                                     &res.reply_bytes,
                                     &redaction_map,
@@ -2579,8 +2730,8 @@ async fn answer_chat_turn(
             } else {
                 "Direct HTTPS zero-retention rail".to_string()
             }];
-            if protected.masked_count > 0 {
-                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            if masked_count > 0 {
+                g.push(format!("{masked_count} detail(s) alias-masked"));
             }
             if let Some(ref cites) = citations {
                 g.push(format!("{} local citation(s)", cites.len()));
@@ -2590,15 +2741,14 @@ async fn answer_chat_turn(
                 Some(key) => {
                     let client = VeniceClient::new(fw.token_tor)
                         .with_tor_socks_override(managed_tor_socks);
-                    let restore = shield_policy.mask_entities;
                     // Pieces are shown restored; one that ends inside a masked
                     // name waits until the name is whole.
                     let mut shown = StreamingUnscrubber::new(redaction_map.clone());
                     let asked = unless_stopped(&stopped, async {
                         announce_sending();
                         client
-                            .stream_chat_completions(&key, &protected.data, |piece| {
-                                let safe = if restore {
+                            .stream_chat_completions(&key, &body, |piece| {
+                                let safe = if restores {
                                     shown.push(piece)
                                 } else {
                                     piece.to_string()
@@ -2612,7 +2762,7 @@ async fn answer_chat_turn(
                     match asked.await {
                         None => stopped_reply("Direct Venice", g),
                         Some(Ok(raw)) => {
-                            let (answer, restored_count) = if restore {
+                            let (answer, restored_count) = if restores {
                                 redaction_map.restore_counting(&raw.text)
                             } else {
                                 (raw.text, 0)
@@ -2668,8 +2818,8 @@ async fn answer_chat_turn(
                 },
                 "Tempo USDC.e MPP rail".to_string(),
             ];
-            if protected.masked_count > 0 {
-                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            if masked_count > 0 {
+                g.push(format!("{masked_count} detail(s) alias-masked"));
             }
             if let Some(ref cites) = citations {
                 g.push(format!("{} local citation(s)", cites.len()));
@@ -2708,7 +2858,7 @@ async fn answer_chat_turn(
                             .boundless_chat_completion(
                                 key,
                                 deposit,
-                                &protected.data,
+                                &body,
                                 None,
                                 attribute,
                                 move |new_state| {
@@ -2721,7 +2871,7 @@ async fn answer_chat_turn(
                         {
                             Ok(raw_reply) => {
                                 let (restored_bytes, restored_count) =
-                                    if shield_policy.mask_entities {
+                                    if restores {
                                         PrivacyShield::restore_completion_json(
                                             &raw_reply,
                                             &redaction_map,
@@ -2775,8 +2925,8 @@ async fn answer_chat_turn(
                 "Tor + Cover Traffic locked ON".to_string(),
                 "Zero linkable account or wallet".to_string(),
             ];
-            if protected.masked_count > 0 {
-                g.push(format!("{} detail(s) alias-masked", protected.masked_count));
+            if masked_count > 0 {
+                g.push(format!("{masked_count} detail(s) alias-masked"));
             }
             if let Some(ref cites) = citations {
                 g.push(format!("{} local citation(s)", cites.len()));
@@ -2789,13 +2939,12 @@ async fn answer_chat_turn(
                     // A stop hangs up on cloak-pay, which cancels the request
                     // unspent while it waits, is held, or has not asked for its key.
                     match zkapi
-                        .chat_completion(&protected.data, None, stop_pressed(stopped.clone()))
+                        .chat_completion(&body, None, stop_pressed(stopped.clone()))
                         .await
                     {
                         Err(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                         Ok(raw_reply) => {
-                            let (restored_bytes, restored_count) = if shield_policy.mask_entities
-                            {
+                            let (restored_bytes, restored_count) = if restores {
                                 PrivacyShield::restore_completion_json(&raw_reply, &redaction_map)
                             } else {
                                 (raw_reply, 0)
@@ -2841,7 +2990,7 @@ async fn answer_chat_turn(
         DoorRoute::Local => unreachable!(),
     };
 
-    let status = if scrub.secret_count > 0 || protected.masked_count > 0 {
+    let status = if scrub.secret_count > 0 || masked_count > 0 {
         "scrubbed"
     } else {
         "allowed"
@@ -2855,7 +3004,7 @@ async fn answer_chat_turn(
         model: requested_model.clone(),
         status: status.to_string(),
         secrets_blocked: scrub.secret_count,
-        entities_masked: protected.masked_count as u32,
+        entities_masked: masked_count as u32,
         secret_kinds: scrub.secret_kinds.clone(),
         cost_micro_usd: 0,
         summary: cloud.activity_summary,
@@ -2882,7 +3031,7 @@ async fn answer_chat_turn(
         stopped: cloud.stopped,
         secrets_detected: scrub.secret_count,
         secret_kinds: scrub.secret_kinds,
-        entities_masked: protected.masked_count as u32,
+        entities_masked: masked_count as u32,
         cost_micro_usd: 0,
         tokens: cloud.tokens,
         restored_count: cloud.restored_count,
@@ -3133,6 +3282,23 @@ fn protected_prompt(protected_body: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The earlier messages of the protected body as the provider receives them:
+/// every message before the new one but the attached notes.
+fn protected_earlier(protected_body: &[u8]) -> Option<Vec<ReviewMessageDto>> {
+    let body = serde_json::from_slice::<Value>(protected_body).ok()?;
+    let (_, earlier) = body.get("messages")?.as_array()?.split_last()?;
+    earlier
+        .iter()
+        .filter(|message| message.get("role").and_then(Value::as_str) != Some("system"))
+        .map(|message| {
+            Some(ReviewMessageDto {
+                role: serde_json::from_value::<ChatRole>(message.get("role")?.clone()).ok()?,
+                content: message.get("content")?.as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// The kinds of detail Privacy Shield replaced, read from its `[KIND_N]` aliases.
 fn masked_kinds(redaction_map: &RedactionMap) -> Vec<String> {
     let mut kinds: Vec<String> = redaction_map
@@ -3264,6 +3430,26 @@ fn cloud_chat_messages(
     chat_messages(notes.map(scrub).as_deref(), &history, &scrub(prompt))
 }
 
+/// The body of a Local AI request. A model that reads a response effort gets
+/// the saved one, as on the Mac: Cloak's built-in server through the model's
+/// chat template, any other server as `reasoning_effort`.
+fn local_request_body(
+    model: &str,
+    messages: &[Value],
+    effort: ResponseEffort,
+    built_in: bool,
+) -> Value {
+    let mut body = json!({ "model": model, "messages": messages, "stream": true });
+    if takes_response_effort(model) {
+        if built_in {
+            body["chat_template_kwargs"] = json!({ "reasoning_effort": effort });
+        } else {
+            body["reasoning_effort"] = json!(effort);
+        }
+    }
+    body
+}
+
 /// Asks the local model on 127.0.0.1, handing each piece of its reply to
 /// `on_text` as it is written.
 async fn dispatch_local_loopback(
@@ -3275,7 +3461,8 @@ async fn dispatch_local_loopback(
     on_text: impl FnMut(&str),
 ) -> LocalReply {
     let managed = runtime.managed_llama.status();
-    let mut target: Option<(String, String, String)> = if managed.running
+    // The last field says whether this is Cloak's built-in server.
+    let mut target: Option<(String, String, String, bool)> = if managed.running
         && let Some(ref url) = managed.base_url
     {
         Some((
@@ -3284,6 +3471,7 @@ async fn dispatch_local_loopback(
             managed
                 .model_name
                 .unwrap_or_else(|| requested_model.to_string()),
+            true,
         ))
     } else {
         cfg.local_server_url
@@ -3294,6 +3482,7 @@ async fn dispatch_local_loopback(
                     "Local server".to_string(),
                     u.to_string(),
                     requested_model.to_string(),
+                    false,
                 )
             })
     };
@@ -3312,18 +3501,19 @@ async fn dispatch_local_loopback(
             let _ = runtime
                 .local_upstream
                 .set_local_server_url(Some(srv.base_url.clone()));
-            target = Some((srv.kind, srv.base_url, model));
+            target = Some((srv.kind, srv.base_url, model, false));
         }
     }
 
-    if let Some((kind, base_url, model)) = target
+    if let Some((kind, base_url, model, built_in)) = target
         && let Ok(client) = LocalLoopbackClient::new(&base_url)
     {
-        let body = serde_json::to_vec(&json!({
-            "model": model,
-            "messages": messages,
-            "stream": true
-        }))
+        let body = serde_json::to_vec(&local_request_body(
+            &model,
+            messages,
+            cfg.response_effort,
+            built_in,
+        ))
         .unwrap_or_default();
         let guarantees = vec![
             "100% on-device (0 bytes left this PC)".to_string(),
@@ -3401,6 +3591,12 @@ async fn discover_local_servers(
             DiscoveredLocalServerDto {
                 kind: s.kind,
                 base_url: s.base_url,
+                effort_models: s
+                    .models
+                    .iter()
+                    .filter(|m| takes_response_effort(m))
+                    .cloned()
+                    .collect(),
                 models: s.models,
                 active,
             }
@@ -4707,6 +4903,7 @@ pub fn run() {
             update_spend_policy,
             set_door_paused,
             set_local_voice_auto_speak,
+            set_response_effort,
             mark_welcomed,
             set_chat_model,
             set_default_route,
@@ -4723,6 +4920,7 @@ pub fn run() {
             list_recent_activity,
             scrub_preview,
             send_chat_turn,
+            review_chat_turn,
             stop_chat_turn,
             export_chat_receipt,
             discover_local_servers,
@@ -5060,6 +5258,7 @@ mod tests {
             attachments: Vec::new(),
             allow_scrub_and_send,
             use_rag: Some(false),
+            reviewed: None,
         }
     }
 
@@ -5132,6 +5331,83 @@ mod tests {
 
         let wire = serde_json::to_string(&messages).unwrap();
         assert!(!wire.contains(LEAKED_SECRET));
+    }
+
+    #[test]
+    fn response_effort_reaches_only_models_that_read_it() {
+        let messages = [json!({ "role": "user", "content": "Hi" })];
+        let built_in = local_request_body(
+            "Qwen 3.5 4B (Fast + Vision)",
+            &messages,
+            ResponseEffort::High,
+            true,
+        );
+        assert_eq!(built_in["chat_template_kwargs"]["reasoning_effort"], "high");
+        assert!(built_in.get("reasoning_effort").is_none());
+
+        let outside = local_request_body("gpt-oss:20b", &messages, ResponseEffort::Low, false);
+        assert_eq!(outside["reasoning_effort"], "low");
+        assert!(outside.get("chat_template_kwargs").is_none());
+
+        let plain = local_request_body(
+            "SmolLM2 360M Instruct",
+            &messages,
+            ResponseEffort::High,
+            true,
+        );
+        assert_eq!(
+            plain,
+            json!({ "model": "SmolLM2 360M Instruct", "messages": messages, "stream": true })
+        );
+    }
+
+    #[tokio::test]
+    async fn reviewed_request_goes_out_only_as_reviewed() {
+        let tmp = TempDirGuard::new("review");
+        let rt = Arc::new(CloakRuntime::open_in_dir(
+            tmp.path().join("data"),
+            tmp.path().join("home"),
+        ));
+        let cfg = rt.door_state.config();
+        let prepare = async |request: &ChatTurnRequest, cfg: &CloakConfig| {
+            let turn = prepare_turn(request, cfg, &rt).await.expect("prepare turn");
+            prepare_cloud_request(request, cfg, &turn).expect("prepare cloud request")
+        };
+        let request = ChatTurnRequest {
+            prompt: "Email dev@acme.example about the release.".to_string(),
+            ..cloud_turn_with_secret_in_history(true)
+        };
+
+        // The review is built from the very body that is sent, byte for byte.
+        let review = prepare(&request, &cfg).await;
+        let sending = prepare(&request, &cfg).await;
+        assert_eq!(sending.body, review.body);
+        assert_eq!(sending.fingerprint, review.fingerprint);
+        assert_eq!(protected_prompt(&review.body).as_ref(), Some(&review.sent.message));
+        assert!(!review.sent.message.contains("dev@acme.example"));
+        assert!(review.sent.secrets_scrubbed > 0);
+        let earlier = protected_earlier(&review.body).expect("earlier messages");
+        assert_eq!(earlier.len(), 2);
+        assert!(earlier.iter().all(|message| !message.content.contains(LEAKED_SECRET)));
+
+        let reviewed = ChatTurnRequest {
+            reviewed: Some(review.fingerprint.clone()),
+            ..request.clone()
+        };
+        assert!(matches_review(&reviewed, &sending));
+        assert!(matches_review(&request, &sending));
+
+        // Text edited after the review is not sent.
+        let edited = ChatTurnRequest {
+            prompt: "Email ops@acme.example instead.".to_string(),
+            ..reviewed.clone()
+        };
+        assert!(!matches_review(&edited, &prepare(&edited, &cfg).await));
+
+        // Nor is a request whose Tor routing changed after the review.
+        let mut over_tor = cfg.clone();
+        over_tor.firewall_snapshot.near_tor = !cfg.firewall_snapshot.near_tor;
+        assert!(!matches_review(&reviewed, &prepare(&reviewed, &over_tor).await));
     }
 
     #[test]

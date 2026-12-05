@@ -302,6 +302,19 @@ pub struct CloakConfig {
     /// The model last picked in Chat for each cloud provider.
     #[serde(default)]
     pub chat_models: BTreeMap<DoorRoute, String>,
+    /// How long local models that read it think before answering.
+    #[serde(default)]
+    pub response_effort: ResponseEffort,
+}
+
+/// Response effort for local models that read one; the Mac's Quick, Standard and Thorough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResponseEffort {
+    Low,
+    #[default]
+    Medium,
+    High,
 }
 
 impl Default for CloakConfig {
@@ -319,6 +332,7 @@ impl Default for CloakConfig {
             local_voice_auto_speak: false,
             welcomed: false,
             chat_models: BTreeMap::new(),
+            response_effort: ResponseEffort::Medium,
         }
     }
 }

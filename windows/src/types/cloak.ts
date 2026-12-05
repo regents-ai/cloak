@@ -94,6 +94,8 @@ export interface AppStateSnapshot {
   chatModels: Partial<Record<Exclude<DoorRoute, "local">, string>>;
   privateWords: string;
   localVoiceAutoSpeak: boolean;
+  /** How long local models that read it think before answering. */
+  responseEffort: ResponseEffort;
   /** The welcome tour has been shown once. */
   welcomed: boolean;
   spendSnapshot: SpendSnapshot;
@@ -216,7 +218,20 @@ export interface ChatTurnRequest {
   attachments: ChatAttachment[];
   allowScrubAndSend?: boolean;
   useRag?: boolean;
+  /** The fingerprint `reviewChatTurn` gave; a cloud request that no longer matches it is not sent. */
+  reviewed?: string;
 }
+
+/** One earlier message of a reviewed request, as the provider receives it. */
+export interface ReviewMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** The exact request a cloud turn would send (`review_chat_turn`), or why the secret scan stops it. */
+export type ChatTurnReview =
+  | { state: "ready"; request: SentRequest; earlier: ReviewMessage[]; fingerprint: string }
+  | { state: "blocked"; reason: string };
 
 export interface RagCitationDto {
   relativePath: string;
@@ -307,8 +322,13 @@ export interface DiscoveredLocalServerDto {
   kind: string;
   baseUrl: string;
   models: string[];
+  /** The models here that read a response effort. */
+  effortModels: string[];
   active: boolean;
 }
+
+/** The Mac's Quick, Standard and Thorough. */
+export type ResponseEffort = "low" | "medium" | "high";
 
 export interface RagFolderDto {
   id: string;

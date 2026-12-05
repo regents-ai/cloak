@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Eye, LoaderCircle, ShieldAlert, ShieldCheck } from "lucide-react";
-import { DOOR_ROUTE_META, type NearSignature, type SentRequest } from "../types/cloak";
+import { Eye, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck } from "lucide-react";
+import { DOOR_ROUTE_META, type NearSignature, type ReviewMessage, type SentRequest } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import type { PendingTurn } from "../lib/chatHistory";
 import { Modal } from "./Controls";
@@ -246,6 +246,151 @@ function secretSummary(count: number): string {
 }
 
 /**
+ * A request's destination, message, replacements, context and spending, in the
+ * Mac's order. `sent` adds when it went out; `earlier` lists the earlier
+ * messages a review shows as the provider receives them.
+ */
+function RequestSections({
+  request,
+  sent,
+  earlier = [],
+}: {
+  request: SentRequest;
+  sent: boolean;
+  earlier?: ReviewMessage[];
+}) {
+  return (
+    <>
+      <Section title="Destination">
+        <DetailRows
+          rows={[
+            ["Route", `${DOOR_ROUTE_META[request.route].label} · ${request.model}`],
+            ["Transport", request.viaTor ? "Tor" : "Direct HTTPS"],
+            ...(sent
+              ? [["Sent", new Date(request.sentAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })] as [string, string]]
+              : []),
+          ]}
+        />
+      </Section>
+
+      <Section title="Outgoing message">
+        <p className="max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap text-[12.5px] leading-relaxed select-text">
+          {request.message}
+        </p>
+      </Section>
+
+      <Section title="Replacements">
+        <p className="text-[12.5px] font-medium">{replacementSummary(request.maskedCount)}</p>
+        {request.secretsScrubbed > 0 && (
+          <p className="text-[12.5px] font-medium">{secretSummary(request.secretsScrubbed)}</p>
+        )}
+      </Section>
+
+      <Section title="Included context">
+        <DetailRows
+          rows={[
+            ["Earlier messages", String(request.earlierMessages)],
+            ["Local notes", request.noteFiles.length > 0 ? request.noteFiles.join(", ") : "None"],
+          ]}
+        />
+        {earlier.length > 0 && (
+          <details>
+            <summary className="cursor-pointer text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
+              Show messages
+            </summary>
+            <ol className="mt-2 max-h-56 space-y-2 overflow-y-auto overscroll-contain">
+              {earlier.map((message, i) => (
+                <li key={i} className="space-y-0.5">
+                  <p className="text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                    {message.role === "user" ? "Earlier message" : "Earlier reply"}
+                  </p>
+                  <p
+                    className="whitespace-pre-wrap rounded-[6px] px-2 py-1.5 text-[12px] leading-relaxed select-text"
+                    style={{ background: "var(--bg-card)", border: "1px solid var(--border-hairline)" }}
+                  >
+                    {message.content}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
+      </Section>
+
+      <Section title="Spending">
+        <DetailRows
+          rows={[
+            ["Payment", request.spendingMethod],
+            ["Details", request.spendingDetail],
+          ]}
+        />
+      </Section>
+    </>
+  );
+}
+
+/** Said when a reviewed request changed before it was sent (`Chat.swift:1984`). */
+const REVIEW_CHANGED = "The text, route, or context changed after preview. Review the updated request before sending.";
+
+/**
+ * The exact request a cloud turn would send, before anything leaves this PC
+ * (`CloudRequestInspectorSheet.swift`). `stale` says the message box, route or
+ * context changed since the review was shown; `busy` while Cloak checks it again.
+ */
+export function ReviewDialog({
+  review,
+  stale,
+  busy,
+  onRefresh,
+  onSend,
+  onClose,
+}: {
+  review: { request: SentRequest; earlier: ReviewMessage[] } | null;
+  stale: boolean;
+  busy: boolean;
+  onRefresh: () => void;
+  onSend: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal open={review !== null} title="Review" subtitle={review?.request.destination} onClose={onClose} maxWidth="max-w-xl">
+      {review && (
+        <div className="space-y-4">
+          {stale && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-[9px] px-3 py-2.5 text-[12px]"
+              style={{ background: "var(--status-amber-bg)", border: "1px solid var(--status-amber-border)" }}
+            >
+              <RefreshCw aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Request updated</p>
+                <p style={{ color: "var(--text-secondary)" }}>{REVIEW_CHANGED}</p>
+              </div>
+            </div>
+          )}
+
+          <RequestSections request={review.request} sent={false} earlier={review.earlier} />
+
+          <div className="flex items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+            <button type="button" className="cloak-btn-secondary" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="button" className="cloak-btn-secondary" disabled={busy} onClick={onRefresh}>
+              Refresh
+            </button>
+            <button type="button" className="cloak-btn-primary ml-auto inline-flex items-center gap-1.5" disabled={busy} onClick={onSend}>
+              <Send aria-hidden="true" className="h-3.5 w-3.5" />
+              Send
+            </button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/**
  * What Cloak handed to the provider for one turn. `signature` is the NEAR reply's
  * result; `waiting` is true until the reply comes back. Key it by turn so the
  * export line starts empty for each turn.
@@ -277,46 +422,7 @@ export function SentDialog({
     <Modal open={request !== undefined} title="Sent" subtitle={request?.destination} onClose={onClose} maxWidth="max-w-xl">
       {request && (
         <div className="space-y-4">
-          <Section title="Destination">
-            <DetailRows
-              rows={[
-                ["Route", `${DOOR_ROUTE_META[request.route].label} · ${request.model}`],
-                ["Transport", request.viaTor ? "Tor" : "Direct HTTPS"],
-                ["Sent", new Date(request.sentAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })],
-              ]}
-            />
-          </Section>
-
-          <Section title="Outgoing message">
-            <p className="max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap text-[12.5px] leading-relaxed select-text">
-              {request.message}
-            </p>
-          </Section>
-
-          <Section title="Replacements">
-            <p className="text-[12.5px] font-medium">{replacementSummary(request.maskedCount)}</p>
-            {request.secretsScrubbed > 0 && (
-              <p className="text-[12.5px] font-medium">{secretSummary(request.secretsScrubbed)}</p>
-            )}
-          </Section>
-
-          <Section title="Included context">
-            <DetailRows
-              rows={[
-                ["Earlier messages", String(request.earlierMessages)],
-                ["Local notes", request.noteFiles.length > 0 ? request.noteFiles.join(", ") : "None"],
-              ]}
-            />
-          </Section>
-
-          <Section title="Spending">
-            <DetailRows
-              rows={[
-                ["Payment", request.spendingMethod],
-                ["Details", request.spendingDetail],
-              ]}
-            />
-          </Section>
+          <RequestSections request={request} sent />
 
           {request.route === "near" && (
             <Section title="Response signature">
