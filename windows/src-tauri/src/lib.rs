@@ -2095,7 +2095,11 @@ async fn send_chat_turn(
             entities_masked: 0,
             secret_kinds: Vec::new(),
             cost_micro_usd: 0,
-            summary: "Answered locally on this PC · $0.00".to_string(),
+            summary: match failure {
+                None => "Answered locally on this PC · $0.00",
+                Some(_) => "Local AI did not answer",
+            }
+            .to_string(),
             destination_host: DoorRoute::Local.destination_host().to_string(),
             privacy_mode: guarantees.join(" · "),
             signature_status: None,
@@ -2224,18 +2228,14 @@ async fn send_chat_turn(
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
-                            CloudReply {
-                                failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
-                                reply: answer.unwrap_or_else(|| {
-                                    "NEAR TEE returned an empty completion payload.".to_string()
-                                }),
-                                signature_status: res.signature_status,
-                                attestation_summary: Some(att),
-                                guarantees: g,
-                                activity_summary: format!(
-                                    "Answered live via NEAR TEE ({requested_model})"
-                                ),
-                            }
+                            CloudReply::completed(
+                                "NEAR TEE",
+                                &requested_model,
+                                answer,
+                                res.signature_status,
+                                Some(att),
+                                g,
+                            )
                         }
                         Err(err) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
@@ -2303,18 +2303,14 @@ async fn send_chat_turn(
                             if restored_count > 0 {
                                 g.push(format!("{restored_count} alias(es) restored locally"));
                             }
-                            CloudReply {
-                                failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
-                                reply: answer.unwrap_or_else(|| {
-                                    "Venice returned an empty completion payload.".to_string()
-                                }),
-                                signature_status: None,
-                                attestation_summary: None,
-                                guarantees: g,
-                                activity_summary: format!(
-                                    "Answered live via Direct Venice ({requested_model})"
-                                ),
-                            }
+                            CloudReply::completed(
+                                "Direct Venice",
+                                &requested_model,
+                                answer,
+                                None,
+                                None,
+                                g,
+                            )
                         }
                         Err(err) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
@@ -2418,21 +2414,14 @@ async fn send_chat_turn(
                                 if restored_count > 0 {
                                     g.push(format!("{restored_count} alias(es) restored locally"));
                                 }
-                                CloudReply {
-                                    failure: answer
-                                        .is_none()
-                                        .then_some(ChatTurnFailure::MayHaveSent),
-                                    reply: answer.unwrap_or_else(|| {
-                                        "Boundless Tempo returned an empty completion payload."
-                                            .to_string()
-                                    }),
-                                    signature_status: None,
-                                    attestation_summary: None,
-                                    guarantees: g,
-                                    activity_summary: format!(
-                                        "Answered live via Boundless Tempo ({requested_model})"
-                                    ),
-                                }
+                                CloudReply::completed(
+                                    "Boundless Tempo",
+                                    &requested_model,
+                                    answer,
+                                    None,
+                                    None,
+                                    g,
+                                )
                             }
                             Err(err) => CloudReply::failed(
                                 ChatTurnFailure::MayHaveSent,
@@ -2486,19 +2475,14 @@ async fn send_chat_turn(
                         if restored_count > 0 {
                             g.push(format!("{restored_count} alias(es) restored locally"));
                         }
-                        CloudReply {
-                            failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
-                            reply: answer.unwrap_or_else(|| {
-                                "zkAPI sealed MicroVM returned an empty completion payload."
-                                    .to_string()
-                            }),
-                            signature_status: None,
-                            attestation_summary: None,
-                            guarantees: g,
-                            activity_summary: format!(
-                                "Answered live via zkAPI sealed VM ({requested_model})"
-                            ),
-                        }
+                        CloudReply::completed(
+                            "zkAPI sealed VM",
+                            &requested_model,
+                            answer,
+                            None,
+                            None,
+                            g,
+                        )
                     }
                     Err(err) => CloudReply::failed(
                         ChatTurnFailure::MayHaveSent,
@@ -2585,6 +2569,31 @@ struct CloudReply {
 }
 
 impl CloudReply {
+    /// A turn the provider completed. A completion with no text is a failure
+    /// that may already have been charged.
+    fn completed(
+        rail: &str,
+        model: &str,
+        answer: Option<String>,
+        signature_status: Option<String>,
+        attestation_summary: Option<String>,
+        guarantees: Vec<String>,
+    ) -> Self {
+        let failure = answer.is_none().then_some(ChatTurnFailure::MayHaveSent);
+        Self {
+            activity_summary: match answer {
+                Some(_) => format!("Answered live via {rail} ({model})"),
+                None => format!("{rail} returned no answer ({model})"),
+            },
+            reply: answer
+                .unwrap_or_else(|| format!("{rail} returned an empty completion payload.")),
+            signature_status,
+            attestation_summary,
+            guarantees,
+            failure,
+        }
+    }
+
     /// A turn that ended without an answer; `reply` says why.
     fn failed(
         failure: ChatTurnFailure,

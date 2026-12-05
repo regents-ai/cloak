@@ -341,7 +341,6 @@ summary:focus-visible {
 .web-markdown blockquote { padding-left: 12px; border-left: 2px solid var(--border-strong); }
 .web-page-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .web-question > button { justify-self: start; }
-.web-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Chat replies rendered from Markdown. Wide code, tables and math scroll inside
    their own box; `contain: inline-size` keeps them from widening the page. */

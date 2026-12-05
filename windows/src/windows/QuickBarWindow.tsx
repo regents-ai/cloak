@@ -19,6 +19,7 @@ import {
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import { CloakTileLogo } from "../components/BrandMark";
+import { AnswerText } from "../components/AnswerText";
 import { StatusPill } from "../components/Controls";
 
 interface QuickBarWindowProps {
@@ -314,13 +315,12 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
                     : reply.route === "local" ? "On-device" : "Scrubbed"}
               </StatusPill>
             </div>
-            <p
+            <div
               role={reply.failure ? "alert" : undefined}
-              className="whitespace-pre-wrap leading-relaxed"
               style={{ color: reply.failure ? "var(--status-red)" : "var(--text-primary)" }}
             >
-              {reply.reply}
-            </p>
+              <AnswerText text={reply.reply} />
+            </div>
           </div>
         ) : (
           <p style={{ color: "var(--text-muted)" }}>

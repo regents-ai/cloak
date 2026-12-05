@@ -117,10 +117,9 @@ function retryLabel(route: DoorRoute, failure: ChatTurnFailure): string {
 }
 
 function sentLine(route: DoorRoute, failure: ChatTurnFailure): string {
+  if (route === "local") return "Nothing left this PC.";
   if (failure === "notSent") return "Nothing was sent.";
-  const reached = `Your message may have reached ${DOOR_ROUTE_META[route].label}.`;
-  // Local AI costs nothing, so a second send can't be charged.
-  return route === "local" ? reached : `${reached} Sending again may be charged twice.`;
+  return `Your message may have reached ${DOOR_ROUTE_META[route].label}. Sending again may be charged twice.`;
 }
 
 /** A turn that ended without an answer. It is never saved and never sent back to the model. */

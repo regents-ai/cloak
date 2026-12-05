@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, BookOpen, ChevronRight, Globe, LoaderCircle } from "lucide-react";
 import Markdown from "react-markdown";
+import { AnswerText } from "../components/AnswerText";
 import { SegmentedControl } from "../components/Controls";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 
@@ -83,20 +84,20 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
 function PageQuestion({ model, page }: { model: string; page: Page }) {
   const [prompt, setPrompt] = useState("");
   const [answer, setAnswer] = useState("");
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function ask(e: FormEvent) {
     e.preventDefault();
     if (!prompt.trim() || busy) return;
-    setBusy(true); setError(""); setAnswer("");
+    setBusy(true); setError(""); setAnswer(""); setFailed(false);
     try {
       const reply = await cloakIpc.sendChatTurn({
         route: "local", model, useRag: false, history: [],
         prompt: `Answer the question using this saved page as reference material.\n\nQuestion: ${prompt.trim()}\n\nSaved page: ${page.title}\n${page.text}`,
       });
       if (reply.blocked) setError(reply.blockReason || "The local model could not answer.");
-      else if (reply.failure) setError(reply.reply);
-      else setAnswer(reply.reply);
+      else { setAnswer(reply.reply); setFailed(reply.failure !== null); }
     } catch (err) { setError(textError(err)); }
     finally { setBusy(false); }
   }
@@ -107,7 +108,7 @@ function PageQuestion({ model, page }: { model: string; page: Page }) {
     </label>
     <button type="submit" className="cloak-btn-secondary" disabled={!prompt.trim() || busy}>{busy ? "Asking…" : "Ask Local AI"}</button>
     {error && <p role="alert" className="web-error">{error}</p>}
-    {answer && <p className="web-answer" role="status">{answer}</p>}
+    {answer && <div className={failed ? "web-error" : undefined} role={failed ? "alert" : "status"}><AnswerText text={answer} /></div>}
   </form>;
 }
 

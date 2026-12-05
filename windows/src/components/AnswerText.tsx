@@ -31,11 +31,15 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 
   const copy = () => {
     const code = (pre.current?.textContent ?? "").replace(/\n$/, "");
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setCopied(false), 1500);
-    });
+    // If Windows refuses the clipboard, the code is still selectable.
+    void navigator.clipboard.writeText(code).then(
+      () => {
+        setCopied(true);
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => {},
+    );
   };
 
   return (
@@ -87,9 +91,10 @@ function dollarMath(markdown: string): string {
   return markdown
     .split("\n")
     .map((line) => {
-      const marker = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      const [, marker, info] = /^\s*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
       if (fence) {
-        if (marker?.startsWith(fence)) fence = null;
+        // A closing fence is at least as long as the opening one and carries no label.
+        if (marker?.startsWith(fence) && !info.trim()) fence = null;
         return line;
       }
       if (marker) {

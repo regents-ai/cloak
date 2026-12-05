@@ -196,7 +196,7 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 2 | Replies rendered as Markdown with a copy control on code blocks; failed requests shown as failures with retry | Done in this change |
 | 3 | Several saved chats and a New Chat that opens the model picker (Mac 0.6.9) | Open |
 | 4 | Change model from the chat toolbar within one provider; a different cloud model opens a fresh chat (Mac 0.6.10) | Open |
-| 5 | Inspect what was sent while waiting for a cloud reply; Send hidden while a request is active; labelled retry after a failure (Mac 0.6.11) | Open |
+| 5 | Inspect what was sent while waiting for a cloud reply, with a running timer on the send (Mac 0.6.11) | Open |
 | 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Open |
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |
 | 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
