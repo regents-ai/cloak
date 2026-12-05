@@ -224,8 +224,88 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 5 | Inspect what was sent while waiting for a cloud reply, with a running timer on the send (Mac 0.6.11) | Done in this change: Preparing, then Sending with a timer and an eye that opens what Cloak sent; the eye stays on the reply, which can export a receipt |
 | 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Done in this change: a blue or red line and edge on each NEAR reply opens the result, the full response and its signed hashes |
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Done in this change: Pin or Pinned on each app in Connected Apps; pinned apps lead the tray menu with a private cloud tick, or a provider choice when the app has no allowed cloud route; Improve a Skill opens the Skills service above Quit. Turning cloud off applies to new requests (the Mac also keeps requests still being prepared off the cloud) |
-| 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Done in this change for the voice that ships with Windows: Read aloud on each reply, which turns into Stop reading while it plays and stops when another reply is read, another chat opens, the Chat screen closes or the window is hidden; Read replies aloud automatically under Local Voice in General, off by default. Still open: the optional offline voice download |
+| 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Done in this change for the voice that ships with Windows: Read aloud on each reply, which turns into Stop reading while it plays and stops when another reply is read, another chat opens, the Chat screen closes or the window is hidden; Read replies aloud automatically under Local Voice in General, off by default. Still open: the optional offline voice download. On Windows a new reply is read on its own only while the Chat screen is showing (the Mac also reads it while Settings is open in its separate window). Not built: stopping when the PC sleeps, and a voice chosen by the reply's language (Windows uses its default voice) |
 | 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Done in this change: NEAR, Venice, Boundless and zkAPI list their models through `list_provider_models`; Local AI lists the running llama-server and the models found on this PC; the Mac's empty and failure lines and default picks; Quick Bar uses NEAR's default model. The chosen model's price and size show on the line under the picker. Private Cloud's attestation picker uses the same verified NEAR list. A turn is sent with exactly the model the screen names; the app no longer swaps in a built-in model name. Picks last until Cloak closes (the Mac keeps them): still open, with the Default model list in Connected Apps, which is still fixed |
 | 10 | Math in replies (LaTeX) | Done in this change |
 
-The Windows 11 job checks Chat in the installed app: `windows/scripts/verify-windows-workspace.cjs` runs `windows/scripts/verify-win11-history.cjs` while the starter model is serving. It covers saving off, two saved chats across restarts, Windows protection of each message, deleting one chat, a failed turn asked again, and a blocked private key. It does not prove that the model used earlier messages.
+### Open gaps against Mac 0.6.11
+
+Every row was checked against the Windows code on 5 December 2026: nothing on Windows does it, or only the part named. Mac file names are under `app/Sources/RegentsCloak/`. Rows marked **money** send or move funds; they can be built and exercised against stand-ins, but count as proven only after a real run on Windows that Sean has approved. Not gaps, because they are Apple features: the Services menu, Shortcuts and App Intents, AppleScript, Calendar/Reminders/Contacts, Apple Pay, Move to Applications. Darkbloom earning stays hidden on Windows on purpose.
+
+| # | Area | Gap (Mac source) | Windows today |
+| --- | --- | --- | --- |
+| 11 | Chat | Stop a reply while it is written (`ChatView.swift:2540`) | None |
+| 12 | Chat | Reply text appears as it arrives (`ChatView.swift:1282`) | Whole reply at once; requests go out with `"stream": false` |
+| 13 | Chat | Chosen model per provider kept after restarting | Forgotten when Cloak closes |
+| 14 | Chat | Attach files, drop files on the chat, copy an attached file's text (`ChatView.swift:2858`, `:2579`, `:1823`) | None; Local notes pulls excerpts from approved folders only |
+| 15 | Chat | Attach an image and get offered a vision model (`ChatView.swift:2380`) | Vision tag and download in Local Models only |
+| 16 | Chat | Dictate into the message box (`ChatView.swift:2517`) | Voice Inbox records and transcribes; no microphone in Chat |
+| 17 | Chat | Token counts on each reply (`ChatView.swift:2205`) | None |
+| 18 | Chat | Response effort menu (`ChatView.swift:2818`) | None |
+| 19 | Chat | Rewrite a turn and compare original with rewritten (`ChatView.swift:1367`, `:1481`) | Rewrite wording setting only |
+| 20 | Chat | Review the cloud request before it goes (`CloudRequestInspectorSheet.swift:212`) | What Cloak sent opens once sending has started |
+| 21 | Chat | "Names restored" line with a count on a reply (`ChatView.swift:1250`) | Count inside What Cloak sent only |
+| 22 | Chat | Regex-only warning and Send Regex-Only (`ChatView.swift:1268`, `:1326`) | None |
+| 23 | Chat | Tor and cover traffic switches under the message box (`ChatView.swift:2621`) | Fixed line of text in Chat; Tor switch in Apps & Firewall |
+| 24 | Chat | Model tags in the picker: Ready, Downloading, Download needed, Vision, Tools (`ChatView.swift:3583`) | Price or size line under the picker |
+| 25 | Chat | Projects menu and saved project profiles (`ChatView.swift:286`, `SettingsView.swift:1483`) | None |
+| 26 | Chat | Export a NEAR chat as a trace; share, export and remove traces (`NearTraces.swift:91`, `NearGatewayView.swift:226`) | One signed receipt per request |
+| 27 | Chat | Note on a cloud chat opened from a local one (`ChatView.swift:1006`) | None |
+| 28 | Chat | Steps list for a local agent run (`ChatView.swift:1554`) | None |
+| 29 | Quick Bar | Dictation (`QuickPrompt.swift:656`) | None |
+| 30 | Quick Bar | Attach the clipboard or selection; search approved folders (`QuickPrompt.swift:95`, `:96`) | None |
+| 31 | Quick Bar | Explain and Fix & Polish (`QuickPrompt.swift:740`) | None |
+| 32 | Quick Bar | Stop, Open in Chat, Copy Answer (`QuickPrompt.swift:696`, `:909`) | Send and the answer only |
+| 33 | Quick Bar | Choose the shortcut, with presets (`SettingsView.swift:975`) | Fixed Alt+Space |
+| 34 | Safety | Popup when a secret is on the clipboard (`ClipboardSecretGuard.swift:216`) | None |
+| 35 | Voice | Voice notes: open in chat, search, delete, import other audio and video (`VoiceNotesView.swift:67`) | Record, import WAV, highlights and suggested tasks |
+| 36 | Voice | Optional offline voice download for read aloud (`LocalVoice.swift:542`) | Windows' own voice only |
+| 37 | Connected Apps | Rules for one app: this PC only, run with, model override, allowed alternatives, spending limits (`AgentsView.swift:1570`) | This PC only from the tray for a pinned app; the rest is one setting for all apps; a saved model override is never used |
+| 38 | Connected Apps | Pause or resume one app (`AgentsView.swift:1481`) | Pause all apps |
+| 39 | Connected Apps | Setup guide picker and name chips when connecting an app (`AgentsView.swift:2153`) | Name field and detected tools |
+| 40 | Connected Apps | Clear Receipts and Manage Funds (`AgentsView.swift:821`, `:850`) | Receipts list |
+| 41 | Connected Apps | Recover a quarantined ledger: Reveal Backup, Reset Ledger & Resume (`AgentsView.swift:566`) | Notice only |
+| 42 | Connected Apps | Download, retry or remove the on-device personal-details model (`AgentsView.swift:641`) | Fail-closed switch only |
+| 43 | Connected Apps | Change the port (`SettingsView.swift:3516`) | Shown, not editable |
+| 44 | Connected Apps | Windows only: the Default model list saves names with a provider label, which a provider would not recognise | Remove with row 37 |
+| 45 | Local Models | Pause, continue or cancel a download (`DownloadSection.swift:51`) | Progress and Delete |
+| 46 | Local Models | Unload after idle to free memory (`SettingsView.swift:3629`) | Stop button |
+| 47 | Local Models | Thinking Depth (`SettingsView.swift:2957`) | None |
+| 48 | Local Models | Unfiltered models switch (`SettingsView.swift:3107`) | Red label only |
+| 49 | Local Models | Open on Hugging Face; memory fit labels (`SettingsView.swift:2777`, `:2690`) | Working memory in GB |
+| 50 | Local Models | Use Built-in clears an outside server (`SettingsView.swift:2914`) | Switches to one fixed model |
+| 51 | Settings | Check for updates automatically; View Changelog (`SettingsView.swift:1019`, `Updates.swift:341`) | Check button |
+| 52 | Settings | Restore Defaults (`SettingsView.swift:3698`) | Firewall preset reset only |
+| 53 | Settings | How long a NEAR hardware check stays fresh (`SettingsView.swift:3636`) | Check on request |
+| 54 | Settings | Show all Venice tiers (`SettingsView.swift:3640`) | Anonymous tier always hidden |
+| 55 | Settings | Cover traffic log with clear and copy (`SettingsView.swift:3564`) | Switch only |
+| 56 | Settings | Commands list and log viewer (`SettingsView.swift:3657`) | Recent Activity receipts |
+| 57 | Settings | Local memory editor; import and sync with `~/.hermes` (`SettingsView.swift:1087`, `:1095`) | None |
+| 58 | Settings | Share machine details with Local Mode (`SettingsView.swift:1078`) | None |
+| 59 | Settings | Folder index size and clear (`SettingsView.swift:1204`) | Reindex and Remove per folder |
+| 60 | Settings | Diagnostic report and crash notice (`SettingsView.swift:1753`) | None |
+| 61 | Settings | Support links (`SettingsView.swift:1776`) | None |
+| 62 | Settings | Offline dataset: PubMed Central (`SettingsView.swift:1829`) | None |
+| 63 | Trust | Build hash, release key fingerprint, verify commands; export trust bundle (`TrustProofsView.swift:185`, `:387`) | NEAR model key fingerprint and hardware check |
+| 64 | App | Welcome tour (`TourView.swift`) | None |
+| 65 | App | Credits and licences screen (`CreditsView.swift:231`) | None |
+| 66 | Tray | Connected Apps, Funds, Models & Settings, Start or Stop Tor, Take a Tour, Check for Updates, version (`Menu.swift:348`) | Open, Quick Bar, status, pause apps, pinned apps, Improve a Skill, Quit |
+| 67 | Tray | Panel: loaded model and unload, try a cloud model, live traffic, ask with Open Draft in Chat, download progress with cancel (`MenuPanel.swift:488`) | No panel |
+| 68 | Keys | Shortcuts for Settings, the four providers, start or pause, cover traffic, Funds, Tour (`RegentsCloakApp.swift:36`) | Ctrl+N, Ctrl+Enter, Alt+Space |
+| 69 | Funds | Terms gate before funds show (`WalletTermsGateView.swift:84`) | Reminder text |
+| 70 | Funds | Address as a QR code (`WalletView.swift:1517`) | Copy address |
+| 71 | Funds | Reveal one wallet's private key (`WalletView.swift:1373`) | Encrypted backup of all wallets |
+| 72 | Funds | zkAPI expiry alerts (`ExpiryGuard.swift:25`) | None |
+| 73 | Funds | Venice credit balance (`WalletView.swift:916`) | Key check only |
+| 74 | Funds | zkAPI deposit steps and deposit history; deposit and model tiers table (`VWallet.swift:105`, `:287`, `:957`) | Address, bridge quote and presets; bridge history |
+| 75 | Funds | Arc public-ledger warning (`ArcWalletSection.swift:99`) | General on-chain notice |
+| 76 | Funds | NEAR gateway chats with token counts and usage (`NearGatewayView.swift:358`) | None |
+| 77 | Funds, **money** | Pay Venice from the Base wallet and top up Venice credit (`WalletView.swift:733`, `:836`) | Venice key only |
+| 78 | Funds, **money** | zkAPI withdrawal and withdraw before expiry (`VWallet.swift:500`, `:421`) | None |
+| 79 | Funds, **money** | Send ETH (`VWallet.swift:199`) | None |
+| 80 | Funds, **money** | Boundless: close channel, withdraw, emergency withdraw (`WalletView.swift:1262`, `:1594`) | Pays chats only |
+| 81 | Funds, **money** | Arc to Base through Circle with steps; Arc Gateway deposit and status (`ArcWalletSection.swift:312`, `:260`) | Arc to Base through Relay |
+| 82 | Funds, **money** | Send Arc USDC (`ArcWalletSection.swift:430`) | None |
+| 83 | Funds, **money** | Buy with card through Stripe Link (`OnRamp.swift:221`) | None |
+
+The Windows 11 job checks Chat in the installed app: `windows/scripts/verify-windows-workspace.cjs` runs `windows/scripts/verify-win11-history.cjs` while the starter model is serving. It covers saving off, two saved chats across restarts, Windows protection of each message, deleting one chat, a failed turn asked again, and a blocked private key. It does not prove that the model used earlier messages. It also checks read aloud: Windows' own voice must return audible speech as a WAV file, Read aloud must play a reply and finish, and with Read replies aloud automatically on a new reply must be played without a press.

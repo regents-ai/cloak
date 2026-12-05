@@ -57,6 +57,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     return answered(reply);
   }
 
+  // Waits until this many replies have started playing and the last one has finished.
+  async function played(count) {
+    await getPage().waitForFunction(expected => window.__voicesPlayed === expected, count, { timeout: 60000 });
+    await button("Stop reading").waitFor({ state: "hidden", timeout: 60000 });
+    await button("Read aloud").first().waitFor();
+  }
+
   function stored() {
     const db = new DatabaseSync(path.join(directory, filename), { readOnly: true });
     try {
@@ -80,6 +87,44 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(await sentRecord().count(), 0, "A local turn offered a record of something sent.");
     await chatRow(ephemeral).getByText("Not saved", { exact: true }).waitFor();
     proof.checks.push("Saving starts off. A local turn is marked Not saved and writes nothing to this PC.");
+
+    proof.voice = await getPage().evaluate(async text => {
+      const wav = await window.__TAURI_INTERNALS__.invoke("synthesize_speech", { text });
+      const bytes = new Uint8Array(wav.slice(0));
+      const tag = from => String.fromCharCode(...bytes.subarray(from, from + 4));
+      const context = new AudioContext();
+      try {
+        const audio = await context.decodeAudioData(wav);
+        let peak = 0;
+        for (const sample of audio.getChannelData(0)) peak = Math.max(peak, Math.abs(sample));
+        return { bytes: bytes.length, container: tag(0) + tag(8), seconds: audio.duration, peak };
+      } finally { await context.close(); }
+    }, "Regents Cloak reads this reply aloud on this PC.");
+    assert.equal(proof.voice.container, "RIFFWAVE", "Windows' voice did not return a WAV file.");
+    assert.ok(proof.voice.seconds > 1, "Windows' voice returned under a second of audio.");
+    assert.ok(proof.voice.peak > 0.05, "Windows' voice returned silence.");
+
+    await getPage().evaluate(() => {
+      window.__voicesPlayed = 0;
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        window.__voicesPlayed += 1;
+        return start.apply(this, args);
+      };
+    });
+    await button("Read aloud").click();
+    await played(1);
+    const autoRead = checked => getPage().getByRole("switch", { name: "Read replies aloud automatically", checked });
+    await button("General").click();
+    await autoRead(false).click();
+    await autoRead(true).waitFor();
+    await newLocalChat();
+    await send(makePrompt());
+    await played(2);
+    await button("General").click();
+    await autoRead(true).click();
+    await autoRead(false).waitFor();
+    proof.checks.push("Windows' own voice returned audible speech as a WAV file. Read aloud played a reply and finished, and with automatic reading on a new reply was played without a press.");
 
     await toggle(true);
     const first = makePrompt();

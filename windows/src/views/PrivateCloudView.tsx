@@ -828,7 +828,7 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="Direct Venice"
-        rail="Base USDC (x402 gasless EIP-3009) or API key · Zero-retention"
+        rail="API key · Zero-retention"
         summary="Private zero-retention inference backed by `cloak-door::cloud` and deterministic SpendGuard daily/monthly caps."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
