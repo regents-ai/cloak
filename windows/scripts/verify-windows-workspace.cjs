@@ -38,6 +38,21 @@ function sourceFiles() {
   ]);
 }
 
+// Whether each launch of the installed app opened the welcome tour, in order.
+const tours = [];
+
+// The first screen and, on the first launch only, the welcome tour arrive together.
+async function skipTour(page) {
+  await page.locator("nav[aria-label='Cloak sections']").waitFor({ state: "attached" });
+  const tour = page.locator("dialog#welcome-tour");
+  const shown = (await tour.count()) > 0;
+  if (shown) {
+    await tour.getByRole("button", { name: "Skip", exact: true }).click();
+    await tour.waitFor({ state: "detached" });
+  }
+  return shown;
+}
+
 async function launchInstalled(exe) {
   const { chromium } = require("playwright-core");
   const reservation = http.createServer();
@@ -73,6 +88,7 @@ async function launchInstalled(exe) {
     }
     assert.ok(page, "The installed WebView2 workspace window must open");
     page.setDefaultTimeout(35000);
+    tours.push(await skipTour(page));
     return { app, page, close };
   } catch (error) {
     await close();
@@ -385,6 +401,17 @@ async function run(exe, proofDir) {
       restart: async () => { await current.close(); current = await launchInstalled(exe); },
     });
     record("Chat kept several saved chats across restarts, protected by Windows, and recovered a failed turn");
+    assert.deepEqual(tours.map(Number), [1, ...Array(tours.length - 1).fill(0)], "The welcome tour must open on the first launch and on no later one");
+    record("The welcome tour opened by itself on the first launch only, across " + tours.length + " launches");
+    await page().keyboard.press("Control+,");
+    await page().getByRole("heading", { name: "General", exact: true }).waitFor();
+    await page().keyboard.press("Control+/");
+    await page().locator("dialog#welcome-tour").getByRole("button", { name: "Skip", exact: true }).waitFor();
+    await page().keyboard.press("Escape");
+    await page().locator("dialog#welcome-tour").waitFor({ state: "detached" });
+    await page().keyboard.press("Control+1");
+    await page().locator("#chat-composer").waitFor();
+    record("Ctrl+, opened General, Ctrl+/ opened the welcome tour, Escape closed it and Ctrl+1 opened Chat");
     await button("Local Models").click();
     await button("Stop llama-server").click();
     await button("Stop llama-server").waitFor({state:"hidden"});

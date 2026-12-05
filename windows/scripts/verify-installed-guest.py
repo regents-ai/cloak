@@ -12,6 +12,7 @@ import os
 import platform
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -48,6 +49,37 @@ def button(window, name):
         pass  # Keyboard focus also brings standard web buttons into view.
     wrapper.set_focus()
     return wrapper
+
+
+def skip_tour(window, first_screen_button):
+    """Skips the welcome tour, which opens with the first screen on the first launch only.
+
+    Returns whether it was shown. While it is open, Windows sees its buttons and
+    none of the screen behind it.
+    """
+
+    def named(name):
+        return window.child_window(
+            control_type="Button",
+            visible_only=False,
+            predicate_func=lambda elem: elem.name == name,
+        )
+
+    skip, behind = named("Skip"), named(first_screen_button)
+    seen_behind = False
+    deadline = time.monotonic() + 75
+    while time.monotonic() < deadline:
+        if skip.exists(timeout=0.3, retry_interval=0.1):
+            button(window, "Skip").invoke()
+            skip.wait_not("exists", timeout=30, retry_interval=0.5)
+            return True
+        if behind.exists(timeout=0.3, retry_interval=0.1):
+            if seen_behind:
+                return False
+            # The tour opens a moment after the first screen: look once more.
+            seen_behind = True
+            time.sleep(1)
+    raise RuntimeError("Cloak's first screen did not appear")
 
 
 def status_text(window, pattern, timeout):
@@ -108,6 +140,10 @@ def verify(executable, output):
         if not executable.samefile(actual):
             raise RuntimeError(f"Cloak started from an unexpected path: {actual}")
 
+        # verify-clean-install.ps1 refused a machine with Cloak data, so this is the first launch.
+        receipt["welcomeTourShown"] = skip_tour(window, "Private Cloud")
+        if not receipt["welcomeTourShown"]:
+            raise RuntimeError("The welcome tour did not open on the first launch")
         button(window, "Private Cloud").invoke()
         stopped_pattern = "^" + re.escape(STOPPED) + "$"
         status_text(window, stopped_pattern, 60)

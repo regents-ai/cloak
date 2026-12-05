@@ -118,6 +118,8 @@ def verify(executable, output):
         if not executable.samefile(Path(process_module(process.pid))):
             raise RuntimeError("Unexpected running executable")
         window.set_focus()
+        if guest_check.skip_tour(window, "Websites"):
+            raise RuntimeError("The welcome tour opened again after its first launch")
         button(window, "Websites").invoke()
 
     def enter(path):

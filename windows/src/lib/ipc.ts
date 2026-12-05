@@ -443,6 +443,7 @@ class BrowserMockBackend {
       chatModels: {},
       privateWords: "",
       localVoiceAutoSpeak: false,
+      welcomed: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -962,6 +963,11 @@ class BrowserMockBackend {
 
   setLocalVoiceAutoSpeak(enabled: boolean): AppStateSnapshot {
     this.state.localVoiceAutoSpeak = enabled;
+    return this.recompute();
+  }
+
+  markWelcomed(): AppStateSnapshot {
+    this.state.welcomed = true;
     return this.recompute();
   }
 
@@ -2178,6 +2184,10 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_local_voice_auto_speak", { enabled })
       : Promise.resolve(mock.setLocalVoiceAutoSpeak(enabled)),
+
+  /** Records that the welcome tour has been shown. */
+  markWelcomed: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime() ? invoke("mark_welcomed") : Promise.resolve(mock.markWelcomed()),
 
   /** The text read by Windows' own voice, as WAV bytes. */
   synthesizeSpeech: (text: string): Promise<ArrayBuffer> =>

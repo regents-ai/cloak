@@ -509,6 +509,8 @@ pub struct AppStateSnapshot {
     pub chat_models: BTreeMap<DoorRoute, String>,
     pub private_words: String,
     pub local_voice_auto_speak: bool,
+    /// The welcome tour has been shown once.
+    pub welcomed: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

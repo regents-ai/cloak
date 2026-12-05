@@ -94,6 +94,8 @@ export interface AppStateSnapshot {
   chatModels: Partial<Record<Exclude<DoorRoute, "local">, string>>;
   privateWords: string;
   localVoiceAutoSpeak: boolean;
+  /** The welcome tour has been shown once. */
+  welcomed: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";

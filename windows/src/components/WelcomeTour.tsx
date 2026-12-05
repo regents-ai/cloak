@@ -82,6 +82,7 @@ export function WelcomeTour({
 
   return (
     <dialog
+      id="welcome-tour"
       ref={dialogRef}
       aria-labelledby={titleId}
       onCancel={(e) => {

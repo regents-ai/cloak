@@ -69,6 +69,13 @@ async function verify(exe, installer, kit, proof) {
         try { const u = new URL(p.url()); return u.hostname === "tauri.localhost" && !u.search; }
         catch { return false; }
       }));
+      // The first screen and, on the first launch only, the welcome tour arrive together.
+      await page.locator("nav[aria-label='Cloak sections']").waitFor({ state: "attached" });
+      const tour = page.locator("dialog#welcome-tour");
+      if (await tour.count()) {
+        await tour.getByRole("button", { name: "Skip", exact: true }).click();
+        await tour.waitFor({ state: "detached" });
+      }
       await page.getByRole("button", { name: "General", exact: true }).click();
     }
     app = launch();

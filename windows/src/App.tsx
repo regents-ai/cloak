@@ -158,6 +158,18 @@ function MainShell() {
     if (p3) setPhase3Status(p3);
   }, []);
 
+  // Once, on the first launch, as on the Mac (`RegentsCloakApp.swift:1055`). Decided while
+  // rendering, so the tour arrives with the first screen and never a moment after it.
+  const [tourOffered, setTourOffered] = useState(false);
+  if (state && !state.welcomed && !tourOffered) {
+    setTourOffered(true);
+    setTourOpen(true);
+  }
+
+  useEffect(() => {
+    if (tourOffered) cloakIpc.markWelcomed().then(setState, (err) => announce(String(err)));
+  }, [tourOffered, announce]);
+
   useEffect(() => {
     void refreshAll();
     let unlisten: (() => void) | undefined;

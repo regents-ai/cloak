@@ -485,6 +485,7 @@ impl CloakRuntime {
                 .collect(),
             private_words: cfg.private_words.clone(),
             local_voice_auto_speak: cfg.local_voice_auto_speak,
+            welcomed: cfg.welcomed,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1769,6 +1770,21 @@ async fn set_local_voice_auto_speak(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.local_voice_auto_speak = enabled;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Records that the welcome tour has been shown, so it opens by itself only once.
+#[tauri::command]
+async fn mark_welcomed(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.welcomed = true;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -4594,6 +4610,7 @@ pub fn run() {
             update_spend_policy,
             set_door_paused,
             set_local_voice_auto_speak,
+            mark_welcomed,
             set_chat_model,
             set_default_route,
             detect_coding_tools,
