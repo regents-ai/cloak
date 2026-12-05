@@ -33,6 +33,10 @@ All notable changes to Cloak are documented in this file.
 - Pin a connected app in Windows to switch its private cloud on or off from the tray menu, or to pick a provider when it has none. The tray menu also has **Improve a Skill**, which opens the Skills service in your browser.
 - Press the speaker on a Windows chat reply to hear it read aloud by the voice built into Windows, offline. Press it again to stop. Turn on **General → Read replies aloud automatically** to hear each new answer in the open chat as it arrives.
 - Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** and chats you start from then on reopen after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
+- Windows **General** has **Feedback**: open Patchbay, email, X or GitHub, or copy a prompt that asks your agent to post your feedback on Patchbay.
+- Open the Windows welcome tour from **General → Welcome Tour** or with Ctrl+/. It shows what is ready on this PC, connects your coding apps, and sets which connections Cloak may use.
+- **General → Credits & Licenses** in Windows lists the programs, models and open-source packages Cloak includes, each with its license.
+- Windows keyboard shortcuts: Ctrl+, opens General, Ctrl+N starts a chat from any screen, Ctrl+1 to Ctrl+4 open a Local AI, NEAR TEE, Direct Venice or zkAPI chat, Ctrl+S starts or stops the Sealed VM, and Ctrl+/ opens the tour.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.

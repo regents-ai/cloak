@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   BookOpen,
   Cloud,
@@ -38,6 +38,8 @@ import { LocalModelsView } from "./views/LocalModelsView";
 import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
+import { WelcomeTour } from "./components/WelcomeTour";
+import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
 
 type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "general";
 
@@ -95,6 +97,8 @@ function MainShell() {
   const [statusMessage, setStatusMessage] = useState("");
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [chatRequest, setChatRequest] = useState<{ route: ShortcutRoute | null } | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -256,6 +260,51 @@ function MainShell() {
       setBrowserTripwireOpen(true);
     }
   };
+
+  const openChat = (route: ShortcutRoute | null) => {
+    setChatRequest({ route });
+    setSection("chat");
+  };
+
+  /** Ctrl+S, the Mac's Start or Pause Cloak: starts or stops the Sealed VM. */
+  const handleToggleSealedVm = async () => {
+    const running = phase3Status?.vmState === "running";
+    // The Mac greys out Start Cloak while no cloud is allowed.
+    if (!running && state?.securityProfile === "localOnly") {
+      announce("The Sealed VM needs zkAPI only or Cloud allowed");
+      return;
+    }
+    if (!running) announce("Starting the Sealed VM…");
+    try {
+      const next = running ? await cloakIpc.stopZkapiVm() : await cloakIpc.startZkapiVm();
+      setPhase3Status(next);
+      announce(running ? "Sealed VM stopped" : "Sealed VM started");
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    const shortcut = shortcutFor(e);
+    // An open dialog keeps the keyboard; on Chat, Chat's own Ctrl+N starts the new chat.
+    if (!shortcut || !state || document.querySelector("dialog[open], [aria-modal='true']")) return;
+    if (shortcut.kind === "newChat" && shortcut.route === null && section === "chat") return;
+    e.preventDefault();
+    if (shortcut.kind === "settings") setSection("general");
+    else if (shortcut.kind === "tour") setTourOpen(true);
+    else if (shortcut.kind === "sealedVm") void handleToggleSealedVm();
+    else {
+      const blocked = shortcut.route && chatBlockedReason(shortcut.route, state.securityProfile, Boolean(phase3Status?.zkapiReady));
+      if (blocked) announce(blocked);
+      else openChat(shortcut.route);
+    }
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => onShortcut(e);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const cycleTheme = () => {
     setTheme((prev) =>
@@ -450,6 +499,8 @@ function MainShell() {
             onOpenAppsFirewall={() => setSection("apps")}
             onOpenQuickBar={handleOpenQuickBar}
             onPreviewTripwire={handlePreviewTripwire}
+            onOpenTour={() => setTourOpen(true)}
+            onAnnounce={announce}
           />
         )}
 
@@ -501,6 +552,8 @@ function MainShell() {
             onOpenGeneral={() => setSection("general")}
             onOpenPrivateCloud={() => setSection("cloud")}
             onAnnounce={announce}
+            openRequest={chatRequest}
+            onOpenRequestHandled={() => setChatRequest(null)}
           />
         )}
 
@@ -544,6 +597,29 @@ function MainShell() {
           </div>
         )}
       </div>
+
+      {tourOpen && (
+        <WelcomeTour
+          state={state}
+          tools={tools}
+          localServers={localServers}
+          boundless={Boolean(credentialsStatus?.senderSidecarAvailable)}
+          onSelectProfile={handleSelectProfile}
+          onOpenLocalChat={() => {
+            setTourOpen(false);
+            openChat("local");
+          }}
+          onOpen={(destination) => {
+            setTourOpen(false);
+            setSection(destination);
+          }}
+          onOpenQuickBar={() => {
+            setTourOpen(false);
+            void handleOpenQuickBar();
+          }}
+          onClose={() => setTourOpen(false)}
+        />
+      )}
 
       {/* Browser-Only Floating Previews for Quick Bar & Tripwire HUD */}
       {browserQuickBarOpen && (

@@ -74,6 +74,9 @@ interface ChatViewProps {
   onOpenGeneral: () => void;
   onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
+  /** A keyboard shortcut's new chat: on a provider, or `null` for New Chat. */
+  openRequest: { route: DoorRoute | null } | null;
+  onOpenRequestHandled: () => void;
 }
 
 /** Each cloud provider's models as it last listed them; `null` until a list reads. */
@@ -249,6 +252,8 @@ export function ChatView({
   onOpenGeneral,
   onOpenPrivateCloud,
   onAnnounce,
+  openRequest,
+  onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
@@ -577,6 +582,16 @@ export function ChatView({
     const chatId = chat.id;
     cloakIpc.stopChatTurn(chat.pending.turnId).catch((err) => setError({ chat: chatId, text: String(err) }));
   };
+
+  const onOpenRequest = useEffectEvent((request: { route: DoorRoute | null }) => {
+    if (request.route === null) startNewChat();
+    else openNewChat(request.route);
+    onOpenRequestHandled();
+  });
+
+  useEffect(() => {
+    if (openRequest) onOpenRequest(openRequest);
+  }, [openRequest]);
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     const ctrlOnly = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
