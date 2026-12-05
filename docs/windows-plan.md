@@ -283,7 +283,7 @@ Every row was checked against the Windows code on 5 December 2026: nothing on Wi
 | 46 | Local Models | Unload after idle to free memory (`SettingsView.swift:3629`) | Stop button |
 | 47 | Local Models | Thinking Depth (`SettingsView.swift:2957`) | None |
 | 48 | Local Models | Unfiltered models switch (`SettingsView.swift:3107`) | Red label only |
-| 49 | Local Models | Open on Hugging Face; memory fit labels (`SettingsView.swift:2777`, `:2690`) | Working memory in GB |
+| 49 | Local Models | Memory fit labels (`SettingsView.swift:2690`) | Working memory in GB; each model links to its Hugging Face page (opened only in the browser stand-in so far) |
 | 50 | Local Models | Use Built-in clears an outside server (`SettingsView.swift:2914`) | Switches to one fixed model |
 | 51 | Settings | Check for updates automatically; View Changelog (`SettingsView.swift:1019`, `Updates.swift:341`) | Check button |
 | 52 | Settings | Restore Defaults (`SettingsView.swift:3698`) | Firewall preset reset only |

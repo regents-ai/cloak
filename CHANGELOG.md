@@ -42,6 +42,7 @@ All notable changes to Cloak are documented in this file.
 - **General → Credits & Licenses** in Windows lists the programs, models and open-source packages Cloak includes, each with its license.
 - Windows pop-ups keep your place while you type, close with Escape or a click outside, and return to the button that opened them.
 - The Windows **General**, **Apps & Firewall**, **Local Models** and **Private Cloud** screens use plain words and shorter headings, matching the Mac app where both have the same control.
+- Each model in Windows **Local Models** links to its page on Hugging Face.
 - Windows keyboard shortcuts: Ctrl+, opens General, Ctrl+N starts a chat from any screen, Ctrl+1 to Ctrl+4 open a Local AI, NEAR TEE, Direct Venice or zkAPI chat, Ctrl+S starts or stops the Sealed VM, and Ctrl+/ opens the tour.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 
