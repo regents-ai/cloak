@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
+const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: pause } = require("node:timers/promises");
@@ -295,6 +296,57 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const allowed = await askGateway();
     assert.equal(allowed.status, 200, "A resumed app was not answered: " + allowed.body);
     assert.ok(JSON.parse(allowed.body).choices[0].message.content.trim(), "A resumed app got an empty answer.");
+
+    // Attached files are read on this PC, answered by the local model, and refused on a cloud provider before sending.
+    const attachDir = await fs.mkdtemp(path.join(os.tmpdir(), "cloak-qa-attach-"));
+    const files = {
+      long: path.join(attachDir, "notes.txt"),
+      wide: path.join(attachDir, "wide.txt"),
+      scan: path.join(attachDir, "scan.pdf"),
+      binary: path.join(attachDir, "data.bin"),
+    };
+    const longText = "Résumé — 日本語\n" + "The lighthouse log. ".repeat(700);
+    await fs.writeFile(files.long, "\uFEFF" + longText + "  \n");
+    await fs.writeFile(files.wide, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Grüße aus Köln", "utf16le")]));
+    await fs.writeFile(files.scan, "%PDF-1.7\n");
+    await fs.writeFile(files.binary, Buffer.from([0x4d, 0x5a, 0, 0, 1, 2, 3]));
+    const attach = file => invoke("read_chat_attachment", { path: file });
+    const attachOutcome = file => attach(file).then(() => "read", error => String(error));
+    assert.deepEqual(await attach(files.long), { name: "notes.txt", text: longText.slice(0, 12000), truncated: true },
+      "A long text file was not read as its first 12,000 characters.");
+    const wide = await attach(files.wide);
+    assert.deepEqual(wide, { name: "wide.txt", text: "Grüße aus Köln", truncated: false },
+      "A UTF-16 text file was not read.");
+    assert.notEqual(await attachOutcome(files.scan), "read", "A PDF was read as text.");
+    assert.notEqual(await attachOutcome(files.binary), "read", "A binary file was read as text.");
+    for (const file of Object.values(files)) await fs.unlink(file);
+    await fs.rmdir(attachDir);
+
+    const askChat = (route, attachments, history) => getPage().evaluate(async request => {
+      const internals = window.__TAURI_INTERNALS__;
+      const onReply = "__CHANNEL__:" + internals.transformCallback(() => {});
+      try { return await internals.invoke("send_chat_turn", { request, onReply }); }
+      catch (error) { return { refused: String(error) }; }
+    }, {
+      turnId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
+      prompt: "Reply with the single word OK.", history, attachments, allowScrubAndSend: false, useRag: false,
+    });
+    const answeredLocally = await askChat("local", [wide], []);
+    assert.ok(!answeredLocally.refused && !answeredLocally.failure && answeredLocally.reply.trim(),
+      "A local turn with an attached file was not answered: " + JSON.stringify(answeredLocally));
+    assert.equal(answeredLocally.sentRequest, null, "A local turn with an attached file reported something sent.");
+    await invoke("set_security_profile", { profile: "privateCloud" });
+    const earlier = [
+      { role: "user", content: "Read this.", attachments: [wide] },
+      { role: "assistant", content: "Done.", attachments: [] },
+    ];
+    for (const [attachments, history] of [[[wide], []], [[], earlier]]) {
+      const cloud = await askChat("near", attachments, history);
+      assert.match(String(cloud.refused), /Attached files stay on this PC/,
+        "A cloud turn carrying an attached file was not refused: " + JSON.stringify(cloud));
+    }
+    await invoke("set_security_profile", { profile: gateway.securityProfile });
+    proof.checks.push("Text files were read on this PC (a long one cut to 12,000 characters, a UTF-16 one whole), a PDF and a binary file were refused, the local model answered a turn with a file attached, and a NEAR turn carrying a file, now or in an earlier message, was refused before sending.");
     await invoke("set_app_paused", { appId: connected.app.id, paused: true });
     await invoke("set_chat_model", { route: "zkapi", model: "cloak-qa/saved-pick" });
 
