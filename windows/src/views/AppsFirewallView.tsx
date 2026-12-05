@@ -1501,7 +1501,7 @@ export function AppsFirewallView({
               <input
                 id="connect-app-name"
                 type="text"
-                autoFocus
+                data-autofocus
                 value={newAppName}
                 onChange={(e) => setNewAppName(e.target.value)}
                 placeholder="e.g. PowerShell Build Agent"

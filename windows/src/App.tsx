@@ -318,7 +318,7 @@ function MainShell() {
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     const shortcut = shortcutFor(e);
     // An open dialog keeps the keyboard; on Chat, Chat's own Ctrl+N starts the new chat.
-    if (!shortcut || !state || document.querySelector("dialog[open], [aria-modal='true']")) return;
+    if (!shortcut || !state || document.querySelector("dialog[open]")) return;
     if (shortcut.kind === "newChat" && shortcut.route === null && section === "chat") return;
     e.preventDefault();
     if (shortcut.kind === "settings") setSection("general");

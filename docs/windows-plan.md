@@ -16,7 +16,7 @@
 | Coding agent 1-click wiring | 12 tools (`LocalToolDetector` + `AgentAutoWirer`) | Same 12 tools on Windows (`%USERPROFILE%`, PowerShell `.ps1` / `.cmd` env profiles) **+ WSL2 detection** | Phase 1 |
 | Portable wallet recovery | `.cloakvault` (PBKDF2-HMAC-SHA512 600k + ChaChaPoly + versioned AAD) | **Byte-for-byte identical** `.cloakvault` format in `cloak-core` (interoperable Mac ↔ Windows) | Phase 1–2 |
 | Wallets & bridging | Arc + Circle Gateway/CCTP V2 + Relay.link 12-pair bridge (`guest/sender`) | Reuses `guest/sender` Rust binary natively on Windows | Phase 2 |
-| Local RAG, OCR & Voice | SQLite FTS5 + `NLEmbedding` + `FSEvents` + `Vision` + `SpeechAnalyzer` | SQLite FTS5 + Obsidian frontmatter/`[[wikilink]]` + `ReadDirectoryChangesW` + `Windows.Media.Ocr` + `PDFium` + `whisper.cpp` | Phase 2 |
+| Local RAG, OCR & Voice | SQLite FTS5 + `NLEmbedding` + `FSEvents` + `Vision` + `SpeechAnalyzer` | SQLite FTS5 + Obsidian frontmatter/`[[wikilink]]` + `ReadDirectoryChangesW` + `Windows.Media.Ocr` + `PDFium` + `System.Speech` | Phase 2 |
 | Sealed NIC-less Linux VM | `Virtualization.framework` + `vsock` (`8012/8020/8021/8030/8742/9050`) | Windows **HCS / Hyper-V** booting `x86_64` NIC-less Linux guest (`Image` + `initrd.gz` with Zig `fx`/Pi + LUKS2 `payment-disk.img`) over **`AF_HYPERV`** sockets | Phase 3 |
 | Signing, updates & install | Developer ID + Sparkle 2 + `ML-DSA-65` + Homebrew | Azure Trusted Signing / EV Authenticode + Tauri Updater / Velopack (Ed25519 + Rust FIPS 204 `ML-DSA-65`) + WinGet | Phase 4 |
 | Darkbloom Earn | `io.darkbloom.provider` (macOS 27+ Apple Silicon only) | Hidden on Windows until a signed Windows/CUDA provider exists | Upstream |
