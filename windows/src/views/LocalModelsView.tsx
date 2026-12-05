@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  ArrowUpRight,
   BookOpen,
   CheckCircle2,
   Cpu,
@@ -394,6 +395,18 @@ export function LocalModelsView({
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
               {model.quant}
               {model.sha256Prefix ? ` · sha256:${model.sha256Prefix}` : ""}
+              {" · "}
+              <a
+                href={`https://huggingface.co/${model.repo}`}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`View ${model.name} on Hugging Face`}
+                className="inline-flex items-center gap-0.5 underline-offset-2 hover:underline"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                Hugging Face
+                <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+              </a>
             </p>
           </div>
 

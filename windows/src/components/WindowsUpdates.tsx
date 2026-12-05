@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "../lib/ipc";
+import { OutsideLink } from "./Feedback";
 
 export default function WindowsUpdates() {
   const [version, setVersion] = useState("");
@@ -59,9 +60,12 @@ export default function WindowsUpdates() {
   return <section aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
     <h2 id="windows-updates-heading" className="text-[15px] font-semibold">Windows updates</h2>
     {version && <p className="text-[13px]">Installed version {version}</p>}
-    <button type="button" className="cloak-btn-secondary" disabled={busy || !isTauriRuntime()} onClick={checkOrInstall}>
-      {available ? "Install and restart" : "Check for updates"}
-    </button>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="cloak-btn-secondary" disabled={busy || !isTauriRuntime()} onClick={checkOrInstall}>
+        {available ? "Install and restart" : "Check for updates"}
+      </button>
+      <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Changelog" />
+    </div>
     <p role="status" aria-live="polite" className="text-[13px]">{status}</p>
   </section>;
 }

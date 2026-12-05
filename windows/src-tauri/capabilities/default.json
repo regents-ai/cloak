@@ -24,6 +24,8 @@
         { "url": "https://regents.sh/cloak" },
         { "url": "https://x.com/regents_sh" },
         { "url": "https://github.com/regents-ai/cloak" },
+        { "url": "https://github.com/regents-ai/cloak/releases" },
+        { "url": "https://huggingface.co/*" },
         { "url": "mailto:build@regents.sh?subject=*" }
       ]
     },
