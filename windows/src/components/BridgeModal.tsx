@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Clock,
+  Eye,
   Info,
   RefreshCw,
   ShieldCheck,
@@ -266,6 +267,27 @@ export function BridgeModal({
                 </select>
               </div>
             </div>
+
+            {(origin === "arcUSDC" || destination === "arcUSDC") && (
+              <p
+                role="note"
+                className="flex items-start gap-2 rounded-[8px] px-3 py-2.5 text-[12px]"
+                style={{
+                  background: "var(--status-amber-bg)",
+                  border: "1px solid var(--status-amber-border)",
+                }}
+              >
+                <Eye
+                  aria-hidden="true"
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  style={{ color: "var(--status-amber)" }}
+                />
+                <span>
+                  <strong>Public ledger.</strong> Arc's private transfers are not live yet. Anyone
+                  can see this transfer and this wallet's balance.
+                </span>
+              </p>
+            )}
 
             {/* Origin Balance & Gas Info */}
             <div
