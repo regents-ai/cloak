@@ -60,6 +60,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   function stored() {
     const db = new DatabaseSync(path.join(directory, filename), { readOnly: true });
     try {
+      // The app may be in the middle of a write; wait for it instead of failing.
+      db.exec("PRAGMA busy_timeout = 10000");
       return {
         saving: db.prepare("SELECT COUNT(*) AS rows FROM chat_saving").get().rows === 1,
         chats: db.prepare("SELECT id FROM chats ORDER BY created, rowid").all().map(row => row.id),
