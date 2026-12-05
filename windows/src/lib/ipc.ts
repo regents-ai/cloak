@@ -422,6 +422,7 @@ class BrowserMockBackend {
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
       smartAutoFailover: false,
       privateWords: "",
+      localVoiceAutoSpeak: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -946,6 +947,40 @@ class BrowserMockBackend {
   setDoorPaused(paused: boolean): AppStateSnapshot {
     this.state.doorPaused = paused;
     return this.recompute();
+  }
+
+  setLocalVoiceAutoSpeak(enabled: boolean): AppStateSnapshot {
+    this.state.localVoiceAutoSpeak = enabled;
+    return this.recompute();
+  }
+
+  /** One second of a quiet tone, as WAV bytes, standing in for Windows' voice. */
+  async synthesizeSpeech(text: string): Promise<ArrayBuffer> {
+    if (text.trim() === "") throw new Error("Invalid input: There is nothing to read aloud.");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const rate = 22_050;
+    const fade = 1_000;
+    const wav = new DataView(new ArrayBuffer(44 + rate * 2));
+    const ascii = (offset: number, word: string) =>
+      [...word].forEach((letter, i) => wav.setUint8(offset + i, letter.charCodeAt(0)));
+    ascii(0, "RIFF");
+    wav.setUint32(4, 36 + rate * 2, true);
+    ascii(8, "WAVE");
+    ascii(12, "fmt ");
+    wav.setUint32(16, 16, true);
+    wav.setUint16(20, 1, true);
+    wav.setUint16(22, 1, true);
+    wav.setUint32(24, rate, true);
+    wav.setUint32(28, rate * 2, true);
+    wav.setUint16(32, 2, true);
+    wav.setUint16(34, 16, true);
+    ascii(36, "data");
+    wav.setUint32(40, rate * 2, true);
+    for (let i = 0; i < rate; i++) {
+      const edge = Math.min(1, i / fade, (rate - 1 - i) / fade);
+      wav.setInt16(44 + i * 2, Math.round(3_000 * edge * Math.sin((2 * Math.PI * 440 * i) / rate)), true);
+    }
+    return wav.buffer;
   }
 
   setDefaultRoute(
@@ -2010,6 +2045,17 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_door_paused", { paused })
       : Promise.resolve(mock.setDoorPaused(paused)),
+
+  setLocalVoiceAutoSpeak: (enabled: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_local_voice_auto_speak", { enabled })
+      : Promise.resolve(mock.setLocalVoiceAutoSpeak(enabled)),
+
+  /** The text read by Windows' own voice, as WAV bytes. */
+  synthesizeSpeech: (text: string): Promise<ArrayBuffer> =>
+    isTauriRuntime()
+      ? invoke("synthesize_speech", { text })
+      : mock.synthesizeSpeech(text),
 
   setDefaultRoute: (
     route: DoorRoute,

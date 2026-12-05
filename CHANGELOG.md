@@ -25,6 +25,7 @@ All notable changes to Cloak are documented in this file.
 - Windows NEAR replies show whether NEAR's signature was verified: a blue edge when it was, a red dashed edge when it was not. Press the line to read the full response and its signed details.
 - Windows chat lists the models each provider offers now, with prices, instead of a fixed list. Local AI lists the model Cloak is running and the models it finds on this PC.
 - Pin a connected app in Windows to switch its private cloud on or off from the tray menu, or to pick a provider when it has none. The tray menu also has **Improve a Skill**, which opens the Skills service in your browser.
+- Press the speaker on a Windows chat reply to hear it read aloud by the voice built into Windows, offline. Press it again to stop. Turn on **General → Read replies aloud automatically** to hear each new answer in the open chat as it arrives.
 - Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** and chats you start from then on reopen after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 

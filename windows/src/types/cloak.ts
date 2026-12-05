@@ -91,6 +91,7 @@ export interface AppStateSnapshot {
   defaultModel: string;
   smartAutoFailover: boolean;
   privateWords: string;
+  localVoiceAutoSpeak: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";

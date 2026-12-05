@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  CircleStop,
   Cpu,
   Eraser,
   Lock,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   TriangleAlert,
+  Volume2,
 } from "lucide-react";
 import {
   DOOR_ROUTE_META,
@@ -30,6 +32,7 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
+import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import {
   BOUNDLESS_DEFAULT_MODEL,
   NEAR_CATALOG,
@@ -217,6 +220,23 @@ function FailedReply({
   );
 }
 
+function ReadAloudButton({ reading, onClick }: { reading: boolean; onClick: () => void }) {
+  const label = reading ? "Stop reading" : "Read aloud";
+  const Icon = reading ? CircleStop : Volume2;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)]"
+      style={{ color: reading ? "var(--status-blue)" : "var(--text-muted)" }}
+    >
+      <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
 export function ChatView({
   history,
   state,
@@ -272,6 +292,31 @@ export function ChatView({
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const modelSelectRef = useRef<HTMLSelectElement | null>(null);
+  const readingId = useReading();
+  /** The chat screen is showing, so a new reply may be read aloud on its own. */
+  const onScreen = useRef(false);
+
+  // Reading stops when another chat opens or the chat screen closes.
+  useEffect(() => stopReading, [chat.id]);
+
+  // Reading also stops when the window is hidden.
+  useEffect(() => {
+    onScreen.current = true;
+    const hidden = () => {
+      if (document.hidden) stopReading();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      onScreen.current = false;
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, []);
+
+  /** A new reply is read aloud on its own only in the chat open when it arrives, as on the Mac. */
+  const onReplyArrived = useEffectEvent((chatId: string, reply: ChatMessage) => {
+    if (!onScreen.current || chatId !== chat.id || !state.localVoiceAutoSpeak || reply.text.trim() === "") return;
+    readAloud(reply.id, reply.text).catch((err) => setError({ chat: chatId, text: String(err) }));
+  });
 
   useEffect(() => {
     if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) {
@@ -714,6 +759,7 @@ export function ChatView({
         failure: resp.failure ? { kind: resp.failure, question, resend } : undefined,
       };
       turn.show(reply);
+      if (!resp.blocked && !resp.failure) onReplyArrived(chatId, reply);
       // The firewall verdict covers the full request, including attached notes.
       // Keep a refused cloud exchange entirely in memory. Any other question is
       // saved (again on retry, which keeps one copy); a failed reply never is.
@@ -1002,6 +1048,16 @@ export function ChatView({
                           <div className="flex flex-wrap items-center gap-1.5">
                             {msg.sentRequest && (
                               <SentButton onClick={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
+                            )}
+                            {!msg.blocked && (
+                              <ReadAloudButton
+                                reading={readingId === msg.id}
+                                onClick={() =>
+                                  toggleReading(msg.id, msg.text).catch((err) =>
+                                    setError({ chat: chat.id, text: String(err) }),
+                                  )
+                                }
+                              />
                             )}
                             {msg.blocked ? (
                               <StatusPill

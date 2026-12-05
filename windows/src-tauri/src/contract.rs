@@ -505,6 +505,7 @@ pub struct AppStateSnapshot {
     pub default_model: String,
     pub smart_auto_failover: bool,
     pub private_words: String,
+    pub local_voice_auto_speak: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

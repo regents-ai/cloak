@@ -6,6 +6,7 @@ mod workspace_agent;
 mod workspace_voice;
 mod workspace_translation;
 mod workspace_media;
+mod read_aloud;
 pub mod contract;
 mod websites;
 
@@ -473,6 +474,7 @@ impl CloakRuntime {
             default_model: cfg.default_model.clone(),
             smart_auto_failover: cfg.smart_auto_failover,
             private_words: cfg.private_words.clone(),
+            local_voice_auto_speak: cfg.local_voice_auto_speak,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1747,6 +1749,21 @@ async fn set_door_paused(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.door_paused = paused;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn set_local_voice_auto_speak(
+    enabled: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.local_voice_auto_speak = enabled;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -4346,6 +4363,7 @@ pub fn run() {
             update_firewall_rule,
             update_spend_policy,
             set_door_paused,
+            set_local_voice_auto_speak,
             set_default_route,
             detect_coding_tools,
             wire_coding_tool,
@@ -4369,6 +4387,7 @@ pub fn run() {
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,
             workspace_media::open_windows_media,
+            read_aloud::synthesize_speech,
             recipes::recipe_list,
             recipes::recipe_save,
             recipes::recipe_review,

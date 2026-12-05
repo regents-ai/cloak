@@ -222,6 +222,16 @@ function MainShell() {
     announce(paused ? "Connected apps paused" : "Connected apps resumed");
   };
 
+  const handleSetLocalVoiceAutoSpeak = async (enabled: boolean) => {
+    try {
+      const next = await cloakIpc.setLocalVoiceAutoSpeak(enabled);
+      setState(next);
+      announce(enabled ? "New replies will be read aloud" : "New replies won’t be read aloud");
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
   const handleSetDefaultRoute = async (
     route: DoorRoute,
     model?: string,
@@ -438,6 +448,7 @@ function MainShell() {
             onChangeSaveChatHistory={async (v) => {
               if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted");
             }}
+            onChangeLocalVoiceAutoSpeak={handleSetLocalVoiceAutoSpeak}
             onSelectProfile={handleSelectProfile}
             onSelectPreset={handleApplyPreset}
             onOpenAppsFirewall={() => setSection("apps")}

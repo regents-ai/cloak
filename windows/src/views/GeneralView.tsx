@@ -25,6 +25,7 @@ interface GeneralViewProps {
   historyBusy: boolean;
   onChangeLaunchAtLogin: (v: boolean) => void;
   onChangeSaveChatHistory: (v: boolean) => void;
+  onChangeLocalVoiceAutoSpeak: (v: boolean) => void;
   onSelectProfile: (profile: SecurityProfile) => Promise<void>;
   onSelectPreset: (preset: FirewallPreset) => Promise<void>;
   onOpenAppsFirewall: () => void;
@@ -39,6 +40,7 @@ export function GeneralView({
   historyBusy,
   onChangeLaunchAtLogin,
   onChangeSaveChatHistory,
+  onChangeLocalVoiceAutoSpeak,
   onSelectProfile,
   onSelectPreset,
   onOpenAppsFirewall,
@@ -338,6 +340,28 @@ export function GeneralView({
             label="Save chat history"
             checked={saveChatHistory}
             onChange={onChangeSaveChatHistory}
+          />
+        </div>
+      </section>
+
+      <section aria-labelledby="local-voice-heading" className="cloak-card">
+        <h2 id="local-voice-heading" className="px-4 pt-4 text-[14px] font-semibold">
+          Local Voice
+        </h2>
+        <div className="flex items-center justify-between gap-4 px-4 pb-4 pt-3">
+          <div>
+            <label htmlFor="local-voice-switch" className="text-[13.5px] font-medium block">
+              Read replies aloud automatically
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Reads new answers aloud on this PC. Dictation and read-aloud work offline.
+            </p>
+          </div>
+          <Switch
+            id="local-voice-switch"
+            label="Read replies aloud automatically"
+            checked={state.localVoiceAutoSpeak}
+            onChange={onChangeLocalVoiceAutoSpeak}
           />
         </div>
       </section>

@@ -293,6 +293,8 @@ pub struct CloakConfig {
     pub spend_policy: SpendPolicy,
     #[serde(default)]
     pub local_server_url: Option<String>,
+    #[serde(default)]
+    pub local_voice_auto_speak: bool,
 }
 
 impl Default for CloakConfig {
@@ -307,6 +309,7 @@ impl Default for CloakConfig {
             private_words: String::new(),
             spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None,
+            local_voice_auto_speak: false,
         }
     }
 }
@@ -446,6 +449,7 @@ impl CloakConfig {
             default_model: self.default_model.clone(),
             smart_auto_failover: self.smart_auto_failover,
             private_words: self.private_words.clone(),
+            local_voice_auto_speak: self.local_voice_auto_speak,
             spend_snapshot,
             spend_policy: SpendPolicyDto::from(&self.spend_policy),
             platform: PlatformKind::current(),
@@ -468,6 +472,7 @@ pub struct AppStateSnapshot {
     pub default_model: String,
     pub smart_auto_failover: bool,
     pub private_words: String,
+    pub local_voice_auto_speak: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: PlatformKind,
