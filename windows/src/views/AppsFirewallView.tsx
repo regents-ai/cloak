@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -23,6 +23,7 @@ import {
   parseUsdToMicro,
   routeAllowedInProfile,
   type ActivityEntryDto,
+  type AppRulesDto,
   type AppStateSnapshot,
   type ConnectedAppDto,
   type CreatedAppResponse,
@@ -55,11 +56,7 @@ interface AppsFirewallViewProps {
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onUpdateSpend: (patch: SpendPolicyPatch) => Promise<void>;
   onSetPaused: (paused: boolean) => Promise<void>;
-  onSetDefaultRoute: (
-    route: DoorRoute,
-    model?: string,
-    smartAutoFailover?: boolean
-  ) => Promise<void>;
+  onSetDefaultRoute: (route: DoorRoute, smartAutoFailover?: boolean) => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
   onAnnounce: (msg: string) => void;
 }
@@ -71,14 +68,35 @@ const ALL_PAYMENT_NETWORKS: Array<{ id: string; label: string; chain: string }> 
   { id: "arc", label: "Arc", chain: "Chain 5042 · Public USDC bridge" },
 ];
 
-const MODEL_OPTIONS = [
-  "Inkling 2 Mini (2.6 bpw GGUF)",
-  "Qwen 3.5 4B (Fast + Vision GGUF)",
-  "Qwen 3.8 27B (Coding + Vision GGUF)",
-  "Inkling 2 Mini Cyber (Security + Vision · IQ4_NL)",
-  "Qwen/Qwen3.8-27B (NEAR TEE)",
-  "qwen3-235b-a22b (Venice)",
-];
+const ALL_ROUTES: DoorRoute[] = ["local", "near", "venice", "tempo", "zkapi"];
+
+/** Routes paid from the wallet and counted against spending limits (`usesSpendLedger` on the Mac). */
+function billsWallet(route: DoorRoute): boolean {
+  return route === "venice" || route === "tempo" || route === "zkapi";
+}
+
+/** `SpendSnapshot.formatTodayLine` and `formatMonthLine` (SpendGuard.swift) on the Mac. */
+function spendLine(
+  period: "Today" | "This month",
+  spentMicroUsd: number,
+  limitMicroUsd: number | null,
+  pendingMicroUsd: number
+): string {
+  const base = `${period}: ${formatMicroUsd(spentMicroUsd)}${
+    limitMicroUsd !== null ? ` of ${formatMicroUsd(limitMicroUsd)}` : ""
+  }`;
+  return pendingMicroUsd > 0 ? `${base} · ${formatMicroUsd(pendingMicroUsd)} pending` : base;
+}
+
+/** The row's destination pill (`AppRow.destinationLabel` in AgentsView.swift). */
+function destinationLabel(app: ConnectedAppDto): string {
+  if (app.localOnly) return "On this PC only";
+  const model = app.modelOverride
+    ? ` · ${app.modelOverride.split("/").filter(Boolean).pop() ?? app.modelOverride}`
+    : "";
+  const base = `${DOOR_ROUTE_META[app.effectiveRoute].shortLabel}${model}`;
+  return app.route === null ? `${base} (default)` : base;
+}
 
 export function AppsFirewallView({
   state,
@@ -109,6 +127,11 @@ export function AppsFirewallView({
 
   // Receipt inspector modal
   const [inspectingEntry, setInspectingEntry] = useState<ActivityEntryDto | null>(null);
+
+  // Per-app rules dialog
+  const [rulesAppId, setRulesAppId] = useState<string | null>(null);
+  const closeRules = useCallback(() => setRulesAppId(null), []);
+  const rulesApp = apps.find((a) => a.id === rulesAppId) ?? null;
 
   // Disclosures (matching Cloak v0.6.3 progressive disclosure)
   const [showRouteOptions, setShowRouteOptions] = useState(false);
@@ -246,6 +269,40 @@ export function AppsFirewallView({
     await cloakIpc.setAppPinned(app.id, !app.pinned);
     await onRefreshAll();
     onAnnounce(app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`);
+  };
+
+  const handleTogglePause = async (app: ConnectedAppDto) => {
+    try {
+      await cloakIpc.setAppPaused(app.id, !app.paused);
+      await onRefreshAll();
+      onAnnounce(app.paused ? `Resumed ${app.name}` : `Paused ${app.name}`);
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
+  /** The row's spending line (`AppRow.spendLine` in AgentsView.swift). */
+  const appSpendLine = (app: ConnectedAppDto): string => {
+    if (app.localOnly || (app.effectiveRoute === "local" && app.allowedAlternatives.length === 0)) {
+      return "Free ($0)";
+    }
+    if (
+      app.effectiveRoute === "near" &&
+      app.spentTodayMicroUsd === 0 &&
+      app.reservedTodayMicroUsd === 0
+    ) {
+      return "NEAR API key · E2EE v4";
+    }
+    const globalDaily =
+      billsWallet(app.effectiveRoute) && state.spendPolicy.enabled
+        ? state.spendPolicy.dailyLimitMicroUsd
+        : null;
+    return spendLine(
+      "Today",
+      app.spentTodayMicroUsd,
+      app.dailyLimitMicroUsd ?? globalDaily,
+      app.reservedTodayMicroUsd
+    );
   };
 
   const commitPrivateWords = async () => {
@@ -663,21 +720,27 @@ export function AppsFirewallView({
                       >
                         {app.keyPrefix}
                       </code>
-                      <StatusPill tone={app.effectiveRoute === "local" ? "green" : "neutral"}>
-                        {DOOR_ROUTE_META[app.effectiveRoute].shortLabel}
-                      </StatusPill>
+                      {app.paused ? (
+                        <StatusPill tone="amber">Paused</StatusPill>
+                      ) : (
+                        <StatusPill tone={app.effectiveRoute === "local" ? "green" : "neutral"}>
+                          {destinationLabel(app)}
+                        </StatusPill>
+                      )}
                     </div>
                     <p
                       className="tabular-nums text-[11.5px]"
                       style={{ color: "var(--text-secondary)" }}
                     >
-                      Today: {formatMicroUsd(app.spentTodayMicroUsd)}
-                      {app.dailyLimitMicroUsd !== null
-                        ? ` / ${formatMicroUsd(app.dailyLimitMicroUsd)} cap`
+                      {appSpendLine(app)}
+                      {!app.localOnly && app.allowedAlternatives.length > 0
+                        ? ` · +${app.allowedAlternatives.length} ${
+                            app.allowedAlternatives.length === 1 ? "alternative" : "alternatives"
+                          }`
                         : ""}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       aria-label={
@@ -702,6 +765,28 @@ export function AppsFirewallView({
                     </button>
                     <button
                       type="button"
+                      aria-label={app.paused ? `Resume ${app.name}` : `Pause ${app.name}`}
+                      onClick={() => void handleTogglePause(app)}
+                      className="cloak-btn-secondary inline-flex items-center gap-1"
+                    >
+                      {app.paused ? (
+                        <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                      ) : (
+                        <PauseCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                      )}
+                      {app.paused ? "Resume" : "Pause"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Rules for ${app.name}`}
+                      onClick={() => setRulesAppId(app.id)}
+                      className="cloak-btn-secondary inline-flex items-center gap-1"
+                    >
+                      <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+                      Rules…
+                    </button>
+                    <button
+                      type="button"
                       aria-label={`Revoke key for ${app.name}`}
                       onClick={() => void handleRemoveApp(app)}
                       className="cloak-btn-secondary inline-flex items-center gap-1"
@@ -716,7 +801,7 @@ export function AppsFirewallView({
           )}
         </div>
 
-        {/* Compact Default Route + Collapsible Default Model & Smart Failover */}
+        {/* Compact Default Route + Collapsible Smart Failover */}
         <div
           className="space-y-3 pt-3"
           style={{ borderTop: "1px solid var(--border-hairline)" }}
@@ -738,45 +823,24 @@ export function AppsFirewallView({
               }
               className="cloak-input min-w-[190px]"
             >
-              {(["local", "near", "venice", "tempo", "zkapi"] as DoorRoute[]).map(
-                (route) => {
-                  const allowed = routeAllowedInProfile(route, state.securityProfile);
-                  return (
-                    <option key={route} value={route} disabled={!allowed}>
-                      {DOOR_ROUTE_META[route].label}
-                      {!allowed ? " (blocked by profile)" : ""}
-                    </option>
-                  );
-                }
-              )}
+              {ALL_ROUTES.map((route) => {
+                const allowed = routeAllowedInProfile(route, state.securityProfile);
+                return (
+                  <option key={route} value={route} disabled={!allowed}>
+                    {DOOR_ROUTE_META[route].label}
+                    {!allowed ? " (blocked by profile)" : ""}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
           <Disclosure
-            title="Default model & Smart failover"
-            subtitle={state.defaultModel}
+            title="Smart failover"
+            subtitle={state.smartAutoFailover ? "On" : "Off"}
             open={showRouteOptions}
             onToggle={() => setShowRouteOptions((v) => !v)}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label htmlFor="default-model-select" className="text-[12.5px] font-medium">
-                Default model
-              </label>
-              <select
-                id="default-model-select"
-                value={state.defaultModel}
-                onChange={(e) =>
-                  void onSetDefaultRoute(state.defaultRoute, e.target.value)
-                }
-                className="cloak-input min-w-[260px]"
-              >
-                {MODEL_OPTIONS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
             <div className="flex items-center justify-between gap-3">
               <div>
                 <label htmlFor="smart-failover-switch" className="text-[12.5px] font-medium block">
@@ -791,9 +855,7 @@ export function AppsFirewallView({
                 label="Smart Private Cloud failover"
                 disabled={state.securityProfile !== "privateCloud"}
                 checked={state.smartAutoFailover}
-                onChange={(next) =>
-                  void onSetDefaultRoute(state.defaultRoute, undefined, next)
-                }
+                onChange={(next) => void onSetDefaultRoute(state.defaultRoute, next)}
               />
             </div>
           </Disclosure>
@@ -1474,6 +1536,19 @@ export function AppsFirewallView({
         )}
       </Modal>
 
+      {rulesApp && (
+        <AppRulesDialog
+          key={rulesApp.id}
+          app={rulesApp}
+          state={state}
+          onClose={closeRules}
+          onSaved={async () => {
+            await onRefreshAll();
+            onAnnounce(`Saved rules for ${rulesApp.name}`);
+          }}
+        />
+      )}
+
       {/* What Cloak Sent — Redacted Receipt Inspector Modal */}
       <Modal
         open={Boolean(inspectingEntry)}
@@ -1588,5 +1663,297 @@ function ReceiptMeta({ label, value }: { label: string; value: string }) {
       </dt>
       <dd className="mt-0.5 font-medium break-words">{value}</dd>
     </div>
+  );
+}
+
+/** Blank follows the global limit; anything else must be a dollar amount. */
+function limitValid(raw: string): boolean {
+  return raw.trim() === "" || parseUsdToMicro(raw) !== null;
+}
+
+function limitMicroUsd(raw: string): number | null {
+  return raw.trim() === "" ? null : parseUsdToMicro(raw);
+}
+
+function LimitField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <label htmlFor={id} className="text-[12.5px] font-medium">
+        {label}
+      </label>
+      <div className="flex items-center gap-1.5">
+        <span style={{ color: "var(--text-secondary)" }}>$</span>
+        <input
+          id={id}
+          type="text"
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Inherit global"
+          aria-invalid={!limitValid(value)}
+          className="cloak-input font-mono-cloak tabular-nums w-[120px]"
+        />
+      </div>
+    </div>
+  );
+}
+
+/** One app's rules (`AppPolicySheet` in AgentsView.swift on the Mac). */
+function AppRulesDialog({
+  app,
+  state,
+  onClose,
+  onSaved,
+}: {
+  app: ConnectedAppDto;
+  state: AppStateSnapshot;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const ids = useId();
+  const [localOnlyEdit, setLocalOnlyEdit] = useState<boolean | null>(null);
+  const [route, setRoute] = useState<DoorRoute | null>(app.route);
+  const [modelOverride, setModelOverride] = useState(app.modelOverride ?? "");
+  const [alternatives, setAlternatives] = useState(() => new Set(app.allowedAlternatives));
+  const [daily, setDaily] = useState(
+    app.dailyLimitMicroUsd !== null ? formatMicroUsdInput(app.dailyLimitMicroUsd) : ""
+  );
+  const [monthly, setMonthly] = useState(
+    app.monthlyLimitMicroUsd !== null ? formatMicroUsdInput(app.monthlyLimitMicroUsd) : ""
+  );
+  const [perRequest, setPerRequest] = useState(
+    app.perRequestLimitMicroUsd !== null ? formatMicroUsdInput(app.perRequestLimitMicroUsd) : ""
+  );
+  const [paused, setPaused] = useState(app.paused);
+  const [error, setError] = useState<string | null>(null);
+
+  const allowedRoutes = ALL_ROUTES.filter((r) => routeAllowedInProfile(r, state.securityProfile));
+  const primary = route ?? state.defaultRoute;
+  const candidateAlternatives = allowedRoutes.filter((r) => r !== primary);
+  const limitsOk = limitValid(daily) && limitValid(monthly) && limitValid(perRequest);
+
+  const toggleAlternative = (alt: DoorRoute) =>
+    setAlternatives((prev) => {
+      const next = new Set(prev);
+      if (next.has(alt)) next.delete(alt);
+      else next.add(alt);
+      return next;
+    });
+
+  const save = async () => {
+    const rules: AppRulesDto = {
+      localOnly: localOnlyEdit,
+      route,
+      modelOverride: modelOverride.trim(),
+      allowedAlternatives: ALL_ROUTES.filter((r) => alternatives.has(r) && r !== primary),
+      dailyLimitMicroUsd: limitMicroUsd(daily),
+      monthlyLimitMicroUsd: limitMicroUsd(monthly),
+      perRequestLimitMicroUsd: limitMicroUsd(perRequest),
+      paused,
+    };
+    setError(null);
+    try {
+      await cloakIpc.setAppRules(app.id, rules);
+    } catch (err) {
+      setError(String(err));
+      return;
+    }
+    onClose();
+    await onSaved();
+  };
+
+  return (
+    <Modal
+      open
+      title={app.name}
+      subtitle="Rules for requests this app sends through Cloak."
+      onClose={onClose}
+      maxWidth="max-w-xl"
+    >
+      <form
+        className="space-y-4 pt-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (limitsOk) void save();
+        }}
+      >
+        <section aria-labelledby={`${ids}-destination`} className="space-y-3">
+          <h3 id={`${ids}-destination`} className="text-[13px] font-semibold">
+            Destination
+          </h3>
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor={`${ids}-local`} className="text-[12.5px] font-medium">
+              Use only the local model
+            </label>
+            <Switch
+              id={`${ids}-local`}
+              label="Use only the local model"
+              checked={localOnlyEdit ?? app.localOnly}
+              onChange={setLocalOnlyEdit}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label htmlFor={`${ids}-route`} className="text-[12.5px] font-medium">
+              Run with
+            </label>
+            <select
+              id={`${ids}-route`}
+              value={route ?? ""}
+              onChange={(e) => setRoute(e.target.value === "" ? null : (e.target.value as DoorRoute))}
+              className="cloak-input w-full sm:w-[260px]"
+            >
+              <option value="">
+                Default for all apps ({DOOR_ROUTE_META[state.defaultRoute].shortLabel})
+              </option>
+              {allowedRoutes.map((r) => (
+                <option key={r} value={r}>
+                  {DOOR_ROUTE_META[r].label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label htmlFor={`${ids}-model`} className="text-[12.5px] font-medium">
+              Model override
+            </label>
+            <input
+              id={`${ids}-model`}
+              type="text"
+              value={modelOverride}
+              onChange={(e) => setModelOverride(e.target.value)}
+              placeholder="Auto (app’s choice or default)"
+              spellCheck={false}
+              autoComplete="off"
+              className="cloak-input font-mono-cloak w-full sm:w-[260px]"
+            />
+          </div>
+          {candidateAlternatives.length > 0 && (
+            <div role="group" aria-labelledby={`${ids}-alternatives`} className="space-y-1.5">
+              <p id={`${ids}-alternatives`} className="text-[12.5px] font-medium">
+                Allowed alternatives (optional)
+              </p>
+              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Used only when the main choice can’t take a request before it is sent. Secret
+                blocks and spending limits still apply.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {candidateAlternatives.map((alt) => {
+                  const on = alternatives.has(alt);
+                  return (
+                    <button
+                      key={alt}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => toggleAlternative(alt)}
+                      className="rounded-full px-3 py-1 text-[12px] font-medium cursor-pointer transition-colors duration-150"
+                      style={
+                        on
+                          ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                          : {
+                              background: "var(--bg-card)",
+                              border: "1px solid var(--border-strong)",
+                              color: "var(--text-secondary)",
+                            }
+                      }
+                    >
+                      {DOOR_ROUTE_META[alt].shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section
+          aria-labelledby={`${ids}-limits`}
+          className="space-y-3 pt-4"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <h3 id={`${ids}-limits`} className="text-[13px] font-semibold">
+            Spending Limits
+          </h3>
+          <div className="space-y-0.5 tabular-nums text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+            <p>
+              {spendLine(
+                "Today",
+                app.spentTodayMicroUsd,
+                limitMicroUsd(daily),
+                app.reservedTodayMicroUsd
+              )}
+            </p>
+            <p>
+              {spendLine(
+                "This month",
+                app.spentThisMonthMicroUsd,
+                limitMicroUsd(monthly),
+                app.reservedThisMonthMicroUsd
+              )}
+            </p>
+          </div>
+          <LimitField label="Daily limit (USD)" value={daily} onChange={setDaily} />
+          <LimitField label="Monthly limit (USD)" value={monthly} onChange={setMonthly} />
+          <LimitField label="Per-request limit (USD)" value={perRequest} onChange={setPerRequest} />
+          <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            Applies to Venice, Boundless and zkAPI, which bill your wallet. Local runs are free;
+            NEAR bills your NEAR API key.
+          </p>
+        </section>
+
+        <section
+          aria-labelledby={`${ids}-pause`}
+          className="space-y-3 pt-4"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <h3 id={`${ids}-pause`} className="text-[13px] font-semibold">
+            Pause
+          </h3>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <label htmlFor={`${ids}-paused`} className="text-[12.5px] font-medium block">
+                Pause this app
+              </label>
+              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                Blocks new and queued requests from {app.name} without pausing other apps or Local
+                Chat.
+              </p>
+            </div>
+            <Switch
+              id={`${ids}-paused`}
+              label="Pause this app"
+              checked={paused}
+              onChange={setPaused}
+            />
+          </div>
+        </section>
+
+        {error && (
+          <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+            {error}
+          </p>
+        )}
+
+        <div
+          className="flex justify-end gap-2 pt-4"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <button type="button" onClick={onClose} className="cloak-btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={!limitsOk} className="cloak-btn-primary">
+            Save Rules
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

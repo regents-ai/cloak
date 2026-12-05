@@ -90,6 +90,8 @@ export interface AppStateSnapshot {
   defaultRoute: DoorRoute;
   defaultModel: string;
   smartAutoFailover: boolean;
+  /** The model last picked in Chat for each cloud provider. */
+  chatModels: Partial<Record<Exclude<DoorRoute, "local">, string>>;
   privateWords: string;
   localVoiceAutoSpeak: boolean;
   spendSnapshot: SpendSnapshot;
@@ -127,11 +129,33 @@ export interface ConnectedAppDto {
   keyPrefix: string;
   route: DoorRoute | null;
   effectiveRoute: DoorRoute;
+  localOnly: boolean;
+  modelOverride: string | null;
+  allowedAlternatives: DoorRoute[];
   paused: boolean;
   pinned: boolean;
   spentTodayMicroUsd: number;
+  reservedTodayMicroUsd: number;
+  spentThisMonthMicroUsd: number;
+  reservedThisMonthMicroUsd: number;
+  /** The app's own limits; null follows the global spending limits. */
   dailyLimitMicroUsd: number | null;
+  monthlyLimitMicroUsd: number | null;
+  perRequestLimitMicroUsd: number | null;
   createdAt: string;
+}
+
+/** One connected app's rules as its rules dialog saves them. */
+export interface AppRulesDto {
+  /** Sent only when the dialog's switch was changed. */
+  localOnly: boolean | null;
+  route: DoorRoute | null;
+  modelOverride: string;
+  allowedAlternatives: DoorRoute[];
+  dailyLimitMicroUsd: number | null;
+  monthlyLimitMicroUsd: number | null;
+  perRequestLimitMicroUsd: number | null;
+  paused: boolean;
 }
 
 export interface CreatedAppResponse {

@@ -58,7 +58,7 @@ impl DoorFailure {
             StatusCode::SERVICE_UNAVAILABLE,
             "app_paused",
             format!(
-                "Connected app '{app_name}' is paused in Cloak. Resume it in Connected Apps to allow new requests."
+                "Connected app ‘{app_name}’ is paused in Cloak. Resume it in Connected Apps to allow new requests."
             ),
         )
     }

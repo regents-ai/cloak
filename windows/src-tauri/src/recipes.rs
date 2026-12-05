@@ -122,11 +122,11 @@ pub fn recipe_review(
     if brief.is_empty() || brief.chars().count() > 2000 {
         return Err("Describe the recipe in 1–2,000 characters.".into());
     }
-    let model = match cfg.default_model.trim() {
-        "" | "cloak-local" => DEFAULT_NEAR_MODEL,
-        other => other,
-    }
-    .to_owned();
+    let model = cfg
+        .chat_models
+        .get(&cloak_core::DoorRoute::Near)
+        .map_or(DEFAULT_NEAR_MODEL, String::as_str)
+        .to_owned();
     let instruction = format!(
         "Draft a local renewal-review recipe for this brief.\n{brief}\n\nReturn one JSON object containing exactly \"title\" (a short name) and \"phrases\" (1–12 literal search phrases for relevant clauses). Supply no executable code, file paths, URLs, or other fields."
     );

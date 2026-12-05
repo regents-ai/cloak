@@ -16,6 +16,7 @@ use cloak_core::{
     WireOutcome as CoreWireOutcome, WiringMode,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Master app-wide Security & Privacy Profile governing allowed AI routes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,7 +165,7 @@ impl From<cloak_core::FirewallRewriteMode> for FirewallRewriteMode {
 }
 
 /// Destination rail for CloakDoor Connected Apps and Chat turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DoorRoute {
     Local,
@@ -504,6 +505,8 @@ pub struct AppStateSnapshot {
     pub default_route: DoorRoute,
     pub default_model: String,
     pub smart_auto_failover: bool,
+    /// The model last picked in Chat for each cloud provider.
+    pub chat_models: BTreeMap<DoorRoute, String>,
     pub private_words: String,
     pub local_voice_auto_speak: bool,
     pub spend_snapshot: SpendSnapshot,
@@ -593,12 +596,36 @@ pub struct ConnectedAppDto {
     pub key_prefix: String,
     pub route: Option<DoorRoute>,
     pub effective_route: DoorRoute,
+    pub local_only: bool,
+    pub model_override: Option<String>,
+    pub allowed_alternatives: Vec<DoorRoute>,
     pub paused: bool,
     /// Shows the app's private cloud switch in the tray.
     pub pinned: bool,
     pub spent_today_micro_usd: u64,
+    pub reserved_today_micro_usd: u64,
+    pub spent_this_month_micro_usd: u64,
+    pub reserved_this_month_micro_usd: u64,
+    /// The app's own limits; `None` follows the global spending limits.
     pub daily_limit_micro_usd: Option<u64>,
+    pub monthly_limit_micro_usd: Option<u64>,
+    pub per_request_limit_micro_usd: Option<u64>,
     pub created_at: String,
+}
+
+/// One connected app's rules as the rules dialog saves them (`AppPolicySheet` on the Mac).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRulesDto {
+    /// Sent only when the dialog's switch was changed.
+    pub local_only: Option<bool>,
+    pub route: Option<DoorRoute>,
+    pub model_override: String,
+    pub allowed_alternatives: Vec<DoorRoute>,
+    pub daily_limit_micro_usd: Option<u64>,
+    pub monthly_limit_micro_usd: Option<u64>,
+    pub per_request_limit_micro_usd: Option<u64>,
+    pub paused: bool,
 }
 
 impl ConnectedAppDto {
@@ -608,7 +635,6 @@ impl ConnectedAppDto {
         default_route: DoorRoute,
         profile: SecurityProfile,
         spend: AppSpendSummary,
-        global_daily_limit: Option<u64>,
     ) -> Self {
         let configured_route: Option<DoorRoute> = app.policy.route.map(Into::into);
         let candidate = configured_route.unwrap_or(default_route);
@@ -623,10 +649,23 @@ impl ConnectedAppDto {
             key_prefix: key_fingerprint,
             route: configured_route,
             effective_route,
+            local_only: app.policy.local_only,
+            model_override: app.policy.model_override.clone(),
+            allowed_alternatives: app
+                .policy
+                .allowed_alternatives
+                .iter()
+                .map(|&r| r.into())
+                .collect(),
             paused: app.policy.is_paused,
             pinned: app.policy.pinned_to_menu_bar,
             spent_today_micro_usd: spend.spent_today_micro_usd,
-            daily_limit_micro_usd: app.policy.daily_limit_micro_usd.or(global_daily_limit),
+            reserved_today_micro_usd: spend.reserved_micro_usd,
+            spent_this_month_micro_usd: spend.spent_this_month_micro_usd,
+            reserved_this_month_micro_usd: spend.reserved_this_month_micro_usd,
+            daily_limit_micro_usd: app.policy.daily_limit_micro_usd,
+            monthly_limit_micro_usd: app.policy.monthly_limit_micro_usd,
+            per_request_limit_micro_usd: app.policy.per_request_limit_micro_usd,
             created_at: app.added_at.to_rfc3339(),
         }
     }

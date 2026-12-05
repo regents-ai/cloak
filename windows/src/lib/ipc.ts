@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ActivityEntryDto,
+  AppRulesDto,
   AppStateSnapshot,
   BridgeExecuteRequestDto,
   BridgeQuoteDto,
@@ -421,6 +422,7 @@ class BrowserMockBackend {
       defaultRoute: "local",
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
       smartAutoFailover: false,
+      chatModels: {},
       privateWords: "",
       localVoiceAutoSpeak: false,
       spendPolicy: {
@@ -482,27 +484,18 @@ class BrowserMockBackend {
 
     this.apps = [
       {
-        id: "app-claude",
-        name: "Claude Code",
-        keyPrefix: "ck_win_7f2a…",
-        route: null,
-        effectiveRoute: "local",
-        paused: false,
-        pinned: false,
+        ...this.newApp("app-claude", "Claude Code", "ck_win_7f2a…"),
         spentTodayMicroUsd: 180_000,
-        dailyLimitMicroUsd: 5_000_000,
+        spentThisMonthMicroUsd: 2_160_000,
         createdAt: new Date(now - 3 * 3600_000).toISOString(),
       },
       {
-        id: "app-codex",
-        name: "Codex (WSL2)",
-        keyPrefix: "ck_win_4b9e…",
+        ...this.newApp("app-codex", "Codex (WSL2)", "ck_win_4b9e…"),
         route: "near",
         effectiveRoute: "near",
-        paused: false,
         pinned: true,
         spentTodayMicroUsd: 240_000,
-        dailyLimitMicroUsd: 5_000_000,
+        spentThisMonthMicroUsd: 4_680_000,
         createdAt: new Date(now - 2 * 3600_000).toISOString(),
       },
     ];
@@ -983,14 +976,16 @@ class BrowserMockBackend {
     return wav.buffer;
   }
 
-  setDefaultRoute(
-    route: DoorRoute,
-    model?: string,
-    smartAutoFailover?: boolean
-  ): AppStateSnapshot {
+  setDefaultRoute(route: DoorRoute, smartAutoFailover?: boolean): AppStateSnapshot {
     this.state.defaultRoute = route;
-    if (model) this.state.defaultModel = model;
     if (smartAutoFailover !== undefined) this.state.smartAutoFailover = smartAutoFailover;
+    return this.recompute();
+  }
+
+  setChatModel(route: CloudRoute, model: string): AppStateSnapshot {
+    const trimmed = model.trim();
+    if (trimmed === "") throw new Error("Invalid input: Pick a model for a cloud provider.");
+    this.state.chatModels = { ...this.state.chatModels, [route]: trimmed };
     return this.recompute();
   }
 
@@ -1005,20 +1000,7 @@ class BrowserMockBackend {
     const keyPrefix = `ck_win_${Math.random().toString(16).slice(2, 6)}…`;
     const label = tool.wsl ? `${tool.name} (WSL2)` : tool.name;
     this.apps = this.apps.filter((a) => a.name !== label && a.name !== tool.name);
-    this.apps.push({
-      id: `app-${tool.id}`,
-      name: label,
-      keyPrefix,
-      route: null,
-      effectiveRoute: this.state.defaultRoute,
-      paused: false,
-      pinned: false,
-      spentTodayMicroUsd: 0,
-      dailyLimitMicroUsd: this.state.spendPolicy.enabled
-        ? this.state.spendPolicy.dailyLimitMicroUsd
-        : null,
-      createdAt: new Date().toISOString(),
-    });
+    this.apps.push(this.newApp(`app-${tool.id}`, label, keyPrefix));
     this.recompute();
     return {
       toolId: tool.id,
@@ -1071,20 +1053,7 @@ class BrowserMockBackend {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("App name cannot be empty.");
     const oneTimeApiKey = `ck_win_${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`;
-    const app: ConnectedAppDto = {
-      id: `app-${Date.now()}`,
-      name: trimmed,
-      keyPrefix: `${oneTimeApiKey.slice(0, 11)}…`,
-      route: null,
-      effectiveRoute: this.state.defaultRoute,
-      paused: false,
-      pinned: false,
-      spentTodayMicroUsd: 0,
-      dailyLimitMicroUsd: this.state.spendPolicy.enabled
-        ? this.state.spendPolicy.dailyLimitMicroUsd
-        : null,
-      createdAt: new Date().toISOString(),
-    };
+    const app = this.newApp(`app-${Date.now()}`, trimmed, `${oneTimeApiKey.slice(0, 11)}…`);
     this.apps.push(app);
     this.recompute();
     return { app: structuredClone(app), oneTimeApiKey };
@@ -1101,6 +1070,57 @@ class BrowserMockBackend {
     const app = this.apps.find((a) => a.id === appId);
     if (!app) throw new Error(`Not found: connected app '${appId}'`);
     app.pinned = pinned;
+  }
+
+  setAppPaused(appId: string, paused: boolean): void {
+    const app = this.apps.find((a) => a.id === appId);
+    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    app.paused = paused;
+  }
+
+  setAppRules(appId: string, rules: AppRulesDto): void {
+    const app = this.apps.find((a) => a.id === appId);
+    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    if (rules.localOnly !== null) app.localOnly = rules.localOnly;
+    app.route = rules.route;
+    const model = rules.modelOverride.trim();
+    app.modelOverride = model === "" ? null : model;
+    app.allowedAlternatives = rules.allowedAlternatives.filter(
+      (alt, i, all) => alt !== rules.route && all.indexOf(alt) === i
+    );
+    app.dailyLimitMicroUsd = rules.dailyLimitMicroUsd;
+    app.monthlyLimitMicroUsd = rules.monthlyLimitMicroUsd;
+    app.perRequestLimitMicroUsd = rules.perRequestLimitMicroUsd;
+    app.paused = rules.paused;
+    const wanted = app.route ?? this.state.defaultRoute;
+    app.effectiveRoute =
+      !app.localOnly && routeAllowedInProfile(wanted, this.state.securityProfile)
+        ? wanted
+        : "local";
+  }
+
+  /** A newly added app: the default route and no rules of its own. */
+  private newApp(id: string, name: string, keyPrefix: string): ConnectedAppDto {
+    return {
+      id,
+      name,
+      keyPrefix,
+      route: null,
+      effectiveRoute: this.state.defaultRoute,
+      localOnly: false,
+      modelOverride: null,
+      allowedAlternatives: [],
+      paused: false,
+      pinned: false,
+      spentTodayMicroUsd: 0,
+      reservedTodayMicroUsd: 0,
+      spentThisMonthMicroUsd: 0,
+      reservedThisMonthMicroUsd: 0,
+      dailyLimitMicroUsd: null,
+      monthlyLimitMicroUsd: null,
+      perRequestLimitMicroUsd: null,
+      createdAt: new Date().toISOString(),
+    };
   }
 
   listRecentActivity(): ActivityEntryDto[] {
@@ -2057,14 +2077,16 @@ export const cloakIpc = {
       ? invoke("synthesize_speech", { text })
       : mock.synthesizeSpeech(text),
 
-  setDefaultRoute: (
-    route: DoorRoute,
-    model?: string,
-    smartAutoFailover?: boolean
-  ): Promise<AppStateSnapshot> =>
+  setDefaultRoute: (route: DoorRoute, smartAutoFailover?: boolean): Promise<AppStateSnapshot> =>
     isTauriRuntime()
-      ? invoke("set_default_route", { route, model, smartAutoFailover })
-      : Promise.resolve(mock.setDefaultRoute(route, model, smartAutoFailover)),
+      ? invoke("set_default_route", { route, smartAutoFailover })
+      : Promise.resolve(mock.setDefaultRoute(route, smartAutoFailover)),
+
+  /** Saves the model picked in Chat for one cloud provider, so new chats start on it. */
+  setChatModel: (route: CloudRoute, model: string): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_chat_model", { route, model })
+      : Promise.resolve(mock.setChatModel(route, model)),
 
   detectCodingTools: (): Promise<DetectedCodingTool[]> =>
     isTauriRuntime()
@@ -2105,6 +2127,16 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_app_pinned", { appId, pinned })
       : Promise.resolve(mock.setAppPinned(appId, pinned)),
+
+  setAppPaused: (appId: string, paused: boolean): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_app_paused", { appId, paused })
+      : Promise.resolve(mock.setAppPaused(appId, paused)),
+
+  setAppRules: (appId: string, rules: AppRulesDto): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_app_rules", { appId, rules })
+      : Promise.resolve(mock.setAppRules(appId, rules)),
 
   listRecentActivity: (): Promise<ActivityEntryDto[]> =>
     isTauriRuntime()

@@ -232,13 +232,9 @@ function MainShell() {
     }
   };
 
-  const handleSetDefaultRoute = async (
-    route: DoorRoute,
-    model?: string,
-    smartAutoFailover?: boolean
-  ) => {
+  const handleSetDefaultRoute = async (route: DoorRoute, smartAutoFailover?: boolean) => {
     try {
-      const next = await cloakIpc.setDefaultRoute(route, model, smartAutoFailover);
+      const next = await cloakIpc.setDefaultRoute(route, smartAutoFailover);
       setState(next);
     } catch (err) {
       announce(String(err));

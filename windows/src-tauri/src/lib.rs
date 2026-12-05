@@ -50,7 +50,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::contract::{
-    ActivityEntryDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
+    ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
     ChatHistoryMessage, ChatTurnFailure, ChatTurnRequest, ChatTurnResponse, ConnectedAppDto,
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
@@ -473,6 +473,11 @@ impl CloakRuntime {
             default_route: cfg.default_route.into(),
             default_model: cfg.default_model.clone(),
             smart_auto_failover: cfg.smart_auto_failover,
+            chat_models: cfg
+                .chat_models
+                .iter()
+                .map(|(&route, model)| (route.into(), model.clone()))
+                .collect(),
             private_words: cfg.private_words.clone(),
             local_voice_auto_speak: cfg.local_voice_auto_speak,
             spend_snapshot: SpendSnapshot::from(&core_spend),
@@ -641,11 +646,6 @@ impl CloakRuntime {
         let spend = self.door_state.spend_snapshot();
         let profile: SecurityProfile = cfg.security_profile().into();
         let default_route: DoorRoute = cfg.default_route.into();
-        let global_daily = if cfg.spend_policy.enabled {
-            Some(cfg.spend_policy.daily_limit_micro_usd)
-        } else {
-            None
-        };
 
         self.door_state
             .list_apps()
@@ -657,7 +657,6 @@ impl CloakRuntime {
                     default_route,
                     profile,
                     spend.spend_summary_for(app.id),
-                    global_daily,
                 )
             })
             .collect()
@@ -682,18 +681,12 @@ impl CloakRuntime {
         self.save_apps_snapshot(&snapshot_records)?;
 
         let cfg = self.door_state.config();
-        let global_daily = if cfg.spend_policy.enabled {
-            Some(cfg.spend_policy.daily_limit_micro_usd)
-        } else {
-            None
-        };
         let dto = ConnectedAppDto::from_core(
             &core_dto,
             fingerprint,
             cfg.default_route.into(),
             cfg.security_profile().into(),
             cloak_core::AppSpendSummary::default(),
-            global_daily,
         );
 
         Ok(CreatedAppResponse {
@@ -1771,10 +1764,33 @@ async fn set_local_voice_auto_speak(
     Ok(snapshot)
 }
 
+/// Saves the model picked in Chat for one cloud provider, so new chats start on it.
+#[tauri::command]
+async fn set_chat_model(
+    route: DoorRoute,
+    model: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let core_route: cloak_core::DoorRoute = route.into();
+    let model = model.trim().to_string();
+    if !core_route.is_cloud() || model.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Pick a model for a cloud provider.".to_string(),
+        ));
+    }
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.chat_models.insert(core_route, model);
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
 #[tauri::command]
 async fn set_default_route(
     route: DoorRoute,
-    model: Option<String>,
     smart_auto_failover: Option<bool>,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
@@ -1787,12 +1803,6 @@ async fn set_default_route(
 
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.default_route = core_route;
-        if let Some(m) = model {
-            let trimmed = m.trim();
-            if !trimmed.is_empty() {
-                cfg.default_model = trimmed.to_string();
-            }
-        }
         if let Some(failover) = smart_auto_failover {
             cfg.smart_auto_failover = failover;
         }
@@ -1965,6 +1975,59 @@ async fn set_app_pinned(
     let uuid = Uuid::parse_str(app_id.trim())
         .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
     runtime.update_app_policy(uuid, |policy| policy.pinned_to_menu_bar = pinned)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(())
+}
+
+/// Pauses or resumes one connected app without touching other apps or Chat
+/// (`Door.setAppPaused` on the Mac).
+#[tauri::command]
+async fn set_app_paused(
+    app_id: String,
+    paused: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let uuid = Uuid::parse_str(app_id.trim())
+        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+    runtime.update_app_policy(uuid, |policy| policy.is_paused = paused)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(())
+}
+
+/// Saves one connected app's rules from its rules dialog, keeping its tray pin
+/// (`AppPolicySheet` and `Door.updateAppPolicy` on the Mac).
+#[tauri::command]
+async fn set_app_rules(
+    app_id: String,
+    rules: AppRulesDto,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let uuid = Uuid::parse_str(app_id.trim())
+        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+    runtime.update_app_policy(uuid, |policy| {
+        if let Some(local_only) = rules.local_only {
+            policy.local_only = local_only;
+        }
+        policy.route = rules.route.map(Into::into);
+        let model = rules.model_override.trim();
+        policy.model_override = (!model.is_empty()).then(|| model.to_string());
+        policy.allowed_alternatives.clear();
+        for alternative in rules.allowed_alternatives.into_iter().map(Into::into) {
+            if policy.route != Some(alternative)
+                && !policy.allowed_alternatives.contains(&alternative)
+            {
+                policy.allowed_alternatives.push(alternative);
+            }
+        }
+        policy.daily_limit_micro_usd = rules.daily_limit_micro_usd;
+        policy.monthly_limit_micro_usd = rules.monthly_limit_micro_usd;
+        policy.per_request_limit_micro_usd = rules.per_request_limit_micro_usd;
+        policy.is_paused = rules.paused;
+    })?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(())
@@ -4029,9 +4092,9 @@ fn configure_tripwire_non_activating(window: &WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 
-/// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The door has
-/// no fallback routes, so the app's cloud route is its own route, or the default, when the
-/// security profile allows it.
+/// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The app's
+/// cloud route is its own route, or the default, when the security profile allows it; its
+/// allowed alternatives are not read here, though the Mac's `configuredCloudRoute` reads them.
 #[derive(PartialEq)]
 enum PinnedAppCloud {
     /// No allowed cloud route yet: the cloud providers the security profile allows.
@@ -4364,6 +4427,7 @@ pub fn run() {
             update_spend_policy,
             set_door_paused,
             set_local_voice_auto_speak,
+            set_chat_model,
             set_default_route,
             detect_coding_tools,
             wire_coding_tool,
@@ -4373,6 +4437,8 @@ pub fn run() {
             create_connected_app,
             remove_connected_app,
             set_app_pinned,
+            set_app_paused,
+            set_app_rules,
             list_recent_activity,
             scrub_preview,
             send_chat_turn,

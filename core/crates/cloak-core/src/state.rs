@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -295,6 +296,9 @@ pub struct CloakConfig {
     pub local_server_url: Option<String>,
     #[serde(default)]
     pub local_voice_auto_speak: bool,
+    /// The model last picked in Chat for each cloud provider.
+    #[serde(default)]
+    pub chat_models: BTreeMap<DoorRoute, String>,
 }
 
 impl Default for CloakConfig {
@@ -310,6 +314,7 @@ impl Default for CloakConfig {
             spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None,
             local_voice_auto_speak: false,
+            chat_models: BTreeMap::new(),
         }
     }
 }
@@ -450,6 +455,7 @@ impl CloakConfig {
             smart_auto_failover: self.smart_auto_failover,
             private_words: self.private_words.clone(),
             local_voice_auto_speak: self.local_voice_auto_speak,
+            chat_models: self.chat_models.clone(),
             spend_snapshot,
             spend_policy: SpendPolicyDto::from(&self.spend_policy),
             platform: PlatformKind::current(),
@@ -473,6 +479,7 @@ pub struct AppStateSnapshot {
     pub smart_auto_failover: bool,
     pub private_words: String,
     pub local_voice_auto_speak: bool,
+    pub chat_models: BTreeMap<DoorRoute, String>,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: PlatformKind,

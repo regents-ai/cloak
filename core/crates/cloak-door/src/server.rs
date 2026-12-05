@@ -31,6 +31,10 @@ use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url
 pub const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum in-memory redacted activity receipts kept in the ring buffer.
 pub const MAX_ACTIVITY_ENTRIES: usize = 200;
+/// How long an outside provider's model list is reused (`Door.swift` `modelsCacheTTL`).
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Boundless's model when Chat has no pick saved (`Wallet.defaultModel` on the Mac).
+const BOUNDLESS_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -166,6 +170,7 @@ struct DoorInner {
     redaction_maps: HashMap<Uuid, RedactionMap>,
     activity: VecDeque<ActivityEntryDto>,
     default_paid_quote_micro_usd: u64,
+    models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>,
 }
 
 /// Thread-safe shared state for `CloakDoor`.
@@ -189,6 +194,7 @@ impl DoorState {
                 redaction_maps: HashMap::new(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
                 default_paid_quote_micro_usd: 50_000, // $0.05 conservative default ceiling
+                models_cache: HashMap::new(),
             })),
             upstream,
         }
@@ -290,6 +296,243 @@ impl DoorState {
             guard.activity.pop_back();
         }
     }
+
+    fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
+        let guard = self.inner.lock().unwrap();
+        guard
+            .apps
+            .iter()
+            .find(|a| a.id == app_id)
+            .map(|a| a.policy.clone())
+    }
+
+    fn app_local_only(&self, app_id: Uuid) -> bool {
+        self.app_policy(app_id).is_some_and(|p| p.local_only)
+    }
+
+    /// The provider's model list; an outside provider's is reused for a minute
+    /// (`Door.swift` `models(route:)`).
+    async fn models(&self, route: DoorRoute) -> Result<Vec<u8>, DoorFailure> {
+        let cached = self
+            .inner
+            .lock()
+            .unwrap()
+            .models_cache
+            .get(&route)
+            .filter(|(at, _)| at.elapsed() < MODELS_CACHE_TTL)
+            .map(|(_, list)| list.clone());
+        if let Some(list) = cached {
+            return Ok(list);
+        }
+        let fresh = self.upstream.list_models(route).await?;
+        if route.is_cloud() {
+            self.inner
+                .lock()
+                .unwrap()
+                .models_cache
+                .insert(route, (Instant::now(), fresh.clone()));
+        }
+        Ok(fresh)
+    }
+
+    /// The first allowed candidate route whose model list loads
+    /// (`Door.swift` `resolveRouteAndModels`).
+    async fn resolve_route_and_models(&self, app: &AdmittedApp) -> Result<Resolved, DoorFailure> {
+        let mut first_refusal: Option<String> = None;
+        let mut first_failure: Option<DoorFailure> = None;
+        for (index, &route) in app.candidates.iter().enumerate() {
+            if route.is_cloud() && self.app_local_only(app.id) {
+                continue;
+            }
+            let profile = self.inner.lock().unwrap().config.security_profile();
+            if let Some(refusal) = profile.route_refusal(route) {
+                first_refusal.get_or_insert(refusal);
+                continue;
+            }
+            let loaded = match self.models(route).await {
+                Ok(_) if route.is_cloud() && self.app_local_only(app.id) => {
+                    Err(cloud_switched_off())
+                }
+                Ok(list) => ordered_ids(&list)
+                    .map(|ordered| (list, ordered))
+                    .ok_or_else(DoorFailure::invalid_upstream),
+                Err(err) => Err(err),
+            };
+            match loaded {
+                Ok((_, ordered)) if ordered.is_empty() && index + 1 < app.candidates.len() => {
+                    first_failure.get_or_insert_with(|| {
+                        DoorFailure::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            unavailable_code(route),
+                            format!("{} lists no models right now.", route.provider_name()),
+                        )
+                    });
+                }
+                Ok((list, ordered)) => {
+                    return Ok(Resolved {
+                        route,
+                        list,
+                        ordered,
+                    });
+                }
+                Err(err) => {
+                    first_failure.get_or_insert(err);
+                }
+            }
+        }
+        Err(first_failure
+            .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
+            .unwrap_or_else(|| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "route_unavailable",
+                    "No configured route is available for this app.",
+                )
+            }))
+    }
+
+    /// A pause, or Local only switched on, after the request came in stops it
+    /// before it is sent (`Door.swift` `routing`, `.ready`).
+    fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
+        let door_paused = self.inner.lock().unwrap().config.door_paused;
+        let policy = self.app_policy(app_id);
+        if door_paused {
+            Some(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "connected_apps_paused",
+                "Connected apps are paused in Cloak. Resume connected apps to send new requests.",
+            ))
+        } else if policy.as_ref().is_some_and(|p| p.is_paused) {
+            Some(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "app_paused",
+                "This app is paused in Cloak. Resume it in Connected Apps to send new requests.",
+            ))
+        } else if route.is_cloud() && policy.is_some_and(|p| p.local_only) {
+            Some(cloud_switched_off())
+        } else {
+            None
+        }
+    }
+}
+
+struct Resolved {
+    route: DoorRoute,
+    list: Vec<u8>,
+    ordered: Vec<String>,
+}
+
+fn cloud_switched_off() -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::FORBIDDEN,
+        "private_cloud_off",
+        "Private cloud was switched off for this app before sending. Try the request again.",
+    )
+}
+
+fn unavailable_code(route: DoorRoute) -> &'static str {
+    match route {
+        DoorRoute::Local => "local_unavailable",
+        DoorRoute::Near => "near_unavailable",
+        DoorRoute::Venice => "venice_unavailable",
+        DoorRoute::Tempo => "tempo_unavailable",
+        DoorRoute::Zkapi => "zkapi_unavailable",
+    }
+}
+
+/// The model ids in a `/v1/models` answer, in its order (`Door.swift` `orderedIDs`).
+fn ordered_ids(list: &[u8]) -> Option<Vec<String>> {
+    let value: Value = serde_json::from_slice(list).ok()?;
+    let models = value.get("data")?.as_array()?;
+    Some(
+        models
+            .iter()
+            .filter_map(|m| m.get("id")?.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// The primary route's refusal when the profile refuses every candidate route
+/// (`Door.swift` `route`).
+fn every_route_refused(cfg: &CloakConfig, candidates: &[DoorRoute]) -> Option<String> {
+    let profile = cfg.security_profile();
+    candidates
+        .iter()
+        .map(|&route| profile.route_refusal(route))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|refusals| refusals.into_iter().next())
+}
+
+/// The model a route uses when the app forces none and the asked one is not listed:
+/// the Local Models pick, or Chat's last pick for that provider
+/// (the Mac's `localModels`, `nearModels`, `preferredVeniceModel`, `preferredModel`).
+fn preferred_model(cfg: &CloakConfig, route: DoorRoute) -> Option<&str> {
+    let picked = cfg.chat_models.get(&route).map(String::as_str);
+    match route {
+        DoorRoute::Local => Some(cfg.default_model.as_str()),
+        DoorRoute::Tempo => Some(picked.unwrap_or(BOUNDLESS_DEFAULT_MODEL)),
+        DoorRoute::Near | DoorRoute::Venice | DoorRoute::Zkapi => picked,
+    }
+}
+
+/// The app's model override, then the asked model, then the provider's pick, each only
+/// while the provider lists it (`Door.swift` `prepare`).
+fn effective_model(
+    route: DoorRoute,
+    ordered: &[String],
+    forced: Option<&str>,
+    asked: &str,
+    preferred: Option<&str>,
+    anthropic: bool,
+) -> Result<String, DoorFailure> {
+    let listed = |model: &&str| ordered.iter().any(|id| id == model);
+    if let Some(model) = forced.filter(listed).or(Some(asked).filter(listed)) {
+        return Ok(model.to_string());
+    }
+    let pick = preferred
+        .filter(listed)
+        .or(ordered.first().map(String::as_str))
+        .map(str::to_string);
+    let none_listed = |code, message: &str| {
+        DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, code, message.to_string())
+    };
+    match route {
+        DoorRoute::Local => pick.ok_or_else(|| {
+            none_listed(
+                "local_unavailable",
+                "No local model is ready on this PC. Download one in Local Models.",
+            )
+        }),
+        DoorRoute::Near => pick.ok_or_else(|| {
+            none_listed("near_unavailable", "NEAR AI Gateway lists no models right now.")
+        }),
+        DoorRoute::Venice => pick.ok_or_else(|| {
+            none_listed("venice_unavailable", "Venice lists no private models right now.")
+        }),
+        DoorRoute::Tempo | DoorRoute::Zkapi if anthropic => pick.ok_or_else(|| {
+            DoorFailure::new(
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                "The provider lists no models right now.",
+            )
+        }),
+        DoorRoute::Tempo | DoorRoute::Zkapi => Err(DoorFailure::new(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            format!("The provider has no model {asked}."),
+        )),
+    }
+}
+
+/// The request with its `model` set to the one Cloak chose.
+fn with_model(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure> {
+    let mut value: Value = serde_json::from_slice(body)
+        .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| DoorFailure::invalid("Send the request as a JSON object."))?;
+    object.insert("model".to_string(), Value::String(model.to_string()));
+    Ok(serde_json::to_vec(&value).unwrap_or_default())
 }
 
 /// Handle to a running localhost-only (`127.0.0.1`) `CloakDoor` server.
@@ -460,7 +703,11 @@ fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
 struct AdmittedApp {
     id: Uuid,
     name: String,
-    route: DoorRoute,
+    /// The app's own route or the default for all apps; Local while Local only is on.
+    primary: DoorRoute,
+    /// The primary route, then the app's allowed alternatives (`Door.swift` `candidateRoutes`).
+    candidates: Vec<DoorRoute>,
+    model_override: Option<String>,
     app_daily_limit: Option<u64>,
     app_monthly_limit: Option<u64>,
     app_per_call_limit: Option<u64>,
@@ -490,14 +737,30 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
     let app = &mut guard.apps[idx];
     app.requests = app.requests.saturating_add(1);
     app.last_used = Some(Utc::now());
+    let (primary, candidates) = if app.policy.local_only {
+        (DoorRoute::Local, vec![DoorRoute::Local])
+    } else {
+        let primary = app.policy.route.unwrap_or(default_route);
+        let mut candidates = vec![primary];
+        for &alternative in &app.policy.allowed_alternatives {
+            if !candidates.contains(&alternative) {
+                candidates.push(alternative);
+            }
+        }
+        (primary, candidates)
+    };
     Ok(AdmittedApp {
         id: app.id,
         name: app.name.clone(),
-        route: if app.policy.local_only {
-            DoorRoute::Local
-        } else {
-            app.policy.route.unwrap_or(default_route)
-        },
+        primary,
+        candidates,
+        model_override: app
+            .policy
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string),
         app_daily_limit: app.policy.daily_limit_micro_usd,
         app_monthly_limit: app.policy.monthly_limit_micro_usd,
         app_per_call_limit: app.policy.per_request_limit_micro_usd,
@@ -537,12 +800,11 @@ async fn handle_models(State(state): State<DoorState>, headers: HeaderMap) -> Re
         Ok(a) => a,
         Err(err) => return err.into_http_response(false),
     };
-    let profile = state.config().security_profile();
-    if let Some(refusal) = profile.route_refusal(admitted.route) {
+    if let Some(refusal) = every_route_refused(&state.config(), &admitted.candidates) {
         return DoorFailure::security_profile_blocked(refusal).into_http_response(false);
     }
-    match state.upstream.list_models(admitted.route).await {
-        Ok(bytes) => ok_response("application/json", bytes),
+    match state.resolve_route_and_models(&admitted).await {
+        Ok(resolved) => ok_response("application/json", resolved.list),
         Err(err) => err.into_http_response(false),
     }
 }
@@ -552,8 +814,12 @@ async fn handle_count_tokens(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    if let Err(err) = admit_request(&state, &headers) {
-        return err.into_http_response(true);
+    let admitted = match admit_request(&state, &headers) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(true),
+    };
+    if let Some(refusal) = every_route_refused(&state.config(), &admitted.candidates) {
+        return DoorFailure::security_profile_blocked(refusal).into_http_response(true);
     }
     if let Err(err) = check_json_content_type(&headers) {
         return err.into_http_response(true);
@@ -625,7 +891,7 @@ async fn process_completion_request(
                 timestamp: Utc::now(),
                 app_id: Some(admitted.id),
                 app_name: admitted.name,
-                route: admitted.route,
+                route: admitted.primary,
                 model: None,
                 endpoint: endpoint.to_string(),
                 stage: "blocked".to_string(),
@@ -641,16 +907,17 @@ async fn process_completion_request(
         }
     };
 
-    // 1. Fail-closed SecurityProfile gate BEFORE any rewriter, payment, or upstream call.
+    // 1. Fail-closed SecurityProfile gate BEFORE any rewriter, payment, or upstream call:
+    //    refused when the profile refuses every route this app may use.
     let cfg = state.config();
-    if let Some(refusal) = cfg.security_profile().route_refusal(admitted.route) {
-        let err = DoorFailure::security_profile_blocked(refusal.clone());
+    if let Some(refusal) = every_route_refused(&cfg, &admitted.candidates) {
+        let err = DoorFailure::security_profile_blocked(refusal);
         state.record_activity(ActivityEntryDto {
             id: Uuid::new_v4(),
             timestamp: Utc::now(),
             app_id: Some(admitted.id),
             app_name: admitted.name,
-            route: admitted.route,
+            route: admitted.primary,
             model: None,
             endpoint: endpoint.to_string(),
             stage: "blocked".to_string(),
@@ -694,7 +961,7 @@ async fn process_completion_request(
                     timestamp: Utc::now(),
                     app_id: Some(admitted.id),
                     app_name: admitted.name,
-                    route: admitted.route,
+                    route: admitted.primary,
                     model: Some(requested_model),
                     endpoint: endpoint.to_string(),
                     stage: "blocked".to_string(),
@@ -725,11 +992,57 @@ async fn process_completion_request(
         }
     };
 
-    // 4. SpendGuard deterministic pre-authorization for wallet-billed routes.
+    // 4. Route and model: the first allowed route whose model list loads, then the app's
+    //    model override, the asked model, or the provider's pick, each only while listed.
+    let chosen = match state.resolve_route_and_models(&admitted).await {
+        Ok(resolved) => effective_model(
+            resolved.route,
+            &resolved.ordered,
+            admitted.model_override.as_deref(),
+            &requested_model,
+            preferred_model(&cfg, resolved.route),
+            anthropic,
+        )
+        .map(|model| (resolved.route, model)),
+        Err(err) => Err(err),
+    };
+    let (route, model) = match chosen {
+        Ok(pair) => pair,
+        Err(err) => {
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: Some(admitted.id),
+                app_name: admitted.name,
+                route: admitted.primary,
+                model: Some(requested_model),
+                endpoint: endpoint.to_string(),
+                stage: "error".to_string(),
+                status_code: err.status.as_u16(),
+                shielded_count: masked_count,
+                restored_count: 0,
+                blocked_secret_kinds: Vec::new(),
+                error_code: Some(err.code.to_string()),
+                summary: err.message.clone(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            return err.into_http_response(anthropic);
+        }
+    };
+    let (outbound_bytes, model_label) = if model == requested_model {
+        (protected_bytes, requested_model.clone())
+    } else {
+        match with_model(&protected_bytes, &model) {
+            Ok(bytes) => (bytes, format!("{requested_model} → {model}")),
+            Err(err) => return err.into_http_response(anthropic),
+        }
+    };
+
+    // 5. SpendGuard deterministic pre-authorization for wallet-billed routes.
     let mut reservation_id: Option<Uuid> = None;
     let mut reserved_micro_usd = 0u64;
-    if admitted.route.uses_spend_ledger() {
-        let (network, provider, asset) = match admitted.route {
+    if route.uses_spend_ledger() {
+        let (network, provider, asset) = match route {
             DoorRoute::Zkapi => (PaymentNetworkId::Ethereum, "zkapi", "ETH"),
             DoorRoute::Venice => (PaymentNetworkId::Base, "venice", "USDC"),
             DoorRoute::Tempo | DoorRoute::Local | DoorRoute::Near => {
@@ -789,8 +1102,8 @@ async fn process_completion_request(
                     timestamp: Utc::now(),
                     app_id: Some(admitted.id),
                     app_name: admitted.name,
-                    route: admitted.route,
-                    model: Some(requested_model),
+                    route,
+                    model: Some(model_label),
                     endpoint: endpoint.to_string(),
                     stage: "blocked".to_string(),
                     status_code: err.status.as_u16(),
@@ -806,11 +1119,38 @@ async fn process_completion_request(
         }
     }
 
-    // 5. Upstream execution.
-    let upstream_result = state
-        .upstream
-        .complete(admitted.route, protected_bytes)
-        .await;
+    // 6. A pause, or Local only switched on, since the request came in stops it unpaid.
+    if let Some(err) = state.refusal_before_send(admitted.id, route) {
+        if let Some(res_id) = reservation_id {
+            state
+                .inner
+                .lock()
+                .unwrap()
+                .spend_ledger
+                .release(res_id, false);
+        }
+        state.record_activity(ActivityEntryDto {
+            id: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            app_id: Some(admitted.id),
+            app_name: admitted.name,
+            route,
+            model: Some(model_label),
+            endpoint: endpoint.to_string(),
+            stage: "blocked".to_string(),
+            status_code: err.status.as_u16(),
+            shielded_count: masked_count,
+            restored_count: 0,
+            blocked_secret_kinds: Vec::new(),
+            error_code: Some(err.code.to_string()),
+            summary: err.message.clone(),
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+        return err.into_http_response(anthropic);
+    }
+
+    // 7. Upstream execution.
+    let upstream_result = state.upstream.complete(route, outbound_bytes).await;
 
     let raw_completion = match upstream_result {
         Ok(bytes) => {
@@ -838,8 +1178,8 @@ async fn process_completion_request(
                 timestamp: Utc::now(),
                 app_id: Some(admitted.id),
                 app_name: admitted.name,
-                route: admitted.route,
-                model: Some(requested_model),
+                route,
+                model: Some(model_label),
                 endpoint: endpoint.to_string(),
                 stage: "error".to_string(),
                 status_code: err.status.as_u16(),
@@ -854,7 +1194,7 @@ async fn process_completion_request(
         }
     };
 
-    // 6. Restore aliases ONLY in human-facing assistant text (NEVER tool_calls arguments).
+    // 8. Restore aliases ONLY in human-facing assistant text (NEVER tool_calls arguments).
     let (final_openai, restored_count) = if shield_policy.mask_entities {
         let snapshot_map = state
             .inner
@@ -872,7 +1212,7 @@ async fn process_completion_request(
         (raw_completion, 0)
     };
 
-    // 7. Translate back to Anthropic JSON/SSE when requested on `/v1/messages`.
+    // 9. Translate back to Anthropic JSON/SSE when requested on `/v1/messages`.
     let (content_type, response_body) = if anthropic {
         match AnthropicBridge::translate_response(&final_openai, &requested_model, streaming) {
             Ok(pair) => pair,
@@ -887,8 +1227,8 @@ async fn process_completion_request(
         timestamp: Utc::now(),
         app_id: Some(admitted.id),
         app_name: admitted.name,
-        route: admitted.route,
-        model: Some(requested_model),
+        route,
+        model: Some(model_label),
         endpoint: endpoint.to_string(),
         stage: "answered".to_string(),
         status_code: 200,
@@ -898,7 +1238,7 @@ async fn process_completion_request(
         error_code: None,
         summary: format!(
             "Answered via {} ({masked_count} masked, {restored_count} restored).",
-            admitted.route.provider_name()
+            route.provider_name()
         ),
         duration_ms: started.elapsed().as_millis() as u64,
     });
@@ -918,29 +1258,52 @@ mod tests {
         calls: AtomicUsize,
         last_body: Mutex<Option<Vec<u8>>>,
         last_route: Mutex<Option<DoorRoute>>,
+        /// Every route lists these models, except the routes in `down`.
+        models: Vec<&'static str>,
+        down: Vec<DoorRoute>,
     }
 
     impl MockUpstream {
         fn new() -> Self {
+            Self::listing(&["cloak-local"], &[])
+        }
+
+        fn listing(models: &[&'static str], down: &[DoorRoute]) -> Self {
             Self {
                 calls: AtomicUsize::new(0),
                 last_body: Mutex::new(None),
                 last_route: Mutex::new(None),
+                models: models.to_vec(),
+                down: down.to_vec(),
             }
+        }
+
+        fn last_model(&self) -> String {
+            let body = self.last_body.lock().unwrap().clone().unwrap();
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            parsed["model"].as_str().unwrap().to_string()
         }
     }
 
     impl UpstreamAdapter for MockUpstream {
         fn list_models<'a>(
             &'a self,
-            _route: DoorRoute,
+            route: DoorRoute,
         ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
             Box::pin(async move {
-                Ok(serde_json::to_vec(&json!({
-                    "object": "list",
-                    "data": [{"id": "cloak-local", "object": "model"}]
-                }))
-                .unwrap())
+                if self.down.contains(&route) {
+                    return Err(DoorFailure::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        unavailable_code(route),
+                        "Down for this test.",
+                    ));
+                }
+                let data: Vec<Value> = self
+                    .models
+                    .iter()
+                    .map(|id| json!({"id": id, "object": "model"}))
+                    .collect();
+                Ok(serde_json::to_vec(&json!({"object": "list", "data": data})).unwrap())
             })
         }
 
@@ -1210,7 +1573,7 @@ mod tests {
             .post(format!("{}/v1/chat/completions", server.base_url()))
             .header("Authorization", format!("Bearer {key}"))
             .header("Content-Type", "application/json")
-            .body(r#"{"model":"qwen","messages":[{"role":"user","content":"hello"}]}"#)
+            .body(r#"{"model":"cloak-local","messages":[{"role":"user","content":"hello"}]}"#)
             .send()
             .await
             .unwrap();
@@ -1218,6 +1581,146 @@ mod tests {
         let body = resp.text().await.unwrap();
         assert!(body.contains("spend_ledger_corrupted"));
         assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        server.shutdown().await;
+    }
+
+    async fn ask_door(server: &DoorServer, key: &str, model: &str) -> (StatusCode, String) {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .post(format!("{}/v1/chat/completions", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::to_vec(&json!({
+                    "model": model,
+                    "messages": [{"role": "user", "content": "hello"}]
+                }))
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        (status, resp.text().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn app_per_request_limit_refuses_before_anything_is_sent() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Tempo;
+        cfg.spend_policy.enabled = false;
+
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let created = state.create_app("Codex");
+        let key = created.one_time_api_key.clone();
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let mut policy = created.app.policy.clone();
+        policy.per_request_limit_micro_usd = Some(10_000);
+        state.set_app_policy(created.app.id, policy.clone());
+        let (status, body) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+        assert!(body.contains("budget_limit_exceeded"));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        policy.per_request_limit_micro_usd = Some(100_000);
+        state.set_app_policy(created.app.id, policy);
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn app_model_override_wins_while_the_provider_lists_it() {
+        let cfg = CloakConfig {
+            default_route: DoorRoute::Local,
+            ..Default::default()
+        };
+        let mock = Arc::new(MockUpstream::listing(&["cloak-local", "qwen3:8b"], &[]));
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let created = state.create_app("Aider");
+        let key = created.one_time_api_key.clone();
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let mut policy = created.app.policy.clone();
+        policy.model_override = Some("qwen3:8b".to_string());
+        state.set_app_policy(created.app.id, policy.clone());
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.last_model(), "qwen3:8b");
+
+        policy.model_override = Some("gone-model".to_string());
+        state.set_app_policy(created.app.id, policy);
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.last_model(), "cloak-local");
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn allowed_alternative_answers_when_the_primary_route_is_down() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Local;
+
+        let mock = Arc::new(MockUpstream::listing(&["cloak-local"], &[DoorRoute::Near]));
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let created = state.create_app("Codex");
+        let key = created.one_time_api_key.clone();
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let mut policy = created.app.policy.clone();
+        policy.route = Some(DoorRoute::Near);
+        state.set_app_policy(created.app.id, policy.clone());
+        let (status, body) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("near_unavailable"));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        policy.allowed_alternatives = vec![DoorRoute::Local];
+        state.set_app_policy(created.app.id, policy);
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Local));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn paused_app_is_refused_while_other_apps_keep_working() {
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(
+            CloakConfig::default(),
+            SpendLedger::in_memory(),
+            mock.clone(),
+        );
+        let paused = state.create_app("Codex");
+        let other = state.create_app("Aider");
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let mut policy = paused.app.policy.clone();
+        policy.is_paused = true;
+        state.set_app_policy(paused.app.id, policy.clone());
+        let (status, body) = ask_door(&server, &paused.one_time_api_key, "cloak-local").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("app_paused"));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        let (status, _) = ask_door(&server, &other.one_time_api_key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+
+        policy.is_paused = false;
+        state.set_app_policy(paused.app.id, policy);
+        let (status, _) = ask_door(&server, &paused.one_time_api_key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
 
         server.shutdown().await;
     }

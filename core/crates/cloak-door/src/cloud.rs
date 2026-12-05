@@ -842,7 +842,6 @@ pub struct CloudRouteSettings {
     pub near_proof_age_secs: u64,
     pub near_require_pq: bool,
     pub token_tor: bool,
-    pub default_near_model: String,
 }
 
 impl Default for CloudRouteSettings {
@@ -853,7 +852,6 @@ impl Default for CloudRouteSettings {
             near_proof_age_secs: 600,
             near_require_pq: false,
             token_tor: true,
-            default_near_model: DEFAULT_NEAR_MODEL.to_string(),
         }
     }
 }
@@ -866,14 +864,6 @@ impl CloudRouteSettings {
             near_proof_age_secs: 600,
             near_require_pq: false,
             token_tor: cfg.firewall_snapshot.token_tor,
-            default_near_model: if cfg.default_route == DoorRoute::Near
-                && !cfg.default_model.trim().is_empty()
-                && cfg.default_model != "cloak-local"
-            {
-                cfg.default_model.clone()
-            } else {
-                DEFAULT_NEAR_MODEL.to_string()
-            },
         }
     }
 }
@@ -1097,7 +1087,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         .ok()
                         .and_then(|v| v.get("model")?.as_str().map(str::to_string))
                         .filter(|m| !m.trim().is_empty() && m != "cloak-local")
-                        .unwrap_or_else(|| s.default_near_model.clone());
+                        .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
                     let client = self.build_near_client()?;
                     let result = client
                         .ask(

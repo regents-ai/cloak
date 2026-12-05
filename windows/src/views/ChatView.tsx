@@ -273,8 +273,6 @@ export function ChatView({
   // A cloud chat also keeps its model. Local AI can change model mid-chat.
   const chatModel = route === "local" ? undefined : messages[0]?.model;
 
-  /** The cloud model chosen for each provider. Local AI uses the app's model. */
-  const [selectedModels, setSelectedModels] = useState<Partial<Record<CloudRoute, string>>>({});
   const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, tempo: null, zkapi: null });
   const [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<unknown>>());
@@ -440,6 +438,25 @@ export function ChatView({
     onModelsShown();
   }, [route]);
 
+  /** Saves the model picked for a cloud provider, so new chats start on it after a restart too. */
+  const saveChatModel = async (modelRoute: CloudRoute, model: string) => {
+    try {
+      await cloakIpc.setChatModel(modelRoute, model);
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    }
+  };
+
+  // A saved Venice pick that Venice no longer offers moves to its first offered model (VeniceMode.swift on the Mac).
+  const onVeniceListed = useEffectEvent((list: VeniceModel[]) => {
+    const pick = veniceDefault(list, state.chatModels.venice);
+    if (pick !== undefined && pick !== state.chatModels.venice) void saveChatModel("venice", pick);
+  });
+
+  useEffect(() => {
+    if (lists.venice !== null) onVeniceListed(lists.venice);
+  }, [lists.venice]);
+
   const picker = useMemo((): ModelPicker => {
     switch (route) {
       case "local": {
@@ -502,13 +519,13 @@ export function ChatView({
       case "local":
         return state.defaultModel;
       case "near":
-        return selectedModels.near ?? NEAR_DEFAULT_MODEL;
+        return state.chatModels.near ?? NEAR_DEFAULT_MODEL;
       case "venice":
-        return veniceDefault(lists.venice, selectedModels.venice) ?? "";
+        return veniceDefault(lists.venice, state.chatModels.venice) ?? "";
       case "tempo":
-        return selectedModels.tempo ?? BOUNDLESS_DEFAULT_MODEL;
+        return state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL;
       case "zkapi":
-        return zkapiDefault(lists.zkapi, selectedModels.zkapi) ?? "";
+        return zkapiDefault(lists.zkapi, state.chatModels.zkapi) ?? "";
     }
   })();
   const shownChoices = [...picker.rows, ...picker.red];
@@ -573,7 +590,7 @@ export function ChatView({
       if (choice.model === chatModel || history.busy) return;
       openNewChat(route);
     }
-    setSelectedModels((prev) => ({ ...prev, [route]: choice.model }));
+    await saveChatModel(route, choice.model);
   };
 
   const closeDelete = useCallback(() => setDeleting(null), []);
@@ -784,14 +801,14 @@ export function ChatView({
   const modelForSend = async (listRoute: "venice" | "zkapi"): Promise<string | { stop: string }> => {
     if (listRoute === "venice") {
       try {
-        const model = veniceDefault(await loadModels("venice"), selectedModels.venice);
+        const model = veniceDefault(await loadModels("venice"), state.chatModels.venice);
         return model ?? { stop: "Venice lists no private models right now." };
       } catch (err) {
         return { stop: String(err) };
       }
     }
     try {
-      const model = zkapiDefault(await loadModels("zkapi"), selectedModels.zkapi);
+      const model = zkapiDefault(await loadModels("zkapi"), state.chatModels.zkapi);
       return model ?? { stop: "The service lists no model now. Try again later." };
     } catch {
       return { stop: "Cloak couldn't read zkAPI's models. Try again." };
