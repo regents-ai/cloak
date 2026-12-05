@@ -138,6 +138,9 @@ Phase 2 wires real execution into every non-Hyper-V subsystem on Windows 11 whil
 ### Chat receipts (`camelCase` JSON)
 57. `export_chat_receipt(request: SentRequestDto, signature: NearSignatureDto | null) -> string | null` (asks where to save, then writes an owner-only JSON receipt laid out like the Mac's, with only the fields Windows has: a SHA-256 of the outgoing message instead of its text, the spending and the signature result, with a SHA-256 over the canonical bundle. It leaves out the Mac's local-rewriting, restored-placeholder, attestation and code-signing fields, so the Mac app cannot load it; returns the first 10 characters of that digest, or `null` when cancelled)
 
+### Model lists (`camelCase` JSON)
+58. `list_provider_models(route: "near" | "venice" | "tempo" | "zkapi") -> unknown` (the provider's own model list, as JSON, exactly as it answered: NEAR's `/v1/models` through the NEAR helper, Venice's public `GET /models?type=text` without the key, Boundless's `/v1/models` through `cloak-sender` once a Tempo wallet exists (and Tor runs when token routing uses Tor), zkAPI's `/v1/models` once its VM is running. It refuses a route the security profile turns off and `"local"`. Chat reads the lists the way the Mac does: NEAR keeps its verified models when the live list fails, Venice offers private and TEE models that are online and not remapped, Boundless sorts by output price, zkAPI puts its recommended models first. Local AI lists the managed llama-server and the models `discover_local_servers` finds, found again each time the list opens)
+
 ---
 
 ## 5. Phase-2 Completion & Phase-3 Contract (`v0.6.4` Parity, Live Bridge, GGUF Runtime, Tor & Windows HCS / Hyper-V `zkAPI`)
@@ -215,7 +218,7 @@ Upload the signed installer to the Windows draft release, verify that exact down
 | 6 | NEAR reply signature result shown on the message with details (Mac 0.6.9) | Done in this change: a blue or red line and edge on each NEAR reply opens the result, the full response and its signed hashes |
 | 7 | Tray: pinned per-app cloud switch (Mac 0.6.5) and Improve a Skill (Mac 0.6.6) | Open |
 | 8 | Read replies aloud with the optional offline voice (Mac 0.6.11) | Open |
-| 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Open |
+| 9 | Model lists come from the provider instead of fixed lists in `windows/src/views/ChatView.tsx` | Done in this change: NEAR, Venice, Boundless and zkAPI list their models through `list_provider_models`; Local AI lists the running llama-server and the models found on this PC; the Mac's empty and failure lines and default picks; Quick Bar uses NEAR's default model. Picks last until Cloak closes (the Mac keeps them) |
 | 10 | Math in replies (LaTeX) | Done in this change |
 
 The Windows 11 job checks Chat in the installed app: `windows/scripts/verify-windows-workspace.cjs` runs `windows/scripts/verify-win11-history.cjs` while the starter model is serving. It covers saving off, two saved chats across restarts, Windows protection of each message, deleting one chat, a failed turn asked again, and a blocked private key. It does not prove that the model used earlier messages.

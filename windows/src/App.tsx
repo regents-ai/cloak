@@ -490,6 +490,7 @@ function MainShell() {
             credentialsStatus={credentialsStatus}
             phase3Status={phase3Status}
             onRefreshState={refreshAll}
+            onRefreshLocalServers={refreshLocalServers}
             onOpenGeneral={() => setSection("general")}
             onOpenPrivateCloud={() => setSection("cloud")}
             onAnnounce={announce}

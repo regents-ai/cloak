@@ -47,7 +47,9 @@ import type {
   VeniceConnectionCheckDto,
   WireOutcome,
 } from "../types/cloak";
+import { routeAllowedInProfile } from "../types/cloak";
 import type { ChatMessage, SavedChat, SavedChats } from "./chatHistory";
+import type { CloudRoute } from "./models";
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
@@ -280,6 +282,53 @@ const PREVIEW_SPENDING: Record<DoorRoute, [string, string]> = {
   venice: ["Venice API key", "Billed to your configured Venice key."],
   tempo: ["Tempo USDC.e wallet (Boundless)", "Paid per request from your local Tempo deposit."],
   zkapi: ["Ethereum ETH deposit (zkAPI)", "Fresh one-time ZK ticket per turn from your zkAPI deposit."],
+};
+
+/** Each provider's model list as the provider answers it, with entries Chat leaves out. */
+const PREVIEW_PROVIDER_MODELS: Record<CloudRoute, unknown> = {
+  near: {
+    object: "list",
+    data: [
+      { id: "Qwen/Qwen3.8-27B", owned_by: "nearai", is_ready: true, name: "Qwen3.8 27B", context_length: 262_144, pricing: { input: 0.04, output: 1.35 }, input_modalities: ["text", "image"], output_modalities: ["text"], supported_features: ["tools", "reasoning"] },
+      { id: "z-ai/glm-5.3-flash", owned_by: "nearai", is_ready: true, name: "GLM 5.3 Flash", context_length: 1_048_576, pricing: { input: 0.08, output: 0.5 }, input_modalities: ["text", "image"], output_modalities: ["text"], supported_features: ["tools", "reasoning"] },
+      { id: "deepseek-ai/DeepSeek-V4.1-Flash-1017", owned_by: "nearai", is_ready: true, name: "DeepSeek V4.1 Flash", context_length: 1_048_576, pricing: { input: 0.3, output: 1.2 }, input_modalities: ["text", "image"], output_modalities: ["text"], supported_features: ["tools", "reasoning"] },
+      { id: "openai/gpt-oss-180b", owned_by: "nearai", is_ready: true, name: "GPT OSS 180B", context_length: 131_072, pricing: { input: 0.1, output: 0.45 }, input_modalities: ["text"], output_modalities: ["text"], supported_features: ["tools"] },
+      { id: "Qwen/Qwen3.6-35B-A3B-FP8", owned_by: "nearai", is_ready: false, name: "Qwen3.6 35B A3B", context_length: 262_144, input_modalities: ["text"], output_modalities: ["text"] },
+      { id: "Qwen/Qwen3.8-27B-abliterated", owned_by: "nearai", is_ready: true, name: "Qwen3.8 27B Abliterated", context_length: 262_144, pricing: { input: 0.04, output: 1.35 }, input_modalities: ["text", "image"], output_modalities: ["text"], supported_features: ["tools"] },
+      { id: "openai/whisper-large-v4", owned_by: "nearai", is_ready: true, name: "Whisper Large v4", input_modalities: ["audio"], output_modalities: ["text"] },
+      { id: "anthropic/claude-sonnet-5.5", owned_by: "anthropic", is_ready: true, name: "Claude Sonnet 5.5", input_modalities: ["text"], output_modalities: ["text"] },
+    ],
+  },
+  venice: {
+    object: "list",
+    type: "text",
+    data: [
+      { id: "venice-uncensored", type: "text", model_spec: { name: "Venice Uncensored 1.2", privacy: "private", offline: false, availableContextTokens: 32_768, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 0.2 }, output: { usd: 0.9 } } } },
+      { id: "qwen3-5-235b-tee", type: "text", model_spec: { name: "Qwen 3.5 235B", privacy: "private", offline: false, availableContextTokens: 131_072, capabilities: { supportsTeeAttestation: true }, pricing: { input: { usd: 0.45 }, output: { usd: 3.6 } } } },
+      { id: "zai-org-glm-5", type: "text", model_spec: { name: "GLM 5", privacy: "private", offline: false, availableContextTokens: 202_752, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 0.55 }, output: { usd: 2.65 } } } },
+      { id: "deepseek-v4", type: "text", model_spec: { name: "DeepSeek V4", privacy: "private", offline: true, availableContextTokens: 163_840, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 0.4 }, output: { usd: 1.6 } } } },
+      { id: "llama-3.3-70b", type: "text", model_spec: { name: "Llama 3.3 70B", privacy: "private", offline: false, availableContextTokens: 131_072, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 0.7 }, output: { usd: 2.8 } }, deprecation: { autoRemap: true } } },
+      { id: "claude-sonnet-5-5", type: "text", model_spec: { name: "Claude Sonnet 5.5", privacy: "anonymized", offline: false, availableContextTokens: 200_000, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 3.6 }, output: { usd: 18 } } } },
+    ],
+  },
+  tempo: {
+    object: "list",
+    data: [
+      { id: "qwen/qwen3.8-max", pricing: { input: 1.2, output: 6 } },
+      { id: "deepseek/deepseek-v4-flash-0731", pricing: { input: 0.1, output: 0.4 } },
+      { id: "z-ai/glm-5.3", pricing: { input: 0.45, output: 1.9 } },
+      { id: "moonshotai/kimi-k3" },
+    ],
+  },
+  zkapi: {
+    object: "list",
+    data: [
+      { id: "meta-llama/llama-4.2-maverick", oaRequestLimitMicroUsd: 250_000 },
+      { id: "anthropic/claude-sonnet-5.5", oaRequestLimitMicroUsd: 2_000_000 },
+      { id: "openai/gpt-5.6-luna", oaRequestLimitMicroUsd: 400_000 },
+      { id: "anthropic/claude-opus-5.5", oaRequestLimitMicroUsd: 6_000_000 },
+    ],
+  },
 };
 
 /** A verified NEAR model signature, shaped like a real one. */
@@ -1459,6 +1508,33 @@ class BrowserMockBackend {
     };
   }
 
+  async listProviderModels(route: CloudRoute): Promise<unknown> {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const fw = this.state.firewallSnapshot;
+    const torRunning = this.phase3Status.torState === "running";
+    if (!routeAllowedInProfile(route, this.state.securityProfile)) {
+      throw new Error("This provider is turned off by Allowed connections.");
+    }
+    if (route === "near" && fw.nearTor && !torRunning) {
+      throw new Error("Could not reach NEAR AI: Tor is not running.");
+    }
+    if (route === "venice" && fw.tokenTor && !torRunning) {
+      throw new Error("Could not reach Venice API: Tor is not running.");
+    }
+    if (route === "tempo") {
+      if (!this.vaultWallets.some((w) => w.kind === "tempo")) {
+        throw new Error("Boundless lists its models once a Tempo wallet is set up in Funds.");
+      }
+      if (fw.tokenTor && !torRunning) {
+        throw new Error("Boundless lists its models once Tor is running.");
+      }
+    }
+    if (route === "zkapi" && !this.phase3Status.zkapiReady) {
+      throw new Error("zkAPI lists its models once Tor and the zkAPI VM are running.");
+    }
+    return structuredClone(PREVIEW_PROVIDER_MODELS[route]);
+  }
+
   listVaultWallets(): VaultWalletDto[] {
     return structuredClone(this.vaultWallets);
   }
@@ -2092,6 +2168,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("test_venice_connection")
       : Promise.resolve(mock.testVeniceConnection()),
+
+  /** A cloud provider's model list, exactly as the provider answers it. */
+  listProviderModels: (route: CloudRoute): Promise<unknown> =>
+    isTauriRuntime()
+      ? invoke("list_provider_models", { route })
+      : mock.listProviderModels(route),
 
   listVaultWallets: (): Promise<VaultWalletDto[]> =>
     isTauriRuntime()

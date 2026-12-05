@@ -742,6 +742,30 @@ impl VeniceClient {
         })
     }
 
+    /// Venice's text models now (`GET /models?type=text`). The list is public, so it
+    /// goes without the key.
+    pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
+        let (http, via_tor) = self.build_http_client()?;
+        let resp = http
+            .get(format!("{}/models?type=text", self.base_url))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    if via_tor { "tor_down" } else { "venice_unreachable" },
+                    format!("Could not reach Venice API: {e}"),
+                )
+            })?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
+        if !status.is_success() {
+            return Err(map_venice_http_error(status));
+        }
+        Ok(bytes.to_vec())
+    }
+
     pub async fn chat_completions(
         &self,
         api_key: &str,

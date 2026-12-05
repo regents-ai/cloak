@@ -3273,6 +3273,72 @@ async fn test_venice_connection(
     }
 }
 
+/// A cloud provider's model list now, exactly as the provider answers it; Chat reads
+/// it. Local AI models come from `discover_local_servers` and the managed llama-server.
+#[tauri::command]
+async fn list_provider_models(
+    route: DoorRoute,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Value, AppError> {
+    let cfg = runtime.door_state.config();
+    if let Some(refusal) = cfg.security_profile().route_refusal(route.into()) {
+        return Err(AppError::SecurityProfileBlocked(refusal));
+    }
+    let fw = &cfg.firewall_snapshot;
+    let tor = runtime.tor_manager.socks_addr();
+    let listed = match route {
+        DoorRoute::Local => {
+            return Err(AppError::InvalidInput(
+                "Local AI models are found on this PC, not listed by a provider.".to_string(),
+            ));
+        }
+        DoorRoute::Near => {
+            NearSidecarClient::discover()
+                .map_err(|err| AppError::Runtime(err.message))?
+                .with_tor_socks_override(tor)
+                .models(fw.near_tor, false)
+                .await
+        }
+        DoorRoute::Venice => {
+            VeniceClient::new(fw.token_tor)
+                .with_tor_socks_override(tor)
+                .fetch_text_models()
+                .await
+        }
+        DoorRoute::Tempo => {
+            // As on the Mac, Boundless lists its models only for a wallet that can connect.
+            let has_wallet = runtime
+                .credentials
+                .lock()
+                .map_err(|_| AppError::StateLock)?
+                .wallet_private_key_for_kind(WalletKind::Tempo)
+                .is_some();
+            if !has_wallet {
+                return Err(AppError::Runtime(
+                    "Boundless lists its models once a Tempo wallet is set up in Funds.".to_string(),
+                ));
+            }
+            if fw.token_tor && runtime.active_tor_socks().is_none() {
+                return Err(AppError::Runtime(
+                    "Boundless lists its models once Tor is running.".to_string(),
+                ));
+            }
+            runtime.ensure_sender_client().await?.list_boundless_models().await
+        }
+        DoorRoute::Zkapi => match runtime.current_zkapi_client() {
+            Some(client) => client.list_models().await,
+            None => {
+                return Err(AppError::Runtime(
+                    "zkAPI lists its models once Tor and the zkAPI VM are running.".to_string(),
+                ));
+            }
+        },
+    }
+    .map_err(|err| AppError::Runtime(err.message))?;
+    serde_json::from_slice(&listed)
+        .map_err(|_| AppError::Runtime("The provider's model list did not read.".to_string()))
+}
+
 #[tauri::command]
 async fn list_vault_wallets(
     runtime: State<'_, Arc<CloakRuntime>>,
@@ -4132,6 +4198,7 @@ pub fn run() {
             verify_near_tee,
             set_venice_api_key,
             test_venice_connection,
+            list_provider_models,
             list_vault_wallets,
             create_local_wallet,
             export_cloakvault,

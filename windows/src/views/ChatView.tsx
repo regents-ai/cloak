@@ -23,12 +23,35 @@ import {
   type ChatTurnResponse,
   type DiscoveredLocalServerDto,
   type DoorRoute,
+  type ManagedLlamaStatusDto,
   type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
+import {
+  BOUNDLESS_DEFAULT_MODEL,
+  NEAR_CATALOG,
+  NEAR_DEFAULT_MODEL,
+  boundlessRows,
+  localModelName,
+  nearRows,
+  parseBoundlessModels,
+  parseNearModels,
+  parseVeniceModels,
+  parseZkapiModels,
+  veniceDefault,
+  veniceRows,
+  zkapiDefault,
+  zkapiRows,
+  type BoundlessModel,
+  type CloudRoute,
+  type ModelRow,
+  type NearModel,
+  type VeniceModel,
+  type ZkapiModel,
+} from "../lib/models";
 import { isEmptyChat, type ChatFailure, type ChatHistory, type ChatMessage, type ChatResend } from "../lib/chatHistory";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
@@ -44,40 +67,26 @@ interface ChatViewProps {
   credentialsStatus: ProviderCredentialsStatusDto | null;
   phase3Status: Phase3RuntimeStatusDto | null;
   onRefreshState: () => Promise<void>;
+  onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>;
   onOpenGeneral: () => void;
   onOpenPrivateCloud: () => void;
   onAnnounce: (msg: string) => void;
 }
 
-const BUILTIN_LOCAL_MODELS = [
-  "Inkling 2 Mini (2.6 bpw GGUF)",
-  "Qwen 3.5 4B (Fast + Vision GGUF)",
-  "Qwen 3.8 27B (Coding + Vision GGUF)",
-];
+/** Each cloud provider's models as it last listed them; `null` until a list reads. */
+interface ModelLists {
+  near: NearModel[] | null;
+  venice: VeniceModel[] | null;
+  tempo: BoundlessModel[] | null;
+  zkapi: ZkapiModel[] | null;
+}
 
-const NEAR_MODELS = [
-  "Qwen/Qwen3.8-27B",
-  "deepseek-ai/DeepSeek-V3.1",
-  "z-ai/glm-5.3-flash",
-  "Qwen/Qwen3.6-35B-A3B-FP8",
-];
-
-const VENICE_MODELS = [
-  "qwen3-235b-a22b",
-  "llama-3.3-70b",
-  "deepseek-r1-671b",
-];
-
-const TEMPO_MODELS = [
-  "qwen3-235b-a22b",
-  "llama-3.3-70b",
-  "deepseek-r1-671b",
-];
-
-const ZKAPI_MODELS = [
-  "zkapi-default",
-  "Qwen/Qwen3.8-27B",
-];
+const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = {
+  near: parseNearModels,
+  venice: parseVeniceModels,
+  tempo: parseBoundlessModels,
+  zkapi: parseZkapiModels,
+};
 
 const STARTER_PROMPTS = [
   {
@@ -97,8 +106,22 @@ const STARTER_PROMPTS = [
 interface ModelChoice {
   key: string;
   label: string;
+  detail: string;
   model: string;
-  serverBaseUrl?: string | null;
+  /** The loopback server a Local AI model runs on. */
+  serverBaseUrl?: string;
+}
+
+function cloudChoices(route: CloudRoute, rows: ModelRow[]): ModelChoice[] {
+  return rows.map((r) => ({ key: `${route}::${r.id}`, label: r.name, detail: r.detail, model: r.id }));
+}
+
+/** What the model list shows: its rows, NEAR's red models, a line above them and a line below. */
+interface ModelPicker {
+  rows: ModelChoice[];
+  red: ModelChoice[];
+  status: string | null;
+  note: string | null;
 }
 
 /** Answered exchanges the model sees again. Blocked, failed or unanswered prompts stay out. */
@@ -202,6 +225,7 @@ export function ChatView({
   credentialsStatus,
   phase3Status,
   onRefreshState,
+  onRefreshLocalServers,
   onOpenGeneral,
   onOpenPrivateCloud,
   onAnnounce,
@@ -218,7 +242,9 @@ export function ChatView({
   });
   const chat = history.openChat;
   const { messages } = chat;
-  const sending = chat.pending !== null;
+  /** A turn waits for Venice's or zkAPI's model list before it goes out. */
+  const [readingModels, setReadingModels] = useState(false);
+  const sending = chat.pending !== null || readingModels;
   // A chat keeps the provider it started with, also after saved history loads.
   // The picker only chooses the provider for an empty chat; in a started chat
   // another provider or cloud model opens the empty chat instead.
@@ -227,13 +253,14 @@ export function ChatView({
   // A cloud chat also keeps its model. Local AI can change model mid-chat.
   const chatModel = route === "local" ? undefined : messages[0]?.model;
 
-  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({
-    local: state.defaultModel,
-    near: NEAR_MODELS[0],
-    venice: VENICE_MODELS[0],
-    tempo: TEMPO_MODELS[0],
-    zkapi: ZKAPI_MODELS[0],
-  });
+  /** The cloud model chosen for each provider. Local AI uses the app's model. */
+  const [selectedModels, setSelectedModels] = useState<Partial<Record<CloudRoute, string>>>({});
+  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, tempo: null, zkapi: null });
+  const [nearFailed, setNearFailed] = useState(false);
+  const loads = useRef(new Map<CloudRoute, Promise<unknown>>());
+  const [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null);
+  const [looking, setLooking] = useState(false);
+  const lookGen = useRef(0);
   const [useRag, setUseRag] = useState(true);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
@@ -245,13 +272,6 @@ export function ChatView({
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const modelSelectRef = useRef<HTMLSelectElement | null>(null);
-
-  useEffect(() => {
-    setSelectedModels((prev) => ({
-      ...prev,
-      local: state.defaultModel,
-    }));
-  }, [state.defaultModel]);
 
   useEffect(() => {
     if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) {
@@ -321,61 +341,149 @@ export function ChatView({
     return modes;
   }, [state.securityProfile, tempoAvailable, zkapiReady]);
 
-  const modelChoices = useMemo<ModelChoice[]>(() => {
-    if (route !== "local") {
-      const models = { near: NEAR_MODELS, venice: VENICE_MODELS, tempo: TEMPO_MODELS, zkapi: ZKAPI_MODELS }[route];
-      // A started chat lists its own model even when it is no longer offered.
-      const list = chatModel === undefined || models.includes(chatModel) ? models : [chatModel, ...models];
-      return list.map((m) => ({ key: `${route}::${m}`, label: m, model: m }));
-    }
-    const list: ModelChoice[] = [];
-    for (const srv of localServers) {
-      for (const m of srv.models) {
-        list.push({
-          key: `srv::${srv.baseUrl}::${m}`,
-          label: `${srv.kind} · ${m}`,
-          model: m,
-          serverBaseUrl: srv.baseUrl,
-        });
-      }
-    }
-    for (const m of BUILTIN_LOCAL_MODELS) {
-      if (!list.some((x) => x.model === m)) {
-        list.push({
-          key: `builtin::${m}`,
-          label: m,
-          model: m,
-          serverBaseUrl: null,
-        });
-      }
-    }
-    if (state.defaultModel && !list.some((x) => x.model === state.defaultModel)) {
-      list.unshift({
-        key: `active::${state.defaultModel}`,
-        label: state.defaultModel,
-        model: state.defaultModel,
+  /** Reads `listRoute`'s models from the provider. A list already being read is shared. */
+  const loadModels = <R extends CloudRoute>(listRoute: R): Promise<NonNullable<ModelLists[R]>> => {
+    const running = loads.current.get(listRoute) as Promise<NonNullable<ModelLists[R]>> | undefined;
+    if (running) return running;
+    const load = cloakIpc
+      .listProviderModels(listRoute)
+      .then(MODEL_PARSERS[listRoute])
+      .then(
+        (list) => {
+          setLists((prev) => ({ ...prev, [listRoute]: list }));
+          if (listRoute === "near") setNearFailed(false);
+          return list;
+        },
+        (err: unknown) => {
+          if (listRoute === "near") setNearFailed(true);
+          throw err;
+        },
+      )
+      .finally(() => {
+        loads.current.delete(listRoute);
       });
-    }
-    return list;
-  }, [route, chatModel, localServers, state.defaultModel]);
+    loads.current.set(listRoute, load);
+    return load;
+  };
 
-  const activeModel = useMemo(() => {
-    if (chatModel !== undefined) return chatModel;
-    const picked = selectedModels[route];
-    if (picked && modelChoices.some((c) => c.model === picked)) {
-      return picked;
+  /** Finds the models on this PC again: loopback servers and Cloak's own llama-server. */
+  const lookForLocalModels = async () => {
+    const gen = ++lookGen.current;
+    setLooking(true);
+    try {
+      const [, status] = await Promise.all([onRefreshLocalServers(), cloakIpc.getManagedLlamaStatus()]);
+      if (gen === lookGen.current) setManaged(status);
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    } finally {
+      if (gen === lookGen.current) setLooking(false);
     }
-    return modelChoices[0]?.model ?? state.defaultModel;
-  }, [chatModel, selectedModels, route, modelChoices, state.defaultModel]);
+  };
+
+  /** The model list is in view: read what it shows when it has not read yet, as the Mac does when its list opens. */
+  const onModelsShown = useEffectEvent(() => {
+    if (route === "local") {
+      void lookForLocalModels();
+      return;
+    }
+    if (!routeAllowedInProfile(route, state.securityProfile)) return;
+    if (route === "zkapi" && !zkapiReady) return;
+    if (lists[route] === null) loadModels(route).catch(() => undefined);
+  });
+
+  useEffect(() => {
+    onModelsShown();
+  }, [route]);
+
+  const picker = useMemo((): ModelPicker => {
+    switch (route) {
+      case "local": {
+        if (looking) return { rows: [], red: [], status: "Looking for models on this PC…", note: null };
+        const rows: ModelChoice[] = [
+          ...(managed?.running && managed.modelName && managed.baseUrl
+            ? [{
+                key: `local::${managed.baseUrl}::${managed.modelName}`,
+                label: managed.modelName,
+                detail: "Ready",
+                model: managed.modelName,
+                serverBaseUrl: managed.baseUrl,
+              }]
+            : []),
+          ...localServers.flatMap((srv) =>
+            srv.models.map((m) => ({
+              key: `local::${srv.baseUrl}::${m}`,
+              label: localModelName(m),
+              detail: srv.baseUrl,
+              model: m,
+              serverBaseUrl: srv.baseUrl,
+            })),
+          ),
+        ];
+        return {
+          rows,
+          red: [],
+          status: rows.length === 0 ? "Cloak couldn't find any models on this PC." : null,
+          note: null,
+        };
+      }
+      case "near": {
+        const models = lists.near ?? NEAR_CATALOG;
+        return {
+          rows: cloudChoices("near", nearRows(models.filter((m) => !m.red))),
+          red: cloudChoices("near", nearRows(models.filter((m) => m.red))),
+          status: null,
+          note: nearFailed ? "Couldn't refresh live NEAR catalog; showing verified default models." : null,
+        };
+      }
+      case "venice": {
+        const rows = cloudChoices("venice", veniceRows(lists.venice ?? []));
+        return { rows, red: [], status: rows.length === 0 ? "Venice models will appear when Cloak can reach Venice." : null, note: null };
+      }
+      case "tempo": {
+        const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? []));
+        return { rows, red: [], status: rows.length === 0 ? "Set up Boundless in Funds to load its model list." : null, note: null };
+      }
+      case "zkapi": {
+        const rows = cloudChoices("zkapi", zkapiRows(lists.zkapi ?? []));
+        return { rows, red: [], status: rows.length === 0 ? "Start Cloak to load zkAPI models." : null, note: null };
+      }
+    }
+  }, [route, looking, managed, localServers, lists, nearFailed]);
+
+  /** The model a turn is sent with; empty when Venice or zkAPI has listed none yet. */
+  const activeModel = (() => {
+    if (chatModel !== undefined) return chatModel;
+    switch (route) {
+      case "local":
+        return state.defaultModel;
+      case "near":
+        return selectedModels.near ?? NEAR_DEFAULT_MODEL;
+      case "venice":
+        return veniceDefault(lists.venice, selectedModels.venice) ?? "";
+      case "tempo":
+        return selectedModels.tempo ?? BOUNDLESS_DEFAULT_MODEL;
+      case "zkapi":
+        return zkapiDefault(lists.zkapi, selectedModels.zkapi) ?? "";
+    }
+  })();
+  const shownChoices = [...picker.rows, ...picker.red];
+  // The model in use is listed even when the provider no longer lists it.
+  const activeChoice: ModelChoice | null =
+    activeModel === ""
+      ? null
+      : (shownChoices.find((c) => c.model === activeModel) ?? {
+          key: `active::${activeModel}`,
+          label: route === "local" ? localModelName(activeModel) : activeModel,
+          detail: "",
+          model: activeModel,
+        });
+  const unlistedChoice = activeChoice && !shownChoices.includes(activeChoice) ? activeChoice : null;
 
   /** Opens the empty chat on `nextRoute`. The open chat keeps its history. */
-  const openNewChat = (nextRoute: DoorRoute, nextModel?: string) => {
+  const openNewChat = (nextRoute: DoorRoute) => {
     if (history.busy) return;
     history.newChat();
     setPickedRoute(nextRoute);
-    if (nextModel !== undefined) {
-      setSelectedModels((prev) => ({ ...prev, [nextRoute]: nextModel }));
-    }
   };
 
   /** New Chat moves focus to the model list, so the person can pick provider and model. */
@@ -402,23 +510,25 @@ export function ChatView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const handleModelChange = async (nextModel: string) => {
-    if (chatModel !== undefined) {
-      if (nextModel !== chatModel) openNewChat(route, nextModel);
+  const handleModelChange = async (key: string) => {
+    const choice = shownChoices.find((c) => c.key === key);
+    if (!choice) return;
+    if (route === "local") {
+      if (choice.serverBaseUrl === undefined) return;
+      try {
+        await cloakIpc.setLocalServer(choice.serverBaseUrl, choice.model);
+        await onRefreshState();
+      } catch (err) {
+        setError({ chat: chat.id, text: String(err) });
+      }
       return;
     }
-    setSelectedModels((prev) => ({ ...prev, [route]: nextModel }));
-    if (route === "local") {
-      const choice = modelChoices.find((c) => c.model === nextModel);
-      if (choice && choice.serverBaseUrl !== undefined) {
-        try {
-          await cloakIpc.setLocalServer(choice.serverBaseUrl, choice.model);
-          await onRefreshState();
-        } catch (err) {
-          setError({ chat: chat.id, text: String(err) });
-        }
-      }
+    // A started cloud chat keeps its model: another one opens the empty chat.
+    if (chatModel !== undefined) {
+      if (choice.model === chatModel || history.busy) return;
+      openNewChat(route);
     }
+    setSelectedModels((prev) => ({ ...prev, [route]: choice.model }));
   };
 
   const closeDelete = useCallback(() => setDeleting(null), []);
@@ -624,19 +734,47 @@ export function ChatView({
     }
   };
 
+  /** Venice's or zkAPI's model for a turn when none is listed yet: their list is read first, as on the Mac. */
+  const modelForSend = async (listRoute: "venice" | "zkapi"): Promise<string | { stop: string }> => {
+    if (listRoute === "venice") {
+      try {
+        const model = veniceDefault(await loadModels("venice"), selectedModels.venice);
+        return model ?? { stop: "Venice lists no private models right now." };
+      } catch (err) {
+        return { stop: String(err) };
+      }
+    }
+    try {
+      const model = zkapiDefault(await loadModels("zkapi"), selectedModels.zkapi);
+      return model ?? { stop: "The service lists no model now. Try again later." };
+    } catch {
+      return { stop: "Cloak couldn't read zkAPI's models. Try again." };
+    }
+  };
+
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const trimmed = prompt.trim();
     if (!trimmed || sending || history.busy) return;
+    let model: string | { stop: string } = activeModel;
+    if (model === "" && (route === "venice" || route === "zkapi")) {
+      setReadingModels(true);
+      model = await modelForSend(route);
+      setReadingModels(false);
+    }
+    if (typeof model !== "string") {
+      setError({ chat: chat.id, text: model.stop });
+      return;
+    }
     const question: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
       text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
       route,
-      model: activeModel,
+      model,
     };
     setPrompt("");
     setPreview(null);
-    await ask(chat.id, { route, model: activeModel, prompt: trimmed, allowScrubAndSend }, question, messages, true);
+    await ask(chat.id, { route, model, prompt: trimmed, allowScrubAndSend }, question, messages, true);
   };
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
@@ -727,16 +865,37 @@ export function ChatView({
               <select
                 ref={modelSelectRef}
                 id="chat-model-select"
-                value={activeModel}
+                value={activeChoice?.key ?? ""}
                 aria-describedby={chatModel === undefined ? undefined : "chat-model-hint"}
+                onFocus={() => onModelsShown()}
                 onChange={(e) => void handleModelChange(e.target.value)}
                 className="cloak-input max-w-[260px] py-1 text-[12px]"
               >
-                {modelChoices.map((c) => (
-                  <option key={c.key} value={c.model}>
+                {picker.status !== null && (
+                  <option value="" disabled>
+                    {picker.status}
+                  </option>
+                )}
+                {unlistedChoice && <option value={unlistedChoice.key}>{unlistedChoice.label}</option>}
+                {picker.rows.map((c) => (
+                  <option key={c.key} value={c.key} title={c.detail}>
                     {c.label}
                   </option>
                 ))}
+                {picker.red.length > 0 && (
+                  <optgroup label="NEAR AI Red">
+                    {picker.red.map((c) => (
+                      <option key={c.key} value={c.key} title={c.detail}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {picker.note !== null && (
+                  <option value="" disabled>
+                    {picker.note}
+                  </option>
+                )}
               </select>
               <button
                 type="button"

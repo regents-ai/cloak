@@ -18,6 +18,7 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { NEAR_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
 import { AnswerText } from "../components/AnswerText";
 import { StatusPill } from "../components/Controls";
@@ -106,17 +107,13 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || !state) return;
     setSending(true);
     try {
-      const model =
-        route === "local"
-          ? state?.defaultModel ?? "Inkling 2 Mini (2.6 bpw GGUF)"
-          : "Qwen/Qwen3.8-27B";
       const response = await cloakIpc.sendChatTurn({
         turnId: crypto.randomUUID(),
         route,
-        model,
+        model: route === "local" ? state.defaultModel : NEAR_DEFAULT_MODEL,
         prompt: trimmed,
         history: [],
         allowScrubAndSend: false,
