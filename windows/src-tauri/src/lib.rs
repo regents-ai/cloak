@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use cloak_core::{
     AgentAutoWirer, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
-    ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppRecord, CoverTrafficPolicy,
-    CrossRailBridgePolicy, CrossRailBridgeViolation, EncryptedCredentialStore,
+    ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy, ConnectedAppRecord,
+    CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation, EncryptedCredentialStore,
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, TorManager,
@@ -39,11 +39,12 @@ use cloak_door::{
 use serde_json::{Value, json};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -76,6 +77,10 @@ const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 const MAX_RAG_CONTEXT_CHARS: usize = 4_000;
 /// Maximum characters of earlier conversation messages sent with a Chat turn.
 const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
+/// The notification-area icon whose menu is rebuilt on every state change.
+const TRAY_ID: &str = "cloak-tray";
+/// Techtree's Skills service, opened by the tray's "Improve a Skill" (the Mac's `SkillPilotLink`).
+const SKILL_PILOT_URL: &str = "https://regents.sh/techtree/services/skills";
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -112,11 +117,6 @@ impl serde::Serialize for AppError {
     {
         serializer.serialize_str(&self.to_string())
     }
-}
-
-struct TrayControls {
-    status_item: MenuItem<tauri::Wry>,
-    pause_item: MenuItem<tauri::Wry>,
 }
 
 /// Cached validated Relay.link bridge quote bound to its exact recipient and amount until executed.
@@ -717,6 +717,26 @@ impl CloakRuntime {
         } else {
             Ok(false)
         }
+    }
+
+    /// Changes one connected app's rules, saving them before the door uses them.
+    fn update_app_policy(
+        &self,
+        app_id: Uuid,
+        change: impl FnOnce(&mut ConnectedAppPolicy),
+    ) -> Result<(), AppError> {
+        let mut guard = self.persisted_apps.lock().map_err(|_| AppError::StateLock)?;
+        let mut records = guard.clone();
+        let record = records
+            .iter_mut()
+            .find(|r| r.id == app_id)
+            .ok_or_else(|| AppError::NotFound(format!("connected app '{app_id}'")))?;
+        change(&mut record.policy);
+        let policy = record.policy.clone();
+        self.save_apps_snapshot(&records)?;
+        *guard = records;
+        self.door_state.set_app_policy(app_id, policy);
+        Ok(())
     }
 
     fn remove_apps_matching_tool(&self, tool_id: &str, tool_name: &str) -> Result<bool, AppError> {
@@ -1581,19 +1601,12 @@ pub fn scrub_with_cloak_core(
 }
 
 fn sync_tray_and_emit(app: &AppHandle, snapshot: &AppStateSnapshot) {
-    if let Some(controls) = app.try_state::<TrayControls>() {
-        let status_label = format!(
-            "Firewall: {} · {}",
-            snapshot.firewall_level.title(),
-            snapshot.security_profile.short_title()
-        );
-        let _ = controls.status_item.set_text(status_label);
-        let pause_label = if snapshot.door_paused {
-            "Resume Connected Apps"
-        } else {
-            "Pause Connected Apps"
-        };
-        let _ = controls.pause_item.set_text(pause_label);
+    if let (Some(tray), Some(runtime)) = (
+        app.tray_by_id(TRAY_ID),
+        app.try_state::<Arc<CloakRuntime>>(),
+    ) && let Ok(menu) = tray_menu(app, &runtime, snapshot)
+    {
+        let _ = tray.set_menu(Some(menu));
     }
     let _ = app.emit(EVENT_STATE_CHANGED, snapshot);
 }
@@ -1915,6 +1928,21 @@ async fn remove_connected_app(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(removed)
+}
+
+#[tauri::command]
+async fn set_app_pinned(
+    app_id: String,
+    pinned: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let uuid = Uuid::parse_str(app_id.trim())
+        .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+    runtime.update_app_policy(uuid, |policy| policy.pinned_to_menu_bar = pinned)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3984,60 +4012,188 @@ fn configure_tripwire_non_activating(window: &WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 
-fn setup_tray(app: &tauri::App, initial: &AppStateSnapshot) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Open Regents Cloak", true, None::<&str>)?;
-    let quickbar_item = MenuItem::with_id(
-        app,
-        "quickbar",
-        "Quick Bar (Alt+Space)",
-        true,
-        None::<&str>,
-    )?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let status_item = MenuItem::with_id(
-        app,
-        "status",
-        format!(
-            "Firewall: {} · {}",
-            initial.firewall_level.title(),
-            initial.security_profile.short_title()
-        ),
-        false,
-        None::<&str>,
-    )?;
-    let pause_item = MenuItem::with_id(
-        app,
-        "toggle_pause",
-        if initial.door_paused {
-            "Resume Connected Apps"
-        } else {
-            "Pause Connected Apps"
-        },
-        true,
-        None::<&str>,
-    )?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Regents Cloak", true, None::<&str>)?;
+/// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The door has
+/// no fallback routes, so the app's cloud route is its own route, or the default, when the
+/// security profile allows it.
+enum PinnedAppCloud {
+    /// No allowed cloud route yet: the cloud providers the security profile allows.
+    ChooseProvider(Vec<cloak_core::DoorRoute>),
+    /// The switch, ticked while the app's requests go to the cloud.
+    Switch {
+        enabled: bool,
+        can_switch: bool,
+        detail: &'static str,
+    },
+}
 
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open_item,
-            &quickbar_item,
-            &sep1,
-            &status_item,
-            &pause_item,
-            &sep2,
-            &quit_item,
-        ],
-    )?;
+fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedAppCloud {
+    let profile = cfg.security_profile();
+    let route = policy.route.unwrap_or(cfg.default_route);
+    if cfg.door_paused || policy.is_paused {
+        PinnedAppCloud::Switch {
+            enabled: false,
+            can_switch: false,
+            detail: "Paused",
+        }
+    } else if !profile.allows_any_cloud() {
+        PinnedAppCloud::Switch {
+            enabled: false,
+            can_switch: false,
+            detail: "Cloud blocked in Settings",
+        }
+    } else if !(route.is_cloud() && profile.allows_route(route)) {
+        PinnedAppCloud::ChooseProvider(
+            cloak_core::DoorRoute::ALL
+                .into_iter()
+                .filter(|r| r.is_cloud() && profile.allows_route(*r))
+                .collect(),
+        )
+    } else if policy.local_only {
+        PinnedAppCloud::Switch {
+            enabled: false,
+            can_switch: true,
+            detail: "On this PC only",
+        }
+    } else {
+        PinnedAppCloud::Switch {
+            enabled: true,
+            can_switch: true,
+            detail: route.provider_name(),
+        }
+    }
+}
 
-    app.manage(TrayControls {
-        status_item,
-        pause_item,
-    });
+/// The tray menu. Pinned apps lead it, as they follow the status line in the Mac's menu bar.
+fn tray_menu<M: Manager<tauri::Wry>>(
+    manager: &M,
+    runtime: &CloakRuntime,
+    snapshot: &AppStateSnapshot,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(manager)?;
+    let cfg = runtime.door_state.config();
+    let pinned: Vec<_> = runtime
+        .door_state
+        .list_apps()
+        .into_iter()
+        .filter(|app| app.policy.pinned_to_menu_bar)
+        .collect();
+    if !pinned.is_empty() {
+        menu.append(&MenuItem::new(
+            manager,
+            "Private cloud through Cloak",
+            false,
+            None::<&str>,
+        )?)?;
+        for app in &pinned {
+            match pinned_app_cloud(&app.policy, &cfg) {
+                PinnedAppCloud::ChooseProvider(routes) => {
+                    let providers =
+                        Submenu::new(manager, format!("{} · Choose provider…", app.name), true)?;
+                    for route in routes {
+                        providers.append(&MenuItem::with_id(
+                            manager,
+                            format!("app-provider:{}:{}", app.id, route.as_str()),
+                            route.provider_name(),
+                            true,
+                            None::<&str>,
+                        )?)?;
+                    }
+                    menu.append(&providers)?;
+                }
+                PinnedAppCloud::Switch {
+                    enabled,
+                    can_switch,
+                    detail,
+                } => menu.append(&CheckMenuItem::with_id(
+                    manager,
+                    format!("app-cloud:{}", app.id),
+                    format!("{} · {detail}", app.name),
+                    can_switch,
+                    enabled,
+                    None::<&str>,
+                )?)?,
+            }
+        }
+        menu.append(&PredefinedMenuItem::separator(manager)?)?;
+    }
+    let status = format!(
+        "Firewall: {} · {}",
+        snapshot.firewall_level.title(),
+        snapshot.security_profile.short_title()
+    );
+    let pause = if snapshot.door_paused {
+        "Resume Connected Apps"
+    } else {
+        "Pause Connected Apps"
+    };
+    menu.append_items(&[
+        &MenuItem::with_id(manager, "open", "Open Regents Cloak", true, None::<&str>)?,
+        &MenuItem::with_id(
+            manager,
+            "quickbar",
+            "Quick Bar (Alt+Space)",
+            true,
+            None::<&str>,
+        )?,
+        &PredefinedMenuItem::separator(manager)?,
+        &MenuItem::with_id(manager, "status", status, false, None::<&str>)?,
+        &MenuItem::with_id(manager, "toggle_pause", pause, true, None::<&str>)?,
+        &PredefinedMenuItem::separator(manager)?,
+        &MenuItem::with_id(
+            manager,
+            "improve_skill",
+            "Improve a Skill",
+            true,
+            None::<&str>,
+        )?,
+        &MenuItem::with_id(manager, "quit", "Quit Regents Cloak", true, None::<&str>)?,
+    ])?;
+    Ok(menu)
+}
 
-    let mut builder = TrayIconBuilder::with_id("cloak-tray")
+/// Saves a pinned app's tray choice. When it cannot be saved Cloak opens, as the Mac opens
+/// Connected Apps.
+fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
+    let Some(runtime) = app.try_state::<Arc<CloakRuntime>>() else {
+        return;
+    };
+    let saved = if let Some(app_id) = item_id.strip_prefix("app-cloud:") {
+        Uuid::parse_str(app_id)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))
+            .and_then(|id| {
+                runtime.update_app_policy(id, |policy| policy.local_only = !policy.local_only)
+            })
+    } else if let Some((app_id, route)) = item_id
+        .strip_prefix("app-provider:")
+        .and_then(|choice| choice.split_once(':'))
+    {
+        let route = cloak_core::DoorRoute::ALL
+            .into_iter()
+            .find(|r| r.as_str() == route);
+        match (Uuid::parse_str(app_id), route) {
+            (Ok(id), Some(route)) => runtime.update_app_policy(id, |policy| {
+                policy.route = Some(route);
+                policy.local_only = false;
+            }),
+            _ => Err(AppError::InvalidInput(item_id.to_string())),
+        }
+    } else {
+        return;
+    };
+    if saved.is_err() {
+        show_main_window(app);
+    }
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(app, &snapshot);
+}
+
+fn setup_tray(
+    app: &tauri::App,
+    runtime: &CloakRuntime,
+    initial: &AppStateSnapshot,
+) -> tauri::Result<()> {
+    let menu = tray_menu(app, runtime, initial)?;
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Regents Cloak — Local & Cloud AI Firewall")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -4056,13 +4212,16 @@ fn setup_tray(app: &tauri::App, initial: &AppStateSnapshot) -> tauri::Result<()>
                     sync_tray_and_emit(app, &snap);
                 }
             }
+            "improve_skill" => {
+                let _ = app.opener().open_url(SKILL_PILOT_URL, None::<&str>);
+            }
             "quit" => {
                 if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>() {
                     runtime.shutdown_subprocesses();
                 }
                 app.exit(0);
             }
-            _ => {}
+            other => save_pinned_app_choice(app, other),
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -4112,7 +4271,7 @@ pub fn run() {
             }
 
             let initial_snapshot = runtime.snapshot();
-            setup_tray(app, &initial_snapshot)?;
+            setup_tray(app, &runtime, &initial_snapshot)?;
 
             if let Err(err) = app.global_shortcut().register(alt_space) {
                 eprintln!("Regents Cloak: could not register Alt+Space shortcut: {err}");
@@ -4164,6 +4323,7 @@ pub fn run() {
             list_connected_apps,
             create_connected_app,
             remove_connected_app,
+            set_app_pinned,
             list_recent_activity,
             scrub_preview,
             send_chat_turn,

@@ -593,6 +593,8 @@ pub struct ConnectedAppDto {
     pub route: Option<DoorRoute>,
     pub effective_route: DoorRoute,
     pub paused: bool,
+    /// Shows the app's private cloud switch in the tray.
+    pub pinned: bool,
     pub spent_today_micro_usd: u64,
     pub daily_limit_micro_usd: Option<u64>,
     pub created_at: String,
@@ -609,7 +611,7 @@ impl ConnectedAppDto {
     ) -> Self {
         let configured_route: Option<DoorRoute> = app.policy.route.map(Into::into);
         let candidate = configured_route.unwrap_or(default_route);
-        let effective_route = if profile.allows_route(candidate) {
+        let effective_route = if !app.policy.local_only && profile.allows_route(candidate) {
             candidate
         } else {
             DoorRoute::Local
@@ -621,6 +623,7 @@ impl ConnectedAppDto {
             route: configured_route,
             effective_route,
             paused: app.policy.is_paused,
+            pinned: app.policy.pinned_to_menu_bar,
             spent_today_micro_usd: spend.spent_today_micro_usd,
             daily_limit_micro_usd: app.policy.daily_limit_micro_usd.or(global_daily_limit),
             created_at: app.added_at.to_rfc3339(),

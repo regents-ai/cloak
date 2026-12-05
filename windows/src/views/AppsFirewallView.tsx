@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   PauseCircle,
+  Pin,
   PlayCircle,
   Plus,
   RefreshCw,
@@ -239,6 +240,12 @@ export function AppsFirewallView({
     await cloakIpc.removeConnectedApp(app.id);
     await onRefreshAll();
     onAnnounce(`Revoked key for ${app.name}`);
+  };
+
+  const handleTogglePin = async (app: ConnectedAppDto) => {
+    await cloakIpc.setAppPinned(app.id, !app.pinned);
+    await onRefreshAll();
+    onAnnounce(app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`);
   };
 
   const commitPrivateWords = async () => {
@@ -670,15 +677,39 @@ export function AppsFirewallView({
                         : ""}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Revoke key for ${app.name}`}
-                    onClick={() => void handleRemoveApp(app)}
-                    className="cloak-btn-secondary inline-flex items-center gap-1"
-                  >
-                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-                    Revoke
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={
+                        app.pinned
+                          ? `Unpin ${app.name} from the Cloak menu`
+                          : `Pin ${app.name} to the Cloak menu`
+                      }
+                      title={
+                        app.pinned
+                          ? "Remove this shortcut from the Cloak menu."
+                          : "Pin to the Cloak menu to switch private cloud on or off."
+                      }
+                      onClick={() => void handleTogglePin(app)}
+                      className="cloak-btn-secondary inline-flex items-center gap-1"
+                    >
+                      <Pin
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        fill={app.pinned ? "currentColor" : "none"}
+                      />
+                      {app.pinned ? "Pinned" : "Pin"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Revoke key for ${app.name}`}
+                      onClick={() => void handleRemoveApp(app)}
+                      className="cloak-btn-secondary inline-flex items-center gap-1"
+                    >
+                      <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                      Revoke
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

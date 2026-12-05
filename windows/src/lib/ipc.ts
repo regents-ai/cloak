@@ -487,6 +487,7 @@ class BrowserMockBackend {
         route: null,
         effectiveRoute: "local",
         paused: false,
+        pinned: false,
         spentTodayMicroUsd: 180_000,
         dailyLimitMicroUsd: 5_000_000,
         createdAt: new Date(now - 3 * 3600_000).toISOString(),
@@ -498,6 +499,7 @@ class BrowserMockBackend {
         route: "near",
         effectiveRoute: "near",
         paused: false,
+        pinned: true,
         spentTodayMicroUsd: 240_000,
         dailyLimitMicroUsd: 5_000_000,
         createdAt: new Date(now - 2 * 3600_000).toISOString(),
@@ -975,6 +977,7 @@ class BrowserMockBackend {
       route: null,
       effectiveRoute: this.state.defaultRoute,
       paused: false,
+      pinned: false,
       spentTodayMicroUsd: 0,
       dailyLimitMicroUsd: this.state.spendPolicy.enabled
         ? this.state.spendPolicy.dailyLimitMicroUsd
@@ -1040,6 +1043,7 @@ class BrowserMockBackend {
       route: null,
       effectiveRoute: this.state.defaultRoute,
       paused: false,
+      pinned: false,
       spentTodayMicroUsd: 0,
       dailyLimitMicroUsd: this.state.spendPolicy.enabled
         ? this.state.spendPolicy.dailyLimitMicroUsd
@@ -1056,6 +1060,12 @@ class BrowserMockBackend {
     this.apps = this.apps.filter((a) => a.id !== appId);
     this.recompute();
     return this.apps.length < before;
+  }
+
+  setAppPinned(appId: string, pinned: boolean): void {
+    const app = this.apps.find((a) => a.id === appId);
+    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    app.pinned = pinned;
   }
 
   listRecentActivity(): ActivityEntryDto[] {
@@ -2044,6 +2054,11 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("remove_connected_app", { appId })
       : Promise.resolve(mock.removeConnectedApp(appId)),
+
+  setAppPinned: (appId: string, pinned: boolean): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_app_pinned", { appId, pinned })
+      : Promise.resolve(mock.setAppPinned(appId, pinned)),
 
   listRecentActivity: (): Promise<ActivityEntryDto[]> =>
     isTauriRuntime()

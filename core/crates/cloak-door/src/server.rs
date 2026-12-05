@@ -13,9 +13,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use chrono::Utc;
 use cloak_core::{
-    ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppRecord, CreatedAppResponse,
-    DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield, PrivacyShieldError,
-    RedactionMap, SpendDecision, SpendLedger, SpendQuote, SpendSnapshot, generate_app_api_key,
+    ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
+    CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
+    PrivacyShieldError, RedactionMap, SpendDecision, SpendLedger, SpendQuote, SpendSnapshot,
+    generate_app_api_key,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -256,6 +257,14 @@ impl DoorState {
             .collect()
     }
 
+    /// Replaces one app's routing, pause and spending rules.
+    pub fn set_app_policy(&self, app_id: Uuid, policy: ConnectedAppPolicy) {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(app) = guard.apps.iter_mut().find(|a| a.id == app_id) {
+            app.policy = policy;
+        }
+    }
+
     pub fn remove_app(&self, app_id: Uuid) -> bool {
         let mut guard = self.inner.lock().unwrap();
         let before = guard.apps.len();
@@ -484,7 +493,11 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
     Ok(AdmittedApp {
         id: app.id,
         name: app.name.clone(),
-        route: app.policy.route.unwrap_or(default_route),
+        route: if app.policy.local_only {
+            DoorRoute::Local
+        } else {
+            app.policy.route.unwrap_or(default_route)
+        },
         app_daily_limit: app.policy.daily_limit_micro_usd,
         app_monthly_limit: app.policy.monthly_limit_micro_usd,
         app_per_call_limit: app.policy.per_request_limit_micro_usd,

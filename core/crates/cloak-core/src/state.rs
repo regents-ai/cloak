@@ -61,6 +61,12 @@ pub struct ConnectedAppPolicy {
     #[serde(rename = "perRequestLimitMicroUSD", alias = "perRequestLimitMicroUsd")]
     pub per_request_limit_micro_usd: Option<u64>,
     pub is_paused: bool,
+    /// Shows the app's private cloud switch in the tray (the Mac's menu bar).
+    #[serde(default)]
+    pub pinned_to_menu_bar: bool,
+    /// Sends the app's requests to the local model without losing its cloud rules.
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 /// Internal persisted record for one Connected App. Stores ONLY the SHA-256 hex digest

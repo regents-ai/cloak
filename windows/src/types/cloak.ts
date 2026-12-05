@@ -127,6 +127,7 @@ export interface ConnectedAppDto {
   route: DoorRoute | null;
   effectiveRoute: DoorRoute;
   paused: boolean;
+  pinned: boolean;
   spentTodayMicroUsd: number;
   dailyLimitMicroUsd: number | null;
   createdAt: string;
