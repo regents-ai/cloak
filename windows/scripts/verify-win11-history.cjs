@@ -41,9 +41,15 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(await getPage().getByRole("article").count(), 0, "New Chat did not open an empty chat.");
   }
 
+  // The turn is over: Send is back in place of Stop, or of Sending… where a turn cannot be stopped.
+  async function idle() {
+    await button("Stop").waitFor({ state: "hidden" });
+    await button("Sending…").waitFor({ state: "hidden" });
+  }
+
   async function answered(reply) {
     await reply.getByText(/Managed llama-server.*loopback/i).waitFor({ timeout: 180000 });
-    await button("Sending…").waitFor({ state: "hidden" });
+    await idle();
     const answer = await reply.locator(".answer-text").first().innerText();
     assert.ok(answer.trim(), "The bundled model returned an empty answer.");
     return answer;
@@ -126,6 +132,31 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await autoRead(false).waitFor();
     proof.checks.push("Windows' own voice returned audible speech as a WAV file. Read aloud played a reply and finished, and with automatic reading on a new reply was played without a press.");
 
+    // A long answer shows while it is written, and Stop ends it without leaving an answer.
+    await newLocalChat();
+    await composer().fill("Write a long story about a lighthouse keeper. Use at least five hundred words.");
+    await button("Send").click();
+    const writing = getPage().locator('article[aria-busy="true"] .answer-text');
+    await writing.waitFor({ timeout: 180000 });
+    const written = () => getPage().evaluate(() =>
+      document.querySelector('article[aria-busy="true"] .answer-text')?.innerText.length ?? -1);
+    const early = await written();
+    assert.ok(early > 0, "The reply finished before any of it could be seen being written.");
+    let later = early;
+    for (let attempt = 0; attempt < 240 && later === early; attempt++) {
+      await pause(250);
+      later = await written();
+    }
+    assert.ok(later > early, "The reply did not grow while it was being written.");
+    await button("Stop").click();
+    const stoppedTurn = getPage().getByRole("article", { name: "Stopped request" });
+    await stoppedTurn.getByText("Stopped", { exact: true }).waitFor({ timeout: 30000 });
+    await idle();
+    assert.equal(await replies().count(), 0, "A stopped reply stayed on screen as an answer.");
+    assert.deepEqual(stored(), { saving: false, chats: [], blobs: [] });
+    proof.streamed = { early, later };
+    proof.checks.push("A long local reply was on screen and growing while it was written. Stop ended it: the turn shows Stopped, no answer stays, and nothing was written to this PC.");
+
     await toggle(true);
     const first = makePrompt();
     await newLocalChat();
@@ -202,7 +233,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await composer().fill(retried);
     await button("Send").click();
     await failed().getByText("Not answered", { exact: true }).waitFor({ timeout: 60000 });
-    await button("Sending…").waitFor({ state: "hidden" });
+    await idle();
     assert.equal(await replies().count(), 0);
     assert.equal(stored().blobs.length, 3, "A failed turn should save its question and no reply.");
     await ensureLocalModel();
@@ -228,7 +259,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await composer().fill(blocked);
     await button("Test Block").click();
     await replies().last().getByText("Blocked before send", { exact: true }).waitFor();
-    await button("Sending…").waitFor({ state: "hidden" });
+    await idle();
     assert.equal(await sentRecord().count(), 0, "A blocked turn offered a record of something sent.");
     assert.equal(stored().chats.length, 2, "A refused turn created a saved chat.");
     assert.equal(stored().blobs.length, 4, "A refused turn was saved to chat history.");
@@ -237,7 +268,47 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await profiles.getByRole("radio", { name: previousProfile, checked: true }).waitFor();
     proof.checks.push("With saving on, the firewall blocked a synthetic private-key header before dispatch and saved neither message.");
 
+    // One connected app is paused on its own, asked through the real gateway, and resumed.
+    const invoke = (command, args) => getPage().evaluate(
+      ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args]);
+    const gateway = await invoke("get_app_state");
+    assert.equal(gateway.doorRunning, true, "The gateway for connected apps is not running.");
+    assert.equal(gateway.doorPaused, false, "Connected apps are paused as a whole.");
+    const connected = await invoke("create_connected_app", { name: "Cloak QA app" });
+    const askGateway = async () => {
+      const answer = await fetch("http://127.0.0.1:" + gateway.doorPort + "/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + connected.oneTimeApiKey },
+        body: JSON.stringify({ model: "cloak-local", messages: [{ role: "user", content: makePrompt() }] }),
+      });
+      return { status: answer.status, body: await answer.text() };
+    };
+    const rules = {
+      localOnly: null, route: null, modelOverride: "", allowedAlternatives: [],
+      dailyLimitMicroUsd: null, monthlyLimitMicroUsd: 2500000, perRequestLimitMicroUsd: 100000, paused: true,
+    };
+    await invoke("set_app_rules", { appId: connected.app.id, rules });
+    const refused = await askGateway();
+    assert.equal(refused.status, 503, "A paused app was not refused: " + refused.body);
+    assert.ok(refused.body.includes("app_paused"), "A paused app got another answer: " + refused.body);
+    await invoke("set_app_paused", { appId: connected.app.id, paused: false });
+    const allowed = await askGateway();
+    assert.equal(allowed.status, 200, "A resumed app was not answered: " + allowed.body);
+    assert.ok(JSON.parse(allowed.body).choices[0].message.content.trim(), "A resumed app got an empty answer.");
+    await invoke("set_app_paused", { appId: connected.app.id, paused: true });
+    await invoke("set_chat_model", { route: "zkapi", model: "cloak-qa/saved-pick" });
+
     await restart();
+    const kept = (await invoke("list_connected_apps")).find(app => app.id === connected.app.id);
+    assert.ok(kept, "The connected app was gone after a restart.");
+    assert.deepEqual(
+      [kept.paused, kept.monthlyLimitMicroUsd, kept.perRequestLimitMicroUsd, kept.dailyLimitMicroUsd],
+      [true, 2500000, 100000, null], "The app's rules changed across a restart.");
+    assert.equal((await invoke("get_app_state")).chatModels.zkapi, "cloak-qa/saved-pick",
+      "The saved model for a provider was lost across a restart.");
+    assert.equal(await invoke("remove_connected_app", { appId: connected.app.id }), true);
+    proof.checks.push("A paused connected app was refused by the gateway on this PC and answered by the local model once resumed. Its pause and limits, and a saved model for a provider, were still there after restarting.");
+
     await checkSwitch(true);
     await button("Chat").click();
     await chatRow(second).waitFor();

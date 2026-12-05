@@ -292,6 +292,8 @@ export function ChatView({
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const modelSelectRef = useRef<HTMLSelectElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const wasAnswering = useRef(false);
   const readingId = useReading();
   /** The chat screen is showing, so a new reply may be read aloud on its own. */
   const onScreen = useRef(false);
@@ -560,6 +562,15 @@ export function ChatView({
   useEffect(() => {
     if (modelFocus > 0) modelSelectRef.current?.focus();
   }, [modelFocus]);
+
+  const answering = chat.pending !== null;
+  useEffect(() => {
+    // Send is switched off while the box is empty, so focus left on Stop would drop to the page when the reply ends.
+    const held = document.activeElement;
+    const lost = held === document.body || (held instanceof HTMLButtonElement && held.disabled);
+    if (wasAnswering.current && !answering && lost) composerRef.current?.focus();
+    wasAnswering.current = answering;
+  }, [answering]);
 
   const stopTurn = () => {
     if (!chat.pending || !stoppable) return;
@@ -1342,6 +1353,7 @@ export function ChatView({
               </label>
               <textarea
                 id="chat-composer"
+                ref={composerRef}
                 rows={3}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
