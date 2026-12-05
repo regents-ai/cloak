@@ -44,6 +44,7 @@ All notable changes to Cloak are documented in this file.
 - The Windows **General**, **Apps & Firewall**, **Local Models** and **Private Cloud** screens use plain words and shorter headings, matching the Mac app where both have the same control.
 - Each model in Windows **Local Models** links to its page on Hugging Face.
 - The Windows **Bridge** window says that Arc is a public ledger whenever a transfer starts or ends there.
+- Windows **General** has a **Changelog** link beside **Check for updates**.
 - Windows keyboard shortcuts: Ctrl+, opens General, Ctrl+N starts a chat from any screen, Ctrl+1 to Ctrl+4 open a Local AI, NEAR TEE, Direct Venice or zkAPI chat, Ctrl+S starts or stops the Sealed VM, and Ctrl+/ opens the tour.
 - Windows includes the local model engine. Download SmolLM2 in Local Models, then start it to chat offline on CPU or a supported Vulkan GPU.
 

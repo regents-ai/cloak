@@ -285,7 +285,7 @@ Every row was checked against the Windows code on 5 December 2026: nothing on Wi
 | 48 | Local Models | Unfiltered models switch (`SettingsView.swift:3107`) | Red label only |
 | 49 | Local Models | Memory fit labels (`SettingsView.swift:2690`) | Working memory in GB; each model links to its Hugging Face page (opened only in the browser stand-in so far) |
 | 50 | Local Models | Use Built-in clears an outside server (`SettingsView.swift:2914`) | Switches to one fixed model |
-| 51 | Settings | Check for updates automatically; View Changelog (`SettingsView.swift:1019`, `Updates.swift:341`) | Check button |
+| 51 | Settings | Check for updates automatically (`SettingsView.swift:1019`) | Check button; a Changelog link opens the releases page (pressed only in the browser stand-in so far) |
 | 52 | Settings | Restore Defaults (`SettingsView.swift:3698`) | Firewall preset reset only |
 | 53 | Settings | How long a NEAR hardware check stays fresh (`SettingsView.swift:3636`) | Check on request |
 | 54 | Settings | Show all Venice tiers (`SettingsView.swift:3640`) | Anonymous tier always hidden |
