@@ -300,7 +300,7 @@ Every row was checked against the Windows code on 5 December 2026: nothing on Wi
 | 49 | Local Models | Memory fit labels (`SettingsView.swift:2690`) | Working memory in GB; each model links to its Hugging Face page (opened only in the browser stand-in so far) |
 | 50 | Local Models | Use Built-in clears an outside server (`SettingsView.swift:2914`) | Switches to one fixed model |
 | 51 | Settings | Check for updates automatically (`SettingsView.swift:1019`) | Check button; a Changelog link opens the releases page (pressed only in the browser stand-in so far) |
-| 55 | Settings | Cover traffic log with clear and copy (`SettingsView.swift:3564`) | Switch only |
+| 55 | Settings | Cover traffic log with clear and copy (`SettingsView.swift:3564`) | Switch only. Nothing on the PC sends cover traffic yet (row 113), so there is nothing to log; the log waits on that row |
 | 56 | Settings | Commands list and log viewer (`SettingsView.swift:3657`) | Recent Activity receipts |
 | 57 | Settings | Local memory editor; import and sync with `~/.hermes` (`SettingsView.swift:1087`, `:1095`) | None |
 | 58 | Settings | Share machine details with Local Mode (`SettingsView.swift:1078`) | None |
