@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, **Run** and **Run Again** in an agent's chat now start Cloak first when it isn't running, as on the Mac, then run the task. If Cloak can't start, nothing runs and your task stays in the box. Run is off with "Start Cloak to run." only when Cloak can't be started from Chat. It has not been tried on a Windows PC yet.
 - On Windows, a zkAPI message, and a NEAR message with Tor on for NEAR, now start Cloak first when it isn't running, as on the Mac, so zkAPI can be picked in Chat while Cloak is stopped. Cloak doesn't start this way if something stopped it that needs fixing first; Chat says what instead.
 - On Windows, connected apps can now reach Cloak only when the Mac would let them in: while Cloak is stopped, only if an app is answered on this PC, by NEAR without Tor, or by Venice without Tor. Connected Apps now says when Cloak needs starting first, with **Start** beside it, and when another app holds the port, with **Change Port…** and **Try Again**.
 - On Windows, connected apps on Venice with **Tor for Boundless & Venice** off now start the payment helper themselves, as on the Mac, instead of waiting for a Venice chat to start it first.
