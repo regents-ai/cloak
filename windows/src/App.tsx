@@ -94,7 +94,6 @@ function MainShell() {
   const [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(
     null
   );
-  const [launchAtLogin, setLaunchAtLogin] = useState(true);
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
   const [statusMessage, setStatusMessage] = useState("");
@@ -585,14 +584,9 @@ function MainShell() {
           <GeneralView
             state={state}
             ragFolders={ragFolders}
-            launchAtLogin={launchAtLogin}
             saveChatHistory={history.saving}
             historyBusy={history.busy}
             onStateUpdated={setState}
-            onChangeLaunchAtLogin={(v) => {
-              setLaunchAtLogin(v);
-              announce(v ? "Launch at login enabled" : "Launch at login disabled");
-            }}
             onChangeSaveChatHistory={async (v) => {
               if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted");
             }}

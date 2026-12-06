@@ -173,11 +173,9 @@ function ShortcutRecorder({
 interface GeneralViewProps {
   state: AppStateSnapshot;
   ragFolders: RagFolderDto[];
-  launchAtLogin: boolean;
   saveChatHistory: boolean;
   historyBusy: boolean;
   onStateUpdated: (next: AppStateSnapshot) => void;
-  onChangeLaunchAtLogin: (v: boolean) => void;
   onChangeSaveChatHistory: (v: boolean) => void;
   onChangeLocalVoiceAutoSpeak: (v: boolean) => void;
   onSelectProfile: (profile: SecurityProfile) => Promise<void>;
@@ -196,11 +194,9 @@ interface GeneralViewProps {
 export function GeneralView({
   state,
   ragFolders,
-  launchAtLogin,
   saveChatHistory,
   historyBusy,
   onStateUpdated,
-  onChangeLaunchAtLogin,
   onChangeSaveChatHistory,
   onChangeLocalVoiceAutoSpeak,
   onSelectProfile,
@@ -472,26 +468,6 @@ export function GeneralView({
             </div>
           </div>
           <ShortcutRecorder shortcut={state.quickBarShortcut} refusal={state.quickBarRefusal} />
-        </div>
-
-        <div
-          className="flex items-center justify-between gap-4 p-4"
-          style={{ borderTop: "1px solid var(--border-hairline)" }}
-        >
-          <div>
-            <label htmlFor="launch-login-switch" className="text-[13.5px] font-medium block">
-              Launch at login
-            </label>
-            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Starts Regents Cloak in the Windows system tray. Local models load on demand, and Tor starts only when a Tor route is active.
-            </p>
-          </div>
-          <Switch
-            id="launch-login-switch"
-            label="Launch at login"
-            checked={launchAtLogin}
-            onChange={onChangeLaunchAtLogin}
-          />
         </div>
 
         <div
