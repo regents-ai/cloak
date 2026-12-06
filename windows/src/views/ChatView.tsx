@@ -143,6 +143,7 @@ import {
 } from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
 import { TaskCard, taskEndTitle } from "../components/TaskCard";
+import { MessageText, Pane, WordingPanes } from "../components/WordingPanes";
 
 interface ChatViewProps {
   history: ChatHistory;
@@ -607,34 +608,6 @@ function stopDetail(back: string, detail: string): string {
   return detail === "" ? back : `${back} ${detail}`;
 }
 
-/** One wording of a message, under its title (`Pane`, `ChatView.swift:1134`). */
-function Pane({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="min-w-0 space-y-1">
-      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em]" style={{ color: "var(--text-muted)" }}>
-        {title}
-      </h3>
-      {children}
-    </section>
-  );
-}
-
-function MessageText({ text }: { text: string }) {
-  return <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{text}</p>;
-}
-
-/** A message as written and as reworded on this PC, side by side (`TurnCard`, `ChatView.swift:1134`). */
-function WordingPanes({ original, rewritten }: { original: string; rewritten: ReactNode }) {
-  return (
-    <div className="grid gap-3 @4xl:grid-cols-2">
-      <Pane title="Original">
-        <MessageText text={original} />
-      </Pane>
-      <Pane title="Rewritten">{rewritten}</Pane>
-    </div>
-  );
-}
-
 /** Why a rewrite stopped, with Dismiss (`Notice`, `ChatView.swift:4530`). */
 function RewordNotice({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => void }) {
   return (
@@ -801,13 +774,12 @@ export function ChatView({
   const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => {
     const def = state.defaultRoute;
     if (!routeAllowedInProfile(def, state.securityProfile)) return "local";
-    if (def === "zkapi" && !zkapiReady) return "local";
     if (def === "tempo" && !tempoAvailable) return "local";
     return def;
   });
   const chat = history.openChat;
   const { messages } = chat;
-  /** A turn waits for Venice's or zkAPI's model list before it goes out. */
+  /** A turn or a task waits for Cloak's start, or for Venice's or zkAPI's model list, before it goes out. */
   const [readingModels, setReadingModels] = useState(false);
   const sending = chat.pending !== null || readingModels;
   /** What Cloak is starting for a message, by name: the built-in model, or Cloak itself. */
@@ -850,8 +822,14 @@ export function ChatView({
   /** The newest task in the agent's chat, the one that can run again. */
   const lastTask = messages.map((m) => m.role).lastIndexOf("user");
   const vmRunning = phase3Status?.vmState === "running";
-  /** Why Run is off now: only when running is certain to stop, as it is without the Sealed VM (`Chat.runBlock`). */
-  const runBlock = vmRunning ? null : "Start Cloak to run.";
+  /**
+   * Why Run is off now: only when running is certain to stop, that is when Cloak isn't running and
+   * Chat can't start it by the rule a message's start follows (`Chat.runBlock`, `Chat.canAutoStart`).
+   */
+  const runBlock =
+    cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null)
+      ? null
+      : "Start Cloak to run.";
   /** The chats that ran a task since the Sealed VM last started: only their agent has the earlier tasks (`Agent.ran`). */
   const [ranChats, setRanChats] = useState<ReadonlySet<string>>(() => new Set());
   /** Never reword: Chat's messages go as written, with no rewrite and no review (`AppSettings.neverReword`). */
@@ -1017,12 +995,8 @@ export function ChatView({
   });
 
   useEffect(() => {
-    if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) {
-      setPickedRoute("local");
-    } else if (pickedRoute === "zkapi" && !zkapiReady) {
-      setPickedRoute("local");
-    }
-  }, [pickedRoute, state.securityProfile, zkapiReady]);
+    if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local");
+  }, [pickedRoute, state.securityProfile]);
 
   const chatModes = useMemo(() => {
     const modes: Array<{
@@ -1068,21 +1042,22 @@ export function ChatView({
       });
     }
 
+    // Open while Cloak is stopped: a zkAPI send starts it, as on the Mac (`Chat.swift:2140`).
     const zkAllowed = routeAllowedInProfile("zkapi", state.securityProfile);
     modes.push({
       route: "zkapi",
       label: "zkAPI",
-      enabled: zkAllowed && zkapiReady,
+      enabled: zkAllowed,
       badge: zkapiReady ? "Live" : "VM stopped",
       tooltip: !zkAllowed
         ? ROUTE_OFF
-        : zkapiReady
+        : cloakRunning
           ? `Anonymous, over Tor through the ${sealedVmName(state.platform)}.`
-          : `Start Tor and the ${sealedVmName(state.platform)} in Private Cloud to use zkAPI.`,
+          : `Anonymous, over Tor through the ${sealedVmName(state.platform)}. Cloak starts when you send.`,
     });
 
     return modes;
-  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady]);
+  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady, cloakRunning]);
 
   /** Reads `listRoute`'s models from the provider. A list already being read is shared. */
   const loadModels = <R extends CloudRoute>(listRoute: R): Promise<NonNullable<ModelLists[R]>> => {
@@ -1730,7 +1705,7 @@ export function ChatView({
         : "Secret blocking off",
       ok: fw.blockSecrets,
     };
-    // The agent's tasks are not reworded on Windows, so its chats show no rewording.
+    // The door rewords every agent task, unchecked, whatever the chat's rewording settings, so they are not shown.
     const rewording = agentChat
       ? []
       : [
@@ -1862,12 +1837,26 @@ export function ChatView({
   };
 
   /**
-   * As the Mac's `needsRunning` and `Chat.startThen`: a Venice or Boundless send over Tor goes
-   * through the Sealed VM, so Cloak starts first when it isn't running. Gives why it couldn't.
+   * As the Mac's `needsRunning` and `Chat.startThen` (`Chat.swift:2140`, `:2091`, `:1396`): a zkAPI
+   * send, an agent's task on either provider (`task`; `:1489`, `:1589`), and a Venice or Boundless
+   * send over Tor, go through the Sealed VM, and NEAR over Tor needs Tor, so Cloak starts first
+   * when it isn't running. A provider Allowed connections turns off, and a part that stopped
+   * for a reason, never start it (`Chat.canAutoStart`). Gives why the send can't go yet.
    */
-  const startCloakFor = async (sendRoute: DoorRoute): Promise<string | null> => {
-    const needsRunning = (sendRoute === "venice" || sendRoute === "tempo") && state.firewallSnapshot.tokenTor;
-    if (!needsRunning || cloakRunning) return null;
+  const startCloakFor = async (sendRoute: DoorRoute, task = false): Promise<string | null> => {
+    const fw = state.firewallSnapshot;
+    const needsRunning =
+      routeAllowedInProfile(sendRoute, state.securityProfile) &&
+      (task || sendRoute === "zkapi"
+        ? !cloakRunning
+        : sendRoute === "venice" || sendRoute === "tempo"
+          ? fw.tokenTor && !cloakRunning
+          : sendRoute === "near" &&
+            fw.nearTor &&
+            Boolean(credentialsStatus?.hasNearKey) &&
+            phase3Status?.torState !== "running");
+    if (!needsRunning) return null;
+    if (cloudStop) return waitingWords(cloudStop.part, cloudStop.stop);
     setStarting("Cloak");
     try {
       await onStartCloak();
@@ -2003,10 +1992,16 @@ export function ChatView({
     const task: ChatMessage = { id: crypto.randomUUID(), role: "user", text, route: taskRoute, model, agent: true };
     turn.show(task);
     const steps: AgentStep[] = [];
+    let reworded: string | undefined;
     try {
-      const ending = cloakIpc.startAgentTask({ chatId, route: taskRoute, model, task: text }, (step) => {
-        steps.push(step);
-        turn.step(step);
+      const ending = cloakIpc.startAgentTask({ chatId, route: taskRoute, model, task: text }, (update) => {
+        if (update.kind === "step") {
+          steps.push(update.step);
+          turn.step(update.step);
+        } else {
+          reworded = update.text;
+          turn.reworded(update.text);
+        }
       });
       // Read below, once the task is kept; Stop reaches it meanwhile.
       ending.catch(() => undefined);
@@ -2019,6 +2014,7 @@ export function ChatView({
         route: taskRoute,
         model,
         steps,
+        reworded,
       };
       if (end.kind === "answered") {
         turn.answer(reply);
@@ -2037,25 +2033,40 @@ export function ChatView({
     }
   };
 
-  /** Runs the task in the message box, unless running it is certain to stop (`Chat.canSubmit`). */
+  /**
+   * Runs the task in the message box, unless running it is certain to stop (`Chat.canSubmit`). Cloak
+   * starts first when it isn't running, before zkAPI's list is read through it; a start that fails
+   * leaves the task in the box, not run (`Chat.swift:1489`).
+   */
   const submitTask = async () => {
     cancelDictation();
     const startChatId = chat.id;
     const text = prompt.trim();
     if (!text || sending || history.busy || runBlock !== null || !hasAgent(route)) return;
-    let model: string | { stop: string } = activeModel;
-    if (model === "" && route === "zkapi") {
-      setReadingModels(true);
-      model = await modelForSend(route);
-      setReadingModels(false);
-      if (currentChatIdRef.current !== startChatId) return;
-    }
+    setReadingModels(true);
+    const cloakStopped = await startCloakFor(route, true);
+    let model: string | { stop: string } = cloakStopped === null ? activeModel : { stop: cloakStopped };
+    if (model === "" && route === "zkapi") model = await modelForSend(route);
+    setReadingModels(false);
+    if (currentChatIdRef.current !== startChatId) return;
     if (typeof model !== "string") {
       setError({ chat: startChatId, text: model.stop });
       return;
     }
     emptyComposer();
     await runTask(startChatId, route, model, text);
+  };
+
+  /** Runs a task that ended without an answer again, as a new task, once Cloak is running (`Chat.runAgain`). */
+  const runAgain = async (taskRoute: "zkapi" | "tempo", model: string, text: string) => {
+    setReadingModels(true);
+    const cloakStopped = await startCloakFor(taskRoute, true);
+    setReadingModels(false);
+    if (cloakStopped !== null) {
+      setError({ chat: chat.id, text: cloakStopped });
+      return;
+    }
+    await runTask(chat.id, taskRoute, model, text);
   };
 
   /** The turn in the message box, or null when there is nothing to send now. */
@@ -2092,7 +2103,7 @@ export function ChatView({
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
-      // Venice's list comes over Tor too, so Cloak starts before it is read, as on the Mac.
+      // zkAPI's list, and Venice's with Tor on, come through the Sealed VM, so Cloak starts before it is read, as on the Mac.
       const cloakStopped = await startCloakFor(route);
       model = cloakStopped === null ? await modelForSend(route) : { stop: cloakStopped };
       setReadingModels(false);
@@ -2414,15 +2425,12 @@ export function ChatView({
   const torRule: "nearTor" | "tokenTor" | null =
     route === "near" ? "nearTor" : route === "venice" || route === "tempo" ? "tokenTor" : null;
   const torOn = torRule !== null && state.firewallSnapshot[torRule];
-  const torReady = phase3Status
-    ? phase3Status.torSocksAddr !== null
-    : Boolean(credentialsStatus?.torSocksAvailable);
   const torTip =
     torRule === "nearTor"
       ? torOn
-        ? torReady
+        ? phase3Status?.torState === "running"
           ? "Tor is on for NEAR, so NEAR sees a Tor address, not yours. It's slower. Click to turn it off."
-          : "Tor is on for NEAR. Start Tor in Private Cloud to send. Click to go direct."
+          : "Tor is on for NEAR. Cloak starts when you send and connects through Tor. Click to go direct."
         : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor."
       : torOn
         ? cloakRunning
@@ -2669,6 +2677,7 @@ export function ChatView({
                         running={newest && reply === null && chat.pending?.steps ? chat.pending : null}
                         newest={newest}
                         block={runBlock}
+                        busy={sending || history.busy}
                         answerTools={
                           reply && (
                             <ReadAloudButton
@@ -2683,7 +2692,7 @@ export function ChatView({
                         }
                         onStop={stopTurn}
                         onRunAgain={() => {
-                          if (hasAgent(msg.route)) void runTask(chat.id, msg.route, msg.model, msg.text);
+                          if (hasAgent(msg.route)) void runAgain(msg.route, msg.model, msg.text);
                         }}
                       />
                     );
@@ -3657,7 +3666,7 @@ export function ChatView({
                 </button>
               </div>
             ) : (
-              !zkapiReady && (
+              !cloakRunning && (
                 <div
                   className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
                   style={{
@@ -3667,13 +3676,9 @@ export function ChatView({
                 >
                   {/* Four lines kept free, so the box keeps its height whatever it says. */}
                   <p className="h-16 leading-4 line-clamp-4" style={{ color: "var(--text-secondary)" }}>
-                    {cloudStop ? (
-                      waitingWords(cloudStop.part, cloudStop.stop)
-                    ) : (
-                      <>
-                        Start Tor and the {sealedVmName(state.platform)} in <strong>Private Cloud</strong> to use zkAPI.
-                      </>
-                    )}
+                    {cloudStop
+                      ? waitingWords(cloudStop.part, cloudStop.stop)
+                      : "Cloak isn't running. It starts when you send over Tor."}
                   </p>
                   {cloudStop?.stop.startAgain ? (
                     <button

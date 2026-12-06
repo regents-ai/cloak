@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  CircleDashed,
   PauseCircle,
   Pin,
   PlayCircle,
@@ -17,6 +18,7 @@ import {
 import {
   DOOR_ROUTE_META,
   FIREWALL_PRESET_META,
+  firstStop,
   formatMicroUsd,
   formatMicroUsdInput,
   formatRelativeTime,
@@ -29,10 +31,13 @@ import {
   type CreatedAppResponse,
   type DetectedCodingTool,
   type DoorConnectionCheck,
+  type DoorRefusal,
   type DoorRoute,
+  type DoorState,
   type FirewallPreset,
   type FirewallRewriteMode,
   type FirewallRulePatch,
+  type Phase3RuntimeStatusDto,
   type SpendPolicyPatch,
   type WireOutcome,
 } from "../types/cloak";
@@ -61,12 +66,34 @@ interface AppsFirewallViewProps {
   onSetDefaultRoute: (route: DoorRoute, smartAutoFailover?: boolean) => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
   onOpenFunds: () => void;
+  phase3Status: Phase3RuntimeStatusDto | null;
+  /** Starts Tor, then the Sealed VM, whichever is not running. */
+  onStartCloak: () => Promise<void>;
   onAnnounce: (msg: string) => void;
 }
 
 /** A refusal's own words. */
 function refusalText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** The status title for the door (`AgentsView.statusTitle`, in one or two words; Windows opens at once, so has no "Opening"). */
+function doorTitle(door: DoorState): string {
+  switch (door.state) {
+    case "open":
+      return "Connected apps ready";
+    case "closed":
+      return "Needs Cloak";
+    case "refused":
+      return "Can't open";
+  }
+}
+
+/** Why the door couldn't open (`Door.Refusal.words` in AgentsView.swift). */
+function doorRefusalWords(refusal: DoorRefusal): string {
+  return refusal.kind === "portTaken"
+    ? `Another app is using port ${refusal.port}. Choose another, or quit that app.`
+    : "The address couldn't be opened.";
 }
 
 const ALL_PAYMENT_NETWORKS: Array<{ id: string; label: string; chain: string }> = [
@@ -119,6 +146,8 @@ export function AppsFirewallView({
   onSetDefaultRoute,
   onPreviewTripwire,
   onOpenFunds,
+  phase3Status,
+  onStartCloak,
   onAnnounce,
 }: AppsFirewallViewProps) {
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all");
@@ -142,7 +171,9 @@ export function AppsFirewallView({
   const [showRouteOptions, setShowRouteOptions] = useState(false);
   const [showMoreSpend, setShowMoreSpend] = useState(false);
   const [showCustomizeRules, setShowCustomizeRules] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  // A door that couldn't open shows its port at once, as on the Mac.
+  const [showAdvanced, setShowAdvanced] = useState(state.door.state === "refused");
+  const [startingCloak, setStartingCloak] = useState(false);
 
   // Spend & Private words inputs
   const [privateWordsDraft, setPrivateWordsDraft] = useState(state.privateWords);
@@ -215,6 +246,7 @@ export function AppsFirewallView({
   }, [activity]);
 
   const fw = state.firewallSnapshot;
+  const cloudStop = phase3Status ? (firstStop(phase3Status)?.stop ?? null) : null;
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;
   const mcpSnippet =
@@ -292,6 +324,23 @@ export function AppsFirewallView({
     } catch (err) {
       onAnnounce(String(err));
     }
+  };
+
+  const startCloak = async () => {
+    setStartingCloak(true);
+    try {
+      await onStartCloak();
+    } catch (err) {
+      onAnnounce(refusalText(err));
+    } finally {
+      setStartingCloak(false);
+    }
+  };
+
+  /** Opens Advanced at the port (the Mac's `showDoorSettings`). */
+  const changePort = () => {
+    setShowAdvanced(true);
+    requestAnimationFrame(() => document.getElementById("door-port-input")?.focus());
   };
 
   const savePort = async () => {
@@ -504,17 +553,23 @@ export function AppsFirewallView({
                 className="mt-0.5 h-5 w-5 shrink-0"
                 style={{ color: "var(--status-amber)" }}
               />
-            ) : (
+            ) : state.door.state === "open" ? (
               <CheckCircle2
                 aria-hidden="true"
                 className="mt-0.5 h-5 w-5 shrink-0"
                 style={{ color: "var(--status-green)" }}
               />
+            ) : (
+              <CircleDashed
+                aria-hidden="true"
+                className="mt-0.5 h-5 w-5 shrink-0"
+                style={{ color: "var(--text-secondary)" }}
+              />
             )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[13.5px] font-semibold">
-                  {state.doorPaused ? "Connected apps paused" : "Connected apps ready"}
+                  {state.doorPaused ? "Connected apps paused" : doorTitle(state.door)}
                 </span>
                 <span
                   className="tabular-nums text-[12px]"
@@ -552,6 +607,52 @@ export function AppsFirewallView({
             )}
           </button>
         </div>
+
+        {/* Beside a closed door, Cloak's state and its start (the Mac's `StartRow`). */}
+        {state.door.state === "closed" && !state.doorPaused && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {cloudStop
+                ? cloudStop.startAgain
+                  ? cloudStop.title
+                  : `${cloudStop.title} ${cloudStop.remedy}`
+                : "Cloak isn't running."}
+            </p>
+            {(!cloudStop || cloudStop.startAgain) && (
+              <button
+                type="button"
+                disabled={startingCloak}
+                onClick={() => void startCloak()}
+                className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"
+              >
+                <PlayCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                {startingCloak ? "Starting…" : cloudStop ? "Start Again" : "Start"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {state.door.state === "refused" && (
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {doorRefusalWords(state.door.refusal)}
+            </p>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {state.door.refusal.kind === "portTaken" && (
+                <button type="button" onClick={changePort} className="cloak-btn-secondary">
+                  Change Port…
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void cloakIpc.openDoorAgain()}
+                className="cloak-btn-secondary"
+              >
+                Try Again
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Detected Coding Agents (12 tools w/ WSL2 badge) */}
         <div className="space-y-2.5">
@@ -1592,11 +1693,15 @@ export function AppsFirewallView({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-2 text-[12.5px]">
-              <StatusPill tone={state.doorRunning ? "green" : "amber"}>
-                {state.doorRunning
-                  ? `Open on 127.0.0.1:${state.doorPort}`
-                  : "Closed"}
-              </StatusPill>
+              {state.door.state === "open" ? (
+                <StatusPill tone="green">Open on 127.0.0.1:{state.door.port}</StatusPill>
+              ) : state.door.state === "closed" ? (
+                <StatusPill tone="neutral">Closed</StatusPill>
+              ) : (
+                <StatusPill tone="red" icon={<AlertTriangle aria-hidden="true" className="h-3 w-3" />}>
+                  Can't open
+                </StatusPill>
+              )}
               {doorCheck && (
                 <span className="tabular-nums text-[12px]" style={{ color: "var(--text-secondary)" }}>
                   {doorCheck.summary}

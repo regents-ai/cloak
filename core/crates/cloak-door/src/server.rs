@@ -57,10 +57,14 @@ pub type Reworder =
 /// `llama-server`), cloud adapters, and deterministic in-memory test doubles.
 pub trait UpstreamAdapter: Send + Sync {
     fn list_models<'a>(&'a self, route: DoorRoute) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
+    /// Sends `openai_body` on `route` as the Tor identity `identity`: the conversation's for
+    /// Venice, Boundless and zkAPI, and "local" or "near", which no transport uses, for Local
+    /// AI and NEAR (`Ready.identity`, `Door.swift:1726`).
     fn complete<'a>(
         &'a self,
         route: DoorRoute,
         openai_body: Vec<u8>,
+        identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>>;
 }
 
@@ -152,6 +156,7 @@ impl UpstreamAdapter for LoopbackUpstreamAdapter {
         &'a self,
         route: DoorRoute,
         openai_body: Vec<u8>,
+        _: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
@@ -486,10 +491,11 @@ impl DoorState {
         }
     }
 
-    /// The messages of `asked` to send to a provider that rewords, for the app or agent
-    /// conversation `id`, one of its requests at a time (`Door.swift` `rewriteInOrder`):
-    /// what is remembered of its last request is kept only while it is still there.
-    async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<Vec<Value>, DoorFailure> {
+    /// The Tor identity and the messages of `asked` to send to a provider that rewords, for
+    /// the app or agent conversation `id`, one of its requests at a time (`Door.swift`
+    /// `rewriteInOrder`): what is remembered of its last request is kept only while it is
+    /// still there.
+    async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<(String, Vec<Value>), DoorFailure> {
         let Some(reword) = self.reworder.get() else {
             return Err(RewriteStop::Stopped.into());
         };
@@ -502,6 +508,15 @@ impl DoorState {
             }
         };
         memory.lock().await.rewrite(asked, reword).await
+    }
+
+    /// Puts the next request of the app or agent conversation `id` on a fresh Tor circuit
+    /// (`Door.swift:1346`), once a request of its being reworded is done.
+    async fn rotate_identity(&self, id: Uuid) {
+        let memory = self.inner.lock().unwrap().memories.get(&id).cloned();
+        if let Some(memory) = memory {
+            memory.lock().await.rotate_identity();
+        }
     }
 }
 
@@ -757,6 +772,19 @@ impl GuestDoor {
             })
             .pass
             .clone()
+    }
+
+    /// The last user message of one of the owner's agent conversations as the door last
+    /// reworded it (`Door.swift` `reworded(for:)`): its text, or its texts on lines of their
+    /// own. `None` before the door has reworded one, and once the door closes; also while the
+    /// door is rewording one of the conversation's requests, which this does not wait for.
+    pub fn reworded(&self, conversation: Uuid) -> Option<String> {
+        let guard = self.state.inner.lock().unwrap();
+        if !guard.boxes.contains_key(&conversation) {
+            return None;
+        }
+        let memory = guard.memories.get(&conversation)?.try_lock().ok()?;
+        memory.reworded()
     }
 
     /// Where the guest's connections to this door are served.
@@ -1388,15 +1416,17 @@ async fn process_completion_request(
     };
 
     // 5. To a provider that rewords, each user message goes reworded on this device, or as
-    //    it was reworded before; Local AI and NEAR take the request as written
-    //    (`Door.swift:1729`).
-    let (shield_input, reworded) = if route.rewords() {
+    //    it was reworded before, as the conversation's Tor identity; Local AI and NEAR take
+    //    the request as written (`Door.swift:1729`).
+    let (shield_input, reworded, identity) = if route.rewords() {
         let rewritten = state
             .reworded(admitted.id, &asked)
             .await
-            .and_then(|messages| asked::with_messages(&openai_bytes, messages));
+            .and_then(|(identity, messages)| {
+                asked::with_messages(&openai_bytes, messages).map(|body| (body, identity))
+            });
         match rewritten {
-            Ok(body) => (body, asked.drafts()),
+            Ok((body, identity)) => (body, asked.drafts(), identity),
             Err(err) => {
                 state.record_activity(ActivityEntryDto {
                     id: Uuid::new_v4(),
@@ -1419,7 +1449,8 @@ async fn process_completion_request(
             }
         }
     } else {
-        (openai_bytes, 0)
+        let identity = if route == DoorRoute::Local { "local" } else { "near" };
+        (openai_bytes, 0, identity.to_string())
     };
 
     // 6. Privacy Shield on what goes: the Secret Tripwire again, then per-app reversible
@@ -1581,7 +1612,7 @@ async fn process_completion_request(
     }
 
     // 9. Upstream execution, once: nothing is retried on another provider after sending.
-    let raw_completion = match state.upstream.complete(route, outbound_bytes).await {
+    let raw_completion = match state.upstream.complete(route, outbound_bytes, &identity).await {
         Ok(bytes) => bytes,
         Err(err) => {
             // The hold is released only when the request certainly cost nothing.
@@ -1611,6 +1642,9 @@ async fn process_completion_request(
                 summary: format!("Upstream error ({}).", err.code),
                 duration_ms: started.elapsed().as_millis() as u64,
             });
+            if leaves_tor_circuit_in_doubt(err.code) {
+                state.rotate_identity(admitted.id).await;
+            }
             return err.into_http_response(anthropic);
         }
     };
@@ -1717,6 +1751,35 @@ async fn process_completion_request(
     }
 }
 
+/// A send that stopped as the Mac's door codes `tor_down`, `tor_exit_blocked`, `failed` and
+/// `timed_out`, after which the conversation's next request goes on a fresh Tor circuit
+/// (`Door.swift:1346`), in the codes Boundless's and zkAPI's stops have here (`RemoteStop`,
+/// `PayStop`, `Failure.swift`). The Mac's door codes no Venice stop so.
+fn leaves_tor_circuit_in_doubt(code: &str) -> bool {
+    matches!(
+        code,
+        // `tor_down`: Boundless's, and zkAPI's `anonymous_access_failed` and
+        // `model_policy_unavailable`.
+        "tor_down"
+            // `tor_exit_blocked`: Boundless's.
+            | "tor_exit_blocked"
+            // `failed`: Boundless's own stop, a deposit not kept, or an answer that does not
+            // read; zkAPI's provider, any other code of cloak-pay's, or a frame that does not
+            // read.
+            | "sender_failed"
+            | "deposit_persist_failed"
+            | "invalid_upstream_response"
+            | "provider_failed"
+            | "zkapi_failed"
+            | "pay_invalid_held"
+            | "pay_invalid_answer"
+            | "pay_unknown_frame"
+            // `timed_out`: zkAPI's connection that timed out or ended before the answer.
+            | "pay_frame_error"
+            | "pay_stream_closed"
+    )
+}
+
 /// The Secret Tripwire's refusal of a request holding secrets of `kinds`, nothing sent,
 /// recorded in the activity.
 fn secret_refused(
@@ -1761,6 +1824,8 @@ mod tests {
         calls: AtomicUsize,
         last_body: Mutex<Option<Vec<u8>>>,
         last_route: Mutex<Option<DoorRoute>>,
+        /// The Tor identity of each request sent, in order.
+        identities: Mutex<Vec<String>>,
         /// Every route lists these models, except the routes in `down`.
         models: Vec<&'static str>,
         down: Vec<DoorRoute>,
@@ -1778,6 +1843,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 last_body: Mutex::new(None),
                 last_route: Mutex::new(None),
+                identities: Mutex::new(Vec::new()),
                 models: models.to_vec(),
                 down: down.to_vec(),
                 failure: Mutex::new(None),
@@ -1843,10 +1909,12 @@ mod tests {
             &'a self,
             route: DoorRoute,
             openai_body: Vec<u8>,
+            identity: &'a str,
         ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 *self.last_route.lock().unwrap() = Some(route);
+                self.identities.lock().unwrap().push(identity.to_string());
                 if let Some(failure) = self.failure.lock().unwrap().clone() {
                     return Err(failure);
                 }
@@ -2401,6 +2469,7 @@ mod tests {
                 &'a self,
                 _: DoorRoute,
                 _: Vec<u8>,
+                _: &'a str,
             ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
                 Box::pin(std::future::pending())
             }
@@ -2551,6 +2620,83 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// An app's or an agent task's requests to a provider that rewords go as one Tor identity
+    /// while its conversation goes on (`Memory.identity(for:)`); a new conversation, another
+    /// app or another task gets a new one, and so does the next request after a send that
+    /// stopped on its Tor circuit (`Door.swift:1346`).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_conversation_keeps_its_tor_identity_until_it_starts_over_or_its_circuit_fails() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Tempo;
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
+        let key = state.create_app("Codex").one_time_api_key;
+        let other = state.create_app("Aider").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let last_sent = || mock.identities.lock().unwrap().last().cloned().unwrap();
+        let ask = async |key: &str, messages: Value| {
+            let body = json!({"model": "cloak-local", "messages": messages});
+            let status = client
+                .post(format!("{}/v1/chat/completions", server.base_url()))
+                .header("Authorization", format!("Bearer {key}"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&body).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16();
+            (status, last_sent())
+        };
+        let gate = json!({"role": "user", "content": "Meet me at the north gate"});
+        let day = json!({"role": "assistant", "content": "Which day?"});
+        let tuesday = json!({"role": "user", "content": "Tuesday"});
+        let call = json!({"role": "user", "content": "Call Dana tonight"});
+
+        let (status, first) = ask(&key, json!([gate])).await;
+        assert_eq!((status, first.len()), (200, 64));
+        assert_eq!(ask(&key, json!([gate, day, tuesday])).await, (200, first.clone()));
+        let (_, restarted) = ask(&key, json!([call])).await;
+        assert_ne!(restarted, first);
+        let (_, others) = ask(&other, json!([gate])).await;
+        assert!(others != first && others != restarted);
+
+        // A stop that says nothing of the circuit keeps the identity; a Tor stop drops it, and
+        // the conversation goes on as a new one.
+        let going_on = json!([call, day, tuesday]);
+        for (status, code, sent) in [
+            (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", &restarted),
+            (StatusCode::SERVICE_UNAVAILABLE, "tor_down", &restarted),
+        ] {
+            *mock.failure.lock().unwrap() = Some(DoorFailure::new(status, code, "Stopped."));
+            assert_eq!(ask(&key, going_on.clone()).await, (status.as_u16(), sent.clone()));
+        }
+        *mock.failure.lock().unwrap() = None;
+        let (status, fresh) = ask(&key, going_on.clone()).await;
+        assert_eq!((status, fresh.len()), (200, 64));
+        assert_ne!(fresh, restarted);
+        assert_eq!(ask(&key, going_on).await, (200, fresh));
+
+        let apps = mock.identities.lock().unwrap().clone();
+        let door = GuestDoor::open(state.clone());
+        let task = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        let other_task = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        assert_eq!(ask_guest_door(&door, &task).await.0, StatusCode::OK);
+        let tasks = last_sent();
+        assert!(!apps.contains(&tasks));
+        assert_eq!(ask_guest_door(&door, &task).await.0, StatusCode::OK);
+        assert_eq!(last_sent(), tasks);
+        assert_eq!(ask_guest_door(&door, &other_task).await.0, StatusCode::OK);
+        let other_tasks = last_sent();
+        assert!(other_tasks != tasks && !apps.contains(&other_tasks));
+
+        door.close();
+        server.shutdown().await;
+    }
+
     #[tokio::test]
     async fn a_streamed_request_is_sent_whole_and_answered_as_one_event() {
         let cfg = CloakConfig {
@@ -2698,7 +2844,8 @@ mod tests {
 
     /// The guest door takes box passes only and the localhost door never takes one; an
     /// agent's request goes reworded, paid on its conversation's route, within the spending
-    /// limits and counted against no app; once the guest door closes, its passes open nothing.
+    /// limits and counted against no app, and the door gives its task back as reworded, never
+    /// as written; once the guest door closes, its passes open nothing and it gives nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_guest_door_takes_only_box_passes_and_pays_by_their_route_within_the_limits() {
         let mut cfg = CloakConfig::default();
@@ -2711,8 +2858,10 @@ mod tests {
         rewording(&state);
         let app_key = state.create_app("Codex").one_time_api_key;
         let door = GuestDoor::open(state.clone());
-        let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        let conversation = Uuid::new_v4();
+        let pass = door.pass(conversation, DoorRoute::Tempo);
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        assert_eq!(door.reworded(conversation), None);
 
         assert_eq!(ask_guest_door(&door, &app_key).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(ask_door(&server, &pass, "cloak-local").await.0, StatusCode::UNAUTHORIZED);
@@ -2728,10 +2877,12 @@ mod tests {
         let sent = String::from_utf8(mock.last_body.lock().unwrap().clone().unwrap()).unwrap();
         assert!(sent.contains(&reworded("hello")) && !sent.contains("hello"), "{sent}");
         assert_eq!(state.spend_snapshot().recent_receipts[0].app_id, None);
+        assert_eq!(door.reworded(conversation), Some(reworded("hello")));
 
         door.close();
         let reopened = GuestDoor::open(state.clone());
         assert_eq!(ask_guest_door(&reopened, &pass).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(reopened.reworded(conversation), None);
 
         reopened.close();
         server.shutdown().await;

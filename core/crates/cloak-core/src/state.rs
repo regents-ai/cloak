@@ -14,8 +14,8 @@ use crate::firewall::{
 };
 use crate::privacy_shield::PrivacyShieldPolicy;
 use crate::projects::{ProjectProfile, effective_door_model, merged_private_terms_raw};
-use crate::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
-use crate::spend_guard::{PaymentNetworkId, SpendPolicy, SpendSnapshot};
+use crate::security_profile::{DoorRoute, SecurityProfile};
+use crate::spend_guard::{PaymentNetworkId, SpendPolicy};
 use crate::storage;
 
 pub const DEFAULT_DOOR_PORT: u16 = 8742;
@@ -666,53 +666,6 @@ impl CloakConfig {
             private_terms: PrivacyShieldPolicy::parse_private_terms(&merged),
         }
     }
-
-    pub fn to_snapshot(&self, door_running: bool, spend_snapshot: SpendSnapshot) -> AppStateSnapshot {
-        let level = FirewallLevel::detect(&self.firewall_snapshot);
-        let highlights = FirewallLevel::custom_highlights(&self.firewall_snapshot);
-        AppStateSnapshot {
-            security_profile: self.firewall_snapshot.security_profile,
-            firewall_level: level,
-            firewall_snapshot: self.firewall_snapshot.clone(),
-            firewall_custom_highlights: highlights,
-            door_port: self.door_port,
-            door_running,
-            door_paused: self.door_paused,
-            default_route: self.default_route,
-            default_model: self.default_model.clone(),
-            smart_auto_failover: self.smart_auto_failover,
-            private_words: self.private_words.clone(),
-            local_voice_auto_speak: self.local_voice_auto_speak,
-            welcomed: self.welcomed,
-            chat_models: self.chat_models.clone(),
-            spend_snapshot,
-            spend_policy: SpendPolicyDto::from(&self.spend_policy),
-            platform: PlatformKind::current(),
-        }
-    }
-}
-
-/// Complete app state snapshot matching `docs/windows-plan.md` Section 3 (`camelCase` JSON).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppStateSnapshot {
-    pub security_profile: SecurityProfile,
-    pub firewall_level: FirewallLevel,
-    pub firewall_snapshot: FirewallSettingsSnapshot,
-    pub firewall_custom_highlights: Vec<String>,
-    pub door_port: u16,
-    pub door_running: bool,
-    pub door_paused: bool,
-    pub default_route: DoorRoute,
-    pub default_model: String,
-    pub smart_auto_failover: bool,
-    pub private_words: String,
-    pub local_voice_auto_speak: bool,
-    pub welcomed: bool,
-    pub chat_models: BTreeMap<DoorRoute, String>,
-    pub spend_snapshot: SpendSnapshot,
-    pub spend_policy: SpendPolicyDto,
-    pub platform: PlatformKind,
 }
 
 #[cfg(test)]
@@ -730,35 +683,5 @@ mod tests {
         assert!(app.matches_key(&key));
         assert!(!app.matches_key("cloak-0000"));
         assert!(!serde_json::to_string(&app).unwrap().contains(&key));
-    }
-
-    #[test]
-    fn app_state_snapshot_matches_windows_plan_json_contract() {
-        let cfg = CloakConfig::default();
-        let snap = cfg.to_snapshot(true, SpendSnapshot::default());
-        let val = serde_json::to_value(&snap).unwrap();
-        let obj = val.as_object().unwrap();
-
-        for required in [
-            "securityProfile",
-            "firewallLevel",
-            "firewallSnapshot",
-            "firewallCustomHighlights",
-            "doorPort",
-            "doorRunning",
-            "doorPaused",
-            "defaultRoute",
-            "defaultModel",
-            "smartAutoFailover",
-            "privateWords",
-            "spendSnapshot",
-            "spendPolicy",
-            "platform",
-        ] {
-            assert!(obj.contains_key(required), "Missing JSON field {required}");
-        }
-        assert_eq!(obj["securityProfile"], "privateCloud");
-        assert_eq!(obj["firewallLevel"], "standard");
-        assert_eq!(obj["doorPort"], 8742);
     }
 }

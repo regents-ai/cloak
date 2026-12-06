@@ -13,6 +13,7 @@ use cloak_core::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
+use crate::contract::{DoorRefusalDto, DoorStateDto};
 use crate::{AppError, CloakRuntime};
 
 const CRASH_LOOKBACK: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -125,12 +126,14 @@ pub async fn generate_diagnostic_report(
     out.push(format!("Hardware: {cores} cores · {ram} · GPU backend: {gpu}"));
     out.push(format!(
         "Door: {} on 127.0.0.1:{}",
-        if snap.door_paused {
-            "paused"
-        } else if snap.door_running {
-            "running"
-        } else {
-            "stopped"
+        match snap.door {
+            _ if snap.door_paused => "paused",
+            DoorStateDto::Open { .. } => "open",
+            DoorStateDto::Closed => "closed",
+            DoorStateDto::Refused { refusal: DoorRefusalDto::PortTaken { .. } } => {
+                "refused, another app holds the port"
+            }
+            DoorStateDto::Refused { refusal: DoorRefusalDto::Address } => "refused",
         },
         snap.door_port
     ));

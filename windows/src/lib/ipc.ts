@@ -6,6 +6,7 @@ import type {
   AgentStep,
   AgentTaskEnd,
   AgentTaskRequest,
+  AgentTaskUpdate,
   AppRulesDto,
   AppStateSnapshot,
   ArcBridges,
@@ -423,6 +424,18 @@ function secretBlockReason(scrub: ScrubPreviewResult): string {
 const REVIEW_CHANGED =
   "The text, route, or context changed after preview. Review the updated request before sending.";
 
+/** `text` tidied, as a stand-in for the rewording model: no "Could you" or "please", spaces evened, the first letter capital. */
+function standInRewrite(text: string): string {
+  const asked = /^\s*(can|could|would) you\s+/i;
+  let tidy = text
+    .replace(asked, "")
+    .replace(/\b(please|kindly)\b,?\s*/gi, "")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (asked.test(text)) tidy = tidy.replace(/\?$/, ".");
+  return tidy.charAt(0).toUpperCase() + tidy.slice(1);
+}
+
 /** Waits `ms`, ending early when `stop` fires: true if the wait ran its course. */
 function waitUnlessStopped(ms: number, stop: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -764,7 +777,7 @@ class BrowserMockBackend {
       firewallSnapshot: snap,
       firewallCustomHighlights: [],
       doorPort: 8742,
-      doorRunning: true,
+      door: { state: "open", port: 8742 },
       doorPaused: false,
       defaultRoute: "local",
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
@@ -1214,9 +1227,35 @@ class BrowserMockBackend {
     this.state.firewallLevel = detectFirewallLevel(fw);
     this.state.firewallCustomHighlights =
       this.state.firewallLevel === "custom" ? customHighlights(fw) : [];
+    this.state.door = this.doorOpens() ? { state: "open", port: this.state.doorPort } : { state: "closed" };
     const cloned = structuredClone(this.state);
     this.stateListeners.forEach((cb) => cb(cloned));
     return cloned;
+  }
+
+  /**
+   * Whether the door for connected apps is open, as the app's keeper turns it: Cloak runs, the
+   * profile allows no cloud, or the default route or an app that isn't paused can be answered
+   * without the Sealed VM (Local, NEAR without Tor, Venice without Tor).
+   */
+  private doorOpens(): boolean {
+    const fw = this.state.firewallSnapshot;
+    const profile = this.state.securityProfile;
+    const withoutVm = (route: DoorRoute) =>
+      routeAllowedInProfile(route, profile) &&
+      (route === "local" || (route === "near" && !fw.nearTor) || (route === "venice" && !fw.tokenTor));
+    const running = this.phase3Status.torState === "running" && this.phase3Status.vmState === "running";
+    return (
+      running ||
+      profile === "localOnly" ||
+      withoutVm(this.state.defaultRoute) ||
+      this.apps.some(
+        (app) =>
+          !app.paused &&
+          (withoutVm(app.localOnly ? "local" : (app.route ?? this.state.defaultRoute)) ||
+            app.allowedAlternatives.some(withoutVm))
+      )
+    );
   }
 
   subscribeState(cb: (s: AppStateSnapshot) => void): UnlistenFn {
@@ -1475,7 +1514,6 @@ class BrowserMockBackend {
       throw new Error("Another app is using this port.");
     }
     this.state.doorPort = port;
-    this.state.doorRunning = true;
     return this.recompute();
   }
 
@@ -1708,6 +1746,7 @@ class BrowserMockBackend {
     const app = this.apps.find((a) => a.id === appId);
     if (!app) throw new Error("That app isn't connected anymore.");
     app.paused = paused;
+    this.recompute();
   }
 
   /** The tray panel's pinned apps: the back end's rules for them, without Smart Private Cloud failover. */
@@ -1766,6 +1805,7 @@ class BrowserMockBackend {
       !app.localOnly && routeAllowedInProfile(wanted, this.state.securityProfile)
         ? wanted
         : "local";
+    this.recompute();
   }
 
   /** A newly added app: the default route and no rules of its own. */
@@ -1845,8 +1885,11 @@ class BrowserMockBackend {
     this.chatStops.get(turnId)?.abort();
   }
 
-  /** Plays a short made-up task: three steps, then an answer, unless Stop or the Sealed VM's stop ends it first. */
-  async startAgentTask(request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> {
+  /**
+   * Plays a short made-up task: three steps, the task as the door would have reworded it with the
+   * first, then an answer, unless Stop or the Sealed VM's stop ends it first.
+   */
+  async startAgentTask(request: AgentTaskRequest, onUpdate: (update: AgentTaskUpdate) => void): Promise<AgentTaskEnd> {
     if (request.route !== "zkapi" && request.route !== "tempo") {
       throw new Error("Agent tasks run in zkAPI and Boundless chats.");
     }
@@ -1860,10 +1903,11 @@ class BrowserMockBackend {
       { tool: "write", detail: "notes/summary.md" },
     ];
     try {
-      for (const step of steps) {
+      for (const [i, step] of steps.entries()) {
         if (!(await waitUnlessStopped(900, run.stop.signal))) break;
         this.agentRan.add(request.chatId);
-        onStep(step);
+        onUpdate({ kind: "step", step });
+        if (i === 0) onUpdate({ kind: "reworded", text: standInRewrite(request.task) });
       }
       if (!run.stop.signal.aborted && (await waitUnlessStopped(700, run.stop.signal))) {
         return {
@@ -2950,16 +2994,7 @@ class BrowserMockBackend {
     } finally {
       this.rewordStops.delete(rewordId);
     }
-    const reworded = texts.map((text) => {
-      const asked = /^\s*(can|could|would) you\s+/i;
-      let tidy = text
-        .replace(asked, "")
-        .replace(/\b(please|kindly)\b,?\s*/gi, "")
-        .replace(/[ \t]+/g, " ")
-        .trim();
-      if (asked.test(text)) tidy = tidy.replace(/\?$/, ".");
-      return tidy.charAt(0).toUpperCase() + tidy.slice(1);
-    });
+    const reworded = texts.map(standInRewrite);
     if (reworded.some((text) => text === "")) {
       return stopped("refused", "Couldn't rewrite this prompt.", "Try again.");
     }
@@ -3226,6 +3261,7 @@ class BrowserMockBackend {
     this.phase3Status.zkapiReady =
       this.phase3Status.torState === "running" &&
       this.phase3Status.vmState === "running";
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3236,6 +3272,7 @@ class BrowserMockBackend {
     this.phase3Status.torSocksAddr = null;
     this.phase3Status.torSummary = "Tor is stopped.";
     this.phase3Status.zkapiReady = false;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3250,6 +3287,7 @@ class BrowserMockBackend {
     this.phase3Status.vmLastCheck = { passed: true, at: new Date().toISOString() };
     this.phase3Status.vmSummary = "The Sealed VM is running.";
     this.phase3Status.zkapiReady = true;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3262,6 +3300,7 @@ class BrowserMockBackend {
     this.phase3Status.vmState = "stopped";
     this.phase3Status.vmSummary = "The Sealed VM is stopped.";
     this.phase3Status.zkapiReady = false;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3414,7 +3453,7 @@ class BrowserMockBackend {
         "",
         "[System & App]",
         "Release: 0.6.11 (Browser Stand-in Preview)",
-        `Door: running on 127.0.0.1:${this.state.doorPort}`,
+        `Door: ${this.state.doorPaused ? "paused" : this.state.door.state} on 127.0.0.1:${this.state.doorPort}`,
         `Security Profile: ${this.state.securityProfile}`,
         `Firewall Level: ${this.state.firewallLevel}`,
       ].join("\n"),
@@ -3793,6 +3832,10 @@ export const cloakIpc = {
       ? invoke("set_door_port", { port })
       : Promise.resolve().then(() => mock.setDoorPort(port)),
 
+  /** Turns the door again after it couldn't open; its new state arrives as a state change. */
+  openDoorAgain: (): Promise<void> =>
+    isTauriRuntime() ? invoke("open_door_again") : Promise.resolve(),
+
   /** Clears finished receipts; spending totals and limits stay. */
   clearSpendReceipts: (): Promise<AppStateSnapshot> =>
     isTauriRuntime()
@@ -3976,12 +4019,15 @@ export const cloakIpc = {
       ? invoke("stop_chat_turn", { turnId })
       : Promise.resolve(mock.stopChatTurn(turnId)),
 
-  /** Runs a task in the Sealed VM, handing `onStep` each tool the agent starts using; how it ended comes back. */
-  startAgentTask: (request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> => {
-    if (!isTauriRuntime()) return mock.startAgentTask(request, onStep);
-    const steps = new Channel<AgentStep>();
-    steps.onmessage = onStep;
-    return invoke("start_agent_task", { request, onStep: steps });
+  /**
+   * Runs a task in the Sealed VM, handing `onUpdate` each tool the agent starts using and the task
+   * as the door reworded it; how it ended comes back.
+   */
+  startAgentTask: (request: AgentTaskRequest, onUpdate: (update: AgentTaskUpdate) => void): Promise<AgentTaskEnd> => {
+    if (!isTauriRuntime()) return mock.startAgentTask(request, onUpdate);
+    const updates = new Channel<AgentTaskUpdate>();
+    updates.onmessage = onUpdate;
+    return invoke("start_agent_task", { request, onUpdate: updates });
   },
 
   /** Ends the task under way in the chat, and everything it started. */
