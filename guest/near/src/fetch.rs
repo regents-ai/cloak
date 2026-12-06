@@ -10,7 +10,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -488,6 +490,7 @@ pub(crate) type Tls = StreamOwned<ClientConnection, Socket>;
 /// port, or Tor's socket file. Either has `STEP` for every read and write.
 pub(crate) enum Socket {
     Tcp(TcpStream),
+    #[cfg(unix)]
     Unix(UnixStream),
 }
 
@@ -495,6 +498,7 @@ impl Socket {
     pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Socket::Tcp(stream) => stream.set_read_timeout(timeout),
+            #[cfg(unix)]
             Socket::Unix(stream) => stream.set_read_timeout(timeout),
         }
     }
@@ -504,6 +508,7 @@ impl Read for Socket {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Socket::Tcp(stream) => stream.read(buf),
+            #[cfg(unix)]
             Socket::Unix(stream) => stream.read(buf),
         }
     }
@@ -513,6 +518,7 @@ impl Write for Socket {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Socket::Tcp(stream) => stream.write(buf),
+            #[cfg(unix)]
             Socket::Unix(stream) => stream.write(buf),
         }
     }
@@ -520,6 +526,7 @@ impl Write for Socket {
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Socket::Tcp(stream) => stream.flush(),
+            #[cfg(unix)]
             Socket::Unix(stream) => stream.flush(),
         }
     }
@@ -672,7 +679,15 @@ fn socks(proxy: &Proxy, host: &str, port: u16) -> Result<Socket, FetchError> {
     }
     let mut stream = match proxy.addr {
         SocksAddr::Tcp(addr) => Socket::Tcp(tcp(&addr)?),
+        #[cfg(unix)]
         SocksAddr::Unix(path) => Socket::Unix(unix(path)?),
+        #[cfg(not(unix))]
+        SocksAddr::Unix(_) => {
+            return Err(FetchError::Connect(
+                "Unix socket SOCKS proxy is unsupported on this OS; use TCP 127.0.0.1:<port>"
+                    .to_string(),
+            ));
+        }
     };
     let mut two = [0u8; 2];
     stream.write_all(&[5, 1, 2])?;
@@ -740,6 +755,7 @@ fn tcp(addr: &SocketAddr) -> io::Result<TcpStream> {
 /// A connection to the Unix socket file at `path`, with `STEP` for every
 /// read and write. Connecting to a file on this machine does not wait on
 /// the network.
+#[cfg(unix)]
 fn unix(path: &Path) -> io::Result<UnixStream> {
     let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(STEP))?;
