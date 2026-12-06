@@ -91,10 +91,10 @@ use crate::contract::{
     ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
     SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
-    SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
-    VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto, VaultWalletDto,
-    VaultWalletKind, VeniceConnectionCheckDto, VenicePays, WireOutcome, normalize_bridge_status,
-    parse_network_id, takes_response_effort,
+    SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, TurnWording,
+    UnfilteredAdapterDto, VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto,
+    VaultWalletDto, VaultWalletKind, VeniceConnectionCheckDto, VenicePays, WireOutcome,
+    normalize_bridge_status, parse_network_id, takes_response_effort,
 };
 use crate::control::{Control, Part};
 
@@ -582,7 +582,7 @@ impl CloakRuntime {
 
     fn shutdown_subprocesses(&self) {
         let _ = self.managed_llama.stop();
-        self.rewording.stop();
+        self.rewording.close();
         self.set_zkapi_client(None);
         self.composite_upstream.set_vm_sender_client(None);
         self.agent_tasks.vm_stopped();
@@ -3147,7 +3147,7 @@ async fn prepare_turn<'r>(
             .attachments
             .iter()
             .any(|a| a.kind == ChatAttachmentKind::Image && a.image_data_base64.is_some());
-    let prompt: &'r str = if trimmed.is_empty() {
+    let written: &'r str = if trimmed.is_empty() {
         if has_local_images {
             "Describe what you see in the attached image."
         } else {
@@ -3162,6 +3162,14 @@ async fn prepare_turn<'r>(
     if let Some(refusal) = cfg.security_profile().route_refusal(core_route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
+    // The wording that leaves: everything below reads, scans and sends this text only.
+    let prompt = sent_text(
+        request.route,
+        written,
+        &request.wording,
+        cfg.firewall_snapshot.rewrite_mode,
+        cfg.security_profile(),
+    )?;
     // Attached files & images stay on this PC: only Local AI reads them, as on the Mac.
     if !attachments_stay_local(request) {
         return Err(AppError::InvalidInput(
@@ -3214,6 +3222,43 @@ async fn prepare_turn<'r>(
         rag_context,
         scrub,
     })
+}
+
+/// The new message's text that leaves this PC (`Chat.Turn.sent`): the reworded
+/// text, or the message as written. To a route that rewords it goes as written
+/// only after Send Original Text for this turn, or with Never reword on, and
+/// never under a security profile that locks rewording on
+/// (`Chat.originalBlock`). Anything else is refused before a byte leaves.
+fn sent_text<'r>(
+    route: DoorRoute,
+    written: &'r str,
+    wording: &'r TurnWording,
+    rewrite_mode: cloak_core::FirewallRewriteMode,
+    profile: cloak_core::SecurityProfile,
+) -> Result<&'r str, AppError> {
+    let locked = || {
+        AppError::SecurityProfileBlocked(format!(
+            "Prompt rewriting is locked ON with the '{}' security profile.",
+            profile.title()
+        ))
+    };
+    match wording {
+        TurnWording::Reworded { text } if text.trim().is_empty() => {
+            Err(AppError::InvalidInput("Reword it to send.".to_string()))
+        }
+        TurnWording::Reworded { text } => Ok(text.trim()),
+        TurnWording::Original if profile.enforces_prompt_rewriting() => Err(locked()),
+        TurnWording::Original => Ok(written),
+        TurnWording::AsWritten if !route.rewords() => Ok(written),
+        TurnWording::AsWritten if profile.enforces_prompt_rewriting() => Err(locked()),
+        TurnWording::AsWritten if rewrite_mode == cloak_core::FirewallRewriteMode::Off => {
+            Ok(written)
+        }
+        TurnWording::AsWritten => Err(AppError::InvalidInput(
+            "Rewording is on, so this message goes only once it is reworded on this PC."
+                .to_string(),
+        )),
+    }
 }
 
 /// The exact request a cloud rail sends for a turn, and what the person is
@@ -3302,6 +3347,7 @@ fn prepare_cloud_request(
             _ => fw.token_tor,
         },
         message: protected_prompt(&protected.data).ok_or_else(unreadable_message)?,
+        rewritten_locally: matches!(request.wording, TurnWording::Reworded { .. }),
         masked_count: protected.masked_count as u32,
         masked_kinds: masked_kinds(&redaction_map),
         secrets_scrubbed: if scrub_secrets { turn.scrub.secret_count } else { 0 },
@@ -4378,7 +4424,7 @@ fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
         .iter()
         .rev()
         .take_while(|message| {
-            used += message.content.chars().count();
+            used += message.sent().chars().count();
             used += message
                 .attachments
                 .iter()
@@ -4402,7 +4448,7 @@ fn chat_scan_text(
         .chain(attachments.iter().map(|file| file.text.as_str()))
         .chain(notes)
         .chain(history.iter().flat_map(|message| {
-            std::iter::once(message.content.as_str())
+            std::iter::once(message.sent())
                 .chain(message.attachments.iter().map(|file| file.text.as_str()))
         }))
         .collect::<Vec<_>>()
@@ -4541,14 +4587,14 @@ fn blocks_before_send(request: &ChatTurnRequest, block_secrets: bool, secret_cou
         && !request.allow_scrub_and_send
 }
 
-/// Messages for the model: the attached notes, the earlier messages with
-/// their attached files, then the new prompt.
+/// Messages for the model: the attached notes, the earlier messages as they
+/// were sent with their attached files, then the new prompt.
 fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
     let notes = notes.map(|ctx| json!({ "role": "system", "content": ctx }));
     let earlier = history.iter().map(|message| {
         json!({
             "role": message.role,
-            "content": with_attachments(&message.content, &message.attachments),
+            "content": with_attachments(message.sent(), &message.attachments),
         })
     });
     let prompt = json!({ "role": "user", "content": prompt });
@@ -4572,7 +4618,8 @@ fn cloud_chat_messages(
         .iter()
         .map(|message| ChatHistoryMessage {
             role: message.role,
-            content: scrub(&message.content),
+            content: scrub(message.sent()),
+            reworded: None,
             attachments: Vec::new(),
         })
         .collect();
@@ -6714,7 +6761,6 @@ pub fn run() {
             show_gguf_model,
             rewording::get_rewording_model,
             rewording::download_rewording_model,
-            rewording::remove_rewording_model,
             rewording::reword_texts,
             rewording::cancel_reword,
         ])
@@ -7079,15 +7125,18 @@ mod tests {
             route: DoorRoute::Near,
             model: "Qwen/Qwen3.8-27B".to_string(),
             prompt: "Which key did I mention earlier?".to_string(),
+            wording: TurnWording::AsWritten,
             history: vec![
                 ChatHistoryMessage {
                     role: ChatRole::User,
                     content: format!("Deploy the release with {LEAKED_SECRET}"),
+                    reworded: None,
                     attachments: Vec::new(),
                 },
                 ChatHistoryMessage {
                     role: ChatRole::Assistant,
                     content: "The release is deployed.".to_string(),
+                    reworded: None,
                     attachments: Vec::new(),
                 },
             ],
@@ -7363,6 +7412,7 @@ mod tests {
         // made for Venice never sends it to Boundless.
         let mut on_venice = ChatTurnRequest {
             route: DoorRoute::Venice,
+            wording: TurnWording::Original,
             ..request.clone()
         };
         on_venice.history[1].content = "Deployed. I told dev@acme.example.".to_string();
@@ -7385,6 +7435,7 @@ mod tests {
         // review made for one payment never sends by the other.
         let by_key = ChatTurnRequest {
             route: DoorRoute::Venice,
+            wording: TurnWording::Original,
             pays: Some(VenicePays::Key),
             ..request.clone()
         };
@@ -7415,6 +7466,110 @@ mod tests {
             prepare_turn(&by_wallet, &local_only, &rt).await,
             Err(AppError::SecurityProfileBlocked(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_route_that_rewords_sends_only_the_reworded_text_or_what_the_person_chose() {
+        let tmp = TempDirGuard::new("wording");
+        let rt = Arc::new(CloakRuntime::open_in_dir(
+            tmp.path().join("data"),
+            tmp.path().join("home"),
+        ));
+        let cfg = rt.door_state.config();
+        assert_ne!(cfg.firewall_snapshot.rewrite_mode, cloak_core::FirewallRewriteMode::Off);
+        let turn = |route, wording| ChatTurnRequest {
+            route,
+            prompt: "Could you please summarise the Bluefinch launch plan?".to_string(),
+            wording,
+            history: Vec::new(),
+            ..cloud_turn_with_secret_in_history(false)
+        };
+        let reworded = || TurnWording::Reworded {
+            text: "Summarise the launch plan.".to_string(),
+        };
+        let sent = async |request: &ChatTurnRequest, cfg: &CloakConfig| {
+            let prepared = prepare_turn(request, cfg, &rt).await?;
+            prepare_cloud_request(request, cfg, &prepared).map(|cloud| cloud.sent)
+        };
+
+        for route in [DoorRoute::Zkapi, DoorRoute::Tempo, DoorRoute::Venice] {
+            // As written, with rewording on: refused before anything is built.
+            assert!(sent(&turn(route, TurnWording::AsWritten), &cfg).await.is_err());
+            // A blank reworded text is no reworded text.
+            let blank = TurnWording::Reworded { text: " \n".to_string() };
+            assert!(sent(&turn(route, blank), &cfg).await.is_err());
+            // The reworded text is what leaves, and the turn says it was reworded.
+            let request = turn(route, reworded());
+            let out = sent(&request, &cfg).await.expect("reworded turn");
+            assert_eq!(out.message, "Summarise the launch plan.");
+            assert!(out.rewritten_locally);
+            // Send Original Text for this turn sends it as written.
+            let out = sent(&turn(route, TurnWording::Original), &cfg).await.expect("original");
+            assert!(out.message.contains("Bluefinch"));
+            assert!(!out.rewritten_locally);
+        }
+
+        // Never reword on in the stored settings sends it as written.
+        let mut never = cfg.clone();
+        never.firewall_snapshot.rewrite_mode = cloak_core::FirewallRewriteMode::Off;
+        let out = sent(&turn(DoorRoute::Venice, TurnWording::AsWritten), &never).await;
+        assert!(out.expect("as written").message.contains("Bluefinch"));
+        // NEAR never rewords.
+        assert!(sent(&turn(DoorRoute::Near, TurnWording::AsWritten), &cfg).await.is_ok());
+
+        // Earlier messages go as they were sent, a reworded one reworded.
+        let mut later = turn(DoorRoute::Zkapi, reworded());
+        later.history = vec![
+            ChatHistoryMessage {
+                role: ChatRole::User,
+                content: "Tell me about Bluefinch, my codename.".to_string(),
+                reworded: Some("Describe the project.".to_string()),
+                attachments: Vec::new(),
+            },
+            ChatHistoryMessage {
+                role: ChatRole::Assistant,
+                content: "It is a project.".to_string(),
+                reworded: None,
+                attachments: Vec::new(),
+            },
+        ];
+        let prepared = prepare_turn(&later, &cfg, &rt).await.expect("prepare");
+        let body = prepare_cloud_request(&later, &cfg, &prepared).expect("cloud").body;
+        let wire = String::from_utf8_lossy(&body);
+        assert!(wire.contains("Describe the project."));
+        assert!(!wire.contains("Bluefinch"));
+    }
+
+    #[tokio::test]
+    async fn the_zkapi_only_lock_refuses_every_way_to_send_as_written() {
+        let tmp = TempDirGuard::new("wording-lock");
+        let rt = Arc::new(CloakRuntime::open_in_dir(
+            tmp.path().join("data"),
+            tmp.path().join("home"),
+        ));
+        let mut locked = rt.door_state.config();
+        locked.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
+        // Even a stored Never reword sends nothing as written under the lock.
+        locked.firewall_snapshot.rewrite_mode = cloak_core::FirewallRewriteMode::Off;
+        let turn = |wording| ChatTurnRequest {
+            route: DoorRoute::Zkapi,
+            prompt: "Summarise the Bluefinch launch plan.".to_string(),
+            wording,
+            history: Vec::new(),
+            ..cloud_turn_with_secret_in_history(false)
+        };
+
+        for wording in [TurnWording::AsWritten, TurnWording::Original] {
+            assert!(matches!(
+                prepare_turn(&turn(wording), &locked, &rt).await,
+                Err(AppError::SecurityProfileBlocked(_))
+            ));
+        }
+        let reworded = turn(TurnWording::Reworded {
+            text: "Summarise the launch plan.".to_string(),
+        });
+        let prepared = prepare_turn(&reworded, &locked, &rt).await.expect("reworded turn");
+        assert_eq!(prepared.prompt, "Summarise the launch plan.");
     }
 
     #[tokio::test]

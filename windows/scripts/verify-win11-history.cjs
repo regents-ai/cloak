@@ -490,7 +490,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
 
     const chatTurn = (route, attachments, history) => ({
       turnId: randomUUID(), chatId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
-      prompt: "Reply with the single word OK.", history, attachments, allowScrubAndSend: false, useRag: false,
+      prompt: "Reply with the single word OK.", wording: { kind: "asWritten" }, history, attachments,
+      allowScrubAndSend: false, useRag: false,
     });
     const sendChat = request => getPage().evaluate(async request => {
       const internals = window.__TAURI_INTERNALS__;
@@ -505,8 +506,8 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(answeredLocally.sentRequest, null, "A local turn with an attached file reported something sent.");
     await invoke("set_security_profile", { profile: "privateCloud" });
     const earlier = [
-      { role: "user", content: "Read this.", attachments: [wide] },
-      { role: "assistant", content: "Done.", attachments: [] },
+      { role: "user", content: "Read this.", reworded: null, attachments: [wide] },
+      { role: "assistant", content: "Done.", reworded: null, attachments: [] },
     ];
     for (const [attachments, history] of [[[wide], []], [[], earlier]]) {
       const cloud = await askChat("near", attachments, history);

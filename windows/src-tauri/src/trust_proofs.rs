@@ -405,7 +405,7 @@ pub struct ReceiptEntry {
 
 impl ReceiptEntry {
     /// The receipt of the cloud turn `sent` describes, with `restored` masked
-    /// details put back into its reply. Windows Chat has no local rewriter.
+    /// details put back into its reply.
     pub fn from_sent(
         sent: &SentRequestDto,
         signature: Option<&NearSignatureDto>,
@@ -430,7 +430,7 @@ impl ReceiptEntry {
             replaced_kinds,
             replacement_count: i64::from(sent.masked_count),
             restored_placeholder_count: i64::from(restored),
-            rewritten_locally: false,
+            rewritten_locally: sent.rewritten_locally,
             sent_at,
             spending_detail: sent.spending_detail.clone(),
             spending_method: sent.spending_method.clone(),
@@ -1439,6 +1439,7 @@ mod tests {
             destination: "cloud-api.near.ai (Intel TDX + GPU TEE)".to_string(),
             via_tor: true,
             message: "Email [EMAIL 1] about [PERSON 1]".to_string(),
+            rewritten_locally: false,
             masked_count,
             masked_kinds: vec![
                 "PERSON".to_string(),

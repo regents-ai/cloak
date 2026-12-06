@@ -225,6 +225,13 @@ impl DoorRoute {
         }
     }
 
+    /// Whether a Chat message to this route is reworded on this PC before it leaves: zkAPI,
+    /// as the Mac's V chats are, and Venice and Boundless, as its Token Inference chats are
+    /// (`Chat.swift:9`). Local AI and NEAR take it as written.
+    pub fn rewords(self) -> bool {
+        matches!(self, Self::Venice | Self::Tempo | Self::Zkapi)
+    }
+
     /// How a turn on this route is paid for, and in what detail; a Venice turn as
     /// `venice` says (`Chat.swift:1768`).
     pub fn spending(self, venice: VenicePays) -> (&'static str, &'static str) {
@@ -951,8 +958,30 @@ pub struct ChatAttachment {
 pub struct ChatHistoryMessage {
     pub role: ChatRole,
     pub content: String,
+    /// On a message of the person's that was reworded on this PC, the text sent in its place.
+    pub reworded: Option<String>,
     /// The files attached to it whose text Cloak still holds.
     pub attachments: Vec<ChatAttachment>,
+}
+
+impl ChatHistoryMessage {
+    /// The text a cloud provider got for this message, and gets again with each new turn
+    /// (`Chat.Turn.sent`).
+    pub fn sent(&self) -> &str {
+        self.reworded.as_deref().unwrap_or(&self.content)
+    }
+}
+
+/// Which wording of its new message a Chat turn sends (plan row 19, `Chat.Turn.reworded`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TurnWording {
+    /// As written, to a route that never rewords or with Never reword on.
+    AsWritten,
+    /// As written, because the person pressed Send Original Text for this turn.
+    Original,
+    /// Reworded on this PC; this text is sent in place of the prompt.
+    Reworded { text: String },
 }
 
 /// Input payload for `send_chat_turn`.
@@ -966,7 +995,10 @@ pub struct ChatTurnRequest {
     pub chat_id: String,
     pub route: DoorRoute,
     pub model: String,
+    /// The new message as the person wrote it.
     pub prompt: String,
+    /// Which wording of it is sent; `send_chat_turn` checks it before anything leaves.
+    pub wording: TurnWording,
     /// Earlier messages of this conversation, oldest first.
     pub history: Vec<ChatHistoryMessage>,
     /// Files attached to this message.
@@ -1164,6 +1196,8 @@ pub struct SentRequestDto {
     pub via_tor: bool,
     /// The new message exactly as the provider receives it.
     pub message: String,
+    /// The message was reworded on this PC before it was sent.
+    pub rewritten_locally: bool,
     pub masked_count: u32,
     pub masked_kinds: Vec<String>,
     pub secrets_scrubbed: u32,

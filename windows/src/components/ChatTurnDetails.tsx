@@ -267,6 +267,7 @@ function RequestSections({
           rows={[
             ["Route", `${DOOR_ROUTE_META[request.route].label} · ${request.model}`],
             ["Transport", request.viaTor ? "Tor" : "Direct HTTPS"],
+            ["Rewriting", request.rewrittenLocally ? "Rewritten on this PC" : "Original wording"],
             ...(sent
               ? [["Sent", new Date(request.sentAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })] as [string, string]]
               : []),

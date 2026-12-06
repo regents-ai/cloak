@@ -1,22 +1,23 @@
 //! The model that rewords a message on this PC before it goes to a cloud provider (plan row 19):
-//! its download and removal, as the Mac's `ModelDownload` has them for the rewording model, and
-//! the second llama-server that runs it for a rewrite, as the Mac's rewriter worker does. Nothing
-//! in Chat calls `reword` yet.
+//! its download, as the Mac's `ModelDownload` has it for the rewording model, which is never
+//! removed, and the second llama-server that runs it for Chat's rewrites, as the Mac's rewriter
+//! worker does.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cloak_core::{
-    default_models_dir, delete_model_files, detect_system_memory_gib, inspect_rewording_model,
-    rewording_model, verify_rewording_model,
+    default_models_dir, detect_system_memory_gib, inspect_rewording_model, rewording_model,
+    verify_rewording_model,
 };
 use cloak_door::rewrite;
 use cloak_door::{ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop};
 use tauri::{AppHandle, State};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 use crate::contract::{RewordOutcomeDto, RewordingModelDto, RewordingModelState};
@@ -32,17 +33,28 @@ const DISK_SPARE: u64 = 1 << 30;
 #[derive(Default)]
 pub struct Rewording {
     worker: Arc<ManagedLlamaRuntime>,
-    /// Held while the worker starts, and while Remove deletes its files, so neither happens
-    /// during the other.
+    /// Held while the worker starts, so one start serves every rewrite waiting on it.
     starting: tokio::sync::Mutex<()>,
     /// Rewrites under way, by id, each with the switch `cancel_reword` sets.
     runs: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    /// Wakes every rewrite under way when Pause, Stop or Quit stops the worker.
+    stopped: Notify,
+    /// Quit has begun: no rewrite starts the worker again.
+    closed: AtomicBool,
 }
 
 impl Rewording {
-    /// Stops the worker, as Pause, Stop, Quit and Remove do. It blocks while the worker ends.
+    /// Stops the worker, as Pause and Stop do, and ends every rewrite under way as stopped, so
+    /// the person sees each one end. It blocks while the worker ends.
     pub fn stop(&self) {
+        self.stopped.notify_waiters();
         stop_worker(&self.worker);
+    }
+
+    /// Stops the worker for Quit; from here on no rewrite starts it again.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.stop();
     }
 
     /// Stops a start that a rewrite ended part way left loading, unless another rewrite is
@@ -68,8 +80,8 @@ fn stop_worker(worker: &ManagedLlamaRuntime) {
 
 impl CloakRuntime {
     /// Rewords one message's texts on this PC, starting the rewording model when it isn't
-    /// running; decision 6's deadline covers the start too. The texts never reach this
-    /// session's log.
+    /// running; decision 6's deadline covers the start too. Pause, Stop and Quit end it as
+    /// stopped. The texts never reach this session's log.
     pub async fn reword(
         &self,
         texts: &[String],
@@ -78,9 +90,17 @@ impl CloakRuntime {
         let characters = rewrite::characters(texts);
         let deadline = rewrite::deadline(characters);
         let began = Instant::now();
+        let stopped = self.rewording.stopped.notified();
         let worker = self.rewording_worker(deadline);
-        let outcome = rewrite::reword(texts, worker, deadline, cancel).await;
-        if matches!(outcome, Err(RewriteStop::Cancelled | RewriteStop::TimedOut)) {
+        let outcome = tokio::select! {
+            biased;
+            () = stopped => Err(RewriteStop::Stopped),
+            outcome = rewrite::reword(texts, worker, deadline, cancel) => outcome,
+        };
+        if matches!(
+            outcome,
+            Err(RewriteStop::Cancelled | RewriteStop::TimedOut | RewriteStop::Stopped)
+        ) {
             self.rewording.stop_unfinished_start().await;
         }
         let seconds = began.elapsed().as_secs_f32();
@@ -98,12 +118,16 @@ impl CloakRuntime {
     }
 
     /// The worker's base URL, once it runs: started here when it isn't, with every pinned file
-    /// checked first, within `startup`. `None` when it can't start, with why in this session's
-    /// log.
+    /// checked first, within `startup`. `None` when it can't start or Quit has begun, with why
+    /// in this session's log.
     async fn rewording_worker(&self, startup: Duration) -> Option<String> {
         let _starting = self.rewording.starting.lock().await;
         if let Some(base) = self.rewording.worker.base_url() {
             return Some(base);
+        }
+        if self.rewording.closed.load(Ordering::SeqCst) {
+            session_log::note("reword", "cannot start the rewording model: Cloak is quitting");
+            return None;
         }
         let cannot_start = |error: &dyn std::fmt::Debug| {
             session_log::note("reword", format!("cannot start the rewording model: {error:?}"));
@@ -228,34 +252,6 @@ pub async fn download_rewording_model(
     let models_dir = default_models_dir(&runtime.data_dir);
     let on_disk = || inspect_rewording_model(&models_dir, &pin).downloaded_bytes;
     run_download(&app, &runtime, &pin.name, &pin.label, &pin.files, on_disk).await?;
-    runtime.rewording_model_dto()
-}
-
-/// Stops the rewording model and deletes its files (command 302). A download under way is
-/// cancelled first.
-#[tauri::command]
-pub async fn remove_rewording_model(
-    runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<RewordingModelDto, AppError> {
-    let pin = rewording_model().map_err(logged("reword", AppError::Model))?;
-    if runtime
-        .downloads
-        .lock()
-        .map_err(|_| AppError::StateLock)?
-        .contains_key(&pin.name)
-    {
-        return Err(AppError::InvalidInput("Cancel the download first.".to_string()));
-    }
-    let _starting = runtime.rewording.starting.lock().await;
-    let rt = Arc::clone(&runtime);
-    let models_dir = default_models_dir(&runtime.data_dir);
-    tokio::task::spawn_blocking(move || {
-        rt.rewording.stop();
-        delete_model_files(&models_dir, &pin.name)
-    })
-    .await?
-    .map_err(logged("reword", AppError::Model))?;
-    session_log::note("reword", "removed the rewording model");
     runtime.rewording_model_dto()
 }
 
