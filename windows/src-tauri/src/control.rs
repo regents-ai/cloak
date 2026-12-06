@@ -450,6 +450,8 @@ impl Control {
                     return;
                 };
                 if let Some(reason) = vm.stop_reason {
+                    // Its tasks end with it, and its box passes open nothing more.
+                    control.runtime.agent_tasks.vm_stopped();
                     let detail = format!("the Sealed VM ended: {}", vm.summary);
                     return control.fail(reason, detail);
                 }

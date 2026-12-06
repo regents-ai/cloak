@@ -2722,7 +2722,7 @@ export function ChatView({
                     )}
                     {dictating ? "Stop" : transcribing ? "…" : "Dictate"}
                   </button>
-                  {ragFolders.length > 0 && chat.continuedFrom === null && (
+                  {!agentChat && ragFolders.length > 0 && chat.continuedFrom === null && (
                     <button
                       type="button"
                       aria-pressed={useRag}
@@ -2747,7 +2747,7 @@ export function ChatView({
                       <span>Local notes ({ragFolders.length})</span>
                     </button>
                   )}
-                  {torRule !== null && (
+                  {!agentChat && torRule !== null && (
                     <PrivacyToggle
                       label="Tor"
                       on={torOn}

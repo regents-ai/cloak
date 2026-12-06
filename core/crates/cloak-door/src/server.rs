@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -692,6 +693,7 @@ impl GuestDoor {
             line: GuestLine {
                 connections,
                 runtime: tokio::runtime::Handle::current(),
+                open: Arc::new(AtomicUsize::new(0)),
             },
             closed,
         }
@@ -736,24 +738,54 @@ impl GuestDoor {
     }
 }
 
+/// A request's spending hold while the request is under way. If the request ends with the
+/// hold still open, as when its app hangs up while the provider has it, the hold stays
+/// counted as possibly charged (`Door.swift:2131`); a hold already settled or released is
+/// left as it is.
+struct OpenHold {
+    state: DoorState,
+    id: Uuid,
+}
+
+impl Drop for OpenHold {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.inner.lock() {
+            guard.spend_ledger.mark_ambiguous(self.id);
+        }
+    }
+}
+
 /// Serves the guest's connections to its [`GuestDoor`].
 #[derive(Clone)]
 pub struct GuestLine {
     connections: mpsc::UnboundedSender<DuplexStream>,
     runtime: tokio::runtime::Handle,
+    /// The guest's connections being served now.
+    open: Arc<AtomicUsize>,
 }
 
 impl GuestLine {
+    /// The most connections the guest has at once. Each holds two threads on this PC, so a
+    /// guest that keeps opening them is hung up on past this many.
+    const MAX_CONNECTIONS: usize = 64;
+
     /// Serves one connection from the guest, whose two directions are `reader` and `writer`,
-    /// on two threads of its own; `hang_up` ends the connection once the door is done with it.
+    /// on two threads of its own; `hang_up` ends the connection once the door is done with
+    /// it, or at once when the guest already has [`Self::MAX_CONNECTIONS`] open.
     pub fn serve(
         &self,
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
         hang_up: impl FnOnce() + Send + 'static,
     ) {
+        if self.open.fetch_add(1, Ordering::SeqCst) >= Self::MAX_CONNECTIONS {
+            self.open.fetch_sub(1, Ordering::SeqCst);
+            hang_up();
+            return;
+        }
         let (door_end, guest_end) = tokio::io::duplex(64 * 1024);
         if self.connections.send(door_end).is_err() {
+            self.open.fetch_sub(1, Ordering::SeqCst);
             hang_up();
             return;
         }
@@ -769,6 +801,7 @@ impl GuestLine {
             let _ = runtime.block_on(to_door.shutdown());
         });
         let runtime = self.runtime.clone();
+        let open = Arc::clone(&self.open);
         std::thread::spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
             while let Ok(n @ 1..) = runtime.block_on(from_door.read(&mut buf)) {
@@ -776,6 +809,7 @@ impl GuestLine {
                     break;
                 }
             }
+            open.fetch_sub(1, Ordering::SeqCst);
             hang_up();
         });
     }
@@ -1352,6 +1386,7 @@ async fn process_completion_request(
     //    answer capped to fit the limits left (`planSpendAndCapOutput`).
     let mut reservation_id: Option<Uuid> = None;
     let mut reserved_micro_usd = 0u64;
+    let _open_hold;
     if route.uses_spend_ledger() {
         let (network, provider, asset) = match route {
             DoorRoute::Zkapi => (PaymentNetworkId::Ethereum, "zkapi", "ETH"),
@@ -1397,6 +1432,10 @@ async fn process_completion_request(
         match decision {
             SpendDecision::Approved { reservation_id: id } => {
                 reservation_id = Some(id);
+                _open_hold = OpenHold {
+                    state: state.clone(),
+                    id,
+                };
             }
             SpendDecision::IdempotentReplay { .. } => {
                 return DoorFailure::new(
@@ -1604,7 +1643,7 @@ async fn process_completion_request(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     use cloak_core::{SecurityProfile, SpendReceiptStatus};
 
@@ -2199,6 +2238,66 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// An app that hangs up while the provider has its paid request leaves no hold open:
+    /// what was held stays counted as possibly charged.
+    #[tokio::test]
+    async fn a_paid_request_its_app_hangs_up_on_stays_counted_as_possibly_charged() {
+        /// A provider that takes the request and never answers.
+        struct Silent;
+        impl UpstreamAdapter for Silent {
+            fn list_models<'a>(
+                &'a self,
+                _: DoorRoute,
+            ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(async {
+                    Ok(serde_json::to_vec(&json!({
+                        "object": "list",
+                        "data": [{"id": "cloak-local", "object": "model"}]
+                    }))
+                    .unwrap())
+                })
+            }
+
+            fn complete<'a>(
+                &'a self,
+                _: DoorRoute,
+                _: Vec<u8>,
+            ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        async fn receipt_becomes(state: &DoorState, status: SpendReceiptStatus) -> bool {
+            for _ in 0..500 {
+                if state.spend_snapshot().recent_receipts.first().map(|r| r.status) == Some(status) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(Silent));
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = Arc::new(DoorServer::bind(state.clone(), 0).await.unwrap());
+
+        let app = tokio::spawn({
+            let server = Arc::clone(&server);
+            async move { ask_door(&server, &key, "cloak-local").await }
+        });
+        assert!(receipt_becomes(&state, SpendReceiptStatus::Reserved).await);
+        app.abort();
+        assert!(receipt_becomes(&state, SpendReceiptStatus::Ambiguous).await);
+        let kept = state.spend_snapshot();
+        assert_eq!(kept.reserved_micro_usd, 0);
+        assert_eq!(
+            kept.spent_today_micro_usd,
+            kept.recent_receipts[0].authorized_max_micro_usd
+        );
+    }
+
     #[tokio::test]
     async fn a_streamed_request_is_sent_whole_and_answered_as_one_event() {
         let cfg = CloakConfig {
@@ -2380,6 +2479,55 @@ mod tests {
 
         reopened.close();
         server.shutdown().await;
+    }
+
+    /// A guest that keeps opening connections is hung up on past the limit, so it cannot
+    /// use up this PC's threads; a connection it closes makes room for another.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_guest_door_hangs_up_on_connections_past_its_limit() {
+        /// A connection that sends nothing until its guest end is dropped.
+        struct Held(std::sync::mpsc::Receiver<()>);
+        impl Read for Held {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+        fn connect(line: &GuestLine) -> (std::sync::mpsc::Sender<()>, Arc<AtomicBool>) {
+            let (guest_end, held) = std::sync::mpsc::channel();
+            let hung_up = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&hung_up);
+            line.serve(Held(held), std::io::sink(), move || flag.store(true, Ordering::SeqCst));
+            (guest_end, hung_up)
+        }
+
+        let state = DoorState::new(
+            CloakConfig::default(),
+            SpendLedger::in_memory(),
+            Arc::new(MockUpstream::new()),
+        );
+        let door = GuestDoor::open(state);
+        let line = door.line();
+
+        let mut held: Vec<_> = (0..GuestLine::MAX_CONNECTIONS).map(|_| connect(&line)).collect();
+        assert!(held.iter().all(|(_, hung_up)| !hung_up.load(Ordering::SeqCst)));
+        let (_over, hung_up) = connect(&line);
+        assert!(hung_up.load(Ordering::SeqCst));
+
+        let (guest_end, closed) = held.pop().unwrap();
+        drop(guest_end);
+        for _ in 0..500 {
+            if closed.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(closed.load(Ordering::SeqCst));
+        let (_next, hung_up) = connect(&line);
+        assert!(!hung_up.load(Ordering::SeqCst));
+
+        drop(held);
+        door.close();
     }
 
     #[tokio::test]
