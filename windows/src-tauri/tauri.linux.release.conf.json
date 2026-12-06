@@ -2,12 +2,10 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "externalBin": [
-      "binaries/cloak-near",
-      "binaries/cloak-sender",
-      "binaries/tor",
-      "binaries/firecracker"
+      "binaries/cloak"
     ],
     "resources": {
+      "target/cloud-binaries": "binaries",
       "target/installer-guest": "guest",
       "target/llama-runtime": "llama-runtime",
       "target/web-tools": "web-tools",

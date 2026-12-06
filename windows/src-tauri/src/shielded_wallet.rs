@@ -1451,6 +1451,7 @@ impl ChildWalletTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        cloak_core::configure_child_death_signal(&mut cmd);
 
         // Pass strictly minimal OS runtime vars (never secrets or user env).
         #[cfg(windows)]

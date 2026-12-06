@@ -78,13 +78,20 @@ mod entry {
 /// Windows has after. Says so when Windows did not do it, in the Mac's words.
 pub fn turn(on: bool) -> Result<bool, AppError> {
     entry::set(on);
+    let os_name = if cfg!(target_os = "linux") {
+        "Linux"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Windows"
+    };
     match (entry::is_on(), on) {
-        (false, true) => Err(AppError::InvalidInput(
-            "Windows didn't add Cloak to its startup apps.".to_string(),
-        )),
-        (true, false) => Err(AppError::InvalidInput(
-            "Windows didn't take Cloak out of its startup apps.".to_string(),
-        )),
+        (false, true) => Err(AppError::InvalidInput(format!(
+            "{os_name} didn't add Cloak to its startup apps."
+        ))),
+        (true, false) => Err(AppError::InvalidInput(format!(
+            "{os_name} didn't take Cloak out of its startup apps."
+        ))),
         (now, _) => Ok(now),
     }
 }

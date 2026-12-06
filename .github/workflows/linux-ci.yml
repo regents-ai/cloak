@@ -26,8 +26,8 @@ jobs:
       matrix:
         include:
           - arch: x64
-            runner: ubuntu-22.04
-            bundles: deb,rpm,appimage
+            runner: ubuntu-24.04
+            bundles: deb,rpm
           - arch: arm64
             runner: ubuntu-24.04-arm
             bundles: deb,rpm
@@ -122,3 +122,106 @@ jobs:
         run: |
           pnpm tauri build --config src-tauri/tauri.linux.conf.json --bundles ${{ matrix.bundles }}
           find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
+
+  linux-installed-smoke:
+    name: Linux (Ubuntu 24.04 x64) Installed .deb Runtime Smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri v2, desktop runtime, keyring, AppArmor & Polkit dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            libssl-dev \
+            libdbus-1-dev \
+            libxdo-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            bubblewrap \
+            fakeroot \
+            file \
+            xvfb \
+            dbus-x11 \
+            gnome-keyring \
+            libsecret-tools \
+            libglib2.0-bin \
+            apparmor \
+            polkitd \
+            pkexec
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-installed-smoke-x64
+          workspaces: |
+            core -> core/target
+            guest/near -> guest/near/target
+            guest/sender -> guest/sender/target
+            windows/src-tauri -> windows/src-tauri/target
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+
+      - name: Stage pinned Linux CLI, sidecars, Tor Expert Bundle & llama.cpp CPU runtime
+        run: |
+          ./scripts/linux/stage-sidecars.sh --stage-llama --llama-backend cpu
+          ls -la windows/src-tauri/binaries windows/src-tauri/target/cloud-binaries windows/src-tauri/target/llama-runtime
+
+      - name: Build Tauri frontend
+        working-directory: windows
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build pinned Linux release .deb
+        working-directory: windows
+        env:
+          NO_STRIP: "true"
+        run: |
+          pnpm tauri build \
+            --config src-tauri/tauri.linux.conf.json \
+            --config src-tauri/tauri.linux.release.conf.json \
+            --bundles deb
+          find src-tauri/target/release/bundle -maxdepth 3 -type f -ls
+
+      - name: Install built .deb package (tests deb.depends + postinst AppArmor reload)
+        run: |
+          DEB_FILE="$(ls windows/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          echo "Installing ./${DEB_FILE}"
+          sudo apt-get install -y "./${DEB_FILE}"
+          dpkg -L regents-cloak
+
+      - name: Run real installed-Linux desktop runtime verification (.deb)
+        run: |
+          ./scripts/linux/verify-installed-linux.sh \
+            --report linux-installed-smoke-report.json
+          cat linux-installed-smoke-report.json
+
+      - name: Upload installed-Linux smoke verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-installed-smoke-report
+          path: linux-installed-smoke-report.json
+          if-no-files-found: warn

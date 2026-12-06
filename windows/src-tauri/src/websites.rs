@@ -125,6 +125,7 @@ pub async fn start_website_import(
     };
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW for this console helper.
+    cloak_core::configure_child_death_signal(command.as_std_mut());
     let child = command
         .args(["--url", url.as_str()])
         .stdin(Stdio::piped())
