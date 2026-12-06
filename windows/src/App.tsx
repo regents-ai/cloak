@@ -412,20 +412,41 @@ function MainShell() {
     }
   };
 
+  /** The start under way or stopping, so the next one begins after it (`Chat.canAutoStart`). */
+  const cloakStarts = useRef<Promise<unknown>>(Promise.resolve());
+
   /**
    * Starts Tor, then the Sealed VM: Chat's start before a send that needs Cloak (the Mac's
-   * `Chat.startThen`), and the Start beside a closed door in Connected Apps.
+   * `Chat.startThen`), and the Start beside a closed door in Connected Apps. Chat's Stop (`stop`)
+   * starts nothing more and, once the part starting has started, stops what this start brought up,
+   * the Sealed VM first, as the Mac's Pause during a start (`Chat.stopAutoStart`).
    */
-  const handleStartCloak = async () => {
-    try {
-      let status = await cloakIpc.getPhase3RuntimeStatus();
-      if (status.torState !== "running") status = await cloakIpc.startTorDaemon();
-      if (status.vmState !== "running") status = await cloakIpc.startZkapiVm();
-      setPhase3Status(status);
-    } catch (err) {
-      setPhase3Status(await cloakIpc.getPhase3RuntimeStatus());
-      throw err;
-    }
+  const handleStartCloak = (stop?: AbortSignal): Promise<void> => {
+    const run = cloakStarts.current.then(async () => {
+      let torStarted = false;
+      let vmStarted = false;
+      try {
+        let status = await cloakIpc.getPhase3RuntimeStatus();
+        if (status.torState !== "running" && !stop?.aborted) {
+          status = await cloakIpc.startTorDaemon();
+          torStarted = true;
+        }
+        if (status.vmState !== "running" && !stop?.aborted) {
+          status = await cloakIpc.startZkapiVm();
+          vmStarted = true;
+        }
+        if (stop?.aborted) {
+          if (vmStarted) status = await cloakIpc.stopZkapiVm();
+          if (torStarted) status = await cloakIpc.stopTorDaemon();
+        }
+        setPhase3Status(status);
+      } catch (err) {
+        setPhase3Status(await cloakIpc.getPhase3RuntimeStatus());
+        throw err;
+      }
+    });
+    cloakStarts.current = run.catch(() => undefined);
+    return run;
   };
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
