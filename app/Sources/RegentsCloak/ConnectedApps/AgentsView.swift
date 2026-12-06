@@ -38,6 +38,7 @@ struct AgentsView: View {
     @State var showMoreSpendLimits = false
     @State var showCustomFirewallRules = false
     @State var showNeuralPIIFailurePolicy = false
+    @State var firewallDemoReport: SecretFirewallDemoReport?
     @State private var detectedTools: [DetectedCodingTool] = []
     private struct WiredTool: Sendable {
         let registeredID: UUID?

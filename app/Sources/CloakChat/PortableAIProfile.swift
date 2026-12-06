@@ -81,6 +81,7 @@ public struct AIProfileItem: Identifiable, Codable, Equatable, Hashable, Sendabl
         case claude
         case memory
         case voiceNote
+        case privateInbox
 
         public var label: String {
             switch self {
@@ -89,6 +90,7 @@ public struct AIProfileItem: Identifiable, Codable, Equatable, Hashable, Sendabl
             case .claude: "Claude export"
             case .memory: "Local memory"
             case .voiceNote: "Voice note"
+            case .privateInbox: "Private Inbox"
             }
         }
     }

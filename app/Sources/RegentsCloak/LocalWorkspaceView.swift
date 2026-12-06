@@ -11,28 +11,30 @@ struct LocalWorkspaceView: View {
 
     private enum Page: String, CaseIterable, Identifiable {
         case overview = "Overview"
+        case activity = "Activity"
         case library = "Library"
+        case inbox = "Private Inbox"
         case aiProfile = "AI Profile"
         case memoryProjects = "Memory & Projects"
+        case recipes = "Recipes"
+        case media = "Media"
         case permissions = "Permissions"
-        case voice = "Voice Inbox"
-        case recipes = "Recipes & offline"
-        case media = "Media search"
-        case datasets = "Offline data"
-        case archive = "Export & restore"
+        case datasets = "Offline Data"
+        case archive = "Backup & Restore"
 
         var id: Self { self }
 
         var symbol: String {
             switch self {
             case .overview: "laptopcomputer"
+            case .activity: "waveform.path.ecg"
             case .library: "books.vertical"
+            case .inbox: "tray.and.arrow.down"
             case .aiProfile: "person.text.rectangle"
             case .memoryProjects: "tray.full"
-            case .permissions: "hand.raised"
-            case .voice: "waveform"
             case .recipes: "list.bullet.rectangle"
             case .media: "photo.on.rectangle"
+            case .permissions: "hand.raised"
             case .datasets: "externaldrive"
             case .archive: "lock.doc"
             }
@@ -42,44 +44,62 @@ struct LocalWorkspaceView: View {
     @State private var page: Page? = .overview
     @State private var profileSummary = PortableAIProfileStore.shared.load()
     @State private var snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+    @State private var inboxPendingCount = PrivateInboxStore.shared.pendingCount()
     @State private var appleFMStatus = AppleFoundationEngine.currentStatus()
 
     var body: some View {
         NavigationSplitView {
-            List(Page.allCases.filter { $0 != .media || Places.isDev }, selection: $page) { item in
-                HStack(spacing: 6) {
-                    Label(item.rawValue, systemImage: item.symbol)
-                    if item == .aiProfile, profileSummary.pendingCount > 0 {
-                        Spacer()
-                        Text("\(profileSummary.pendingCount)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Color.orange.opacity(0.22), in: Capsule())
-                    } else if item == .permissions {
-                        let active = door.permissionCenter.activeGrants.count
-                        if active > 0 {
-                            Spacer()
-                            Text("\(active)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.green.opacity(0.22), in: Capsule())
-                        }
+            List(selection: $page) {
+                Section("Home") {
+                    sidebarRow(.overview)
+                    sidebarRow(.activity)
+                }
+                Section("Knowledge") {
+                    sidebarRow(.library)
+                    sidebarRow(.inbox)
+                    sidebarRow(.aiProfile)
+                    sidebarRow(.memoryProjects)
+                }
+                Section("Work") {
+                    sidebarRow(.recipes)
+                    if Places.isDev {
+                        sidebarRow(.media)
                     }
                 }
-                .sidebarHover(selected: page == item)
+                Section("Control & Backup") {
+                    sidebarRow(.permissions)
+                    sidebarRow(.datasets)
+                    sidebarRow(.archive)
+                }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 175, ideal: 195, max: 235)
+            .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 245)
         } detail: {
             switch page ?? .overview {
             case .overview:
                 overview
+            case .activity:
+                ActivityDashboardView(
+                    door: door,
+                    settings: chat.settings,
+                    openPermissions: { page = .permissions },
+                    openConnectedApps: { AppDelegate.current?.showAgents() }
+                )
             case .library:
                 LibraryAnswersView(chat: chat) {
                     AppDelegate.current?.showLocalModelsSettings(.models)
                 }
+            case .inbox:
+                PrivateInboxView(
+                    chat: chat,
+                    openInChat: { draft in
+                        AppDelegate.current?.openLocalChatWithDraft(draft)
+                    },
+                    openAIProfile: { page = .aiProfile },
+                    openModels: {
+                        AppDelegate.current?.showLocalModelsSettings(.models)
+                    }
+                )
             case .aiProfile:
                 AIProfileView(chat: chat) {
                     AppDelegate.current?.showLocalModelsSettings(.models)
@@ -90,17 +110,6 @@ struct LocalWorkspaceView: View {
                 PermissionsView(door: door, settings: chat.settings) {
                     AppDelegate.current?.showAgents()
                 }
-            case .voice:
-                VoiceNotesView(
-                    supervisor: chat.supervisor,
-                    downloads: chat.downloads,
-                    openInChat: { draft in
-                        AppDelegate.current?.openLocalChatWithDraft(draft)
-                    },
-                    openModels: {
-                        AppDelegate.current?.showLocalModelsSettings(.models)
-                    }
-                ).formStyle(.grouped)
             case .recipes:
                 RecipesWorkspaceView(
                     chat: chat,
@@ -130,16 +139,46 @@ struct LocalWorkspaceView: View {
                 LibraryArchiveView(settings: chat.settings)
             }
         }
-        .frame(minWidth: 820, minHeight: 520)
+        .frame(minWidth: 840, minHeight: 540)
         .onAppear { refreshCounts() }
         .onReceive(NotificationCenter.default.publisher(for: KnowledgeSnapshotCoordinator.notification)) { _ in
             refreshCounts()
         }
     }
 
+    private func sidebarRow(_ item: Page) -> some View {
+        HStack(spacing: 6) {
+            Label(item.rawValue, systemImage: item.symbol)
+            if item == .aiProfile, profileSummary.pendingCount > 0 {
+                Spacer()
+                sidebarBadge("\(profileSummary.pendingCount)", tint: .orange)
+            } else if item == .inbox, inboxPendingCount > 0 {
+                Spacer()
+                sidebarBadge("\(inboxPendingCount)", tint: .blue)
+            } else if item == .permissions {
+                let active = door.permissionCenter.activeGrants.count
+                if active > 0 {
+                    Spacer()
+                    sidebarBadge("\(active)", tint: .green)
+                }
+            }
+        }
+        .tag(item)
+        .sidebarHover(selected: page == item)
+    }
+
+    private func sidebarBadge(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(tint.opacity(0.22), in: Capsule())
+    }
+
     private func refreshCounts() {
         profileSummary = PortableAIProfileStore.shared.load()
         snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+        inboxPendingCount = PrivateInboxStore.shared.pendingCount()
         appleFMStatus = AppleFoundationEngine.currentStatus()
     }
 
@@ -261,14 +300,21 @@ struct LocalWorkspaceView: View {
                     LabeledContent("Active project", value: project.name)
                 }
                 LabeledContent("Version snapshots", value: snapshotCount.formatted())
+                LabeledContent("Private Inbox") {
+                    StatusPill(
+                        inboxPendingCount == 0 ? "Clear" : "\(inboxPendingCount) to triage",
+                        inboxPendingCount == 0 ? .ready : .attention
+                    )
+                }
                 LabeledContent("Agent permissions") {
                     let count = door.permissionCenter.activeGrants.count
                     StatusPill(count == 0 ? "None active" : "\(count) active", count == 0 ? .off : .ready)
                 }
                 HStack(spacing: 8) {
-                    Button("Open AI Profile") { page = .aiProfile }
-                    Button("Memory & Projects") { page = .memoryProjects }
+                    Button("Private Inbox") { page = .inbox }
+                    Button("AI Profile") { page = .aiProfile }
                     Button("Permissions") { page = .permissions }
+                    Button("Activity") { page = .activity }
                 }
             }
 

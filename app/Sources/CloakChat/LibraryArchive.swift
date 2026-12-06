@@ -27,6 +27,7 @@ public enum LibraryArchive {
         public let notesMemory: String
         public let projects: [ProjectProfile]
         public let recipes: [RenewalRecipe]
+        public let inboxItems: [PrivateInboxItem]?
         public let exportedAt: Date
 
         public init(
@@ -35,6 +36,7 @@ public enum LibraryArchive {
             notesMemory: String,
             projects: [ProjectProfile],
             recipes: [RenewalRecipe],
+            inboxItems: [PrivateInboxItem]? = nil,
             exportedAt: Date = .now
         ) {
             self.profile = profile
@@ -42,6 +44,7 @@ public enum LibraryArchive {
             self.notesMemory = notesMemory
             self.projects = projects
             self.recipes = recipes
+            self.inboxItems = inboxItems
             self.exportedAt = exportedAt
         }
 
@@ -51,6 +54,7 @@ public enum LibraryArchive {
                 && notesMemory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && projects.isEmpty
                 && recipes.isEmpty
+                && (inboxItems?.isEmpty ?? true)
         }
     }
 

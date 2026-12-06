@@ -5,11 +5,13 @@ public struct ImportedConversation: Identifiable, Equatable, Sendable {
     public enum Provider: String, Codable, Equatable, Sendable {
         case chatGPT
         case claude
+        case privateInbox
 
         public var label: String {
             switch self {
             case .chatGPT: "ChatGPT"
             case .claude: "Claude"
+            case .privateInbox: "Private Inbox"
             }
         }
 
@@ -17,6 +19,7 @@ public struct ImportedConversation: Identifiable, Equatable, Sendable {
             switch self {
             case .chatGPT: .chatGPT
             case .claude: .claude
+            case .privateInbox: .privateInbox
             }
         }
     }
@@ -230,6 +233,8 @@ public enum ConversationExportImporter {
                 conv = parseChatGPTConversation(item, fallbackID: "chatgpt-\(index)", detectSecrets: detectSecrets)
             case .claude:
                 conv = parseClaudeConversation(item, fallbackID: "claude-\(index)", detectSecrets: detectSecrets)
+            case .privateInbox:
+                conv = nil
             }
             if let conv, conv.userMessageCount > 0 {
                 if conv.hasSecretWarnings { totalSecretWarnings += 1 }

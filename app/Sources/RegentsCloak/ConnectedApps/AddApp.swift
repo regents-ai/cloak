@@ -77,6 +77,7 @@ struct AddApp: View {
     @State private var creation: Task<Void, Never>?
     @State private var name = ""
     @State private var preset: ClientPreset = .claudeCode
+    @State private var showContextMCP = false
 
     private static let quickNames = ["Claude Code", "Codex", "Grok Build", "OpenCode", "Goose"]
 
@@ -111,6 +112,15 @@ struct AddApp: View {
                     Text(guide.note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Context API (MCP) setup", isExpanded: $showContextMCP) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Copyable(text: contextMCPSnippet(pass: pass))
+                        Text("Gives \(name) scoped access to your Library, Portable AI Profile, Memory, and Projects once approved in Permissions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.top, 4)
                 }
                 Text("Copy the API key now. Cloak shows it only once. Rules… beside \(name) sets its route and spending limit.")
                     .font(.caption)
@@ -177,6 +187,22 @@ struct AddApp: View {
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel("App name")
             .onSubmit(add)
+    }
+
+    private func contextMCPSnippet(pass: String) -> String {
+        """
+        {
+          "mcpServers": {
+            "cloak-context": {
+              "type": "http",
+              "url": "\(door.contextMCPURL)",
+              "headers": {
+                "Authorization": "Bearer \(pass)"
+              }
+            }
+          }
+        }
+        """
     }
 
     private func add() {
