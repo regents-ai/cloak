@@ -499,7 +499,7 @@ const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   venice: "Venice promises not to keep your messages. Uses your Venice key.",
   tempo: "Paid from your Tempo wallet.",
   zkapi:
-    "Each message uses a fresh pass that can't be linked to your deposit or to each other. Reworded on this PC, sent through Tor.",
+    "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent through Tor.",
 };
 
 /** The question, and the local answer when asked for, as the Mac carries them (`CloudRequestInspector.swift:277`). */

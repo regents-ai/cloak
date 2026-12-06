@@ -171,6 +171,19 @@ function keepOnly(chats: Chats, stay: (chat: Chat) => boolean): Chats {
   return list.some(c => c.id === chats.openId) ? { ...chats, list } : openEmpty({ ...chats, list });
 }
 
+/**
+ * Removes one chat. If it was open, the chat that takes its place in the list opens,
+ * else the one above it (`Chat.swift:1342`), else the empty chat.
+ */
+function without(chats: Chats, id: string): Chats {
+  if (chats.openId !== id) return keepOnly(chats, c => c.id !== id);
+  const listed = chats.list.filter(c => !isEmptyChat(c));
+  const at = listed.findIndex(c => c.id === id);
+  const next = listed[at + 1] ?? listed[at - 1];
+  const list = chats.list.filter(c => c.id !== id);
+  return next ? { ...chats, list, openId: next.id } : openEmpty({ ...chats, list });
+}
+
 export function useChatHistory() {
   const [chats, setChats] = useState(() => openEmpty({ list: [], openId: "", saving: false, busy: true }));
   const [error, setError] = useState("");
@@ -304,7 +317,7 @@ export function useChatHistory() {
   async function remove(id: string): Promise<boolean> {
     const chat = find(id);
     if (!chat || latest.current.busy) return false;
-    commit(s => keepOnly(s, c => c.id !== id));
+    commit(s => without(s, id));
     try {
       await write(() => cloakIpc.deleteChat(id));
       forgetAttachments([chat]);
