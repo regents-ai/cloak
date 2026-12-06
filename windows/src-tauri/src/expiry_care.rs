@@ -649,7 +649,7 @@ try { \
     'Cleared' \
   } else { \
     $setting = [string]$notifier.Setting; \
-    if ($setting -ne 'Enabled') { \
+    if ($setting -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')) { \
       $setting \
     } else { \
       foreach ($r in $items) { \

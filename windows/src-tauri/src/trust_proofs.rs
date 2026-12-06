@@ -1354,13 +1354,13 @@ try { \
   [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
   $setting = [string]$notifier.Setting; \
-  if ($setting -eq 'Enabled') { \
+  if ($setting -in @('DisabledForApplication','DisabledForUser','DisabledByGroupPolicy','DisabledByManifest')) { \
+    $setting \
+  } else { \
     $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
     $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text>Test alert</text><text>Windows can show alerts from Cloak.</text></binding></visual></toast>'); \
     $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml)); \
     'Accepted' \
-  } else { \
-    $setting \
   } \
 } catch { \
   'Error: ' + $_.Exception.Message \

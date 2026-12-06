@@ -1,8 +1,6 @@
 use super::{CloakRuntime, noted};
 use cloak_core::rag::media::{MediaCollection, digest, file_digest};
-#[cfg(windows)]
-use serde::Deserialize;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 use std::collections::BTreeMap;
 use std::{
@@ -163,11 +161,27 @@ pub struct Search {
     matches: Vec<Match>,
     skipped: usize,
 }
-#[cfg(windows)]
-#[derive(Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Deserialize)]
 struct Rank {
     id: String,
     score: f64,
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum WorkerOutput {
+    Object { ranked: Vec<Rank> },
+    List(Vec<Rank>),
+}
+impl WorkerOutput {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn into_ranked(self) -> Vec<Rank> {
+        match self {
+            Self::Object { ranked } => ranked,
+            Self::List(ranked) => ranked,
+        }
+    }
 }
 #[cfg(windows)]
 struct Staged {
@@ -231,9 +245,12 @@ pub async fn search_windows_media(
                         .into(),
                 );
             }
-            let bytes = serde_json::to_vec(
-                &serde_json::json!({"query":query,"ids":sources.keys().collect::<Vec<_>>()}),
-            )
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "query": query,
+                "ids": sources.keys().collect::<Vec<_>>(),
+                "cached": {},
+                "retain": [],
+            }))
             .map_err(noted("media", UNSTAGED))?;
             fs::write(scratch.path().join("request.json"), bytes)
                 .map_err(noted("media", UNSTAGED))?;
@@ -297,11 +314,12 @@ pub async fn search_windows_media(
         if *revoked.borrow() || collection(&runtime, &folder_id)? != root {
             return Err("The selected collection changed.".into());
         }
-        let ranked: Vec<Rank> = serde_json::from_slice(
+        let ranked: Vec<Rank> = serde_json::from_slice::<WorkerOutput>(
             &fs::read(scratch.path().join("result.json"))
                 .map_err(|_| "Media search produced no result.")?,
         )
-        .map_err(|_| "Unreadable media results.")?;
+        .map_err(|_| "Unreadable media results.")?
+        .into_ranked();
         let mut remaining = sources;
         let mut matches = vec![];
         for item in ranked {
@@ -350,4 +368,26 @@ pub async fn open_windows_media(
         return Err("The selected collection changed.".into());
     }
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkerOutput;
+
+    #[test]
+    fn worker_output_parses_object_and_legacy_array() {
+        let obj: WorkerOutput = serde_json::from_str(
+            r#"{"ranked":[{"id":"0","score":0.91},{"id":"1","score":0.22}],"embedded":{"0":[0.1]}}"#,
+        )
+        .expect("parse search.cjs object response");
+        let ranked = obj.into_ranked();
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].id, "0");
+
+        let legacy: WorkerOutput = serde_json::from_str(r#"[{"id":"2","score":0.5}]"#)
+            .expect("parse legacy array response");
+        let legacy_ranked = legacy.into_ranked();
+        assert_eq!(legacy_ranked.len(), 1);
+        assert_eq!(legacy_ranked[0].id, "2");
+    }
 }

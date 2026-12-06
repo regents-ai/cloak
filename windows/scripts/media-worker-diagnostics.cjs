@@ -33,14 +33,14 @@ async function run(ps,env,script) {
 async function diagnose(assets,proofDir) {
   const pack=path.join(process.env.LOCALAPPDATA,'Regents','Cloak','qvac-media-v1');
   const manifest=await fs.readFile(path.join(pack,'files.sha256'));
-  if(crypto.createHash('sha256').update(manifest).digest('hex')!=='c7386e109342cb7dd1788620dade0d824eb3c0a3e364d402e414d08b9bb8c052')throw Error('No verified complete installed Windows pack.');
+  if(crypto.createHash('sha256').update(manifest).digest('hex')!=='987d072b742e0b1de0f9eff0be1e600216faa75f3bf2c1b04984b54c7e85dda8')throw Error('No verified complete installed Windows pack.');
   const launcher=await fs.readFile(path.join(assets,'media-appcontainer.ps1'),'utf8');
   const scratch=await fs.mkdtemp(path.join(os.tmpdir(),'cloak-qa-media-'));
   const proof={};
   try {
     const names=['asset-a.png','asset-b.png','asset-c.wav'];
     for(const [i,name] of names.entries())await fs.copyFile(path.join(assets,'workspace-media',name),path.join(scratch,String(i)));
-    await fs.writeFile(path.join(scratch,'request.json'),JSON.stringify({query:'a colorful donut pie chart',ids:['0','1','2']}));
+    await fs.writeFile(path.join(scratch,'request.json'),JSON.stringify({query:'a colorful donut pie chart',ids:['0','1','2'],cached:{},retain:[]}));
     const env={CLOAK_MEDIA_PACK:pack,CLOAK_MEDIA_SCRATCH:scratch};
     for(const name of ['SystemRoot','WINDIR','TEMP','TMP','LOCALAPPDATA','USERPROFILE','ProgramFiles','ProgramFiles(x86)','COMSPEC','SystemDrive']){
       if(process.env[name])env[name]=process.env[name];
