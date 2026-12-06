@@ -840,6 +840,14 @@ impl PrivacyShield {
         all
     }
 
+    /// The refusal of a request in which secrets of `kinds` were found, so nothing was sent.
+    pub fn secret_blocked_message(kinds: &[String]) -> String {
+        format!(
+            "Blocked before sending: detected {} in outbound request. Nothing sent. Remove the secret and retry.",
+            kinds.join(", ")
+        )
+    }
+
     /// Deterministically scrubs every detected secret string across an outbound JSON payload
     /// and re-scans the serialized output to prove zero secrets remain.
     /// Returns `None` (fail closed) if the payload cannot be cleanly parsed or any secret remains.
@@ -883,12 +891,9 @@ impl PrivacyShield {
                     let findings = Self::detect_secrets(&raw);
                     if !findings.is_empty() {
                         let kinds: Vec<String> = findings.into_iter().map(|f| f.kind).collect();
-                        let summary = kinds.join(", ");
                         return Err(PrivacyShieldError::SecretBlocked {
+                            message: Self::secret_blocked_message(&kinds),
                             kinds,
-                            message: format!(
-                                "Blocked before sending: detected {summary} in outbound request. Nothing sent. Remove the secret and retry."
-                            ),
                         });
                     }
                 }
@@ -907,12 +912,9 @@ impl PrivacyShield {
             }
             if !findings.is_empty() {
                 let kinds: Vec<String> = findings.into_iter().map(|f| f.kind).collect();
-                let summary = kinds.join(", ");
                 return Err(PrivacyShieldError::SecretBlocked {
+                    message: Self::secret_blocked_message(&kinds),
                     kinds,
-                    message: format!(
-                        "Blocked before sending: detected {summary} in outbound request. Nothing sent. Remove the secret and retry."
-                    ),
                 });
             }
         }

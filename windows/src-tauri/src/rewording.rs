@@ -16,10 +16,11 @@ use cloak_core::{
 };
 use cloak_door::rewrite;
 use cloak_door::{
-    ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, locate_llama_server,
+    ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, Reworder,
+    locate_llama_server,
 };
 use tauri::{AppHandle, State};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use uuid::Uuid;
 
 use crate::contract::{RewordOutcomeDto, RewordingModelDto, RewordingModelState};
@@ -117,6 +118,29 @@ impl CloakRuntime {
             },
         );
         outcome
+    }
+
+    /// Hands the door this rewording model, as the Mac's app hands its door the supervisor's
+    /// rewrite (`RegentsCloakApp.swift:454`), so what connected apps and agent tasks send to a
+    /// provider that rewords is reworded on this PC first. An app that hangs up on its request
+    /// cancels the rewrite, as Chat's Cancel does.
+    pub fn reword_at_the_door(self: &Arc<Self>) {
+        let runtime = Arc::downgrade(self);
+        let reword: Reworder = Arc::new(move |texts: Vec<String>| {
+            let runtime = runtime.clone();
+            Box::pin(async move {
+                let runtime = runtime.upgrade().ok_or(RewriteStop::Stopped)?;
+                let (_hang_up, hung_up) = oneshot::channel::<()>();
+                let rewrite = tokio::spawn(async move {
+                    let cancel = async {
+                        let _ = hung_up.await;
+                    };
+                    runtime.reword(&texts, cancel).await
+                });
+                rewrite.await.unwrap_or(Err(RewriteStop::Stopped))
+            })
+        });
+        self.door_state.set_reworder(reword);
     }
 
     /// The worker's base URL, once it runs: started here when it isn't, with every pinned file

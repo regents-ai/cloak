@@ -30,12 +30,17 @@ pub fn generate_app_api_key() -> String {
     format!("cloak-{}", hex::encode(bytes))
 }
 
-/// Computes the 32-byte SHA-256 fingerprint of an API key.
-pub fn hash_api_key(key: &str) -> [u8; 32] {
-    let digest = Sha256::digest(key.as_bytes());
+/// The 32-byte SHA-256 digest of `bytes`.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let digest = Sha256::digest(bytes);
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     out
+}
+
+/// Computes the 32-byte SHA-256 fingerprint of an API key.
+pub fn hash_api_key(key: &str) -> [u8; 32] {
+    sha256(key.as_bytes())
 }
 
 /// Constant-time byte-slice equality (never short-circuits on first differing byte).

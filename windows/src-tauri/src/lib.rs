@@ -6494,6 +6494,7 @@ fn setup_tray(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
+    runtime.reword_at_the_door();
     let clipboard_guard = Arc::new(clipboard_guard::ClipboardGuardState::default());
 
     tauri::Builder::default()

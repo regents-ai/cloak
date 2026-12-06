@@ -229,7 +229,7 @@ impl DoorRoute {
     /// as the Mac's V chats are, and Venice and Boundless, as its Token Inference chats are
     /// (`Chat.swift:9`). Local AI and NEAR take it as written.
     pub fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Zkapi)
+        cloak_core::DoorRoute::from(self).rewords()
     }
 
     /// How a turn on this route is paid for, and in what detail; a Venice turn as

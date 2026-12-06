@@ -1,13 +1,23 @@
 //! A chat request as the door takes it, checked as the Mac's `Asked.read`
-//! checks it (`CloakDoor/Asked.swift:73`), the body that goes to the
-//! provider (`Asked.body`, `:163`), and the answer as the app asked for it
+//! checks it (`CloakDoor/Asked.swift:73`), its messages reworded as the Mac's
+//! `Memory.rewrite` rewords them (`:244`), the body that goes to the provider
+//! (`Asked.body`, `:163`), and the answer as the app asked for it
 //! (`Asked.answer`, `:281`).
+//!
+//! On a provider that rewords, every message whose role is "user" is reworded,
+//! or replayed as reworded before; none is sent as written. Its text is a
+//! string content, or each of its non-blank text parts; its image, audio and
+//! file parts, and a message with no text, go as they are. Every other
+//! message, system, developer, assistant and tool, goes as the app sent it.
 
 use axum::http::StatusCode;
+use cloak_core::sha256;
 use serde_json::{Map, Value, json};
 
+use crate::cloud::cloak_stopped;
 use crate::error::DoorFailure;
-use crate::rewrite::{MAX_CHARACTERS, grouped};
+use crate::rewrite::{MAX_CHARACTERS, RewriteStop, characters, grouped};
+use crate::server::Reworder;
 
 /// The roles the provider takes (`Asked.roles`).
 const ROLES: [&str; 6] = [
@@ -20,17 +30,37 @@ const ROLES: [&str; 6] = [
 ];
 /// The most messages in one request (`Asked.maxMessages`).
 const MAX_MESSAGES: usize = 4096;
+/// The most a conversation's user messages may come to as reworded (`Asked.maxTranscript`).
+const MAX_TRANSCRIPT: usize = 8 << 20;
 
 /// What the door reads from a chat request.
 pub(crate) struct Asked {
     pub model: String,
     /// The app asked for server-sent events.
     pub streaming: bool,
+    messages: Vec<Message>,
+}
+
+/// One message of a request (`Asked.Message`).
+struct Message {
+    value: Value,
+    /// SHA-256 of the message as it is written back.
+    digest: [u8; 32],
+    user: bool,
+    /// A user message's texts; `None` when it has none, or is not a user's.
+    draft: Option<Draft>,
+}
+
+/// One user message's texts to reword (`Asked.Draft`).
+struct Draft {
+    /// Where the texts are among the content's parts; `None` when the content is one string.
+    indices: Option<Vec<usize>>,
+    texts: Vec<String>,
 }
 
 impl Asked {
     pub fn read(bytes: &[u8]) -> Result<Self, DoorFailure> {
-        let Ok(Value::Object(values)) = serde_json::from_slice::<Value>(bytes) else {
+        let Ok(Value::Object(mut values)) = serde_json::from_slice::<Value>(bytes) else {
             return Err(DoorFailure::invalid("The body must be a JSON object."));
         };
         let model = match values.get("model") {
@@ -39,11 +69,11 @@ impl Asked {
             }
             _ => return Err(DoorFailure::invalid("model is required.")),
         };
-        let messages = match values.get("messages") {
+        let items = match values.remove("messages") {
             Some(Value::Array(items)) if !items.is_empty() => items,
             _ => return Err(DoorFailure::invalid("messages must be a nonempty array.")),
         };
-        if messages.len() > MAX_MESSAGES {
+        if items.len() > MAX_MESSAGES {
             return Err(DoorFailure::invalid(
                 "At most 4,096 messages go in one request.",
             ));
@@ -67,36 +97,59 @@ impl Asked {
                 "Cloak stores nothing with the provider. Leave store out.",
             ));
         }
-        for message in messages {
-            let role = message
-                .get("role")
-                .and_then(Value::as_str)
-                .filter(|role| !role.is_empty())
-                .ok_or_else(|| DoorFailure::invalid("Each message needs a role."))?;
-            if !ROLES.contains(&role) {
-                return Err(DoorFailure::invalid(format!(
-                    "The role {role} is not one the provider takes."
-                )));
-            }
-            if role == "user" {
-                select(message)?;
-            }
-        }
-        Ok(Self { model, streaming })
+        let messages = items
+            .into_iter()
+            .map(|value| {
+                let role = value
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .filter(|role| !role.is_empty())
+                    .ok_or_else(|| DoorFailure::invalid("Each message needs a role."))?;
+                if !ROLES.contains(&role) {
+                    return Err(DoorFailure::invalid(format!(
+                        "The role {role} is not one the provider takes."
+                    )));
+                }
+                let user = role == "user";
+                let draft = if user { select(&value)? } else { None };
+                let digest = sha256(&serde_json::to_vec(&value).unwrap_or_default());
+                Ok(Message {
+                    value,
+                    digest,
+                    user,
+                    draft,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            model,
+            streaming,
+            messages,
+        })
+    }
+
+    /// The user messages with text to reword.
+    pub fn drafts(&self) -> usize {
+        self.messages.iter().filter(|message| message.draft.is_some()).count()
     }
 }
 
 /// The Mac's `Asked.select` (`CloakDoor/Asked.swift:113`) on one user
 /// message: its content is text or a list of parts; each part is text, an
 /// image or a file carried in the request itself, or audio; and its texts
-/// hold at most 10,000 characters, counted as Unicode scalars.
-fn select(message: &Value) -> Result<(), DoorFailure> {
-    let texts = match message.get("content") {
-        Some(Value::String(text)) => vec![text],
-        Some(Value::Null) => return Ok(()),
+/// hold at most 10,000 characters, counted as Unicode scalars. Its non-blank
+/// texts, or `None` when it has none.
+fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
+    let draft = match message.get("content") {
+        Some(Value::String(text)) if text.trim().is_empty() => return Ok(None),
+        Some(Value::String(text)) => Draft {
+            indices: None,
+            texts: vec![text.clone()],
+        },
+        Some(Value::Null) => return Ok(None),
         Some(Value::Array(parts)) => {
-            let mut texts = Vec::new();
-            for part in parts {
+            let (mut indices, mut texts) = (Vec::new(), Vec::new());
+            for (index, part) in parts.iter().enumerate() {
                 let Value::Object(part) = part else {
                     return Err(DoorFailure::invalid(
                         "Each part of a message must be an object.",
@@ -104,7 +157,11 @@ fn select(message: &Value) -> Result<(), DoorFailure> {
                 };
                 match part.get("type").and_then(Value::as_str) {
                     Some("text") => match part.get("text") {
-                        Some(Value::String(text)) => texts.push(text),
+                        Some(Value::String(text)) if text.trim().is_empty() => {}
+                        Some(Value::String(text)) => {
+                            indices.push(index);
+                            texts.push(text.clone());
+                        }
                         _ => return Err(DoorFailure::invalid("Each text part needs its text.")),
                     },
                     Some("image_url") => {
@@ -139,7 +196,13 @@ fn select(message: &Value) -> Result<(), DoorFailure> {
                     }
                 }
             }
-            texts
+            if texts.is_empty() {
+                return Ok(None);
+            }
+            Draft {
+                indices: Some(indices),
+                texts,
+            }
         }
         _ => {
             return Err(DoorFailure::invalid(
@@ -147,15 +210,104 @@ fn select(message: &Value) -> Result<(), DoorFailure> {
             ));
         }
     };
-    let characters: usize = texts
-        .iter()
-        .filter(|text| !text.trim().is_empty())
-        .map(|text| text.chars().count())
-        .sum();
-    if characters > MAX_CHARACTERS {
-        return Err(too_long(characters));
+    let count = characters(&draft.texts);
+    if count > MAX_CHARACTERS {
+        return Err(too_long(count));
     }
-    Ok(())
+    Ok(Some(draft))
+}
+
+impl Draft {
+    /// `message` with each of these texts in its place reworded, everything else as written
+    /// (`Draft.message`); `None` unless there is one reworded text for each text.
+    fn message(&self, message: &Value, reworded: Vec<String>) -> Option<Value> {
+        if reworded.len() != self.texts.len() {
+            return None;
+        }
+        let mut message = message.clone();
+        let content = message.get_mut("content")?;
+        match &self.indices {
+            None => *content = Value::String(reworded.into_iter().next()?),
+            Some(indices) => {
+                for (&index, text) in indices.iter().zip(reworded) {
+                    *content.get_mut(index)?.get_mut("text")? = Value::String(text);
+                }
+            }
+        }
+        Some(message)
+    }
+}
+
+/// What the door remembers of one app's, or one agent conversation's, last request, in
+/// memory only (`Memory`): each message's digest, and each user message as it was sent,
+/// reworded. No message as written is kept.
+#[derive(Default)]
+pub(crate) struct Memory {
+    transcript: Vec<Entry>,
+}
+
+struct Entry {
+    digest: [u8; 32],
+    /// The user message as sent; `None` for any other.
+    user: Option<Value>,
+}
+
+impl Memory {
+    /// `Memory.rewrite`: each user message replayed as reworded before when the last
+    /// request's messages begin this one, else reworded through `reword`, one call per
+    /// message; every other message as written. Returns the messages to send; the transcript
+    /// after them is kept only once every message is done.
+    pub async fn rewrite(
+        &mut self,
+        asked: &Asked,
+        reword: &Reworder,
+    ) -> Result<Vec<Value>, DoorFailure> {
+        let continues = self.transcript.len() <= asked.messages.len()
+            && self
+                .transcript
+                .iter()
+                .zip(&asked.messages)
+                .all(|(entry, message)| entry.digest == message.digest);
+        let (mut messages, mut transcript, mut size) = (Vec::new(), Vec::new(), 0);
+        for (index, message) in asked.messages.iter().enumerate() {
+            if !message.user {
+                messages.push(message.value.clone());
+                transcript.push(Entry {
+                    digest: message.digest,
+                    user: None,
+                });
+                continue;
+            }
+            let replay = continues
+                .then(|| self.transcript.get(index))
+                .flatten()
+                .and_then(|entry| entry.user.clone());
+            let user = match (replay, &message.draft) {
+                (Some(replay), _) => replay,
+                (None, Some(draft)) => {
+                    let reworded = reword(draft.texts.clone()).await?;
+                    draft
+                        .message(&message.value, reworded)
+                        .ok_or(RewriteStop::Refused)?
+                }
+                // No text to reword: an empty message, or images, audio and files only.
+                (None, None) => message.value.clone(),
+            };
+            size += serde_json::to_vec(&user).unwrap_or_default().len();
+            if size > MAX_TRANSCRIPT {
+                return Err(DoorFailure::invalid(
+                    "The conversation is over 8 MiB as reworded.",
+                ));
+            }
+            messages.push(user.clone());
+            transcript.push(Entry {
+                digest: message.digest,
+                user: Some(user),
+            });
+        }
+        self.transcript = transcript;
+        Ok(messages)
+    }
 }
 
 /// The daemon's words for a message over decision 6's cap (`Failure.tooLong`).
@@ -169,6 +321,36 @@ fn too_long(characters: usize) -> DoorFailure {
             grouped(MAX_CHARACTERS)
         ),
     )
+}
+
+/// A rewrite that ended without reworded texts, so nothing was sent
+/// (`Failure.init(_: RewriteStop)`, `CloakDoor/Failure.swift:60`).
+impl From<RewriteStop> for DoorFailure {
+    fn from(stop: RewriteStop) -> Self {
+        match stop {
+            RewriteStop::TooLong(characters) => too_long(characters),
+            RewriteStop::TimedOut => Self::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "rewrite_timed_out",
+                "Rewording on this PC took too long, so nothing was sent.",
+            ),
+            RewriteStop::Refused => Self::new(
+                StatusCode::BAD_GATEWAY,
+                "rewrite_failed",
+                "Rewording on this PC gave no usable text, so nothing was sent.",
+            ),
+            RewriteStop::Cancelled | RewriteStop::Stopped => cloak_stopped(),
+        }
+    }
+}
+
+/// The request with `messages` in place of its own.
+pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>, DoorFailure> {
+    let Ok(Value::Object(mut members)) = serde_json::from_slice::<Value>(body) else {
+        return Err(DoorFailure::invalid("The body must be a JSON object."));
+    };
+    members.insert("messages".to_string(), Value::Array(messages));
+    Ok(serde_json::to_vec(&members).unwrap_or_default())
 }
 
 /// The body that goes to the provider: the request with the model Cloak
