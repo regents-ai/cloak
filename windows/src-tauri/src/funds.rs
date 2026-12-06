@@ -1,4 +1,4 @@
-//! Windows Funds IPC commands (plan rows 69, 71, 72, 73, 74, 77, 78, 79, 80, 81, 82, 130).
+//! Windows Funds IPC commands (plan rows 69, 71, 72, 73, 74, 77, 78, 79, 80, 81, 82, 130, 132).
 //!
 //! Every wallet-reading or value-moving command fails closed until local wallet terms
 //! are accepted (`wallet_terms_accepted`) and `SecurityProfile` + `SpendPolicy` allow
@@ -8,15 +8,16 @@ use std::sync::Arc;
 
 use chrono::{SecondsFormat, Utc};
 use cloak_core::{
-    CURRENT_WALLET_TERMS_VERSION, CloakConfig, DoorRoute, PaymentNetworkId, SecurityProfile,
-    WalletKind,
+    CURRENT_WALLET_TERMS_VERSION, CloakConfig, DoorRoute, GatewayTransferRecord, PaymentNetworkId,
+    PendingCctpBurn, SecurityProfile, WalletKind,
 };
 use cloak_door::{
-    ArcTransferReceipt, BoundlessWithdrawReceipt, CircleGatewayDepositReceipt,
-    CircleGatewayEstimate, CircleGatewayStatus, CircleGatewayTransferReceipt, DoorFailure, PayPress,
-    PayQuote, PayRoute, SenderSidecarClient, VeniceClient, VeniceStop, VeniceStopKind, VeniceTopUp,
-    WithdrawalFeeEstimate, ZkApiClient, ZkApiState, ZkApiWallet, fresh_64_hex_identity,
-    press_stop_words, quote_went_stale, read_stop_words, recommended_gateway_max_fee,
+    ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation, CircleCctpBurnReceipt,
+    CircleCctpMintReceipt, CircleGatewayDepositReceipt, CircleGatewayEstimate, CircleGatewayStatus,
+    CircleGatewayTransferReceipt, DoorFailure, PayPress, PayQuote, PayRoute, SenderSidecarClient,
+    VeniceClient, VeniceStop, VeniceStopKind, VeniceTopUp, WithdrawalFeeEstimate, ZkApiClient,
+    ZkApiState, ZkApiWallet, fresh_64_hex_identity, is_tx_hash, press_stop_words,
+    quote_went_stale, read_stop_words, recommended_gateway_max_fee,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -635,14 +636,17 @@ pub async fn circle_gateway_transfer(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])?;
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    payment_helper(&runtime)
+    let receipt = payment_helper(&runtime)
         .await?
         .circle_gateway_transfer(&key, &recipient, amount_micro_usd, max_fee_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))
+        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))?;
+    keep_gateway_bridge(&runtime, &recipient, amount_micro_usd, &receipt)?;
+    Ok(receipt)
 }
 
-/// Reads where a Circle Gateway bridge has got to (`ArcMode.checkGatewayTransferStatus`).
+/// Reads where a Circle Gateway bridge has got to and keeps it
+/// (`ArcMode.checkGatewayTransferStatus`).
 #[tauri::command]
 pub async fn circle_gateway_status(
     transfer_id: String,
@@ -650,11 +654,273 @@ pub async fn circle_gateway_status(
 ) -> Result<CircleGatewayStatus, AppError> {
     let cfg = runtime.door_state.config();
     ensure_cloud_wallet(&cfg)?;
-    payment_helper(&runtime)
+    let status = payment_helper(&runtime)
         .await?
         .circle_gateway_status(&transfer_id)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))
+        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+    keep_gateway_status(&runtime, &transfer_id, &status)?;
+    Ok(status)
+}
+
+/// Keeps a Gateway bridge Circle gave a number, so its Check Status still
+/// works after Cloak closes (`ArcMode.bridgeArcToBaseViaGateway`).
+fn keep_gateway_bridge(
+    runtime: &CloakRuntime,
+    recipient: &str,
+    amount_micro_usd: u64,
+    receipt: &CircleGatewayTransferReceipt,
+) -> Result<(), AppError> {
+    let Some(transfer_id) = receipt.transfer_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    let status = if receipt.mint_tx_hash.is_some() { "completed" } else { "forwarding" };
+    runtime
+        .arc_bridge_journal
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .record_gateway_transfer(GatewayTransferRecord {
+            transfer_id: transfer_id.to_string(),
+            recipient: recipient.trim().to_string(),
+            amount_micro_units: amount_micro_usd,
+            fee_usdc: receipt.total_fee_usdc.clone(),
+            status: status.to_string(),
+            mint_tx_hash: receipt.mint_tx_hash.clone(),
+            created_at: Utc::now(),
+        })
+        .map_err(|_| {
+            AppError::Storage(
+                "The bridge was sent, but Cloak couldn't save it in your history. Check free space."
+                    .to_string(),
+            )
+        })
+}
+
+/// Keeps what Circle last said of a kept Gateway bridge.
+fn keep_gateway_status(
+    runtime: &CloakRuntime,
+    transfer_id: &str,
+    status: &CircleGatewayStatus,
+) -> Result<(), AppError> {
+    runtime
+        .arc_bridge_journal
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .update_gateway_status(transfer_id.trim(), &status.status, status.mint_tx_hash.clone())
+        .map(|_| ())
+        .map_err(|_| {
+            AppError::Storage(
+                "Couldn't save this transfer's status. Check free space, then try again.".to_string(),
+            )
+        })
+}
+
+/// A kept CCTP V2 burn, and whether Circle's last answer lets it mint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CctpBurnDto {
+    #[serde(flatten)]
+    pub burn: PendingCctpBurn,
+    pub ready: bool,
+}
+
+/// The Arc bridges Cloak keeps across restarts, newest first
+/// (`ArcBridgeJournal.Snapshot`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArcBridgesDto {
+    pub cctp_burns: Vec<CctpBurnDto>,
+    pub gateway_transfers: Vec<GatewayTransferRecord>,
+}
+
+/// Where a kept burn has got to with Circle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CctpBurnCheckDto {
+    pub status: String,
+    pub ready: bool,
+}
+
+fn arc_bridges(runtime: &CloakRuntime) -> Result<ArcBridgesDto, AppError> {
+    let journal = runtime.arc_bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+    let attestations = runtime.cctp_attestations.lock().map_err(|_| AppError::StateLock)?;
+    let kept = journal.snapshot();
+    Ok(ArcBridgesDto {
+        cctp_burns: kept
+            .pending_cctp_burns
+            .iter()
+            .map(|burn| CctpBurnDto {
+                ready: attestations
+                    .get(&burn.burn_tx_hash.to_ascii_lowercase())
+                    .is_some_and(CircleCctpAttestation::is_ready),
+                burn: burn.clone(),
+            })
+            .collect(),
+        gateway_transfers: kept.recent_gateway_transfers.clone(),
+    })
+}
+
+/// Lets a kept burn go, with Circle's attestation of it
+/// (`ArcMode.removeActivePendingCCTPBurn`).
+fn forget_cctp_burn(runtime: &CloakRuntime, burn_tx_hash: &str, failed: &str) -> Result<(), AppError> {
+    runtime
+        .cctp_attestations
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .remove(&burn_tx_hash.to_ascii_lowercase());
+    runtime
+        .arc_bridge_journal
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .remove_cctp_burn(burn_tx_hash)
+        .map_err(|_| AppError::Storage(failed.to_string()))
+}
+
+/// The Arc bridges Cloak keeps, so each can be checked after a restart.
+#[tauri::command]
+pub async fn list_arc_bridges(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ArcBridgesDto, AppError> {
+    ensure_wallet_terms(&runtime.door_state.config())?;
+    arc_bridges(&runtime)
+}
+
+/// Burns Arc USDC for `recipient` on Base and keeps the burn, so it can be
+/// minted even after Cloak closes (`ArcMode.bridgeArcToBaseViaCCTP`).
+#[tauri::command]
+pub async fn circle_cctp_burn(
+    recipient: String,
+    amount_micro_usd: u64,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<CircleCctpBurnReceipt, AppError> {
+    let cfg = runtime.door_state.config();
+    ensure_cloud_wallet(&cfg)?;
+    ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])?;
+    let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
+    let receipt = payment_helper(&runtime)
+        .await?
+        .circle_cctp_burn(&key, &recipient, amount_micro_usd)
+        .await
+        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))?;
+    runtime
+        .arc_bridge_journal
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .record_cctp_burn(PendingCctpBurn {
+            burn_tx_hash: receipt.burn_tx_hash.clone(),
+            recipient: receipt.recipient.clone(),
+            amount_micro_units: amount_micro_usd,
+            created_at: Utc::now(),
+        })
+        .map_err(|_| {
+            AppError::Storage(format!(
+                "The burn was sent, but Cloak couldn't save it. Check free space, then use Resume with {}.",
+                receipt.burn_tx_hash
+            ))
+        })?;
+    Ok(receipt)
+}
+
+/// Asks Circle whether a burn can mint. A burn Cloak does not keep yet, such
+/// as one sent before Cloak was reinstalled, is kept first
+/// (`ArcMode.recoverCCTPBurn`, `pollPendingCCTPAttestation`).
+#[tauri::command]
+pub async fn check_cctp_burn(
+    burn_tx_hash: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<CctpBurnCheckDto, AppError> {
+    let cfg = runtime.door_state.config();
+    ensure_cloud_wallet(&cfg)?;
+    let hash = burn_tx_hash.trim();
+    if !is_tx_hash(hash) {
+        return Err(AppError::InvalidInput(
+            "That transaction does not read. Check it, then try again.".to_string(),
+        ));
+    }
+    let arc_address = {
+        let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
+        guard
+            .wallet_address_for_kind(WalletKind::Arc)
+            .map(|address| address.to_string())
+            .unwrap_or_default()
+    };
+    {
+        let mut journal = runtime.arc_bridge_journal.lock().map_err(|_| AppError::StateLock)?;
+        if journal.cctp_burn(hash).is_none() {
+            journal
+                .record_cctp_burn(PendingCctpBurn {
+                    burn_tx_hash: hash.to_string(),
+                    recipient: arc_address,
+                    amount_micro_units: 0,
+                    created_at: Utc::now(),
+                })
+                .map_err(|_| {
+                    AppError::Storage("Couldn't save this burn. Check free space, then try again.".to_string())
+                })?;
+        }
+    }
+    let attestation = payment_helper(&runtime)
+        .await?
+        .circle_cctp_attestation(hash)
+        .await
+        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+    let check = CctpBurnCheckDto {
+        status: attestation.status.clone(),
+        ready: attestation.is_ready(),
+    };
+    runtime
+        .cctp_attestations
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .insert(hash.to_ascii_lowercase(), attestation);
+    Ok(check)
+}
+
+/// Mints a kept burn's USDC on Base with Circle's attestation, paying Base
+/// gas from the Arc wallet's key, then lets the burn go
+/// (`ArcMode.completePendingCCTPMint`).
+#[tauri::command]
+pub async fn circle_cctp_mint(
+    burn_tx_hash: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<CircleCctpMintReceipt, AppError> {
+    let cfg = runtime.door_state.config();
+    ensure_cloud_wallet(&cfg)?;
+    ensure_spend_networks(&cfg, &[PaymentNetworkId::Base])?;
+    let hash = burn_tx_hash.trim();
+    let attestation = runtime
+        .cctp_attestations
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .get(&hash.to_ascii_lowercase())
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("Press Check Status first, then mint.".to_string()))?;
+    let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
+    let receipt = payment_helper(&runtime)
+        .await?
+        .circle_cctp_mint(&key, &attestation)
+        .await
+        .map_err(|f| wallet_stop(f, "ETH on Base", cfg.firewall_snapshot.token_tor, true))?;
+    forget_cctp_burn(
+        &runtime,
+        hash,
+        "The mint was sent, but Cloak couldn't take the burn off its list. Check free space, then press Clear.",
+    )?;
+    Ok(receipt)
+}
+
+/// Takes a kept burn off the list without minting it (`ArcMode.dismissPendingCCTPBurn`).
+#[tauri::command]
+pub async fn clear_cctp_burn(
+    burn_tx_hash: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    ensure_wallet_terms(&runtime.door_state.config())?;
+    forget_cctp_burn(
+        &runtime,
+        burn_tx_hash.trim(),
+        "Couldn't clear this burn. Check free space, then try again.",
+    )
 }
 
 #[cfg(test)]
@@ -706,6 +972,79 @@ mod tests {
 
         cfg.spend_policy.enabled = false;
         assert!(ensure_spend_networks(&cfg, &bridge).is_ok());
+    }
+
+    #[test]
+    fn arc_bridges_are_still_listed_for_check_status_after_cloak_reopens() {
+        let tmp = crate::TempDirGuard::new("arc-bridges");
+        let open = || CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let dest = "0x2222222222222222222222222222222222222222";
+        let burn = format!("0x{}", "ab".repeat(32));
+        let mint = format!("0x{}", "cd".repeat(32));
+        let sent = |transfer_id: Option<&str>| CircleGatewayTransferReceipt {
+            transfer_id: transfer_id.map(str::to_string),
+            attestation: None,
+            operator_signature: None,
+            total_fee_usdc: Some("0.02".to_string()),
+            mint_tx_hash: None,
+            source_domain: 26,
+            destination_domain: 6,
+            amount: "5000000".to_string(),
+        };
+        {
+            let rt = open();
+            keep_gateway_bridge(&rt, &format!(" {dest} "), 5_000_000, &sent(Some("tr_1"))).unwrap();
+            // Without Circle's number there is nothing to check later, so nothing is kept.
+            keep_gateway_bridge(&rt, dest, 1_000_000, &sent(None)).unwrap();
+            rt.arc_bridge_journal
+                .lock()
+                .unwrap()
+                .record_cctp_burn(PendingCctpBurn {
+                    burn_tx_hash: burn.clone(),
+                    recipient: dest.to_string(),
+                    amount_micro_units: 2_000_000,
+                    created_at: Utc::now(),
+                })
+                .unwrap();
+            rt.cctp_attestations.lock().unwrap().insert(
+                burn.clone(),
+                CircleCctpAttestation {
+                    status: "complete".to_string(),
+                    message: Some("0x0102".to_string()),
+                    attestation: Some("0x0304".to_string()),
+                },
+            );
+            assert!(arc_bridges(&rt).unwrap().cctp_burns[0].ready);
+        }
+
+        let rt = open();
+        let kept = arc_bridges(&rt).unwrap();
+        let bridge = &kept.gateway_transfers[..];
+        assert_eq!(bridge.len(), 1);
+        assert_eq!(
+            (bridge[0].transfer_id.as_str(), bridge[0].recipient.as_str(), bridge[0].amount_micro_units),
+            ("tr_1", dest, 5_000_000)
+        );
+        assert_eq!((bridge[0].status.as_str(), bridge[0].fee_usdc.as_deref()), ("forwarding", Some("0.02")));
+        // Circle's attestation is not kept, so a reopened burn asks for Check Status again, as on the Mac.
+        assert_eq!(kept.cctp_burns.len(), 1);
+        assert_eq!(kept.cctp_burns[0].burn.amount_micro_units, 2_000_000);
+        assert!(!kept.cctp_burns[0].ready);
+
+        let checked = CircleGatewayStatus {
+            transfer_id: "tr_1".to_string(),
+            status: "completed".to_string(),
+            mint_tx_hash: Some(mint.clone()),
+            has_attestation: true,
+        };
+        keep_gateway_status(&rt, " tr_1 ", &checked).unwrap();
+        forget_cctp_burn(&rt, &burn.to_ascii_uppercase().replacen("0X", "0x", 1), "failed").unwrap();
+        drop(rt);
+
+        let kept = arc_bridges(&open()).unwrap();
+        assert_eq!(kept.gateway_transfers[0].status, "completed");
+        assert_eq!(kept.gateway_transfers[0].mint_tx_hash.as_deref(), Some(mint.as_str()));
+        assert!(kept.cctp_burns.is_empty());
     }
 
     #[test]

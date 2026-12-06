@@ -664,6 +664,131 @@ impl BridgeTransferJournal {
     }
 }
 
+/// An Arc to Base CCTP V2 burn still waiting for its Base mint, matching macOS
+/// `ArcBridgeJournal.PendingCCTPBurn`. An amount of 0 means the burn was resumed by its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCctpBurn {
+    pub burn_tx_hash: String,
+    pub recipient: String,
+    pub amount_micro_units: u64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// An Arc to Base Circle Gateway transfer, matching macOS `ArcBridgeJournal.GatewayTransferRecord`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayTransferRecord {
+    pub transfer_id: String,
+    pub recipient: String,
+    pub amount_micro_units: u64,
+    pub fee_usdc: Option<String>,
+    pub status: String,
+    pub mint_tx_hash: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArcBridgeSnapshot {
+    pub pending_cctp_burns: Vec<PendingCctpBurn>,
+    pub recent_gateway_transfers: Vec<GatewayTransferRecord>,
+}
+
+/// Owner-only journal of Arc bridges kept across restarts (up to 10 pending CCTP V2 burns and
+/// 10 Gateway transfers, newest first), stored atomically at
+/// `<data_dir>/wallet/arc-bridge-journal.json` like macOS. It never holds a key.
+#[derive(Debug, Clone)]
+pub struct ArcBridgeJournal {
+    path: PathBuf,
+    snapshot: ArcBridgeSnapshot,
+}
+
+impl ArcBridgeJournal {
+    pub const MAX_RECORDS: usize = 10;
+
+    pub fn in_data_dir(data_dir: &Path) -> Self {
+        Self::open(data_dir.join("wallet").join("arc-bridge-journal.json"))
+    }
+
+    pub fn open(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let snapshot = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ArcBridgeSnapshot>(&bytes).ok())
+            .unwrap_or_default();
+        Self { path, snapshot }
+    }
+
+    pub fn snapshot(&self) -> &ArcBridgeSnapshot {
+        &self.snapshot
+    }
+
+    pub fn cctp_burn(&self, burn_tx_hash: &str) -> Option<&PendingCctpBurn> {
+        self.snapshot
+            .pending_cctp_burns
+            .iter()
+            .find(|b| b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash))
+    }
+
+    pub fn record_cctp_burn(&mut self, entry: PendingCctpBurn) -> Result<(), StorageError> {
+        let burns = &mut self.snapshot.pending_cctp_burns;
+        burns.retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(&entry.burn_tx_hash));
+        burns.insert(0, entry);
+        burns.truncate(Self::MAX_RECORDS);
+        self.persist()
+    }
+
+    pub fn remove_cctp_burn(&mut self, burn_tx_hash: &str) -> Result<(), StorageError> {
+        self.snapshot
+            .pending_cctp_burns
+            .retain(|b| !b.burn_tx_hash.eq_ignore_ascii_case(burn_tx_hash));
+        self.persist()
+    }
+
+    pub fn record_gateway_transfer(
+        &mut self,
+        entry: GatewayTransferRecord,
+    ) -> Result<(), StorageError> {
+        let transfers = &mut self.snapshot.recent_gateway_transfers;
+        transfers.retain(|t| t.transfer_id != entry.transfer_id);
+        transfers.insert(0, entry);
+        transfers.truncate(Self::MAX_RECORDS);
+        self.persist()
+    }
+
+    pub fn update_gateway_status(
+        &mut self,
+        transfer_id: &str,
+        status: &str,
+        mint_tx_hash: Option<String>,
+    ) -> Result<Option<GatewayTransferRecord>, StorageError> {
+        let Some(rec) = self
+            .snapshot
+            .recent_gateway_transfers
+            .iter_mut()
+            .find(|t| t.transfer_id == transfer_id)
+        else {
+            return Ok(None);
+        };
+        rec.status = status.to_string();
+        if let Some(mint) = mint_tx_hash {
+            rec.mint_tx_hash = Some(mint);
+        }
+        let cloned = rec.clone();
+        self.persist()?;
+        Ok(Some(cloned))
+    }
+
+    fn persist(&self) -> Result<(), StorageError> {
+        let bytes = serde_json::to_vec_pretty(&self.snapshot).map_err(|e| {
+            StorageError::Crypto(format!("failed to serialize arc bridge journal: {e}"))
+        })?;
+        write_owner_only_atomically(&self.path, &bytes)?;
+        Ok(())
+    }
+}
+
 /// Self-custodial chain identifiers matching macOS `v0.6.4` `UnifiedBalanceSummary.ChainID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1221,6 +1346,78 @@ mod tests {
         let reloaded = BridgeTransferJournal::in_data_dir(dir.path());
         assert_eq!(reloaded.records().len(), 15);
         assert_eq!(reloaded.get(&newest).unwrap().status, "success");
+    }
+
+    #[test]
+    fn arc_bridge_journal_keeps_burns_and_gateway_transfers_across_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut journal = ArcBridgeJournal::in_data_dir(dir.path());
+        for i in 0..12u64 {
+            journal
+                .record_gateway_transfer(GatewayTransferRecord {
+                    transfer_id: format!("transfer-{i}"),
+                    recipient: "0x1111111111111111111111111111111111111111".to_string(),
+                    amount_micro_units: 5_000_000 + i,
+                    fee_usdc: Some("0.02".to_string()),
+                    status: "forwarding".to_string(),
+                    mint_tx_hash: None,
+                    created_at: Utc::now(),
+                })
+                .unwrap();
+            journal
+                .record_cctp_burn(PendingCctpBurn {
+                    burn_tx_hash: format!("0x{:064X}", i + 1),
+                    recipient: "0x1111111111111111111111111111111111111111".to_string(),
+                    amount_micro_units: 2_000_000 + i,
+                    created_at: Utc::now(),
+                })
+                .unwrap();
+        }
+        // The same burn told again in another case replaces the old line instead of adding one.
+        journal
+            .record_cctp_burn(PendingCctpBurn {
+                burn_tx_hash: format!("0x{:064x}", 12),
+                recipient: String::new(),
+                amount_micro_units: 0,
+                created_at: Utc::now(),
+            })
+            .unwrap();
+        let updated = journal
+            .update_gateway_status("transfer-11", "completed", Some(format!("0x{:064x}", 99)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.amount_micro_units, 5_000_011);
+        assert_eq!(journal.update_gateway_status("transfer-0", "completed", None).unwrap(), None);
+
+        let reloaded = ArcBridgeJournal::in_data_dir(dir.path());
+        let kept = reloaded.snapshot();
+        assert_eq!(kept.recent_gateway_transfers.len(), ArcBridgeJournal::MAX_RECORDS);
+        assert_eq!(kept.recent_gateway_transfers[0].transfer_id, "transfer-11");
+        assert_eq!(kept.recent_gateway_transfers[0].status, "completed");
+        assert_eq!(
+            kept.recent_gateway_transfers[0].mint_tx_hash.as_deref(),
+            Some(format!("0x{:064x}", 99).as_str())
+        );
+        assert_eq!(kept.recent_gateway_transfers[9].transfer_id, "transfer-2");
+        assert_eq!(kept.pending_cctp_burns.len(), ArcBridgeJournal::MAX_RECORDS);
+        assert_eq!(kept.pending_cctp_burns[0].amount_micro_units, 0);
+        assert_eq!(kept.pending_cctp_burns[1].amount_micro_units, 2_000_010);
+        assert!(reloaded.cctp_burn(&format!("0x{:064x}", 11)).is_some());
+
+        let mut reloaded = reloaded;
+        reloaded.remove_cctp_burn(&format!("0x{:064x}", 11)).unwrap();
+        let after_clear = ArcBridgeJournal::in_data_dir(dir.path());
+        assert_eq!(after_clear.snapshot().pending_cctp_burns.len(), 9);
+        assert!(after_clear.cctp_burn(&format!("0x{:064X}", 11)).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("wallet").join("arc-bridge-journal.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
     }
 
     #[test]

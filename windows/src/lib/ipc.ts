@@ -5,6 +5,7 @@ import type {
   ActivityEntryDto,
   AppRulesDto,
   AppStateSnapshot,
+  ArcBridges,
   ArcTransferReceipt,
   BoundlessWithdrawReceipt,
   BridgeExecuteRequestDto,
@@ -17,6 +18,9 @@ import type {
   ChatTurnRequest,
   ChatTurnResponse,
   ChatTurnReview,
+  CctpBurnCheck,
+  CircleCctpBurnReceipt,
+  CircleCctpMintReceipt,
   CircleGatewayDepositReceipt,
   CircleGatewayStatus,
   CircleGatewayTransferReceipt,
@@ -668,6 +672,8 @@ class BrowserMockBackend {
   private localUserMd = "";
   private localMemoryMd = "";
   private veniceCreditUsd = 4.85;
+  /** The Arc bridges the stand-in keeps, newest first, ten of each at most. */
+  private arcBridges: ArcBridges = { cctpBurns: [], gatewayTransfers: [] };
   /** Chat turns being answered, by turn id. */
   private chatStops = new Map<string, AbortController>();
   // Saved chats live in this page's memory only.
@@ -3385,10 +3391,23 @@ class BrowserMockBackend {
     };
   }
 
-  circleGatewayTransfer(amountMicroUsd: number): CircleGatewayTransferReceipt {
+  circleGatewayTransfer(recipient: string, amountMicroUsd: number): CircleGatewayTransferReceipt {
     if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    const transferId = `4f6a2c1e-preview-${Date.now()}`;
+    this.arcBridges.gatewayTransfers = [
+      {
+        transferId,
+        recipient: recipient.trim(),
+        amountMicroUnits: amountMicroUsd,
+        feeUsdc: "0.03",
+        status: "forwarding",
+        mintTxHash: null,
+        createdAt: new Date().toISOString(),
+      },
+      ...this.arcBridges.gatewayTransfers,
+    ].slice(0, 10);
     return {
-      transferId: "4f6a2c1e-preview",
+      transferId,
       attestation: null,
       operatorSignature: null,
       totalFeeUSDC: "0.03",
@@ -3400,7 +3419,59 @@ class BrowserMockBackend {
   }
 
   circleGatewayStatus(transferId: string): CircleGatewayStatus {
-    return { transferId: transferId.trim(), status: "complete", mintTxHash: `0x${"d".repeat(64)}`, hasAttestation: true };
+    const id = transferId.trim();
+    const mintTxHash = `0x${"d".repeat(64)}`;
+    this.arcBridges.gatewayTransfers = this.arcBridges.gatewayTransfers.map((t) =>
+      t.transferId === id ? { ...t, status: "complete", mintTxHash } : t
+    );
+    return { transferId: id, status: "complete", mintTxHash, hasAttestation: true };
+  }
+
+  listArcBridges(): ArcBridges {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return structuredClone(this.arcBridges);
+  }
+
+  private keepCctpBurn(burnTxHash: string, recipient: string, amountMicroUnits: number) {
+    this.arcBridges.cctpBurns = [
+      { burnTxHash, recipient, amountMicroUnits, createdAt: new Date().toISOString(), ready: false },
+      ...this.arcBridges.cctpBurns.filter((b) => b.burnTxHash.toLowerCase() !== burnTxHash.toLowerCase()),
+    ].slice(0, 10);
+  }
+
+  circleCctpBurn(recipient: string, amountMicroUsd: number): CircleCctpBurnReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    if (amountMicroUsd <= 100_000) throw new Error("Enter an amount above $0.10.");
+    const burnTxHash = `0x${Date.now().toString(16).padStart(64, "e")}`;
+    this.keepCctpBurn(burnTxHash, recipient.trim().toLowerCase(), amountMicroUsd);
+    return { burnTxHash, sourceDomain: 26, destinationDomain: 6, recipient: recipient.trim().toLowerCase(), amount: String(amountMicroUsd) };
+  }
+
+  /** The stand-in Circle finishes every burn at once. */
+  checkCctpBurn(burnTxHash: string): CctpBurnCheck {
+    const hash = burnTxHash.trim();
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("That transaction does not read. Check it, then try again.");
+    if (!this.arcBridges.cctpBurns.some((b) => b.burnTxHash.toLowerCase() === hash.toLowerCase())) {
+      this.keepCctpBurn(hash, `0x${"1".repeat(40)}`, 0);
+    }
+    this.arcBridges.cctpBurns = this.arcBridges.cctpBurns.map((b) =>
+      b.burnTxHash.toLowerCase() === hash.toLowerCase() ? { ...b, ready: true } : b
+    );
+    return { status: "complete", ready: true };
+  }
+
+  circleCctpMint(burnTxHash: string): CircleCctpMintReceipt {
+    const hash = burnTxHash.trim().toLowerCase();
+    if (!this.arcBridges.cctpBurns.some((b) => b.burnTxHash.toLowerCase() === hash && b.ready)) {
+      throw new Error("Press Check Status first, then mint.");
+    }
+    this.clearCctpBurn(hash);
+    return { mintTxHash: `0x${"f".repeat(64)}`, destinationDomain: 6 };
+  }
+
+  clearCctpBurn(burnTxHash: string): void {
+    const hash = burnTxHash.trim().toLowerCase();
+    this.arcBridges.cctpBurns = this.arcBridges.cctpBurns.filter((b) => b.burnTxHash.toLowerCase() !== hash);
   }
 
   /** Two words for each second of 16 kHz PCM, so a longer recording reads as more words. */
@@ -4442,10 +4513,31 @@ export const cloakIpc = {
   ): Promise<CircleGatewayTransferReceipt> =>
     isTauriRuntime()
       ? invoke("circle_gateway_transfer", { recipient, amountMicroUsd, maxFeeMicroUsd })
-      : Promise.resolve(mock.circleGatewayTransfer(amountMicroUsd)),
+      : Promise.resolve(mock.circleGatewayTransfer(recipient, amountMicroUsd)),
 
   circleGatewayStatus: (transferId: string): Promise<CircleGatewayStatus> =>
     isTauriRuntime()
       ? invoke("circle_gateway_status", { transferId })
       : Promise.resolve(mock.circleGatewayStatus(transferId)),
+
+  listArcBridges: (): Promise<ArcBridges> =>
+    isTauriRuntime() ? invoke("list_arc_bridges") : Promise.resolve(mock.listArcBridges()),
+
+  circleCctpBurn: (recipient: string, amountMicroUsd: number): Promise<CircleCctpBurnReceipt> =>
+    isTauriRuntime()
+      ? invoke("circle_cctp_burn", { recipient, amountMicroUsd })
+      : Promise.resolve(mock.circleCctpBurn(recipient, amountMicroUsd)),
+
+  checkCctpBurn: (burnTxHash: string): Promise<CctpBurnCheck> =>
+    isTauriRuntime()
+      ? invoke("check_cctp_burn", { burnTxHash })
+      : Promise.resolve(mock.checkCctpBurn(burnTxHash)),
+
+  circleCctpMint: (burnTxHash: string): Promise<CircleCctpMintReceipt> =>
+    isTauriRuntime()
+      ? invoke("circle_cctp_mint", { burnTxHash })
+      : Promise.resolve(mock.circleCctpMint(burnTxHash)),
+
+  clearCctpBurn: (burnTxHash: string): Promise<void> =>
+    isTauriRuntime() ? invoke("clear_cctp_burn", { burnTxHash }) : Promise.resolve(mock.clearCctpBurn(burnTxHash)),
 };

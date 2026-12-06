@@ -250,6 +250,49 @@ pub struct CircleGatewayStatus {
     pub has_attestation: bool,
 }
 
+/// A CCTP V2 burn sent on Arc for a mint on Base (`CircleCCTPBurnReceipt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleCctpBurnReceipt {
+    pub burn_tx_hash: String,
+    pub source_domain: u32,
+    pub destination_domain: u32,
+    pub recipient: String,
+    pub amount: String,
+}
+
+/// Circle's attestation of a CCTP V2 burn, as IRIS v2 reports it (`CircleCCTPAttestation`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleCctpAttestation {
+    pub status: String,
+    pub message: Option<String>,
+    pub attestation: Option<String>,
+}
+
+impl CircleCctpAttestation {
+    /// Circle has finished the burn and given the message and its signature,
+    /// which the mint on Base needs (`CircleCCTPAttestation.isReady`).
+    pub fn is_ready(&self) -> bool {
+        let signed = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_some_and(|v| v.starts_with("0x") && v.len() > 2)
+        };
+        self.status.eq_ignore_ascii_case("complete")
+            && signed(&self.message)
+            && signed(&self.attestation)
+    }
+}
+
+/// A CCTP V2 mint sent on Base (`CircleCCTPMintReceipt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleCctpMintReceipt {
+    pub mint_tx_hash: String,
+    pub destination_domain: u32,
+}
+
 /// One press of Boundless's Withdraw: `requested` asks the network to close
 /// the deposit, `withdrawn` takes it back after the grace period.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +338,18 @@ fn is_gateway_transfer_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The most Circle may keep from a CCTP V2 burn (`ArcClient.cctpBurn`'s `maxFee`).
+const CCTP_MAX_FEE: u64 = 100_000;
+/// Circle's fast finality for a CCTP V2 burn (`CircleContracts.fastTransferFinalityThreshold`).
+const CCTP_FAST_FINALITY: u32 = 1000;
+
+/// A transaction hash once trimmed: `0x` and sixty-four hex digits (`ArcClient.isValidTxHash`).
+pub fn is_tx_hash(hash: &str) -> bool {
+    hash.trim()
+        .strip_prefix("0x")
+        .is_some_and(|body| body.len() == 64 && body.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Venice's API, which the wallet's requests go to (`Venice.base`).
@@ -1691,6 +1746,93 @@ impl SenderSidecarClient {
         serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
     }
 
+    /// Burns Arc USDC through Circle's TokenMessengerV2 for `recipient` on
+    /// Base, a fast transfer of which Circle may keep up to $0.10
+    /// (`ArcClient.cctpBurn`, as `ArcMode.bridgeArcToBaseViaCCTP` calls it).
+    pub async fn circle_cctp_burn(
+        &self,
+        private_key_hex: &str,
+        recipient: &str,
+        amount_micros: u64,
+    ) -> Result<CircleCctpBurnReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        let recipient = gateway_recipient(recipient)?;
+        // The sender turns away a burn no larger than the fee Circle may keep.
+        if amount_micros <= CCTP_MAX_FEE {
+            return Err(DoorFailure::invalid("Enter an amount above $0.10."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_cctp_burn",
+                    "key": key,
+                    "sourceDomain": ARC_DOMAIN,
+                    "destinationDomain": BASE_DOMAIN,
+                    "recipient": recipient,
+                    "amount": amount_micros.to_string(),
+                    "maxFee": CCTP_MAX_FEE.to_string(),
+                    "minFinalityThreshold": CCTP_FAST_FINALITY,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Asks Circle's IRIS v2 whether an Arc burn is attested; no key
+    /// (`ArcClient.cctpAttestation`).
+    pub async fn circle_cctp_attestation(
+        &self,
+        burn_tx_hash: &str,
+    ) -> Result<CircleCctpAttestation, DoorFailure> {
+        let hash = burn_tx_hash.trim();
+        if !is_tx_hash(hash) {
+            return Err(DoorFailure::invalid(
+                "That transaction does not read. Check it, then try again.",
+            ));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_cctp_attestation",
+                    "sourceDomain": ARC_DOMAIN,
+                    "txHash": hash,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Mints a burn's USDC on Base with Circle's attested message, paying Base
+    /// gas from the same key (`ArcClient.cctpMint`); only once Circle has
+    /// finished the burn (`ArcMode.completePendingCCTPMint`).
+    pub async fn circle_cctp_mint(
+        &self,
+        private_key_hex: &str,
+        attestation: &CircleCctpAttestation,
+    ) -> Result<CircleCctpMintReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        if !attestation.is_ready() {
+            return Err(DoorFailure::invalid(
+                "Circle hasn't finished this burn yet. Check its status again in a few seconds.",
+            ));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_cctp_mint",
+                    "key": key,
+                    "destinationDomain": BASE_DOMAIN,
+                    "message": attestation.message,
+                    "attestation": attestation.attestation,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
     /// Carries one Venice request through `cloak-sender` (`op: "venice"`), through
     /// Tor as `identity`, and reads the answer whole (`Remote.veniceTransport`).
     async fn venice_whole(
@@ -2271,6 +2413,96 @@ mod tests {
                     "enableForwarder": true, "executeMint": false
                 }),
                 json!({"op": "circle_gateway_status", "transferId": "tr_1"}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cctp_burns_on_arc_and_mints_on_base_only_with_circles_finished_attestation() {
+        let seen = Arc::new(StdMutex::new(Vec::<Value>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let addr = spawn_mock_sender_server(move |req, _stream| {
+            seen_clone.lock().unwrap().push(req.clone());
+            match req["op"].as_str().unwrap_or("") {
+                "circle_cctp_burn" => json!({"ok": {
+                    "burnTxHash": format!("0x{}", "ab".repeat(32)), "sourceDomain": 26,
+                    "destinationDomain": 6, "recipient": req["recipient"], "amount": req["amount"]
+                }}),
+                "circle_cctp_attestation" => json!({"ok": {
+                    "status": "complete", "message": "0x0102", "attestation": "0x0304"
+                }}),
+                "circle_cctp_mint" => json!({"ok": {
+                    "mintTxHash": format!("0x{}", "cd".repeat(32)), "destinationDomain": 6
+                }}),
+                _ => json!({"stop": {"code": "failed", "detail": "unexpected op"}}),
+            }
+        });
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let key = "0x1111111111111111111111111111111111111111111111111111111111111111";
+        let dest = "0x2222222222222222222222222222222222222222";
+        let burn = format!("0x{}", "ab".repeat(32));
+        let attested = |status: &str, message: Option<&str>, attestation: Option<&str>| {
+            CircleCctpAttestation {
+                status: status.to_string(),
+                message: message.map(str::to_string),
+                attestation: attestation.map(str::to_string),
+            }
+        };
+
+        // Refused before the sender hears of them.
+        for to in ["not-an-address", "0x0000000000000000000000000000000000000000"] {
+            assert!(client.circle_cctp_burn(key, to, 1_000_000).await.is_err());
+        }
+        for amount in [0, CCTP_MAX_FEE] {
+            assert!(client.circle_cctp_burn(key, dest, amount).await.is_err());
+        }
+        for hash in ["", "0xabc", &format!("0x{}", "zz".repeat(32)), &"ab".repeat(33)] {
+            assert!(client.circle_cctp_attestation(hash).await.is_err());
+        }
+        for unfinished in [
+            attested("pending", None, None),
+            attested("pending_confirmations", Some("0x0102"), Some("0x0304")),
+            attested("complete", Some("0x"), Some("0x0304")),
+            attested("complete", Some("0x0102"), None),
+            attested("complete", Some("0102"), Some("0x0304")),
+        ] {
+            assert!(!unfinished.is_ready());
+            assert!(client.circle_cctp_mint(key, &unfinished).await.is_err());
+        }
+        assert!(seen.lock().unwrap().is_empty());
+
+        let receipt = client
+            .circle_cctp_burn(key, &format!(" {dest}\n"), CCTP_MAX_FEE + 1)
+            .await
+            .unwrap();
+        assert_eq!((receipt.burn_tx_hash.as_str(), receipt.amount.as_str()), (burn.as_str(), "100001"));
+        let finished = client.circle_cctp_attestation(&format!(" {burn} ")).await.unwrap();
+        assert!(finished.is_ready());
+        assert!(attested("COMPLETE", Some("0x0102"), Some("0x0304")).is_ready());
+        let mint = client.circle_cctp_mint(key, &finished).await.unwrap();
+        assert_eq!(mint.destination_domain, 6);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0]["key"], key);
+        assert_eq!(seen[2]["key"], key);
+        let without_key = |req: &Value| {
+            let mut req = req.clone();
+            req.as_object_mut().unwrap().remove("key");
+            req
+        };
+        assert_eq!(
+            seen.iter().map(without_key).collect::<Vec<_>>(),
+            vec![
+                json!({
+                    "op": "circle_cctp_burn", "sourceDomain": 26, "destinationDomain": 6,
+                    "recipient": dest, "amount": "100001", "maxFee": "100000",
+                    "minFinalityThreshold": 1000
+                }),
+                json!({"op": "circle_cctp_attestation", "sourceDomain": 26, "txHash": burn}),
+                json!({
+                    "op": "circle_cctp_mint", "destinationDomain": 6,
+                    "message": "0x0102", "attestation": "0x0304"
+                }),
             ]
         );
     }
