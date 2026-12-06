@@ -15,7 +15,9 @@ import {
   Eye,
   Gauge,
   GitBranch,
+  Hammer,
   Hash,
+  Info,
   LoaderCircle,
   Lock,
   Mic,
@@ -41,6 +43,7 @@ import {
   formatMicroUsd,
   modelFixTitle,
   routeAllowedInProfile,
+  type AgentStep,
   type AppStateSnapshot,
   type ChatAttachment,
   type ChatHistoryMessage,
@@ -120,6 +123,7 @@ import {
   type ContinueSource,
 } from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
+import { TaskCard, taskEndTitle } from "../components/TaskCard";
 
 interface ChatViewProps {
   history: ChatHistory;
@@ -221,6 +225,11 @@ const STARTER_PROMPTS = [
 /** Venice and Boundless, the Mac's Token Inference providers, are the only two a started chat switches between (`Chat.swift:1046`). */
 function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
   return from !== to && (from === "venice" || from === "tempo") && (to === "venice" || to === "tempo");
+}
+
+/** zkAPI and Boundless chats have the agent, its model requests paid as theirs are (`Chat.Kind.hasAgent`). */
+function hasAgent(route: DoorRoute): route is "zkapi" | "tempo" {
+  return route === "zkapi" || route === "tempo";
 }
 
 /** The Smart Private Cloud presets in the Mac's order under Suggestions (`ChatView.swift:3648`). */
@@ -462,6 +471,36 @@ function PrivacyToggle({
   );
 }
 
+/** The tip on "Starts fresh" (`ChatView.swift:2603`). */
+const STARTS_FRESH = "The agent won't remember the earlier tasks here.";
+
+/** The Mac's Agent switch under an empty zkAPI or Boundless chat's box (`ChatView.swift:3224`): on, its first message is a task. */
+function AgentSwitch({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      title="Runs multi-step tasks inside the Sealed VM on this PC, paid the same way as this chat."
+      onClick={onToggle}
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+      style={{
+        background: "var(--bg-card-subtle)",
+        border: on ? "1px solid var(--status-green-border)" : "1px solid var(--border-hairline)",
+        color: "var(--text-primary)",
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 rounded-full"
+        style={on ? { background: "var(--status-green)" } : { border: "1px solid var(--text-muted)" }}
+      />
+      <Hammer aria-hidden="true" className="h-3.5 w-3.5" />
+      Agent
+    </button>
+  );
+}
+
 /** The Mac's symbols for each response effort (`LocalLlama.swift:82`). */
 const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gauge, high: Brain };
 
@@ -566,8 +605,10 @@ export function ChatView({
   /**
    * Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo
    * payment runs to its end, and a local turn can be stopped once its model has started.
+   * A task stops on either provider.
    */
-  const stoppable = chat.pending !== null && chat.pending.route !== "tempo" && starting === null;
+  const stoppable =
+    chat.pending !== null && (chat.pending.steps !== undefined || chat.pending.route !== "tempo") && starting === null;
   /** Venice or Boundless picked in place for a started chat, as the Mac's Token Inference chats switch (`Chat.swift:1023`). */
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null);
   // A chat keeps the provider it last sent to, also after saved history loads.
@@ -581,6 +622,17 @@ export function ChatView({
   const chatModel = route === "local" ? undefined : messages.filter((m) => m.route === route).at(-1)?.model;
   // A Venice chat is paid as its first Venice turn was; until then, as the setting says (`VeniceMode.swift:205`).
   const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays;
+  /** The chat is the agent's: its first message is a task or, while it is empty, the Agent switch is on in a zkAPI or Boundless chat (`Chat.isAgent`). */
+  const agentChat = chatStarted
+    ? messages[0].agent === true
+    : history.agentOn && hasAgent(route);
+  /** The newest task in the agent's chat, the one that can run again. */
+  const lastTask = messages.map((m) => m.role).lastIndexOf("user");
+  const vmRunning = phase3Status?.vmState === "running";
+  /** Why Run is off now: only when running is certain to stop, as it is without the Sealed VM (`Chat.runBlock`). */
+  const runBlock = vmRunning ? null : "Start Cloak to run.";
+  /** The chats that ran a task since the Sealed VM last started: only their agent has the earlier tasks (`Agent.ran`). */
+  const [ranChats, setRanChats] = useState<ReadonlySet<string>>(() => new Set());
   /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. */
   const [switching, setSwitching] = useState<{
     draft: DraftTurn;
@@ -1001,11 +1053,17 @@ export function ChatView({
     setPickedRoute(nextRoute);
   };
 
-  /** Moves to `target` as its button does: an empty chat takes it, a started chat switches between Venice and Boundless in place, and another provider opens a new chat. */
+  /**
+   * Moves to `target` as its button does: an empty chat takes it, a started chat switches between Venice and
+   * Boundless in place, and another provider opens a new chat. The agent's Boundless chat stays on Boundless,
+   * and a provider picked turns the Agent switch off, as on the Mac (`ChatView.swift:3590`).
+   */
+  const switchesHere = (target: DoorRoute) => !agentChat && switchesInPlace(route, target);
   const chooseRoute = (target: DoorRoute) => {
     if (target === route) return;
+    history.setAgentOn(false);
     if (!chatStarted) setPickedRoute(target);
-    else if (switchesInPlace(route, target)) setProviderSwitch({ chat: chat.id, route: target });
+    else if (switchesHere(target)) setProviderSwitch({ chat: chat.id, route: target });
     else openNewChat(target);
   };
 
@@ -1021,6 +1079,7 @@ export function ChatView({
   /** A suggestion moves to its provider and saves its preset, which connected apps fail over in (`applySmartPrivate`, `Chat.swift:951`). */
   const applySuggestion = (suggestion: SmartPrivateSuggestionDto) => {
     setSuggesting(false);
+    history.setAgentOn(false);
     chooseRoute(suggestion.route);
     cloakIpc.setSmartPrivatePreset(suggestion.preset).catch((err: unknown) => setError({ chat: chat.id, text: String(err) }));
   };
@@ -1048,11 +1107,26 @@ export function ChatView({
   const stopTurn = () => {
     if (!chat.pending || !stoppable) return;
     const chatId = chat.id;
-    cloakIpc.stopChatTurn(chat.pending.turnId).catch((err) => setError({ chat: chatId, text: String(err) }));
+    const stopped = chat.pending.steps ? cloakIpc.stopAgentTask(chatId) : cloakIpc.stopChatTurn(chat.pending.turnId);
+    stopped.catch((err) => setError({ chat: chatId, text: String(err) }));
   };
+
+  const onRanChanged = useEffectEvent(() => {
+    const chatId = chat.id;
+    cloakIpc.ranAgentChats().then(
+      (ids) => setRanChats(new Set(ids)),
+      (err: unknown) => setError({ chat: chatId, text: String(err) }),
+    );
+  });
+
+  // A chat joins once its task has run, and all leave when the Sealed VM starts again.
+  useEffect(() => {
+    onRanChanged();
+  }, [chat.id, answering, vmRunning]);
 
   /** The Quick Bar's Open in Chat: a new chat with its text in the message box (`QuickPrompt.swift:776`). */
   const composeNewChat = (text: string) => {
+    history.setAgentOn(false);
     history.newChat();
     setPrompt((draft) => (draft.trim() === "" ? text : `${draft}\n\n${text}`));
     composerRef.current?.focus();
@@ -1198,9 +1272,10 @@ export function ChatView({
       }
       return;
     }
-    // A started cloud chat keeps its model: another one opens the empty chat.
+    // A started cloud chat keeps its model: another one opens the empty chat, the agent's if this one was (`Chat.startChatForModelChange`).
     if (chatModel !== undefined) {
       if (choice.model === chatModel || history.busy) return;
+      history.setAgentOn(agentChat);
       openNewChat(route);
     }
     await saveChatModel(route, choice.model);
@@ -1227,6 +1302,10 @@ export function ChatView({
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
     const near = listedChats[at]?.messages[0]?.route === "near";
+    // Its task ends with it, as on the Mac (`Chat.swift:1310`).
+    if (listedChats[at]?.pending?.steps) {
+      cloakIpc.stopAgentTask(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
+    }
     const removed = await history.remove(id);
     if (removed) {
       // Deleting a NEAR chat also deletes its exported trace, so no copy stays on this PC (`Chat.swift:1322`).
@@ -1310,7 +1389,7 @@ export function ChatView({
   useEffect(() => {
     // "nearest" scrolls the transcript only, never the area around it.
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [chat.id, messages.length, sending, chat.pending?.text]);
+  }, [chat.id, messages.length, sending, chat.pending?.text, chat.pending?.steps?.length]);
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
@@ -1553,6 +1632,70 @@ export function ChatView({
     }
   };
 
+  /**
+   * Runs `text` as a new turn of the agent's chat `chatId`, from the press. Its model requests go
+   * through the door, paid as the chat's are; the task is kept as it starts, and its steps and
+   * answer once it ends (`Chat.run`, `Agent.run`).
+   */
+  const runTask = async (chatId: string, taskRoute: "zkapi" | "tempo", model: string, text: string) => {
+    const turn = history.beginTurn(chatId, crypto.randomUUID(), taskRoute, model, true);
+    setError(null);
+    const task: ChatMessage = { id: crypto.randomUUID(), role: "user", text, route: taskRoute, model, agent: true };
+    turn.show(task);
+    const steps: AgentStep[] = [];
+    try {
+      const ending = cloakIpc.startAgentTask({ chatId, route: taskRoute, model, task: text }, (step) => {
+        steps.push(step);
+        turn.step(step);
+      });
+      // Read below, once the task is kept; Stop reaches it meanwhile.
+      ending.catch(() => undefined);
+      await turn.save(task);
+      const end = await ending;
+      const reply: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "assistant",
+        text: end.kind === "answered" ? end.answer : "",
+        route: taskRoute,
+        model,
+        steps,
+      };
+      if (end.kind === "answered") {
+        turn.answer(reply);
+        onReplyArrived(chatId, reply);
+      } else {
+        turn.answer({ ...reply, end });
+        onAnnounce(taskEndTitle(end));
+      }
+      await turn.save(reply);
+      // A task that ended may have paid for its model requests.
+      await onRefreshState();
+    } catch (err) {
+      setError({ chat: chatId, text: String(err) });
+    } finally {
+      turn.end();
+    }
+  };
+
+  /** Runs the task in the message box, unless running it is certain to stop (`Chat.canSubmit`). */
+  const submitTask = async () => {
+    cancelDictation();
+    const text = prompt.trim();
+    if (!text || sending || history.busy || runBlock !== null || !hasAgent(route)) return;
+    let model: string | { stop: string } = activeModel;
+    if (model === "" && route === "zkapi") {
+      setReadingModels(true);
+      model = await modelForSend(route);
+      setReadingModels(false);
+    }
+    if (typeof model !== "string") {
+      setError({ chat: chat.id, text: model.stop });
+      return;
+    }
+    emptyComposer();
+    await runTask(chat.id, route, model, text);
+  };
+
   /** The turn in the message box, or null when there is nothing to send now. */
   const draftTurn = async (allowScrubAndSend: boolean): Promise<DraftTurn | null> => {
     cancelDictation();
@@ -1617,6 +1760,7 @@ export function ChatView({
     if (!held) return;
     const opened = history.newChat();
     if (opened === null) return;
+    history.setAgentOn(false);
     setPickedRoute(held.draft.resend.route);
     emptyComposer();
     // The new chat is paid as a new Venice chat is, not as the one it left.
@@ -1709,6 +1853,7 @@ export function ChatView({
     if (!from) return;
     const opened = history.continueChat({ id: from.chatId, title: from.title });
     if (opened === null) return;
+    history.setAgentOn(false);
     reviewChat.current = opened;
     setPickedRoute(option.route);
     setPrompt(text);
@@ -1789,7 +1934,7 @@ export function ChatView({
             >
               {chatModes.map((m) => {
                 const selected = route === m.route;
-                const opensChat = chatStarted && !selected && !switchesInPlace(route, m.route);
+                const opensChat = chatStarted && !selected && !switchesHere(m.route);
                 return (
                   <button
                     key={m.route}
@@ -1985,7 +2130,39 @@ export function ChatView({
                 </div>
               ) : (
                 <>
-                  {messages.map((msg, i) => msg.failure ? (
+                  {agentChat ? messages.map((msg, i) => {
+                    // Each task shows with the reply that ended it.
+                    if (msg.role !== "user") return null;
+                    const next = messages[i + 1];
+                    const reply = next?.role === "assistant" ? next : null;
+                    const newest = i === lastTask;
+                    return (
+                      <TaskCard
+                        key={msg.id}
+                        task={msg}
+                        reply={reply}
+                        running={newest && reply === null && chat.pending?.steps ? chat.pending : null}
+                        newest={newest}
+                        block={runBlock}
+                        answerTools={
+                          reply && (
+                            <ReadAloudButton
+                              reading={readingId === reply.id}
+                              onClick={() =>
+                                toggleReading(reply.id, reply.text).catch((err) =>
+                                  setError({ chat: chat.id, text: String(err) }),
+                                )
+                              }
+                            />
+                          )
+                        }
+                        onStop={stopTurn}
+                        onRunAgain={() => {
+                          if (hasAgent(msg.route)) void runTask(chat.id, msg.route, msg.model, msg.text);
+                        }}
+                      />
+                    );
+                  }) : messages.map((msg, i) => msg.failure ? (
                     <FailedReply
                       key={msg.id}
                       msg={msg}
@@ -2223,7 +2400,7 @@ export function ChatView({
                       )}
                     </article>
                   ))}
-                  {chat.pending && chat.pending.text !== "" && (
+                  {chat.pending && !chat.pending.steps && chat.pending.text !== "" && (
                     <article
                       aria-label="Assistant reply"
                       aria-busy="true"
@@ -2236,7 +2413,7 @@ export function ChatView({
                       <AnswerText text={chat.pending.text} />
                     </article>
                   )}
-                  {chat.pending && (
+                  {chat.pending && !chat.pending.steps && (
                     <PendingTurnRow
                       key={chat.pending.turnId}
                       pending={chat.pending}
@@ -2348,7 +2525,7 @@ export function ChatView({
               ref={composerFormRef}
               onSubmit={(e) => {
                 e.preventDefault();
-                void sendTurn(false);
+                void (agentChat ? submitTask() : sendTurn(false));
               }}
               className="cloak-card relative p-3 space-y-2.5"
               style={dropping ? { borderColor: "var(--status-blue)", boxShadow: "0 0 0 1px var(--status-blue)" } : undefined}
@@ -2458,7 +2635,7 @@ export function ChatView({
                 </div>
               )}
               <label htmlFor="chat-composer" className="sr-only">
-                Message prompt
+                {agentChat ? "Task" : "Message prompt"}
               </label>
               <textarea
                 id="chat-composer"
@@ -2469,18 +2646,34 @@ export function ChatView({
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                     e.preventDefault();
-                    void sendTurn(false);
+                    void (agentChat ? submitTask() : sendTurn(false));
                   }
                 }}
                 placeholder={
-                  route === "local"
-                    ? "Ask anything locally on this PC… (Ctrl+Enter to send)"
-                    : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`
+                  agentChat
+                    ? "Give the agent a task… (Ctrl+Enter to run)"
+                    : route === "local"
+                      ? "Ask anything locally on this PC… (Ctrl+Enter to send)"
+                      : `Message ${DOOR_ROUTE_META[route].label} behind Cloak Privacy Shield… (Ctrl+Enter to send)`
                 }
                 className="cloak-input w-full resize-none"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  {!chatStarted && hasAgent(route) && (
+                    <AgentSwitch on={history.agentOn} onToggle={() => history.setAgentOn(!history.agentOn)} />
+                  )}
+                  {agentChat && chatStarted && vmRunning && chat.pending === null && !ranChats.has(chat.id) && (
+                    <span
+                      title={STARTS_FRESH}
+                      className="inline-flex items-center gap-1 text-[11.5px]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Info aria-hidden="true" className="h-3.5 w-3.5" />
+                      Starts fresh
+                      <span className="sr-only">. {STARTS_FRESH}</span>
+                    </span>
+                  )}
                   {route === "local" && activeChoice?.effort && (
                     <EffortMenu effort={state.responseEffort} onChange={(effort) => void onSetResponseEffort(effort)} />
                   )}
@@ -2575,7 +2768,12 @@ export function ChatView({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {route !== "local" && prompt.trim() !== "" && (
+                  {agentChat && runBlock !== null && (
+                    <span className="whitespace-nowrap text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      {runBlock}
+                    </span>
+                  )}
+                  {!agentChat && route !== "local" && prompt.trim() !== "" && (
                     <button
                       type="button"
                       aria-label="Review cloud request"
@@ -2587,7 +2785,7 @@ export function ChatView({
                       <Eye aria-hidden="true" className="h-3.5 w-3.5" />
                     </button>
                   )}
-                  {hasCloudSecrets && (
+                  {!agentChat && hasCloudSecrets && (
                     <button
                       type="button"
                       disabled={sending || history.busy}
@@ -2607,6 +2805,15 @@ export function ChatView({
                     >
                       <CircleStop aria-hidden="true" className="h-3.5 w-3.5" />
                       Stop
+                    </button>
+                  ) : agentChat ? (
+                    <button
+                      type="submit"
+                      disabled={sending || history.busy || runBlock !== null || !prompt.trim()}
+                      className="cloak-btn-primary inline-flex items-center gap-1.5"
+                    >
+                      <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                      Run
                     </button>
                   ) : (
                     <button

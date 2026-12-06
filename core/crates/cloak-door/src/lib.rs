@@ -49,8 +49,9 @@ pub use sender::{
     recommended_gateway_max_fee, write_wire_frame,
 };
 pub use server::{
-    BoxFuture, DoorServer, DoorState, LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES,
-    MAX_REQUEST_BODY_BYTES, UpstreamAdapter, build_router, verify_door_connection,
+    BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LoopbackUpstreamAdapter,
+    MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, UpstreamAdapter, build_router,
+    verify_door_connection,
 };
 pub use zkapi::{
     PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,

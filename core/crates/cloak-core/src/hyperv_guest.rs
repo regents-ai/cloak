@@ -202,11 +202,18 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
             continue;
         }
         let guid = vsock_port_to_hv_guid(*port);
+        // The launching account listens on the door port, where the agent's model requests
+        // come in from the guest.
+        let bind_access = if *port == VSOCK_PORT_DOOR {
+            json!(connect_access)
+        } else {
+            json!(ADMIN_ACCESS)
+        };
         service_table.insert(
             guid,
             json!({
                 "AllowWildcardBinds": false,
-                "BindSecurityDescriptor": ADMIN_ACCESS,
+                "BindSecurityDescriptor": bind_access,
                 "ConnectSecurityDescriptor": connect_access
             }),
         );
@@ -651,6 +658,31 @@ impl HyperVGuestSupervisor {
     /// inside the running MicroVM (Windows only).
     #[cfg(windows)]
     pub fn connect_vsock_port(&self, port: u32) -> Result<socket2::Socket, HyperVError> {
+        let vm_guid = self.running_vm_for(port)?;
+        windows_hcs::connect_vsock(vm_guid, port, std::time::Duration::from_secs(30))
+            .map_err(|e| HyperVError::Socket(format!("connect port {port}: {e}")))
+    }
+
+    /// Takes the connections the running MicroVM opens to one of the 6 allowlisted `vsock`
+    /// ports on this PC, on a thread of its own, handing each to `serve`, until `open` turns
+    /// false; a close is noticed within half a second (Windows only).
+    #[cfg(windows)]
+    pub fn accept_vsock_port(
+        &self,
+        port: u32,
+        open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        serve: impl Fn(socket2::Socket) + Send + 'static,
+    ) -> Result<(), HyperVError> {
+        let vm_guid = self.running_vm_for(port)?;
+        let listener = windows_hcs::listen_vsock(vm_guid, port)
+            .map_err(|e| HyperVError::Socket(format!("listen on port {port}: {e}")))?;
+        std::thread::spawn(move || windows_hcs::accept_while(&listener, &open, serve));
+        Ok(())
+    }
+
+    /// The running MicroVM, for a socket on `port`: refused unless the port is allowlisted.
+    #[cfg(windows)]
+    fn running_vm_for(&self, port: u32) -> Result<WinGuid, HyperVError> {
         if !ALLOWLISTED_VSOCK_PORTS.contains(&port) {
             return Err(HyperVError::PortNotAllowed(port));
         }
@@ -659,10 +691,8 @@ impl HyperVGuestSupervisor {
             return Err(HyperVError::NotRunning);
         }
         let vm_id = status.vm_id.ok_or(HyperVError::NotRunning)?;
-        let vm_guid = WinGuid::from_uuid_str(&vm_id)
-            .ok_or_else(|| HyperVError::Socket("invalid VM GUID".to_string()))?;
-        windows_hcs::connect_vsock(vm_guid, port, std::time::Duration::from_secs(30))
-            .map_err(|e| HyperVError::Socket(format!("connect port {port}: {e}")))
+        WinGuid::from_uuid_str(&vm_id)
+            .ok_or_else(|| HyperVError::Socket("invalid VM GUID".to_string()))
     }
 }
 
@@ -671,7 +701,9 @@ pub mod windows_hcs {
     use std::ffi::{CStr, OsStr, c_void};
     use std::io::{self, Read};
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawSocket;
     use std::ptr;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use socket2::{Domain, Protocol, SockAddr, SockAddrStorage, Socket, Type};
@@ -680,6 +712,7 @@ pub mod windows_hcs {
         FreeLibrary, HCS_E_ACCESS_DENIED, HCS_E_SYSTEM_ALREADY_STOPPED, HCS_E_SYSTEM_NOT_FOUND,
         HMODULE, LocalFree,
     };
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
     use windows_sys::Win32::System::LibraryLoader::{
         GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW,
     };
@@ -1006,20 +1039,58 @@ pub mod windows_hcs {
         Ok((vm, properties.runtime_id, pay_listening))
     }
 
-    pub(super) fn connect_vsock(vm: WinGuid, port: u32, timeout: Duration) -> io::Result<Socket> {
+    fn hv_address(vm: WinGuid, port: u32) -> SockAddr {
         let mut storage = SockAddrStorage::zeroed();
         // SOCKADDR_HV has the Windows SDK layout, size and address family.
-        let addr = unsafe {
+        unsafe {
             *storage.view_as::<SockAddrHv>() = SockAddrHv::new(vm, port);
             SockAddr::new(storage, size_of::<SockAddrHv>() as _)
-        };
-        let socket = Socket::new(
+        }
+    }
+
+    fn hv_socket() -> io::Result<Socket> {
+        Socket::new(
             Domain::from(AF_HYPERV),
             Type::STREAM,
             Some(Protocol::from(HV_PROTOCOL_RAW)),
-        )?;
-        socket.connect_timeout(&addr, timeout)?;
+        )
+    }
+
+    pub(super) fn connect_vsock(vm: WinGuid, port: u32, timeout: Duration) -> io::Result<Socket> {
+        let socket = hv_socket()?;
+        socket.connect_timeout(&hv_address(vm, port), timeout)?;
         Ok(socket)
+    }
+
+    /// A socket listening on `port` for connections from the MicroVM `vm` alone.
+    pub(super) fn listen_vsock(vm: WinGuid, port: u32) -> io::Result<Socket> {
+        let socket = hv_socket()?;
+        socket.bind(&hv_address(vm, port))?;
+        socket.listen(16)?;
+        Ok(socket)
+    }
+
+    /// Hands each connection `listener` takes to `serve` while `open` holds, looking at `open`
+    /// at least every half second.
+    pub(super) fn accept_while(listener: &Socket, open: &AtomicBool, serve: impl Fn(Socket)) {
+        let mut ready = WSAPOLLFD {
+            fd: listener.as_raw_socket() as SOCKET,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        while open.load(Ordering::SeqCst) {
+            ready.revents = 0;
+            // SAFETY: one valid WSAPOLLFD for the listening socket, which outlives the call.
+            match unsafe { WSAPoll(&mut ready, 1, 500) } {
+                0 => {}
+                n if n < 0 => return,
+                _ => match listener.accept() {
+                    Ok((socket, _)) => serve(socket),
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                    Err(_) => return,
+                },
+            }
+        }
     }
 
     fn wait_for_sender(vm: WinGuid) -> Result<(), HyperVError> {
