@@ -62,8 +62,10 @@ impl ModelRole {
 pub enum GpuBackend {
     Cuda,
     Vulkan,
+    Rocm,
     Metal,
     CpuAvx2,
+    CpuArm64,
 }
 
 impl GpuBackend {
@@ -71,13 +73,27 @@ impl GpuBackend {
         match self {
             Self::Cuda => "CUDA",
             Self::Vulkan => "Vulkan",
+            Self::Rocm => "ROCm",
             Self::Metal => "Metal",
             Self::CpuAvx2 => "CPU",
+            Self::CpuArm64 => "CPU (ARM64)",
         }
     }
 
     pub const fn is_gpu_accelerated(self) -> bool {
-        !matches!(self, Self::CpuAvx2)
+        !matches!(self, Self::CpuAvx2 | Self::CpuArm64)
+    }
+}
+
+/// Returns the architecture-appropriate CPU-only backend (`CpuArm64` on `aarch64`, `CpuAvx2` elsewhere).
+pub const fn default_cpu_backend() -> GpuBackend {
+    #[cfg(target_arch = "aarch64")]
+    {
+        GpuBackend::CpuArm64
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        GpuBackend::CpuAvx2
     }
 }
 
@@ -1215,19 +1231,120 @@ pub fn detect_gpu_backend() -> GpuBackend {
         } else if probe_windows_dll("vulkan-1.dll") {
             GpuBackend::Vulkan
         } else {
-            GpuBackend::CpuAvx2
+            default_cpu_backend()
         }
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        if Path::new("/dev/nvidiactl").exists() {
-            GpuBackend::Cuda
-        } else if Path::new("/dev/dri").is_dir() {
-            GpuBackend::Vulkan
-        } else {
-            GpuBackend::CpuAvx2
+        detect_linux_gpu_from_paths(
+            Path::new("/dev/nvidiactl"),
+            Path::new("/dev/kfd"),
+            Path::new("/dev/dri"),
+            &[
+                Path::new("/usr/share/vulkan/icd.d"),
+                Path::new("/etc/vulkan/icd.d"),
+                Path::new("/usr/local/share/vulkan/icd.d"),
+            ],
+            default_cpu_backend(),
+        )
+    }
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    {
+        default_cpu_backend()
+    }
+}
+
+/// Evaluates Linux GPU hardware & Vulkan ICD paths, returning the best local backend or `cpu_fallback`.
+pub fn detect_linux_gpu_from_paths(
+    nvidia_ctl: &Path,
+    rocm_kfd: &Path,
+    dri_dir: &Path,
+    vulkan_icd_dirs: &[&Path],
+    cpu_fallback: GpuBackend,
+) -> GpuBackend {
+    if nvidia_ctl.exists() {
+        return GpuBackend::Cuda;
+    }
+    if rocm_kfd.exists() {
+        return GpuBackend::Rocm;
+    }
+    if has_dri_render_node(dri_dir) && has_hardware_vulkan_icd(vulkan_icd_dirs) {
+        return GpuBackend::Vulkan;
+    }
+    cpu_fallback
+}
+
+fn has_dri_render_node(dri_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dri_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("renderD"))
+    })
+}
+
+fn has_hardware_vulkan_icd(icd_dirs: &[&Path]) -> bool {
+    for dir in icd_dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            if !name.ends_with(".json") {
+                continue;
+            }
+            // Exclude software-only Vulkan ICDs (lavapipe / llvmpipe / swiftshader).
+            if name.contains("lvp")
+                || name.contains("lavapipe")
+                || name.contains("llvmpipe")
+                || name.contains("swiftshader")
+            {
+                continue;
+            }
+            return true;
         }
     }
+    false
+}
+
+/// Reads dedicated GPU VRAM in bytes from Linux DRM sysfs (`/sys/class/drm/card*/device/mem_info_vram_total`).
+pub fn detect_linux_vram_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_vram_bytes_in(Path::new("/sys/class/drm"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Reads maximum non-zero VRAM in bytes from `<drm_sysfs_dir>/card*/device/mem_info_vram_total`.
+pub fn detect_linux_vram_bytes_in(drm_sysfs_dir: &Path) -> Option<u64> {
+    let entries = fs::read_dir(drm_sysfs_dir).ok()?;
+    let mut max_vram: Option<u64> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("card") || name_str.contains('-') {
+            continue;
+        }
+        let vram_path = entry.path().join("device").join("mem_info_vram_total");
+        if let Ok(raw) = fs::read_to_string(vram_path)
+            && let Ok(bytes) = raw.trim().parse::<u64>()
+            && bytes > 0
+        {
+            max_vram = Some(max_vram.map_or(bytes, |prev| prev.max(bytes)));
+        }
+    }
+    max_vram
 }
 
 /// Returns total physical RAM in GiB when detectable on the current platform.
@@ -1462,5 +1579,64 @@ mod tests {
             delete_model_files(dir.path(), "../escape"),
             Err(ModelError::UnsafePath(_))
         ));
+    }
+
+    #[test]
+    fn linux_gpu_and_vram_detection_handles_cuda_rocm_vulkan_and_arm64_cpu() {
+        assert!(!GpuBackend::CpuArm64.is_gpu_accelerated());
+        assert_eq!(GpuBackend::CpuArm64.label(), "CPU (ARM64)");
+        assert!(GpuBackend::Rocm.is_gpu_accelerated());
+        assert_eq!(GpuBackend::Rocm.label(), "ROCm");
+
+        let root = tempfile::tempdir().unwrap();
+        let nvidia = root.path().join("nvidiactl");
+        let kfd = root.path().join("kfd");
+        let dri = root.path().join("dri");
+        let icd = root.path().join("icd.d");
+        fs::create_dir_all(&dri).unwrap();
+        fs::create_dir_all(&icd).unwrap();
+
+        // Empty devices -> falls back to ARM64 CPU on aarch64.
+        assert_eq!(
+            detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuArm64),
+            GpuBackend::CpuArm64
+        );
+
+        // Software-only lavapipe ICD + renderD128 must NOT trigger hardware Vulkan.
+        fs::write(dri.join("renderD128"), b"").unwrap();
+        fs::write(icd.join("lvp_icd.x86_64.json"), b"{}").unwrap();
+        assert_eq!(
+            detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2),
+            GpuBackend::CpuAvx2
+        );
+
+        // Real hardware Vulkan ICD (e.g. RADV / ANV) selects Vulkan.
+        fs::write(icd.join("radeon_icd.x86_64.json"), b"{}").unwrap();
+        assert_eq!(
+            detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2),
+            GpuBackend::Vulkan
+        );
+
+        // AMD ROCm `/dev/kfd` selects ROCm.
+        fs::write(&kfd, b"").unwrap();
+        assert_eq!(
+            detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2),
+            GpuBackend::Rocm
+        );
+
+        // NVIDIA `/dev/nvidiactl` takes top priority -> CUDA.
+        fs::write(&nvidia, b"").unwrap();
+        assert_eq!(
+            detect_linux_gpu_from_paths(&nvidia, &kfd, &dri, &[icd.as_path()], GpuBackend::CpuAvx2),
+            GpuBackend::Cuda
+        );
+
+        // DRM sysfs VRAM parsing picks the largest card VRAM in bytes.
+        let drm = root.path().join("drm");
+        fs::create_dir_all(drm.join("card0/device")).unwrap();
+        fs::create_dir_all(drm.join("card1/device")).unwrap();
+        fs::write(drm.join("card0/device/mem_info_vram_total"), "8589934592\n").unwrap();
+        fs::write(drm.join("card1/device/mem_info_vram_total"), "25769803776\n").unwrap();
+        assert_eq!(detect_linux_vram_bytes_in(&drm), Some(25_769_803_776));
     }
 }

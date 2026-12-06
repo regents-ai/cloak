@@ -44,6 +44,7 @@ import {
   type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
+import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
 import { AppsFirewallView } from "./views/AppsFirewallView";
@@ -656,7 +657,7 @@ function MainShell() {
                   Regents&nbsp;Cloak
                 </p>
                 <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v0.6.4 · Windows
+                  v0.6.4 · {platformLabel(state.platform)}
                 </p>
               </div>
             </div>

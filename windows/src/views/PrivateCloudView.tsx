@@ -47,6 +47,7 @@ import {
 } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { cloakIpc, openVaultDialog, plural, saveVaultDialog } from "../lib/ipc";
+import { deviceNoun, secretAccountLabel } from "../lib/platform";
 import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import {
   CopySnippet,
@@ -1464,17 +1465,30 @@ export function PrivateCloudView({
             </ul>
           )}
 
-          {preflight && !preflight.ready && preflight.remediationPowershell && (
+          {preflight && !preflight.ready && state.platform === "linux" ? (
             <div className="space-y-1.5">
               <p className="text-[11.5px] font-medium" style={{ color: "var(--status-amber)" }}>
-                To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:
+                Linux KVM sealed microVM requires unprivileged <code className="font-mono-cloak">/dev/kvm</code> access (Phase 2). Grant your user KVM access with:
               </p>
               <CopySnippet
-                value={preflight.remediationPowershell}
-                label="Hyper-V PowerShell command"
+                value='sudo usermod -aG kvm "$USER"'
+                label="Linux KVM group command"
                 onCopied={onAnnounce}
               />
             </div>
+          ) : (
+            preflight && !preflight.ready && preflight.remediationPowershell && (
+              <div className="space-y-1.5">
+                <p className="text-[11.5px] font-medium" style={{ color: "var(--status-amber)" }}>
+                  To turn on Hyper-V and Virtual Machine Platform, run this in PowerShell as administrator:
+                </p>
+                <CopySnippet
+                  value={preflight.remediationPowershell}
+                  label="Hyper-V PowerShell command"
+                  onCopied={onAnnounce}
+                />
+              </div>
+            )
           )}
 
           {phase3Error && (
@@ -1628,7 +1642,7 @@ export function PrivateCloudView({
         </div>
 
         <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-          Your wallets stay on this PC, encrypted to your Windows account. Private keys never appear in logs, settings files or on screen.
+          Your wallets stay on this {deviceNoun(state.platform)}, encrypted to {secretAccountLabel(state.platform)}. Private keys never appear in logs, settings files or on screen.
         </p>
 
         {wallets.length === 0 ? (
@@ -1640,7 +1654,7 @@ export function PrivateCloudView({
               color: "var(--text-secondary)",
             }}
           >
-            No wallets yet. Create one, or import a backup from Regents Cloak on Mac or Windows.
+            No wallets yet. Create one, or import a backup from Regents Cloak on Mac, Windows, or Linux.
           </div>
         ) : (
           <div
@@ -1793,7 +1807,7 @@ export function PrivateCloudView({
       <Modal
         open={showCreateWallet}
         title="New Wallet"
-        subtitle="Creates a new wallet, encrypted to your Windows account right away."
+        subtitle={`Creates a new wallet, encrypted to ${secretAccountLabel(state.platform)} right away.`}
         onClose={() => setShowCreateWallet(false)}
       >
         <form onSubmit={(e) => void handleCreateWallet(e)} className="space-y-4">
@@ -1851,7 +1865,7 @@ export function PrivateCloudView({
       <Modal
         open={showExportModal}
         title="Export Backup"
-        subtitle="Opens in Regents Cloak on Mac or Windows. Cloak cannot recover a forgotten passphrase."
+        subtitle="Opens in Regents Cloak on Mac, Windows, or Linux. Cloak cannot recover a forgotten passphrase."
         onClose={() => setShowExportModal(false)}
       >
         {exportResult ? (

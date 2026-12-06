@@ -208,11 +208,16 @@ pub async fn recipe_send(
         .near_api_key()
         .ok_or(cloak_door::NEAR_KEY_WORDS)?
         .to_owned();
+    #[cfg(windows)]
+    let near_bin = "cloak-near.exe";
+    #[cfg(not(windows))]
+    let near_bin = "cloak-near";
+
     let candidate = app
         .path()
         .resource_dir()
         .ok()
-        .map(|dir| dir.join("binaries").join("cloak-near.exe"))
+        .map(|dir| dir.join("binaries").join(near_bin))
         .filter(|p| p.is_file())
         .or_else(cloak_door::locate_near_sidecar);
     let helper = pins::checked(pins::NEAR, candidate)

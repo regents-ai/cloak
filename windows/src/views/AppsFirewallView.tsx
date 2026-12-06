@@ -37,6 +37,7 @@ import {
   type WireOutcome,
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
+import { deviceNoun, supportsWsl2 } from "../lib/platform";
 import {
   CopySnippet,
   Disclosure,
@@ -560,11 +561,16 @@ export function AppsFirewallView({
             </h3>
             <div className="inline-flex items-center gap-1" role="group" aria-label="Filter coding agents">
               {(
-                [
-                  ["all", `All (${tools.length})`],
-                  ["wired", `Wired (${wiredCount})`],
-                  ["wsl", `WSL2 (${wslCount})`],
-                ] as const
+                supportsWsl2(state.platform)
+                  ? ([
+                      ["all", `All (${tools.length})`],
+                      ["wired", `Wired (${wiredCount})`],
+                      ["wsl", `WSL2 (${wslCount})`],
+                    ] as const)
+                  : ([
+                      ["all", `All (${tools.length})`],
+                      ["wired", `Wired (${wiredCount})`],
+                    ] as const)
               ).map(([id, label]) => (
                 <button
                   key={id}
@@ -599,7 +605,7 @@ export function AppsFirewallView({
             {filteredTools.length === 0 ? (
               <div className="px-3.5 py-4 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 {toolFilter === "all"
-                  ? "No coding agents found on this PC yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool."
+                  ? `No coding agents found on this ${deviceNoun(state.platform)} yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool.`
                   : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}
               </div>
             ) : (

@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { ArrowUpRight } from "lucide-react";
 import type { CrashNoticeDto } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { platformLabel, type CloakPlatform } from "../lib/platform";
 import { StatusPill } from "./Controls";
 import { DiagnosticReportModal } from "./DiagnosticReportModal";
 
@@ -14,7 +15,13 @@ const X_URL = "https://x.com/regents_sh";
 const GITHUB_URL = "https://github.com/regents-ai/cloak";
 
 /** Support links, as in the Mac's Feedback pane. */
-export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) {
+export function Feedback({
+  onAnnounce,
+  platform = "windows",
+}: {
+  onAnnounce: (msg: string) => void;
+  platform?: CloakPlatform;
+}) {
   const [release, setRelease] = useState("");
   const [crashNotice, setCrashNotice] = useState<CrashNoticeDto | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
@@ -34,7 +41,7 @@ export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) 
 
   const named = release ? `Cloak ${release}` : "Cloak";
   const agentPrompt =
-    `Post my feedback about the Regents Cloak Windows app${release ? `, version ${release},` : ""} on Patchbay at ${PATCHBAY_URL}. ` +
+    `Post my feedback about the Regents Cloak ${platformLabel(platform)} app${release ? `, version ${release},` : ""} on Patchbay at ${PATCHBAY_URL}. ` +
     "Ask me what I was doing, what happened and what I expected, and post exactly that. " +
     "Leave out keys, passwords, wallet addresses and what my chats said.";
   const emailUrl = `mailto:${EMAIL}?subject=${encodeURIComponent(`${named} Feedback`)}`;

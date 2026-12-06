@@ -33,6 +33,7 @@ pub mod firewall;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
+pub mod linux_sandbox;
 pub mod mcp_firewall;
 pub mod models;
 pub mod privacy_shield;
@@ -84,14 +85,21 @@ pub use hyperv_guest::{
     VSOCK_PORT_SENDER, VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_hcs_compute_system_json,
     check_hyperv_preflight, validate_socks5_greeting, vsock_port_to_hv_guid,
 };
+pub use linux_sandbox::{
+    LandlockEnforcement, LinuxSandboxCapabilities, LinuxSandboxError, LinuxSandboxPolicy,
+    STANDARD_READ_ONLY_SYSTEM_PATHS, SandboxNetworkPolicy, apply_landlock_to_current_process,
+    build_bwrap_args, configure_command_landlock, locate_bwrap_binary,
+    probe_linux_sandbox_capabilities, wrap_command_with_bwrap,
+};
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
 };
 pub use models::{
     AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,
     InstalledModelStatus, ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole,
-    RewordingModelSpec, RewordingModelStatus, default_models_dir, delete_model_files,
-    detect_gpu_backend, detect_system_memory_gib, download_files, download_model_files,
+    RewordingModelSpec, RewordingModelStatus, default_cpu_backend, default_models_dir,
+    delete_model_files, detect_gpu_backend, detect_linux_gpu_from_paths, detect_linux_vram_bytes,
+    detect_linux_vram_bytes_in, detect_system_memory_gib, download_files, download_model_files,
     download_model_files_from_base, find_curated_model, inspect_adapter_on_disk,
     inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
     parse_curated_catalog_json, rewording_model, scan_installed_models, verify_adapter,
@@ -124,14 +132,17 @@ pub use state::{
     SpendPolicyPatch, VenicePays, constant_time_eq, generate_app_api_key, hash_api_key, sha256,
 };
 pub use storage::{
-    ProcessJobObject, SecretStore, StorageError, append_owner_only_line, command_line,
-    default_data_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
+    ProcessJobObject, SecretBacking, SecretStore, StorageError, append_owner_only_line,
+    command_line, configure_child_death_signal, default_config_dir, default_data_dir,
+    default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
     write_owner_only_atomically,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,
     TorManager, TorState, TorStatus, build_tor_args, locate_tor_binary, parse_tor_bootstrap_line,
 };
+#[cfg(unix)]
+pub use tor::{build_tor_args_with_unix_socket, default_tor_unix_socket_path};
 pub use tor_relay::{GuestSocket, TorRelay};
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,

@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 #[cfg(unix)]
-use cloak_core::make_owner_only_dir;
+use cloak_core::{configure_child_death_signal, make_owner_only_dir};
 use cloak_core::{
     BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject,
     RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
@@ -1209,6 +1209,7 @@ impl SenderSidecarClient {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            configure_child_death_signal(&mut cmd);
 
             let mut child = cmd.spawn().map_err(|e| {
                 DoorFailure::new(

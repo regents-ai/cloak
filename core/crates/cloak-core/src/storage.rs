@@ -1,17 +1,23 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 #[cfg(not(windows))]
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
 #[cfg(not(windows))]
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 #[cfg(not(windows))]
+use pbkdf2::pbkdf2_hmac;
+#[cfg(not(windows))]
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+use sha2::Sha512;
 use thiserror::Error;
 use uuid::Uuid;
 #[cfg(not(windows))]
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -81,6 +87,53 @@ pub fn default_data_dir() -> PathBuf {
             .join(".local")
             .join("share")
             .join("regents-cloak")
+    }
+}
+
+/// Default owner-only user configuration directory (`$XDG_CONFIG_HOME/regents-cloak` on Linux).
+pub fn default_config_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(app_data) = std::env::var("APPDATA")
+            && !app_data.trim().is_empty()
+        {
+            return PathBuf::from(app_data).join("Regents").join("Cloak");
+        }
+        default_data_dir()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        default_data_dir()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("regents-cloak");
+        }
+        user_home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config")
+            .join("regents-cloak")
+    }
+}
+
+/// Default owner-only runtime socket directory (`$XDG_RUNTIME_DIR/regents-cloak` on Linux,
+/// falling back to `<data_dir>/run` when `XDG_RUNTIME_DIR` is unset).
+pub fn default_runtime_dir() -> PathBuf {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg_runtime) = std::env::var("XDG_RUNTIME_DIR")
+            && !xdg_runtime.trim().is_empty()
+        {
+            return PathBuf::from(xdg_runtime).join("regents-cloak");
+        }
+        default_data_dir().join("run")
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        default_data_dir().join("run")
     }
 }
 
@@ -207,27 +260,204 @@ fn atomic_replace(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+/// Honest reporting of the cryptographic backing protecting `SecretStore` at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretBacking {
+    /// Windows DPAPI (`CryptProtectData`, current-user scope).
+    WindowsDpapi,
+    /// Freedesktop Secret Service (`org.freedesktop.secrets`, e.g. GNOME Keyring / KWallet).
+    SecretService,
+    /// Explicit passphrase-derived master key (PBKDF2-HMAC-SHA512 + ChaCha20-Poly1305).
+    PassphraseDerived,
+    /// Owner-only (`0o600`) local 256-bit key file (`CLKSEC01`).
+    LocalKeyFile,
+}
+
+impl SecretBacking {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WindowsDpapi => "Windows DPAPI",
+            Self::SecretService => "Linux Secret Service",
+            Self::PassphraseDerived => "Passphrase-derived key",
+            Self::LocalKeyFile => "Owner-only key file (0600)",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::WindowsDpapi => {
+                "Protected by Windows DPAPI bound to the current Windows user account."
+            }
+            Self::SecretService => {
+                "Master key stored in your Linux desktop keyring (org.freedesktop.secrets)."
+            }
+            Self::PassphraseDerived => {
+                "Master key derived on demand from your recovery passphrase (PBKDF2-HMAC-SHA512)."
+            }
+            Self::LocalKeyFile => {
+                "Encrypted with an owner-only (0600) local key file on disk (no OS keyring active)."
+            }
+        }
+    }
+
+    pub const fn is_os_managed(self) -> bool {
+        matches!(self, Self::WindowsDpapi | Self::SecretService)
+    }
+}
+
+#[cfg(not(windows))]
+enum UnixSecretMode {
+    /// Prefer Freedesktop Secret Service on Linux when compiled with `linux-keyring` and
+    /// reachable over the session D-Bus; otherwise fall back to `0o600` local key file.
+    Auto,
+    /// Fail-closed mode requiring Freedesktop Secret Service (`CLKSEC02`).
+    RequireSecretService,
+    /// Explicit owner-only `0o600` local key file (`CLKSEC01`).
+    LocalKeyFile,
+    /// Explicit passphrase-derived master key (`CLKSEC03`, PBKDF2-HMAC-SHA512).
+    Passphrase {
+        passphrase: Zeroizing<String>,
+        rounds: u32,
+    },
+}
+
 /// Cross-platform OS-bound secret encryption for sensitive material at rest.
 ///
 /// - On **Windows**: uses native DPAPI (`CryptProtectData` / `CryptUnprotectData`,
 ///   current-user scope, `CRYPTPROTECT_UI_FORBIDDEN`) bound to the current Windows user account.
-/// - On **Unix**: uses a local owner-only (`0o600`) master key wrapped with `ChaCha20-Poly1305`
-///   and the provided `entropy` as Additional Authenticated Data (AAD), storing the master key
-///   in `key_dir/.cloak-secret-key` (or explicit key path).
+/// - On **Linux**: supports Freedesktop Secret Service (`CLKSEC02` via `oo7` when built with
+///   the `linux-keyring` feature and reachable), passphrase-derived keys (`CLKSEC03`), and
+///   owner-only (`0o600`) local key file fallback (`CLKSEC01`), with transparent read migration
+///   from `CLKSEC01` and honest [`SecretBacking`] reporting.
+/// - On **macOS / other Unix**: uses owner-only (`0o600`) local master key (`CLKSEC01`) or
+///   explicit passphrase-derived key (`CLKSEC03`) with `ChaCha20-Poly1305` and AAD binding.
 pub struct SecretStore {
     #[cfg_attr(windows, allow(dead_code))]
     key_dir: PathBuf,
+    #[cfg(not(windows))]
+    mode: UnixSecretMode,
 }
 
 impl SecretStore {
+    pub const DEFAULT_PASSPHRASE_ROUNDS: u32 = 600_000;
+    pub const MIN_PASSPHRASE_ROUNDS: u32 = 100_000;
+    pub const MAX_PASSPHRASE_ROUNDS: u32 = 5_000_000;
+    pub const MIN_PASSPHRASE_LENGTH: usize = 12;
+
     pub fn new(key_dir: impl Into<PathBuf>) -> Self {
         Self {
             key_dir: key_dir.into(),
+            #[cfg(not(windows))]
+            mode: UnixSecretMode::Auto,
         }
     }
 
     pub fn default_store() -> Self {
         Self::new(default_data_dir())
+    }
+
+    /// Creates a `SecretStore` explicitly backed by the owner-only (`0o600`) local key file
+    /// on Unix (on Windows, DPAPI is always used).
+    pub fn with_local_key_file(key_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            key_dir: key_dir.into(),
+            #[cfg(not(windows))]
+            mode: UnixSecretMode::LocalKeyFile,
+        }
+    }
+
+    /// Creates a `SecretStore` that requires Freedesktop Secret Service (`org.freedesktop.secrets`)
+    /// and fails closed if unavailable (on Windows, DPAPI is used).
+    pub fn with_required_secret_service(key_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            key_dir: key_dir.into(),
+            #[cfg(not(windows))]
+            mode: UnixSecretMode::RequireSecretService,
+        }
+    }
+
+    /// Creates a `SecretStore` backed by a passphrase-derived master key (`PBKDF2-HMAC-SHA512`,
+    /// 600,000 rounds) on Unix/headless Linux. Rejects passphrases shorter than 12 characters.
+    pub fn with_passphrase(
+        key_dir: impl Into<PathBuf>,
+        passphrase: impl Into<String>,
+    ) -> Result<Self, StorageError> {
+        Self::with_passphrase_rounds(key_dir, passphrase, Self::DEFAULT_PASSPHRASE_ROUNDS)
+    }
+
+    /// Creates a passphrase-backed `SecretStore` with an explicit PBKDF2 round count
+    /// (clamped to `[100_000, 5_000_000]`).
+    pub fn with_passphrase_rounds(
+        key_dir: impl Into<PathBuf>,
+        passphrase: impl Into<String>,
+        rounds: u32,
+    ) -> Result<Self, StorageError> {
+        let pass = passphrase.into();
+        if pass.trim().chars().count() < Self::MIN_PASSPHRASE_LENGTH {
+            return Err(StorageError::Crypto(format!(
+                "passphrase must be at least {} characters",
+                Self::MIN_PASSPHRASE_LENGTH
+            )));
+        }
+        if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
+            return Err(StorageError::Crypto(
+                "PBKDF2 round count out of allowed range".to_string(),
+            ));
+        }
+        #[cfg(windows)]
+        {
+            let _ = (pass, rounds);
+            Ok(Self {
+                key_dir: key_dir.into(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self {
+                key_dir: key_dir.into(),
+                mode: UnixSecretMode::Passphrase {
+                    passphrase: Zeroizing::new(pass),
+                    rounds,
+                },
+            })
+        }
+    }
+
+    /// Reports whether Freedesktop Secret Service (`org.freedesktop.secrets`) is reachable in
+    /// the current Linux session. Always `false` on Windows, macOS, or builds without `linux-keyring`.
+    pub fn is_secret_service_available() -> bool {
+        #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+        {
+            linux_keyring_impl::probe_available()
+        }
+        #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
+        {
+            false
+        }
+    }
+
+    /// Honestly reports which cryptographic backing this `SecretStore` uses for new writes.
+    pub fn backing(&self) -> SecretBacking {
+        #[cfg(windows)]
+        {
+            SecretBacking::WindowsDpapi
+        }
+        #[cfg(not(windows))]
+        {
+            match &self.mode {
+                UnixSecretMode::LocalKeyFile => SecretBacking::LocalKeyFile,
+                UnixSecretMode::Passphrase { .. } => SecretBacking::PassphraseDerived,
+                UnixSecretMode::RequireSecretService => SecretBacking::SecretService,
+                UnixSecretMode::Auto => {
+                    if Self::is_secret_service_available() {
+                        SecretBacking::SecretService
+                    } else {
+                        SecretBacking::LocalKeyFile
+                    }
+                }
+            }
+        }
     }
 
     pub fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
@@ -253,7 +483,11 @@ impl SecretStore {
     }
 
     #[cfg(not(windows))]
-    const UNIX_MAGIC: &'static [u8; 8] = b"CLKSEC01";
+    const UNIX_MAGIC_LOCAL: &'static [u8; 8] = b"CLKSEC01";
+    #[cfg(not(windows))]
+    const UNIX_MAGIC_SECRET_SERVICE: &'static [u8; 8] = b"CLKSEC02";
+    #[cfg(not(windows))]
+    const UNIX_MAGIC_PASSPHRASE: &'static [u8; 8] = b"CLKSEC03";
 
     #[cfg(not(windows))]
     fn unix_key_path(&self) -> PathBuf {
@@ -281,9 +515,28 @@ impl SecretStore {
     }
 
     #[cfg(not(windows))]
-    fn unix_protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let mut key = self.load_or_create_unix_key()?;
-        let cipher = ChaCha20Poly1305::new_from_slice(&key)
+    fn load_or_create_secret_service_key(&self) -> Result<[u8; 32], StorageError> {
+        #[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+        {
+            linux_keyring_impl::load_or_create_master_key(&self.key_dir)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "linux-keyring")))]
+        {
+            Err(StorageError::Crypto(
+                "Freedesktop Secret Service (org.freedesktop.secrets) is unavailable in this session; choose a passphrase or owner-only local key file explicitly."
+                    .to_string(),
+            ))
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn seal_with_key(
+        magic: &[u8; 8],
+        key: &mut [u8; 32],
+        plaintext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, StorageError> {
+        let cipher = ChaCha20Poly1305::new_from_slice(key)
             .map_err(|e| StorageError::Crypto(e.to_string()))?;
         key.zeroize();
 
@@ -292,47 +545,271 @@ impl SecretStore {
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let sealed = cipher
-            .encrypt(
-                nonce,
-                Payload {
-                    msg: plaintext,
-                    aad: entropy,
-                },
-            )
+            .encrypt(nonce, Payload { msg: plaintext, aad })
             .map_err(|_| StorageError::Crypto("encryption failed".to_string()))?;
 
-        let mut out = Vec::with_capacity(Self::UNIX_MAGIC.len() + 12 + sealed.len());
-        out.extend_from_slice(Self::UNIX_MAGIC);
+        let mut out = Vec::with_capacity(magic.len() + 12 + sealed.len());
+        out.extend_from_slice(magic);
         out.extend_from_slice(&nonce_bytes);
         out.extend_from_slice(&sealed);
         Ok(out)
     }
 
     #[cfg(not(windows))]
+    fn open_with_key(
+        key: &mut [u8; 32],
+        nonce_bytes: &[u8],
+        body: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, StorageError> {
+        let cipher = ChaCha20Poly1305::new_from_slice(key)
+            .map_err(|e| StorageError::Crypto(e.to_string()))?;
+        key.zeroize();
+
+        let nonce = Nonce::from_slice(nonce_bytes);
+        cipher
+            .decrypt(nonce, Payload { msg: body, aad })
+            .map_err(|_| StorageError::Crypto("authentication failed".to_string()))
+    }
+
+    #[cfg(not(windows))]
+    fn derive_passphrase_key(passphrase: &str, salt: &[u8; 32], rounds: u32) -> [u8; 32] {
+        let mut key = [0u8; 32];
+        pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, rounds, &mut key);
+        key
+    }
+
+    #[cfg(not(windows))]
+    fn passphrase_aad(entropy: &[u8], rounds: u32, salt: &[u8; 32]) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(entropy.len() + 10 + 4 + 32);
+        aad.extend_from_slice(entropy);
+        aad.extend_from_slice(b"|CLKSEC03|");
+        aad.extend_from_slice(&rounds.to_be_bytes());
+        aad.extend_from_slice(salt);
+        aad
+    }
+
+    #[cfg(not(windows))]
+    fn unix_protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
+        match &self.mode {
+            UnixSecretMode::LocalKeyFile => {
+                let mut key = self.load_or_create_unix_key()?;
+                Self::seal_with_key(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
+            }
+            UnixSecretMode::RequireSecretService => {
+                let mut key = self.load_or_create_secret_service_key()?;
+                Self::seal_with_key(Self::UNIX_MAGIC_SECRET_SERVICE, &mut key, plaintext, entropy)
+            }
+            UnixSecretMode::Auto => {
+                if Self::is_secret_service_available()
+                    && let Ok(mut key) = self.load_or_create_secret_service_key()
+                {
+                    return Self::seal_with_key(
+                        Self::UNIX_MAGIC_SECRET_SERVICE,
+                        &mut key,
+                        plaintext,
+                        entropy,
+                    );
+                }
+                let mut key = self.load_or_create_unix_key()?;
+                Self::seal_with_key(Self::UNIX_MAGIC_LOCAL, &mut key, plaintext, entropy)
+            }
+            UnixSecretMode::Passphrase { passphrase, rounds } => {
+                let mut salt = [0u8; 32];
+                OsRng.fill_bytes(&mut salt);
+                let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, *rounds);
+                let cipher = ChaCha20Poly1305::new_from_slice(&key)
+                    .map_err(|e| StorageError::Crypto(e.to_string()))?;
+                key.zeroize();
+
+                let mut nonce_bytes = [0u8; 12];
+                OsRng.fill_bytes(&mut nonce_bytes);
+                let nonce = Nonce::from_slice(&nonce_bytes);
+                let aad = Self::passphrase_aad(entropy, *rounds, &salt);
+                let sealed = cipher
+                    .encrypt(
+                        nonce,
+                        Payload {
+                            msg: plaintext,
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| StorageError::Crypto("encryption failed".to_string()))?;
+
+                let mut out = Vec::with_capacity(8 + 4 + 32 + 12 + sealed.len());
+                out.extend_from_slice(Self::UNIX_MAGIC_PASSPHRASE);
+                out.extend_from_slice(&rounds.to_be_bytes());
+                out.extend_from_slice(&salt);
+                out.extend_from_slice(&nonce_bytes);
+                out.extend_from_slice(&sealed);
+                Ok(out)
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
     fn unix_unprotect(&self, ciphertext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let header_len = Self::UNIX_MAGIC.len() + 12;
-        if ciphertext.len() < header_len + 16 || &ciphertext[..Self::UNIX_MAGIC.len()] != Self::UNIX_MAGIC
-        {
+        if ciphertext.len() < 8 {
             return Err(StorageError::Crypto(
                 "invalid secret envelope header".to_string(),
             ));
         }
-        let mut key = self.load_or_create_unix_key()?;
-        let cipher = ChaCha20Poly1305::new_from_slice(&key)
-            .map_err(|e| StorageError::Crypto(e.to_string()))?;
-        key.zeroize();
+        let magic = &ciphertext[..8];
+        if magic == Self::UNIX_MAGIC_LOCAL {
+            let header_len = 8 + 12;
+            if ciphertext.len() < header_len + 16 {
+                return Err(StorageError::Crypto(
+                    "invalid secret envelope header".to_string(),
+                ));
+            }
+            // Transparent read migration: allow opening existing CLKSEC01 envelopes using the
+            // local key file even when new writes target Secret Service.
+            let mut key = self.load_or_create_unix_key()?;
+            Self::open_with_key(&mut key, &ciphertext[8..header_len], &ciphertext[header_len..], entropy)
+        } else if magic == Self::UNIX_MAGIC_SECRET_SERVICE {
+            let header_len = 8 + 12;
+            if ciphertext.len() < header_len + 16 {
+                return Err(StorageError::Crypto(
+                    "invalid secret envelope header".to_string(),
+                ));
+            }
+            let mut key = self.load_or_create_secret_service_key()?;
+            Self::open_with_key(&mut key, &ciphertext[8..header_len], &ciphertext[header_len..], entropy)
+        } else if magic == Self::UNIX_MAGIC_PASSPHRASE {
+            let header_len = 8 + 4 + 32 + 12;
+            if ciphertext.len() < header_len + 16 {
+                return Err(StorageError::Crypto(
+                    "invalid secret envelope header".to_string(),
+                ));
+            }
+            let UnixSecretMode::Passphrase { passphrase, .. } = &self.mode else {
+                return Err(StorageError::Crypto(
+                    "passphrase required to unlock CLKSEC03 secret envelope".to_string(),
+                ));
+            };
+            let rounds = u32::from_be_bytes([
+                ciphertext[8],
+                ciphertext[9],
+                ciphertext[10],
+                ciphertext[11],
+            ]);
+            if !(Self::MIN_PASSPHRASE_ROUNDS..=Self::MAX_PASSPHRASE_ROUNDS).contains(&rounds) {
+                return Err(StorageError::Crypto(
+                    "invalid PBKDF2 round count in secret envelope".to_string(),
+                ));
+            }
+            let mut salt = [0u8; 32];
+            salt.copy_from_slice(&ciphertext[12..44]);
+            let nonce_bytes = &ciphertext[44..56];
+            let body = &ciphertext[56..];
+            let mut key = Self::derive_passphrase_key(passphrase.as_str(), &salt, rounds);
+            let aad = Self::passphrase_aad(entropy, rounds, &salt);
+            Self::open_with_key(&mut key, nonce_bytes, body, &aad)
+        } else {
+            Err(StorageError::Crypto(
+                "invalid secret envelope header".to_string(),
+            ))
+        }
+    }
+}
 
-        let nonce = Nonce::from_slice(&ciphertext[Self::UNIX_MAGIC.len()..header_len]);
-        let body = &ciphertext[header_len..];
-        cipher
-            .decrypt(
-                nonce,
-                Payload {
-                    msg: body,
-                    aad: entropy,
-                },
-            )
-            .map_err(|_| StorageError::Crypto("authentication failed".to_string()))
+#[cfg(all(target_os = "linux", feature = "linux-keyring"))]
+mod linux_keyring_impl {
+    use std::path::Path;
+
+    use chacha20poly1305::aead::OsRng;
+    use rand::RngCore;
+    use sha2::{Digest, Sha256};
+
+    use super::StorageError;
+
+    const APP_ID: &str = "sh.regents.cloak";
+
+    fn store_id(key_dir: &Path) -> String {
+        let canonical = key_dir
+            .canonicalize()
+            .unwrap_or_else(|_| key_dir.to_path_buf());
+        let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+        hex::encode(digest)
+    }
+
+    fn run_async<T, F>(fut: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, StorageError>> + Send + 'static,
+    {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| StorageError::Crypto(format!("keyring runtime failed: {e}")))?;
+            rt.block_on(fut)
+        })
+        .join()
+        .map_err(|_| StorageError::Crypto("keyring worker thread panicked".to_string()))?
+    }
+
+    pub fn probe_available() -> bool {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            return false;
+        }
+        run_async(async {
+            let keyring = oo7::Keyring::new()
+                .await
+                .map_err(|e| StorageError::Crypto(e.to_string()))?;
+            keyring
+                .unlock()
+                .await
+                .map_err(|e| StorageError::Crypto(e.to_string()))?;
+            Ok(true)
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn load_or_create_master_key(key_dir: &Path) -> Result<[u8; 32], StorageError> {
+        let id = store_id(key_dir);
+        run_async(async move {
+            let keyring = oo7::Keyring::new()
+                .await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service unavailable: {e}")))?;
+            keyring
+                .unlock()
+                .await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service unlock failed: {e}")))?;
+
+            let attrs = vec![
+                ("application".to_string(), APP_ID.to_string()),
+                ("purpose".to_string(), "master-key".to_string()),
+                ("store_id".to_string(), id.clone()),
+            ];
+            let items = keyring
+                .search_items(&attrs)
+                .await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service lookup failed: {e}")))?;
+            for item in items {
+                let secret = item.secret().await.map_err(|e| {
+                    StorageError::Crypto(format!("Secret Service read failed: {e}"))
+                })?;
+                if secret.as_bytes().len() == 32 {
+                    let mut key = [0u8; 32];
+                    key.copy_from_slice(secret.as_bytes());
+                    return Ok(key);
+                }
+            }
+
+            let mut key = [0u8; 32];
+            OsRng.fill_bytes(&mut key);
+            keyring
+                .create_item(
+                    "Regents Cloak Master Key",
+                    &attrs,
+                    &key[..],
+                    true,
+                )
+                .await
+                .map_err(|e| StorageError::Crypto(format!("Secret Service write failed: {e}")))?;
+            Ok(key)
+        })
     }
 }
 
@@ -757,15 +1234,55 @@ pub fn command_line(cmd: &std::process::Command) -> Vec<String> {
         .collect()
 }
 
+/// Configures a child `Command` on Linux so the kernel immediately delivers `SIGKILL`
+/// (`PR_SET_PDEATHSIG`) if the parent dies, and places the child in its own process group
+/// (`setpgid(0, 0)`) so [`ProcessJobObject`] can cleanly tear down any grandchildren on drop.
+///
+/// No-op on Windows (handled by Win32 Job Objects) and macOS.
+pub fn configure_child_death_signal(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+
+        let parent_pid = unsafe { libc::getpid() };
+        // SAFETY: `setpgid`, `prctl`, `getppid`, and `_exit` are async-signal-safe syscalls.
+        unsafe {
+            cmd.pre_exec(move || {
+                let _ = libc::setpgid(0, 0);
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                // Guard the classic fork-before-prctl race: if our parent already exited before
+                // PR_SET_PDEATHSIG was installed, terminate immediately instead of leaking.
+                if libc::getppid() != parent_pid {
+                    libc::_exit(128 + libc::SIGKILL);
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Cross-platform child-process lifetime guard.
 ///
-/// On Windows, wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
-/// so managed daemons (`tor.exe`, `llama-server.exe`, `cloak-sender.exe`) are guaranteed to
-/// terminate immediately if the parent process exits or crashes. On Unix, acts as a zero-cost
-/// marker while child lifecycles are bounded by explicit kill-on-drop and stdin/controller signals.
+/// - On **Windows**: wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+///   so managed daemons (`tor.exe`, `llama-server.exe`, `cloak-sender.exe`) terminate immediately
+///   if the parent exits or crashes.
+/// - On **Linux**: tracks child PIDs and tears down each child's process group (`kill(-pid, SIGKILL)`)
+///   plus direct PID on drop, pairing with [`configure_child_death_signal`] (`PR_SET_PDEATHSIG(SIGKILL)`)
+///   so managed helpers cannot orphan on parent crash or teardown.
+/// - On **macOS / other Unix**: acts as a lightweight handle while child lifecycles are bounded
+///   by explicit kill-on-drop and controller signals.
 pub struct ProcessJobObject {
     #[cfg(windows)]
     inner: windows_impl::WinJobHandle,
+    #[cfg(target_os = "linux")]
+    pids: std::sync::Mutex<Vec<u32>>,
 }
 
 impl std::fmt::Debug for ProcessJobObject {
@@ -783,7 +1300,13 @@ impl ProcessJobObject {
                 inner: windows_impl::create_kill_on_close_job()?,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            Ok(Self {
+                pids: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         {
             Ok(Self {})
         }
@@ -795,10 +1318,45 @@ impl ProcessJobObject {
         {
             windows_impl::assign_pid_to_job(&self.inner, pid)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            if pid <= 1 || pid > i32::MAX as u32 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing to track unsafe PID {pid}"),
+                ));
+            }
+            let mut guard = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.contains(&pid) {
+                guard.push(pid);
+            }
+            Ok(())
+        }
+        #[cfg(all(not(windows), not(target_os = "linux")))]
         {
             let _ = pid;
             Ok(())
+        }
+    }
+
+    /// Immediately terminates all tracked child process groups (used on drop on Linux).
+    pub fn terminate_all(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let pids = {
+                let mut guard = self.pids.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *guard)
+            };
+            for pid in pids {
+                if pid > 1 && pid <= i32::MAX as u32 {
+                    let raw = pid as libc::pid_t;
+                    // SAFETY: raw > 1 so `-raw` targets strictly the child's process group.
+                    unsafe {
+                        let _ = libc::kill(-raw, libc::SIGKILL);
+                        let _ = libc::kill(raw, libc::SIGKILL);
+                    }
+                }
+            }
         }
     }
 
@@ -807,6 +1365,13 @@ impl ProcessJobObject {
         let job = Self::new_kill_on_close()?;
         job.assign_pid(pid)?;
         Ok(job)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ProcessJobObject {
+    fn drop(&mut self) {
+        self.terminate_all();
     }
 }
 
@@ -850,5 +1415,91 @@ mod tests {
         assert_ne!(sealed, secret);
         assert_eq!(store.unprotect(&sealed, entropy).unwrap(), secret);
         assert!(store.unprotect(&sealed, b"wrong-entropy").is_err());
+    }
+
+    #[test]
+    fn secret_backing_reports_honestly_and_supports_passphrase_and_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let entropy = b"cloak-backing-test";
+        let payload = b"sensitive-key-material-0x1234";
+
+        // Explicit local key file backing (`CLKSEC01` on Unix, DPAPI on Windows).
+        let local_store = SecretStore::with_local_key_file(dir.path());
+        #[cfg(windows)]
+        assert_eq!(local_store.backing(), SecretBacking::WindowsDpapi);
+        #[cfg(not(windows))]
+        assert_eq!(local_store.backing(), SecretBacking::LocalKeyFile);
+
+        let sealed_v1 = local_store.protect(payload, entropy).unwrap();
+        #[cfg(not(windows))]
+        assert!(sealed_v1.starts_with(b"CLKSEC01"));
+
+        // Default auto store can transparently open existing `CLKSEC01` envelopes.
+        let auto_store = SecretStore::new(dir.path());
+        assert_eq!(auto_store.unprotect(&sealed_v1, entropy).unwrap(), payload);
+
+        // Passphrase-derived backing rejects short passphrases and verifies wrong passphrases.
+        assert!(SecretStore::with_passphrase(dir.path(), "short").is_err());
+
+        let pass_store = SecretStore::with_passphrase_rounds(
+            dir.path(),
+            "correct-horse-battery-staple",
+            SecretStore::MIN_PASSPHRASE_ROUNDS,
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        {
+            assert_eq!(pass_store.backing(), SecretBacking::PassphraseDerived);
+            assert!(!pass_store.backing().is_os_managed());
+            let sealed_v3 = pass_store.protect(payload, entropy).unwrap();
+            assert!(sealed_v3.starts_with(b"CLKSEC03"));
+            assert_eq!(pass_store.unprotect(&sealed_v3, entropy).unwrap(), payload);
+            assert!(pass_store.unprotect(&sealed_v3, b"wrong-aad").is_err());
+
+            let wrong_pass = SecretStore::with_passphrase_rounds(
+                dir.path(),
+                "different-valid-passphrase-99",
+                SecretStore::MIN_PASSPHRASE_ROUNDS,
+            )
+            .unwrap();
+            assert!(wrong_pass.unprotect(&sealed_v3, entropy).is_err());
+            assert!(local_store.unprotect(&sealed_v3, entropy).is_err());
+
+            // Fail-closed SecretService store refuses to silently downgrade when unavailable.
+            if !SecretStore::is_secret_service_available() {
+                let strict = SecretStore::with_required_secret_service(dir.path());
+                assert_eq!(strict.backing(), SecretBacking::SecretService);
+                assert!(strict.protect(payload, entropy).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn default_xdg_dirs_and_child_death_signal_helper() {
+        assert!(!default_data_dir().as_os_str().is_empty());
+        assert!(!default_config_dir().as_os_str().is_empty());
+        assert!(!default_runtime_dir().as_os_str().is_empty());
+
+        let mut cmd = Command::new("true");
+        configure_child_death_signal(&mut cmd);
+        let job = ProcessJobObject::new_kill_on_close().unwrap();
+        job.terminate_all();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_process_job_object_kills_child_process_group_on_drop() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60");
+        configure_child_death_signal(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id();
+        {
+            let job = ProcessJobObject::attach_pid(pid).expect("attach pid");
+            assert!(job.assign_pid(0).is_err());
+            assert!(job.assign_pid(1).is_err());
+        } // drop kills process group with SIGKILL
+        let status = child.wait().expect("reap killed child");
+        assert!(!status.success());
     }
 }

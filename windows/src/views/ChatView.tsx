@@ -77,6 +77,15 @@ import {
   type VenicePays,
 } from "../types/cloak";
 import { cloakIpc, isRecording, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
+import {
+  deviceNoun,
+  sampleLocalPath,
+  sealedVmIsolationDetail,
+  sealedVmName,
+  sealedVmPaymentDiskLabel,
+  secretBackingName,
+  type CloakPlatform,
+} from "../lib/platform";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import { useDictation } from "../lib/voiceCapture";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
@@ -221,20 +230,22 @@ const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLis
   zkapi: parseZkapiModels,
 };
 
-const STARTER_PROMPTS = [
-  {
-    label: "Ask local notes",
-    prompt: "Summarize how Windows DPAPI and .cloakvault backups protect keys in my local notes.",
-  },
-  {
-    label: "Test Privacy Shield secret block",
-    prompt: "Check why this deploy failed with key sk-proj-test99887766554433221100 and email dev@acme-labs.example",
-  },
-  {
-    label: "Test path & wallet masking",
-    prompt: "Review C:\\Users\\dev\\repos\\vault\\config.ts for 0x71C7656EC7ab88b098defB751B7401B5f6d8976F before shipping.",
-  },
-];
+function starterPromptsFor(platform: CloakPlatform) {
+  return [
+    {
+      label: "Ask local notes",
+      prompt: `Summarize how ${secretBackingName(platform)} and .cloakvault backups protect keys in my local notes.`,
+    },
+    {
+      label: "Test Privacy Shield secret block",
+      prompt: "Check why this deploy failed with key sk-proj-test99887766554433221100 and email dev@acme-labs.example",
+    },
+    {
+      label: "Test path & wallet masking",
+      prompt: `Review ${sampleLocalPath(platform)} for 0x71C7656EC7ab88b098defB751B7401B5f6d8976F before shipping.`,
+    },
+  ];
+}
 
 /** Venice and Boundless, the Mac's Token Inference providers, are the only two a started chat switches between (`Chat.swift:1046`). */
 function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
@@ -1066,12 +1077,12 @@ export function ChatView({
       tooltip: !zkAllowed
         ? ROUTE_OFF
         : zkapiReady
-          ? "Anonymous, over Tor through the Sealed VM."
-          : "Start Tor and the Sealed VM in Private Cloud to use zkAPI.",
+          ? `Anonymous, over Tor through the ${sealedVmName(state.platform)}.`
+          : `Start Tor and the ${sealedVmName(state.platform)} in Private Cloud to use zkAPI.`,
     });
 
     return modes;
-  }, [state.securityProfile, tempoAvailable, zkapiReady]);
+  }, [state.securityProfile, state.platform, tempoAvailable, zkapiReady]);
 
   /** Reads `listRoute`'s models from the provider. A list already being read is shared. */
   const loadModels = <R extends CloudRoute>(listRoute: R): Promise<NonNullable<ModelLists[R]>> => {
@@ -1766,11 +1777,11 @@ export function ChatView({
     if (route === "zkapi") {
       return [
         ...projectItem,
-        { label: "Isolation", value: "Sealed VM with no network card", ok: true },
+        { label: "Isolation", value: sealedVmIsolationDetail(state.platform), ok: true },
         { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true },
         ...rewording,
         shield,
-        { label: "Payments", value: "Encrypted payment disk", ok: true },
+        { label: "Payments", value: sealedVmPaymentDiskLabel(state.platform), ok: true },
       ];
     }
     if (route === "near") {
@@ -2625,12 +2636,12 @@ export function ChatView({
                     </h1>
                     <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                       {route === "local"
-                        ? "Answered on this PC. Zero bytes leave it."
-                        : "Privacy Shield checks every message on this PC before it is sent."}
+                        ? `Answered on this ${deviceNoun(state.platform)}. Zero bytes leave it.`
+                        : `Privacy Shield checks every message on this ${deviceNoun(state.platform)} before it is sent.`}
                     </p>
                   </div>
                   <div className="flex flex-wrap justify-center gap-2 max-w-lg">
-                    {STARTER_PROMPTS.map((item) => (
+                    {starterPromptsFor(state.platform).map((item) => (
                       <button
                         key={item.label}
                         type="button"
@@ -3660,7 +3671,7 @@ export function ChatView({
                       waitingWords(cloudStop.part, cloudStop.stop)
                     ) : (
                       <>
-                        Start Tor and the Sealed VM in <strong>Private Cloud</strong> to use zkAPI.
+                        Start Tor and the {sealedVmName(state.platform)} in <strong>Private Cloud</strong> to use zkAPI.
                       </>
                     )}
                   </p>

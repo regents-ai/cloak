@@ -2450,15 +2450,7 @@ fn choose_quick_bar_shortcut(
             if held == Some(new) {
                 (None, None)
             } else if keys.register(new).is_err() {
-                let words = match (&saved, held) {
-                    (Some(kept), Some(_)) => {
-                        format!("Windows didn't accept {text}. {kept} is still the shortcut.")
-                    }
-                    (Some(kept), None) if *kept != text => {
-                        format!("Windows didn't accept {text} or {kept}. Choose another.")
-                    }
-                    _ => format!("Windows didn't accept {text}. Choose another."),
-                };
+                let words = shortcut_refusal_message(&text, saved.as_deref(), held.is_some());
                 (Some(words), None)
             } else {
                 (None, Some(Some(text)))
@@ -4163,8 +4155,13 @@ async fn answer_chat_turn(
                     }
                     Err(_) => CloudReply::failed(
                         ChatTurnFailure::NotSent,
-                        "Boundless couldn't start on this PC. Restart Cloak, then try again."
-                            .to_string(),
+                        if cfg!(windows) {
+                            "Boundless couldn't start on this PC. Restart Cloak, then try again."
+                                .to_string()
+                        } else {
+                            "Boundless couldn't start on this machine. Restart Cloak, then try again."
+                                .to_string()
+                        },
                         g,
                         "Boundless couldn't start".to_string(),
                     ),
@@ -5960,6 +5957,10 @@ fn present_tripwire_hud(
 
     let _ = app.emit_to("tripwire", EVENT_TRIPWIRE_PROMPT, &prompt);
     window.show()?;
+    #[cfg(target_os = "linux")]
+    if is_wayland_session() {
+        notify_linux_tripwire(&prompt);
+    }
     Ok(())
 }
 
@@ -6114,6 +6115,222 @@ async fn prepare_for_update(
     })
     .await;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Linux Desktop Helpers (Wayland/NVIDIA WebKitGTK guard, Autostart, Quick Bar IPC)
+// ---------------------------------------------------------------------------
+
+/// Pure predicate deciding whether to set `WEBKIT_DISABLE_DMABUF_RENDERER=1` at startup.
+/// Guards against blank WebKitGTK frames on NVIDIA + Wayland while respecting any explicit user override.
+pub fn should_disable_webkit_dmabuf(
+    has_nvidia: bool,
+    is_wayland: bool,
+    existing_env: Option<&str>,
+) -> bool {
+    has_nvidia
+        && is_wayland
+        && existing_env.is_none_or(|v| v.trim().is_empty())
+}
+
+/// Pure Wayland session detector (`XDG_SESSION_TYPE=wayland` or non-empty `WAYLAND_DISPLAY`).
+pub fn detect_wayland_from_env(
+    session_type: Option<&str>,
+    wayland_display: Option<&str>,
+) -> bool {
+    session_type.is_some_and(|s| s.trim().eq_ignore_ascii_case("wayland"))
+        || wayland_display.is_some_and(|d| !d.trim().is_empty())
+}
+
+/// Returns `true` when running inside a Linux Wayland session.
+pub fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let session = std::env::var("XDG_SESSION_TYPE").ok();
+        let display = std::env::var("WAYLAND_DISPLAY").ok();
+        detect_wayland_from_env(session.as_deref(), display.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Applies the NVIDIA + Wayland WebKitGTK DMABUF fallback BEFORE GTK/WebKit initializes.
+/// Must be called from `main()` before spawning threads or constructing `tauri::Builder`.
+#[cfg(target_os = "linux")]
+pub fn configure_linux_graphics_env() {
+    let has_nvidia = Path::new("/dev/nvidiactl").exists();
+    let is_wayland = is_wayland_session();
+    let existing = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").ok();
+    if should_disable_webkit_dmabuf(has_nvidia, is_wayland, existing.as_deref()) {
+        // SAFETY: Called once in single-threaded `main()` before GTK/WebKit or Tokio start.
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+}
+
+fn shortcut_refusal_message(text: &str, saved: Option<&str>, kept_active: bool) -> String {
+    if is_wayland_session() {
+        return format!(
+            "Wayland didn't accept global shortcut {text}. Bind `cloak quickbar` in your desktop shortcut settings instead."
+        );
+    }
+    let os_name = match PlatformKind::current() {
+        PlatformKind::Windows => "Windows",
+        PlatformKind::Macos => "macOS",
+        PlatformKind::Linux => "Linux",
+    };
+    match (saved, kept_active) {
+        (Some(kept), true) => {
+            format!("{os_name} didn't accept {text}. {kept} is still the shortcut.")
+        }
+        (Some(kept), false) if kept != text => {
+            format!("{os_name} didn't accept {text} or {kept}. Choose another.")
+        }
+        _ => format!("{os_name} didn't accept {text}. Choose another."),
+    }
+}
+
+/// Path to the XDG autostart desktop entry (`$XDG_CONFIG_HOME/autostart/sh.regents.cloak.desktop`).
+pub fn linux_autostart_desktop_path(xdg_config_home: Option<&Path>, home: &Path) -> PathBuf {
+    let base = xdg_config_home
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".config"));
+    base.join("autostart").join("sh.regents.cloak.desktop")
+}
+
+/// Renders a valid freedesktop.org `.desktop` autostart entry for Regents Cloak.
+pub fn render_linux_autostart_desktop_entry(exec_path: &Path) -> String {
+    let escaped_exec = exec_path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=Regents Cloak\n\
+         Comment=Private local and cloud AI firewall\n\
+         Exec=\"{escaped_exec}\"\n\
+         Icon=sh.regents.cloak\n\
+         Terminal=false\n\
+         Categories=Development;Security;Utility;\n\
+         X-GNOME-Autostart-enabled=true\n\
+         StartupNotify=false\n"
+    )
+}
+
+/// Enables or disables the Linux XDG autostart `.desktop` entry inside `xdg_config_home` / `home`.
+pub fn set_linux_autostart_in(
+    xdg_config_home: Option<&Path>,
+    home: &Path,
+    exec_path: &Path,
+    enabled: bool,
+) -> Result<bool, AppError> {
+    let desktop_path = linux_autostart_desktop_path(xdg_config_home, home);
+    if enabled {
+        let entry = render_linux_autostart_desktop_entry(exec_path);
+        storage::write_owner_only_atomically(&desktop_path, entry.as_bytes())
+            .map_err(|e| AppError::Runtime(format!("Failed writing autostart entry: {e}")))?;
+        Ok(true)
+    } else {
+        if desktop_path.exists() {
+            fs::remove_file(&desktop_path)
+                .map_err(|e| AppError::Runtime(format!("Failed removing autostart entry: {e}")))?;
+        }
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn get_launch_at_login() -> Result<bool, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        Ok(linux_autostart_desktop_path(xdg.as_deref(), &home).is_file())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn set_launch_at_login(enabled: bool) -> Result<bool, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("regents-cloak"));
+        set_linux_autostart_in(xdg.as_deref(), &home, &exe, enabled)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(enabled)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
+    let summary = format!("Cloak Secret Tripwire — {}", prompt.app_name);
+    let kinds = if prompt.secret_kinds.is_empty() {
+        "Sensitive credential".to_string()
+    } else {
+        prompt.secret_kinds.join(", ")
+    };
+    let body = format!(
+        "Paused outbound request to {} ({kinds}). Open Cloak to block, scrub, or reroute locally.",
+        prompt.destination
+    );
+    let _ = std::process::Command::new("notify-send")
+        .args([
+            "--app-name=Regents Cloak",
+            "--urgency=critical",
+            "--icon=security-high",
+            &summary,
+            &body,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+#[cfg(unix)]
+fn spawn_quickbar_unix_listener(app: AppHandle) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    std::thread::spawn(move || {
+        let rt_dir = storage::default_runtime_dir();
+        if storage::make_owner_only_dir(&rt_dir).is_err() {
+            return;
+        }
+        let sock_path = rt_dir.join("quickbar.sock");
+        let _ = fs::remove_file(&sock_path);
+        let Ok(listener) = UnixListener::bind(&sock_path) else {
+            return;
+        };
+        let _ = storage::set_owner_only_file_permissions(&sock_path);
+
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                let cmd = line.trim();
+                if cmd == "toggle-quickbar" || cmd.is_empty() {
+                    let _ = toggle_quickbar_window(&app);
+                }
+                let mut stream = reader.into_inner();
+                let _ = stream.write_all(b"ok\n");
+                let _ = stream.flush();
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -6645,9 +6862,13 @@ pub fn run() {
     ));
 
     tauri::Builder::default()
-        // A second launch brings this copy forward instead of starting another.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app)
+        // A second launch brings this copy forward (or toggles Quick Bar when passed `--quickbar`).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == "--quickbar") {
+                let _ = toggle_quickbar_window(app);
+            } else {
+                show_main_window(app);
+            }
         }))
         .manage(runtime.clone())
         .manage(clipboard_guard.clone())
@@ -6723,9 +6944,12 @@ pub fn run() {
                     .parse::<Shortcut>()
                     .is_ok_and(|keys| app.global_shortcut().register(keys).is_ok());
                 if !taken && let Ok(mut refusal) = runtime.quick_bar_refusal.lock() {
-                    *refusal = Some(format!("Windows didn't accept {text}. Choose another."));
+                    *refusal = Some(shortcut_refusal_message(&text, None, false));
                 }
             }
+
+            #[cfg(unix)]
+            spawn_quickbar_unix_listener(app.handle().clone());
 
             // Looks for an update at launch and once a day after, while Check automatically is on.
             let daily_runtime = Arc::clone(&runtime);
@@ -6957,6 +7181,8 @@ pub fn run() {
             cancel_gguf_download,
             set_free_memory,
             set_quick_bar_shortcut,
+            get_launch_at_login,
+            set_launch_at_login,
             set_check_updates_automatically,
             set_unfiltered_local,
             download_unfiltered_adapter,
@@ -8335,5 +8561,47 @@ mod tests {
         assert!(rt.is_downloading("qwen3-4b"));
         // Calling stop again returns false cleanly.
         assert!(!rt.stop_download("qwen3-4b", DownloadStop::Cancel).unwrap());
+    }
+
+    #[test]
+    fn linux_wayland_and_nvidia_webkit_dmabuf_guard() {
+        assert!(detect_wayland_from_env(Some("wayland"), None));
+        assert!(detect_wayland_from_env(Some("Wayland"), None));
+        assert!(detect_wayland_from_env(Some("x11"), Some("wayland-0")));
+        assert!(!detect_wayland_from_env(Some("x11"), None));
+        assert!(!detect_wayland_from_env(None, Some("  ")));
+
+        // Enables DMABUF workaround strictly for NVIDIA + Wayland when unset.
+        assert!(should_disable_webkit_dmabuf(true, true, None));
+        assert!(should_disable_webkit_dmabuf(true, true, Some("")));
+        assert!(!should_disable_webkit_dmabuf(true, true, Some("0")));
+        assert!(!should_disable_webkit_dmabuf(false, true, None));
+        assert!(!should_disable_webkit_dmabuf(true, false, None));
+    }
+
+    #[test]
+    fn linux_autostart_desktop_entry_enable_status_disable() {
+        let dir = TempDirGuard::new("linux-autostart");
+        let xdg = dir.path().join("xdg-config");
+        let home = dir.path().join("home");
+        let exe = Path::new("/usr/bin/regents-cloak");
+
+        let path = linux_autostart_desktop_path(Some(&xdg), &home);
+        assert_eq!(path, xdg.join("autostart/sh.regents.cloak.desktop"));
+        assert!(!path.exists());
+
+        assert!(set_linux_autostart_in(Some(&xdg), &home, exe, true).unwrap());
+        assert!(path.is_file());
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("[Desktop Entry]"));
+        assert!(content.contains("Exec=\"/usr/bin/regents-cloak\""));
+        assert!(content.contains("X-GNOME-Autostart-enabled=true"));
+
+        assert!(!set_linux_autostart_in(Some(&xdg), &home, exe, false).unwrap());
+        assert!(!path.exists());
+
+        // Fallback to `$HOME/.config/autostart` when XDG_CONFIG_HOME is None.
+        let fallback = linux_autostart_desktop_path(None, &home);
+        assert_eq!(fallback, home.join(".config/autostart/sh.regents.cloak.desktop"));
     }
 }
