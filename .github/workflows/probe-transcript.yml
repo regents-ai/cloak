@@ -1,0 +1,22 @@
+name: Probe recording transcript
+
+on:
+  push:
+    branches: [debug/transcript-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the transcript script with its errors shown
+        shell: pwsh
+        run: ./windows/scripts/probe-transcript.ps1
