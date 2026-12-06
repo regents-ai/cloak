@@ -1,3 +1,6 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cloakIpc } from "./ipc";
+
 /** Encode an arbitrary audio or video buffer to 16 kHz mono 16-bit PCM WAV for Windows Speech. */
 export async function encodeAudioBytesToWav(rawBytes: ArrayBuffer): Promise<Uint8Array> {
   const decoder = new OfflineAudioContext(1, 1, 16000);
@@ -85,4 +88,92 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
   };
   recorder.start();
   return stop;
+}
+
+export interface DictationHandlers {
+  /** Recording starts. */
+  onStart?: () => void;
+  /** Windows Speech heard these words. */
+  onText: (text: string) => void;
+  onNoSpeech: () => void;
+  onError: (message: string) => void;
+}
+
+/**
+ * Offline dictation for a message box (`LocalVoice.swift`): records on this PC and transcribes
+ * with Windows Speech. Cancelling, or the box going away, stops the microphone, drops the
+ * recording, and drops a transcript still on its way, even one started a moment before.
+ */
+export function useDictation(handlers: DictationHandlers) {
+  const [dictating, setDictating] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const stopRef = useRef<((keep: boolean) => void) | null>(null);
+  const session = useRef(0);
+  const latest = useRef(handlers);
+  useLayoutEffect(() => {
+    latest.current = handlers;
+  });
+
+  const cancel = useCallback(() => {
+    session.current += 1;
+    stopRef.current?.(false);
+    stopRef.current = null;
+    setDictating(false);
+    setTranscribing(false);
+  }, []);
+
+  const toggle = useCallback(async () => {
+    if (stopRef.current) {
+      stopRef.current(true);
+      stopRef.current = null;
+      setDictating(false);
+      return;
+    }
+    const mine = ++session.current;
+    const current = () => session.current === mine;
+    latest.current.onStart?.();
+    try {
+      const stop = await recordVoice(
+        (wav) => {
+          if (!current()) return;
+          stopRef.current = null;
+          setDictating(false);
+          setTranscribing(true);
+          cloakIpc
+            .transcribeVoiceWav(wav)
+            .then(
+              (text) => {
+                if (!current()) return;
+                if (text.trim()) latest.current.onText(text);
+                else latest.current.onNoSpeech();
+              },
+              (err) => {
+                if (current()) latest.current.onError(String(err));
+              },
+            )
+            .finally(() => {
+              if (current()) setTranscribing(false);
+            });
+        },
+        (err) => {
+          if (!current()) return;
+          stopRef.current = null;
+          setDictating(false);
+          if (err) latest.current.onError(err);
+        },
+      );
+      if (!current()) {
+        stop(false);
+        return;
+      }
+      stopRef.current = stop;
+      setDictating(true);
+    } catch (err) {
+      if (current()) latest.current.onError(String(err));
+    }
+  }, []);
+
+  useEffect(() => cancel, [cancel]);
+
+  return { dictating, transcribing, toggle, cancel };
 }

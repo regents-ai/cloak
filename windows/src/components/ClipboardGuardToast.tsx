@@ -52,8 +52,8 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
           ? `Scrubbed ${res.scrubbedCount} secret${res.scrubbedCount === 1 ? "" : "s"} on clipboard`
           : "Clipboard already clean"
       );
-    } catch (err) {
-      onAnnounce(String(err));
+    } catch {
+      onAnnounce("Cloak couldn’t change the clipboard. Try again.");
     } finally {
       setBusy(false);
     }
@@ -65,8 +65,8 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
       await cloakIpc.clearClipboard();
       setAlert(null);
       onAnnounce("Cleared clipboard");
-    } catch (err) {
-      onAnnounce(String(err));
+    } catch {
+      onAnnounce("Cloak couldn’t clear the clipboard. Try again.");
     } finally {
       setBusy(false);
     }
@@ -98,7 +98,7 @@ export function ClipboardGuardToast({ onAnnounce }: { onAnnounce: (msg: string) 
           <div className="min-w-0">
             <p className="text-[13px] font-semibold">Secret on Clipboard</p>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Detected {alert.kinds.join(", ")}. Checked strictly on this PC.
+              Detected {alert.kinds.slice(0, 2).join(", ")}. Checked strictly on this PC.
             </p>
           </div>
         </div>

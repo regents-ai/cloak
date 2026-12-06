@@ -102,6 +102,13 @@ All notable changes to Cloak are documented in this file.
 - Windows **General → Log** shows what Cloak reported since it opened, such as Tor, the local model or the Sealed VM starting, stopping or failing, with **Refresh** and **Copy**. The log is kept in memory and is gone when Cloak closes.
 - Windows **Local Models → Candidates** lists the models still being tried before they join Built-in Models, with what each needs and a link to its page, as the Mac's catalogue does.
 - Windows model downloads first look for the same file already on the PC, in the Hugging Face, LM Studio and Ollama folders, and copy it when its size and SHA-256 match, as the Mac does. Nothing is fetched for a file found this way.
+- Windows chat redraws an attached photo before a local model sees it, at most 1600 px on its longest side, which also drops its location and camera details. A PDF locked only against editing now opens; one that needs a password does not.
+- A Windows project searches only its own approved folders. A project with no folders searches none.
+- A NEAR trace exported on Windows holds each message as NEAR received it, never the words as typed. Deleting a NEAR chat deletes its trace.
+- The Windows diagnostic report hides keys, sign-in headers, signatures, wallet addresses, emails, network addresses and user folder names the way the Mac's does, and never reads a crash file.
+- Windows dictation drops words still on their way when you cancel, send or switch chat.
+- Windows Restore Defaults keeps saved projects and accepted wallet terms, as the Mac does.
+- The Windows **Launch at login** switch is gone until it can do what it says.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

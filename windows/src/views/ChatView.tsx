@@ -58,7 +58,7 @@ import {
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
-import { recordVoice } from "../lib/voiceCapture";
+import { useDictation } from "../lib/voiceCapture";
 import { mergeDictation } from "../lib/voiceText";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
 import { ProjectsModal } from "../components/ProjectsModal";
@@ -95,7 +95,7 @@ import {
   type ChatMessage,
   type ChatResend,
 } from "../lib/chatHistory";
-import { AttachmentChip } from "../components/ChatAttachments";
+import { AttachmentChip, photoForLocalModel } from "../components/ChatAttachments";
 import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
@@ -229,21 +229,26 @@ interface ModelPicker {
   note: string | null;
 }
 
-/** The files sent with `msg` whose text Cloak still holds. */
-function heldFiles(msg: ChatMessage): ChatAttachment[] {
-  return (msg.attachments ?? []).flatMap((file) => heldAttachment(file.id) ?? []);
+/** The files sent with `msg` whose text Cloak still holds, and its photos when the model can see them. */
+function heldFiles(msg: ChatMessage, withImages: boolean): ChatAttachment[] {
+  return (msg.attachments ?? []).flatMap((file) => {
+    const held = heldAttachment(file.id);
+    return held && (withImages || held.kind !== "image") ? [held] : [];
+  });
 }
 
 /**
  * Answered exchanges the model sees again, with the files sent in them while
- * Cloak still holds their text. Blocked, failed or unanswered prompts stay out.
+ * Cloak still holds their text. Earlier photos go only to a model that can see
+ * them, as on the Mac (`Chat.swift`, `earlierImages`). Blocked, failed or
+ * unanswered prompts stay out.
  */
-function earlierMessages(messages: ChatMessage[]): ChatHistoryMessage[] {
+function earlierMessages(messages: ChatMessage[], withImages: boolean): ChatHistoryMessage[] {
   return messages.flatMap((msg, i): ChatHistoryMessage[] => {
     const reply = messages[i + 1];
     return msg.role === "user" && reply?.role === "assistant" && !reply.blocked && !reply.failure
       ? [
-          { role: "user", content: msg.text, attachments: heldFiles(msg) },
+          { role: "user", content: msg.text, attachments: heldFiles(msg, withImages) },
           { role: "assistant", content: reply.text, attachments: [] },
         ]
       : [];
@@ -576,55 +581,20 @@ export function ChatView({
   const [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set());
   const [traceBusy, setTraceBusy] = useState(false);
   /** Local offline dictation (`ChatView.swift`, plan row 15). */
-  const [dictating, setDictating] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
-  const stopDictationRef = useRef<((keep: boolean) => void) | null>(null);
-
-  const cancelDictation = useCallback(() => {
-    stopDictationRef.current?.(false);
-    stopDictationRef.current = null;
-    setDictating(false);
-  }, []);
-
-  const toggleDictation = async () => {
-    if (dictating) {
-      stopDictationRef.current?.(true);
-      stopDictationRef.current = null;
-      setDictating(false);
-      return;
-    }
-    setError(null);
-    try {
-      const stopper = await recordVoice(
-        (wav) => {
-          setDictating(false);
-          stopDictationRef.current = null;
-          setTranscribing(true);
-          void cloakIpc
-            .transcribeVoiceWav(wav)
-            .then((text) => {
-              if (text.trim()) {
-                setPrompt((prev) => mergeDictation(prev, text));
-                composerRef.current?.focus();
-              } else {
-                onAnnounce("No speech heard. Try again.");
-              }
-            })
-            .catch((err) => setError({ chat: chat.id, text: String(err) }))
-            .finally(() => setTranscribing(false));
-        },
-        (err) => {
-          setDictating(false);
-          stopDictationRef.current = null;
-          if (err) setError({ chat: chat.id, text: err });
-        },
-      );
-      stopDictationRef.current = stopper;
-      setDictating(true);
-    } catch (err) {
-      setError({ chat: chat.id, text: String(err) });
-    }
-  };
+  const {
+    dictating,
+    transcribing,
+    toggle: toggleDictation,
+    cancel: cancelDictation,
+  } = useDictation({
+    onStart: () => setError(null),
+    onText: (text) => {
+      setPrompt((prev) => mergeDictation(prev, text));
+      composerRef.current?.focus();
+    },
+    onNoSpeech: () => onAnnounce("No speech heard. Try again."),
+    onError: (text) => setError({ chat: chat.id, text }),
+  });
 
   // Stop dictation and reading when switching chat or route.
   useEffect(() => {
@@ -1010,12 +980,16 @@ export function ChatView({
     if (paths.length === 0) return;
     const key = draftKey;
     setAttaching((n) => n + 1);
-    const read = await Promise.allSettled(paths.map((path) => cloakIpc.readChatAttachment(path)));
+    const read = await Promise.allSettled(
+      paths.map(async (path) => photoForLocalModel(await cloakIpc.readChatAttachment(path))),
+    );
     setAttaching((n) => n - 1);
     onAttached(
       key,
       read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
-      read.flatMap((r) => (r.status === "rejected" ? [String(r.reason)] : [])),
+      read.flatMap((r) =>
+        r.status === "rejected" ? [r.reason instanceof Error ? r.reason.message : String(r.reason)] : [],
+      ),
     );
   };
 
@@ -1081,7 +1055,13 @@ export function ChatView({
       // Ctrl+. stops, as Command-period does on the Mac.
       e.preventDefault();
       stopTurn();
-    } else if (ctrlShift && e.key.toLowerCase() === "d" && !document.querySelector("dialog[open]")) {
+    } else if (
+      ctrlShift &&
+      e.key.toLowerCase() === "d" &&
+      !sending &&
+      !transcribing &&
+      !document.querySelector("dialog[open]")
+    ) {
       e.preventDefault();
       void toggleDictation();
     }
@@ -1151,12 +1131,17 @@ export function ChatView({
     const at = listedChats.findIndex((c) => c.id === id);
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
+    const near = listedChats[at]?.messages[0]?.route === "near";
     const removed = await history.remove(id);
     if (removed) {
-      if (exportedTraceIds.has(id.toLowerCase())) {
-        void cloakIpc.removeNearTrace(id).then((snap) => {
+      // Deleting a NEAR chat also deletes its exported trace, so no copy stays on this PC (`Chat.swift:1322`).
+      if (near) {
+        try {
+          const snap = await cloakIpc.removeNearTrace(id);
           setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
-        }).catch(() => {});
+        } catch (err) {
+          setError({ chat: chat.id, text: String(err) });
+        }
       }
       onAnnounce("Chat deleted");
     }
@@ -1186,7 +1171,7 @@ export function ChatView({
     try {
       const snap = chatTraceExported
         ? await cloakIpc.removeNearTrace(chat.id)
-        : await cloakIpc.exportNearTrace(chat.id, activeModel, chat.created, nearTraceTurns);
+        : await cloakIpc.exportNearTrace(chat.id, chat.messages[0]?.model ?? "", chat.created, nearTraceTurns);
       setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
       onAnnounce(chatTraceExported ? "Removed exported NEAR trace" : "Exported NEAR trace to this PC");
     } catch (err) {
@@ -1372,7 +1357,7 @@ export function ChatView({
   ): ChatTurnRequest => ({
     ...resend,
     turnId,
-    history: earlierMessages(before),
+    history: earlierMessages(before, activeSupportsVision),
     useRag: ragFolders.length > 0 ? useRag : false,
     continued: chat.continuedFrom !== null,
     reviewed,

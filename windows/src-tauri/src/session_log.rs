@@ -38,8 +38,9 @@ pub fn note(part: &'static str, message: impl Into<String>) {
     });
 }
 
-/// This session's lines, oldest first: the time, the part and the message, redacted as
-/// the diagnostic report is.
+/// This session's lines, oldest first: the time, the part and the message. The part and
+/// the message are redacted as the diagnostic report is; the time is Cloak's own and
+/// stays outside, since the redaction reads a clock time as an address.
 #[tauri::command]
 pub async fn read_session_log() -> Result<Vec<String>, AppError> {
     let lines = LINES
@@ -48,12 +49,11 @@ pub async fn read_session_log() -> Result<Vec<String>, AppError> {
     Ok(lines
         .iter()
         .map(|line| {
-            redact_diagnostic_text(&format!(
-                "{} {} {}",
+            format!(
+                "{} {}",
                 line.at.format("%H:%M:%S"),
-                line.part,
-                line.message
-            ))
+                redact_diagnostic_text(&format!("{} {}", line.part, line.message))
+            )
         })
         .collect())
 }

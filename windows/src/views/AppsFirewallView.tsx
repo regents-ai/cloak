@@ -63,9 +63,9 @@ interface AppsFirewallViewProps {
   onAnnounce: (msg: string) => void;
 }
 
-/** A refusal's own words, without the kind of error in front of them. */
+/** A refusal's own words. */
 function refusalText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).replace(/^Invalid input: /, "");
+  return err instanceof Error ? err.message : String(err);
 }
 
 const ALL_PAYMENT_NETWORKS: Array<{ id: string; label: string; chain: string }> = [

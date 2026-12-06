@@ -44,6 +44,9 @@ pub struct NearTracesSnapshotDto {
     pub exported: Vec<NearTraceFileDto>,
 }
 
+/// The largest trace file read to count its turns.
+const MAX_TRACE_READ_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn traces_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Traces")
 }
@@ -51,7 +54,7 @@ pub fn traces_dir(data_dir: &Path) -> PathBuf {
 /// Validates that `chat_id` is a canonical UUID so it can never escape `Traces/`.
 fn trace_file_path(data_dir: &Path, chat_id: &str) -> Result<(Uuid, PathBuf), AppError> {
     let parsed = Uuid::parse_str(chat_id.trim())
-        .map_err(|_| AppError::InvalidInput("Invalid NEAR chat id for trace export.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("This chat can't be exported.".to_string()))?;
     let name = format!("{}.json", parsed.to_string().to_lowercase());
     Ok((parsed, traces_dir(data_dir).join(name)))
 }
@@ -126,17 +129,22 @@ fn scan_traces_dir(dir: &Path) -> Vec<NearTraceFileDto> {
         let Ok(uuid) = Uuid::parse_str(stem) else {
             continue;
         };
-        let Ok(meta) = fs::metadata(&path) else {
+        // Only files Cloak wrote: a link in the folder is not followed.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if !meta.file_type().is_file() {
+            continue;
+        }
         let bytes = meta.len();
         let exported_at = meta
             .modified()
             .ok()
             .map(|t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true))
             .unwrap_or_default();
-        let turn_count = fs::read(&path)
-            .ok()
+        let turn_count = (bytes <= MAX_TRACE_READ_BYTES)
+            .then(|| fs::read(&path).ok())
+            .flatten()
             .and_then(|raw| serde_json::from_slice::<Vec<Value>>(&raw).ok())
             .map(|items| {
                 items
@@ -185,9 +193,9 @@ pub async fn export_near_trace(
     let bytes = encode_letta_trajectory_v1(&model, created_ms, &turns)?;
     let dir = traces_dir(&runtime.data_dir);
     make_owner_only_dir(&dir)
-        .map_err(|_| AppError::Storage("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
     write_owner_only_atomically(&path, &bytes)
-        .map_err(|_| AppError::Storage("Couldn't save the trace. Check free space and try again.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't save the trace. Check free space and try again.".to_string()))?;
 
     // Exporting a trace turns opt-in sharing on if it was off (`NearTraces.swift:97`).
     if !runtime.door_state.config().near_share_traces {
@@ -209,7 +217,7 @@ pub async fn remove_near_trace(
     let (_, path) = trace_file_path(&runtime.data_dir, &chat_id)?;
     if path.exists() {
         fs::remove_file(&path)
-            .map_err(|_| AppError::Storage("Couldn't remove the exported trace.".to_string()))?;
+            .map_err(|_| AppError::InvalidInput("Couldn't remove the exported trace.".to_string()))?;
     }
     Ok(read_traces_snapshot(&runtime))
 }
@@ -224,18 +232,18 @@ pub async fn set_near_share_traces(
     let dir = traces_dir(&runtime.data_dir);
     if enabled {
         make_owner_only_dir(&dir).map_err(|_| {
-            AppError::Storage(
+            AppError::InvalidInput(
                 "Couldn't create the Traces folder. Check free space and try again.".to_string(),
             )
         })?;
     } else if delete_files && dir.exists() {
         let entries = fs::read_dir(&dir)
-            .map_err(|_| AppError::Storage("Couldn't remove some exported traces.".to_string()))?;
+            .map_err(|_| AppError::InvalidInput("Couldn't remove some exported traces.".to_string()))?;
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("json") {
                 fs::remove_file(&p).map_err(|_| {
-                    AppError::Storage("Couldn't remove some exported traces.".to_string())
+                    AppError::InvalidInput("Couldn't remove some exported traces.".to_string())
                 })?;
             }
         }
@@ -255,7 +263,7 @@ pub async fn open_near_traces_folder(
 ) -> Result<(), AppError> {
     let dir = traces_dir(&runtime.data_dir);
     make_owner_only_dir(&dir)
-        .map_err(|_| AppError::Storage("Couldn't open the Traces folder.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't open the Traces folder.".to_string()))?;
     open_folder_in_os(&dir)
 }
 
@@ -266,7 +274,9 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), AppError> {
     let status = std::process::Command::new("open").arg(dir).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let status = std::process::Command::new("xdg-open").arg(dir).spawn();
-    status.map(|_| ()).map_err(|e| AppError::Runtime(e.to_string()))
+    status
+        .map(|_| ())
+        .map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))
 }
 
 #[cfg(test)]
@@ -300,5 +310,38 @@ mod tests {
         assert_eq!(arr[1]["role"], "user");
         assert_eq!(arr[2]["role"], "assistant");
         assert!(arr[1]["timestamp"].as_str().unwrap() < arr[2]["timestamp"].as_str().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trace_list_reads_only_files_cloak_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let traces = traces_dir(dir.path());
+        fs::create_dir_all(&traces).unwrap();
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, r#"[{"role":"assistant","content":"private"}]"#).unwrap();
+        let linked = Uuid::new_v4();
+        std::os::unix::fs::symlink(&outside, traces.join(format!("{linked}.json"))).unwrap();
+        fs::write(traces.join("notes.json"), "[]").unwrap();
+        let (written, path) = trace_file_path(dir.path(), &Uuid::new_v4().to_string()).unwrap();
+        let bytes = encode_letta_trajectory_v1(
+            "",
+            0,
+            &[NearTraceTurnInput {
+                sent: "Hi".into(),
+                answer: "Hello".into(),
+            }],
+        )
+        .unwrap();
+        write_owner_only_atomically(&path, &bytes).unwrap();
+
+        let listed = scan_traces_dir(&traces);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].chat_id, written.to_string());
+        assert_eq!(listed[0].turn_count, 1);
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            r#"[{"role":"assistant","content":"private"}]"#
+        );
     }
 }

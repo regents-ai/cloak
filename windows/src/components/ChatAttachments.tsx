@@ -3,6 +3,58 @@ import { Check, Copy, FileText, Image as ImageIcon, X } from "lucide-react";
 import type { ChatAttachment, ChatAttachmentKind } from "../types/cloak";
 import { Modal } from "./Controls";
 
+/** The Mac's photo limits for local models (`LocalContext.maxVisionImageBytes`, `maxVisionImageEdge`). */
+const PHOTO_MAX_BYTES = 1_500_000;
+const PHOTO_MAX_EDGE = 1600;
+
+/**
+ * A photo redrawn as a JPEG at most 1600 px on its longest side and 1.5 MB, the copy the
+ * Mac gives local models (`LocalContext.encodeImageForVision`). Redrawing also leaves out
+ * the location and camera details stored in the original. Other files pass through.
+ */
+export async function photoForLocalModel(file: ChatAttachment): Promise<ChatAttachment> {
+  if (file.kind !== "image" || !file.imageDataBase64) return file;
+  const raw = atob(file.imageDataBase64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: file.imageMimeType ?? "image/png" })).catch(() => {
+    throw new Error(`Couldn't read "${file.name}".`);
+  });
+  try {
+    const scale = Math.min(1, PHOTO_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error(`Couldn't read "${file.name}".`);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    for (const quality of [0.85, 0.72, 0.58]) {
+      const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality });
+      if (jpeg.size <= PHOTO_MAX_BYTES) {
+        return { ...file, imageMimeType: "image/jpeg", imageDataBase64: await base64Of(jpeg) };
+      }
+    }
+  } finally {
+    bitmap.close();
+  }
+  throw new Error(`"${file.name}" has too much detail to send. Try a smaller photo.`);
+}
+
+function base64Of(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = String(reader.result);
+      resolve(url.slice(url.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 /**
  * A file or photo on a message, or waiting to be sent with the next one.
  * While Cloak holds its contents in memory, clicking opens a preview (`ChatView.swift:1746`).

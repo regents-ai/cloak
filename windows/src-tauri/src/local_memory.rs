@@ -3,7 +3,8 @@
 //!
 //! Strictly Local AI only: never read or injected into any cloud request.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -49,16 +50,36 @@ fn clamp_chars(raw: &str, limit: usize) -> String {
     raw.chars().take(limit).collect()
 }
 
-fn read_text_with_mtime(path: &Path) -> Option<(String, Option<SystemTime>)> {
-    let text = fs::read_to_string(path).ok()?;
-    let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    Some((text, mtime))
+/// The first `limit` characters of a memory file and when it last changed. Only a plain
+/// file is read, never a link or a device, and never more bytes than `limit` characters
+/// can take, so a file put in the memory folders cannot pull another file or a huge one in.
+fn read_memory_file(path: &Path, limit: usize) -> Option<(String, Option<SystemTime>)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take((limit * 4) as u64).read_to_end(&mut bytes))
+        .ok()?;
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        // A cut through the last character is not an encoding error.
+        Err(err) if err.utf8_error().error_len().is_none() => {
+            let valid = err.utf8_error().valid_up_to();
+            let mut bytes = err.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()?
+        }
+        Err(_) => return None,
+    };
+    Some((clamp_chars(&text, limit), meta.modified().ok()))
 }
 
 fn load_one_file(local_dir: &Path, hermes_dir: Option<&Path>, name: &str, limit: usize, sync_hermes: bool) -> String {
-    let local = read_text_with_mtime(&local_dir.join(name));
+    let local = read_memory_file(&local_dir.join(name), limit);
     let hermes = if sync_hermes {
-        hermes_dir.and_then(|dir| read_text_with_mtime(&dir.join(name)))
+        hermes_dir.and_then(|dir| read_memory_file(&dir.join(name), limit))
     } else {
         None
     };
@@ -82,11 +103,11 @@ fn has_hermes_files(hermes_dir: Option<&Path>) -> bool {
     let Some(dir) = hermes_dir else {
         return false;
     };
-    ["USER.md", "MEMORY.md"].iter().any(|name| {
-        fs::read_to_string(dir.join(name))
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false)
-    })
+    [("USER.md", USER_MEMORY_LIMIT), ("MEMORY.md", MEMORY_LIMIT)]
+        .iter()
+        .any(|(name, limit)| {
+            read_memory_file(&dir.join(name), *limit).is_some_and(|(text, _)| !text.trim().is_empty())
+        })
 }
 
 /// Basic PC info shared strictly with Local AI when `local_share_machine_info` is enabled.
@@ -179,6 +200,19 @@ fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshot
     }
 }
 
+fn couldnt_save() -> AppError {
+    AppError::InvalidInput("Couldn't save".to_string())
+}
+
+/// Writes both memory files into `dir`, each replaced whole and owner-only. A link in
+/// place of a file is replaced by the file, so a write never lands outside `dir`.
+fn write_memory_files(dir: &Path, user_md: &str, memory_md: &str) -> Result<(), AppError> {
+    make_owner_only_dir(dir).map_err(|_| couldnt_save())?;
+    write_owner_only_atomically(&dir.join("USER.md"), user_md.as_bytes()).map_err(|_| couldnt_save())?;
+    write_owner_only_atomically(&dir.join("MEMORY.md"), memory_md.as_bytes())
+        .map_err(|_| couldnt_save())
+}
+
 #[tauri::command]
 pub async fn read_local_memory(
     runtime: State<'_, Arc<CloakRuntime>>,
@@ -197,20 +231,11 @@ pub async fn save_local_memory(
     let clamped_user = clamp_chars(&user_md, USER_MEMORY_LIMIT);
     let clamped_mem = clamp_chars(&memory_md, MEMORY_LIMIT);
     let local_dir = memories_dir(&runtime.data_dir);
-    make_owner_only_dir(&local_dir).map_err(|e| AppError::Storage(e.to_string()))?;
-    write_owner_only_atomically(&local_dir.join("USER.md"), clamped_user.as_bytes())
-        .map_err(|e| AppError::Storage(e.to_string()))?;
-    write_owner_only_atomically(&local_dir.join("MEMORY.md"), clamped_mem.as_bytes())
-        .map_err(|e| AppError::Storage(e.to_string()))?;
-
+    write_memory_files(&local_dir, &clamped_user, &clamped_mem)?;
     if cfg.local_sync_hermes_memory
         && let Some(hdir) = hermes_memories_dir()
     {
-        make_owner_only_dir(&hdir).map_err(|e| AppError::Storage(e.to_string()))?;
-        write_owner_only_atomically(&hdir.join("USER.md"), clamped_user.as_bytes())
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        write_owner_only_atomically(&hdir.join("MEMORY.md"), clamped_mem.as_bytes())
-            .map_err(|e| AppError::Storage(e.to_string()))?;
+        write_memory_files(&hdir, &clamped_user, &clamped_mem)?;
     }
     Ok(snapshot_from_disk(&runtime.data_dir, &cfg))
 }
@@ -219,29 +244,20 @@ pub async fn save_local_memory(
 pub async fn import_hermes_memory(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<LocalMemorySnapshotDto, AppError> {
-    let Some(hdir) = hermes_memories_dir() else {
-        return Err(AppError::NotFound("No ~/.hermes folder found.".to_string()));
-    };
+    let no_files = || AppError::InvalidInput("No Hermes files found".to_string());
+    let hdir = hermes_memories_dir().ok_or_else(no_files)?;
     if !has_hermes_files(Some(&hdir)) {
-        return Err(AppError::NotFound("No Hermes files found.".to_string()));
+        return Err(no_files());
     }
-    let user_md = fs::read_to_string(hdir.join("USER.md")).unwrap_or_default();
-    let memory_md = fs::read_to_string(hdir.join("MEMORY.md")).unwrap_or_default();
     let local_dir = memories_dir(&runtime.data_dir);
-    make_owner_only_dir(&local_dir).map_err(|e| AppError::Storage(e.to_string()))?;
-    if !user_md.trim().is_empty() {
-        write_owner_only_atomically(
-            &local_dir.join("USER.md"),
-            clamp_chars(&user_md, USER_MEMORY_LIMIT).as_bytes(),
-        )
-        .map_err(|e| AppError::Storage(e.to_string()))?;
-    }
-    if !memory_md.trim().is_empty() {
-        write_owner_only_atomically(
-            &local_dir.join("MEMORY.md"),
-            clamp_chars(&memory_md, MEMORY_LIMIT).as_bytes(),
-        )
-        .map_err(|e| AppError::Storage(e.to_string()))?;
+    make_owner_only_dir(&local_dir).map_err(|_| couldnt_save())?;
+    for (name, limit) in [("USER.md", USER_MEMORY_LIMIT), ("MEMORY.md", MEMORY_LIMIT)] {
+        if let Some((text, _)) = read_memory_file(&hdir.join(name), limit)
+            && !text.trim().is_empty()
+        {
+            write_owner_only_atomically(&local_dir.join(name), text.as_bytes())
+                .map_err(|_| couldnt_save())?;
+        }
     }
     let cfg = runtime.door_state.config();
     Ok(snapshot_from_disk(&runtime.data_dir, &cfg))
@@ -252,7 +268,8 @@ pub async fn open_local_memory_folder(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let dir = memories_dir(&runtime.data_dir);
-    make_owner_only_dir(&dir).map_err(|e| AppError::Storage(e.to_string()))?;
+    make_owner_only_dir(&dir)
+        .map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))?;
     open_folder_in_os(&dir)
 }
 
@@ -308,5 +325,30 @@ mod tests {
                 .count(),
             USER_MEMORY_LIMIT
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn memory_files_never_follow_links_or_read_past_their_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = memories_dir(dir.path());
+        let hermes = dir.path().join(".hermes").join("memories");
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&hermes).unwrap();
+        let outside = dir.path().join("id_ed25519");
+        fs::write(&outside, "PRIVATE KEY").unwrap();
+        std::os::unix::fs::symlink(&outside, hermes.join("USER.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, local.join("MEMORY.md")).unwrap();
+        fs::write(local.join("USER.md"), "é".repeat(USER_MEMORY_LIMIT * 3)).unwrap();
+
+        assert!(!has_hermes_files(Some(&hermes)));
+        let user = load_one_file(&local, Some(&hermes), "USER.md", USER_MEMORY_LIMIT, true);
+        assert_eq!(user.chars().count(), USER_MEMORY_LIMIT);
+        assert!(load_one_file(&local, Some(&hermes), "MEMORY.md", MEMORY_LIMIT, true).is_empty());
+
+        write_memory_files(&hermes, "Me", "Notes").unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "PRIVATE KEY");
+        assert!(fs::symlink_metadata(hermes.join("USER.md")).unwrap().file_type().is_file());
+        assert_eq!(fs::read_to_string(hermes.join("USER.md")).unwrap(), "Me");
     }
 }

@@ -6,20 +6,26 @@ import { chatTitle } from "../lib/chatHistory";
 import { cloakIpc } from "../lib/ipc";
 import { Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
 
-/** Extracts answered user/assistant pairs from a NEAR chat (`NearTraceExporter.swift`). */
+/**
+ * Answered turns of a saved NEAR chat, each with the message exactly as NEAR received it,
+ * never the words as typed (`NearTraceExporter.swift`, `turn.sent`).
+ */
 export function extractNearTraceTurns(chat: Chat): NearTraceTurnInput[] {
+  if (!chat.stored) return [];
   const turns: NearTraceTurnInput[] = [];
   for (let i = 0; i < chat.messages.length; i++) {
     const msg = chat.messages[i];
     const reply = chat.messages[i + 1];
+    const sent = reply?.sentRequest?.message ?? "";
     if (
       msg.role === "user" &&
       reply?.role === "assistant" &&
       !reply.blocked &&
       !reply.failure &&
+      sent.trim() !== "" &&
       reply.text.trim() !== ""
     ) {
-      turns.push({ sent: msg.text, answer: reply.text });
+      turns.push({ sent, answer: reply.text });
     }
   }
   return turns;
@@ -117,7 +123,7 @@ export function NearTracesModal({
       inputTokens,
       outputTokens,
       modelCount: models.size,
-      topModel: [...models][0] ?? "—",
+      topModel: [...models][0] ?? "None",
       sessions,
     };
   }, [nearChats, exportedById]);
@@ -426,7 +432,7 @@ export function NearTracesModal({
               <StatTile label="Traces Exported" value={String(snapshot?.exported.length ?? 0)} />
               <StatTile label="Input Tokens" value={insights.inputTokens.toLocaleString()} />
               <StatTile label="Output Tokens" value={insights.outputTokens.toLocaleString()} />
-              <StatTile label="Top Model" value={insights.topModel.split("/").pop() ?? "—"} />
+              <StatTile label="Top Model" value={insights.topModel.split("/").pop() ?? "None"} />
             </div>
 
             <div className="space-y-1.5">

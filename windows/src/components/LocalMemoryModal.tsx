@@ -80,7 +80,7 @@ export function LocalMemoryModal({
     <Modal
       open={open}
       title="Local Memory"
-      subtitle="Shared only with Local AI on this PC — never sent to cloud providers."
+      subtitle="Shared only with Local AI on this PC. Never sent to cloud providers."
       onClose={onClose}
       maxWidth="max-w-2xl"
     >

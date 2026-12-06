@@ -575,9 +575,10 @@ impl CloakConfig {
 
     /// Resolves the project applying to an app or chat: pinned project id wins, else active global project.
     pub fn resolved_project(&self, project_id: Option<Uuid>) -> Option<&ProjectProfile> {
-        project_id
-            .and_then(|id| self.project_by_id(id))
-            .or_else(|| self.active_project())
+        match project_id {
+            Some(id) => self.project_by_id(id),
+            None => self.active_project(),
+        }
     }
 
     /// Global private words merged with the resolved project's private terms.
