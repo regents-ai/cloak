@@ -4479,12 +4479,19 @@ async fn answer_chat_turn(
     let sent_request_out =
         (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request);
     if let Some(ref sent_record) = sent_request_out {
+        let turn_usage = trust_proofs::build_turn_usage(
+            request.route,
+            pays,
+            cloud.venice_cost.as_ref(),
+            cloud.failure.is_some() || cloud.stopped,
+        );
         runtime
             .trust_state
-            .record_receipt(trust_proofs::ReceiptEntry::from_sent(
+            .record_receipt(trust_proofs::ReceiptEntry::from_sent_with_usage(
                 sent_record,
                 cloud.near_signature.as_ref(),
                 cloud.restored_count,
+                Some(turn_usage),
             )?);
     }
 
@@ -5301,7 +5308,7 @@ async fn set_venice_api_key(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ProviderCredentialsStatusDto, AppError> {
     let rt = Arc::clone(&runtime);
-    tokio::task::spawn_blocking(move || {
+    let status = tokio::task::spawn_blocking(move || {
         {
             let mut guard = rt.credentials.lock().map_err(|_| AppError::StateLock)?;
             guard
@@ -5310,7 +5317,10 @@ async fn set_venice_api_key(
         }
         rt.provider_credentials_status()
     })
-    .await?
+    .await??;
+    // Clear any stale Venice key expiry alerts whenever the key is removed or rotated.
+    expiry_care::sync_venice_key_expiry(&runtime, None).await;
+    Ok(status)
 }
 
 #[tauri::command]

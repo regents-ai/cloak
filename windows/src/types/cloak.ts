@@ -1608,6 +1608,18 @@ export interface ReceiptSignature {
   chatId?: string;
 }
 
+export interface CloudUsageReceipt {
+  fundingKind: string;
+  costSource: string;
+  status: string;
+  computeValueMicroUSD?: number;
+  diemCreditsMicroUSD?: number;
+  usdCreditsMicroUSD?: number;
+  ethSpentGwei?: number;
+  railLabel?: string;
+  note: string;
+}
+
 /** One cloud turn's receipt, with the keys the Mac app writes. */
 export interface CloudReceipt {
   receiptID: string;
@@ -1626,6 +1638,7 @@ export interface CloudReceipt {
   spendingDetail: string;
   degradedNotice?: string;
   nearSignature?: ReceiptSignature;
+  usage?: CloudUsageReceipt;
 }
 
 /** The NEAR hardware check that passed in this session. */
@@ -1695,9 +1708,16 @@ export type ExpiryTrust =
 export type ExpiryScheduleStatus = "scheduled" | "cleared" | "refused" | "failed" | "unverified";
 
 export interface ExpiryReminderDto {
-  tag: "10d" | "5d" | "2d" | "1d";
+  tag: "10d" | "7d" | "5d" | "2d" | "1d";
   fireAt: string;
   title: string;
+}
+
+export interface VeniceKeyExpiryCareDto {
+  expiresAt: string;
+  status: ExpiryScheduleStatus;
+  detail: string;
+  reminders: ExpiryReminderDto[];
 }
 
 export interface ExpiryCareDto {
@@ -1707,6 +1727,7 @@ export interface ExpiryCareDto {
   detail: string;
   autoWithdrawBeforeExpiry: boolean;
   reminders: ExpiryReminderDto[];
+  veniceKeyExpiry?: VeniceKeyExpiryCareDto;
 }
 
 export interface TrustProofsSnapshotDto {
@@ -1725,7 +1746,7 @@ export interface ExportTrustBundleResultDto {
   entryCount: number;
 }
 
-export type VerifyReceiptBundleResultDto = { fileName: string } & (
+export type VerifyReceiptBundleResultDto = { fileName: string; usageSummary?: string } & (
   | { outcome: "intact"; entryCount: number; release: string; bundleSha256: string }
   | { outcome: "altered" | "unsupported" | "unreadable" | "tooLarge" }
 );

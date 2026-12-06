@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Windows structured receipt usage, Venice API key expiry alerts, and Windows 11 Trust & Proofs CI walk.** Windows cloud Chat turns now populate normalized `Entry.usage` (`CloudUsageReceipt`, never fabricating zero when cost is omitted or interrupted) inside exported `CloudReceiptBundle`s and display usage totals on **Verify…**; `expiry_care.rs` now schedules 7-day and 1-day Windows local notifications for expiring Venice API keys (isolated group `venice-key-expiry`, cleared automatically on key swap/removal) and surfaces them in **Trust & Proofs → Expiry**; and `verify-windows-workspace.cjs` now exercises the live Windows Trust & Proofs dialog plus installed `cloak trust status` and `cloak trust verify` in Windows 11 CI.
 - **Mac development build only (`-DCLOAK_SHIELDED_WALLET_DEV`, 0 symbols in Production).** Open Shielded Wallet from the menu bar in dev builds to create or restore a RAILGUN wallet (phrase or viewing key), sync balances on Ethereum, Sepolia, or a local test chain, inspect per-UTXO notes and anonymity metrics, and test shielded deposits, private transfers, swaps, and withdrawals through the sandboxed `cloak-wallet` engine.
 
 ## v0.7.1 (Beta) — 2026-12-06

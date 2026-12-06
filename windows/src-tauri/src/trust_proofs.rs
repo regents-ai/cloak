@@ -12,8 +12,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
-use cloak_core::{CloakConfig, ProofFreshness, TrustUsageSummary, write_owner_only_atomically};
-use cloak_door::{NearAttestationProof, locate_near_sidecar};
+use cloak_core::{
+    CloakConfig, ProofFreshness, TrustUsageSummary, format_diem, format_micro_usd,
+    write_owner_only_atomically,
+};
+use cloak_door::{NearAttestationProof, VeniceCost, locate_near_sidecar};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, State};
@@ -21,7 +24,9 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::contract::{NearSignatureDto, NearSignedDto, SecurityProfile, SentRequestDto};
+use crate::contract::{
+    DoorRoute, NearSignatureDto, NearSignedDto, SecurityProfile, SentRequestDto, VenicePays,
+};
 use crate::{AppError, CloakRuntime, DEFAULT_NEAR_MODEL};
 
 /// The Mac's `CloudReceiptBundle.redactionPolicy`, word for word.
@@ -431,6 +436,17 @@ impl ReceiptEntry {
         signature: Option<&NearSignatureDto>,
         restored: u32,
     ) -> Result<Self, AppError> {
+        Self::from_sent_with_usage(sent, signature, restored, None)
+    }
+
+    /// Same as [`Self::from_sent`], attaching normalized structured credit/usage
+    /// metadata (`CloudUsageReceipt`) hashed inside `bundleSHA256`.
+    pub fn from_sent_with_usage(
+        sent: &SentRequestDto,
+        signature: Option<&NearSignatureDto>,
+        restored: u32,
+        usage: Option<TrustUsageSummary>,
+    ) -> Result<Self, AppError> {
         let unreadable =
             || AppError::InvalidInput("Cloak couldn't read this turn's details.".to_string());
         let receipt_id = ReceiptId::parse(&sent.turn_id).ok_or_else(unreadable)?;
@@ -455,9 +471,163 @@ impl ReceiptEntry {
             spending_detail: sent.spending_detail.clone(),
             spending_method: sent.spending_method.clone(),
             transport: if sent.via_tor { "Tor" } else { "Direct HTTPS" }.to_string(),
-            usage: None,
+            usage,
         })
     }
+}
+
+/// Normalizes a completed or interrupted cloud Chat turn into the Mac's
+/// `CloudUsageReceipt` schema without ever fabricating a zero cost when a
+/// provider omits usage or fails mid-turn.
+pub fn build_turn_usage(
+    route: DoorRoute,
+    venice_pays: VenicePays,
+    venice_cost: Option<&VeniceCost>,
+    failed_or_stopped: bool,
+) -> TrustUsageSummary {
+    match route {
+        DoorRoute::Venice => {
+            let (funding_kind, rail_label) = match venice_pays {
+                VenicePays::Key => ("account_credit", "Venice account — DIEM / credits"),
+                VenicePays::Wallet => ("wallet_payment", "Base USDC wallet (Venice x402)"),
+            };
+            if !failed_or_stopped
+                && let Some(cost) = venice_cost
+                && cost.has_reported_component()
+            {
+                let note = match venice_pays {
+                    VenicePays::Key => "Reported by Venice API key.",
+                    VenicePays::Wallet => "Reported by Venice wallet payment.",
+                };
+                return TrustUsageSummary {
+                    compute_value_micro_usd: cost.total_compute_micro_usd(),
+                    cost_source: "reported".to_string(),
+                    diem_credits_micro_usd: cost.diem_micro_units(),
+                    eth_spent_gwei: None,
+                    funding_kind: funding_kind.to_string(),
+                    note: note.to_string(),
+                    rail_label: Some(rail_label.to_string()),
+                    status: "settled".to_string(),
+                    usd_credits_micro_usd: cost.usd_micro_units(),
+                };
+            }
+            TrustUsageSummary {
+                compute_value_micro_usd: None,
+                cost_source: "unknown".to_string(),
+                diem_credits_micro_usd: None,
+                eth_spent_gwei: None,
+                funding_kind: funding_kind.to_string(),
+                note: if failed_or_stopped {
+                    "Turn stopped or failed before Venice reported usage."
+                } else {
+                    "Venice omitted usage cost in this response."
+                }
+                .to_string(),
+                rail_label: Some(rail_label.to_string()),
+                status: "unresolved".to_string(),
+                usd_credits_micro_usd: None,
+            }
+        }
+        DoorRoute::Near => TrustUsageSummary {
+            compute_value_micro_usd: None,
+            cost_source: "unknown".to_string(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: None,
+            funding_kind: "account_credit".to_string(),
+            note: if failed_or_stopped {
+                "Turn stopped or failed before NEAR AI completed."
+            } else {
+                "Billed to your NEAR AI account; per-turn USD cost was not returned."
+            }
+            .to_string(),
+            rail_label: Some("NEAR AI account (API key)".to_string()),
+            status: "unresolved".to_string(),
+            usd_credits_micro_usd: None,
+        },
+        DoorRoute::Tempo => TrustUsageSummary {
+            compute_value_micro_usd: None,
+            cost_source: "unknown".to_string(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: None,
+            funding_kind: "wallet_payment".to_string(),
+            note: if failed_or_stopped {
+                "Turn stopped or failed before Boundless settled."
+            } else {
+                "Paid from your Tempo USDC.e channel."
+            }
+            .to_string(),
+            rail_label: Some("Tempo USDC.e wallet (Boundless)".to_string()),
+            status: "unresolved".to_string(),
+            usd_credits_micro_usd: None,
+        },
+        DoorRoute::Zkapi => TrustUsageSummary {
+            compute_value_micro_usd: None,
+            cost_source: "unknown".to_string(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: None,
+            funding_kind: "wallet_payment".to_string(),
+            note: if failed_or_stopped {
+                "Turn stopped or failed before zkAPI settled."
+            } else {
+                "Deducted from your 30-day zkAPI ETH deposit."
+            }
+            .to_string(),
+            rail_label: Some("Ethereum ETH deposit (zkAPI)".to_string()),
+            status: "unresolved".to_string(),
+            usd_credits_micro_usd: None,
+        },
+        DoorRoute::Local => TrustUsageSummary {
+            compute_value_micro_usd: Some(0),
+            cost_source: "reported".to_string(),
+            diem_credits_micro_usd: None,
+            eth_spent_gwei: None,
+            funding_kind: "account_credit".to_string(),
+            note: "Local inference on this PC.".to_string(),
+            rail_label: Some("Local AI".to_string()),
+            status: "settled".to_string(),
+            usd_credits_micro_usd: None,
+        },
+    }
+}
+
+/// Concise human-readable usage summary across entries carrying `Entry.usage`,
+/// matching Mac `CloudReceiptBundle.usageSummaryLine`.
+fn usage_summary_line(entries: &[ReceiptEntry]) -> Option<String> {
+    if !entries.iter().any(|entry| entry.usage.is_some()) {
+        return None;
+    }
+    let mut diem_micro: u64 = 0;
+    let mut usd_micro: u64 = 0;
+    let mut compute_micro: u64 = 0;
+    let mut eth_gwei: u64 = 0;
+    let mut unresolved: usize = 0;
+    for usage in entries.iter().filter_map(|entry| entry.usage.as_ref()) {
+        diem_micro = diem_micro.saturating_add(usage.diem_credits_micro_usd.unwrap_or(0));
+        usd_micro = usd_micro.saturating_add(usage.usd_credits_micro_usd.unwrap_or(0));
+        compute_micro = compute_micro.saturating_add(usage.compute_value_micro_usd.unwrap_or(0));
+        eth_gwei = eth_gwei.saturating_add(usage.eth_spent_gwei.unwrap_or(0));
+        if usage.status == "unresolved" || usage.cost_source == "unknown" {
+            unresolved += 1;
+        }
+    }
+    let mut parts = Vec::new();
+    if diem_micro > 0 {
+        parts.push(format!("{} DIEM", format_diem(diem_micro)));
+    }
+    if usd_micro > 0 {
+        parts.push(format!("{} credits", format_micro_usd(usd_micro)));
+    }
+    if eth_gwei > 0 {
+        let eth = eth_gwei as f64 / 1_000_000_000.0;
+        parts.push(format!("{eth:.6} ETH"));
+    }
+    if compute_micro > 0 {
+        parts.push(format!("{} compute", format_micro_usd(compute_micro)));
+    }
+    if unresolved > 0 {
+        parts.push(format!("{unresolved} unresolved"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The Mac's `CloudReceiptBundle` as a file holds it.
@@ -687,11 +857,21 @@ fn read_capped(reader: impl Read, cap: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() as u64 <= cap).then_some(bytes))
 }
 
-fn check_receipt_file(path: &Path) -> ReceiptCheck {
+fn check_receipt_file_with_usage(path: &Path) -> (ReceiptCheck, Option<String>) {
     match File::open(path).and_then(|file| read_capped(file, MAX_RECEIPT_FILE_BYTES)) {
-        Ok(Some(bytes)) => check_receipt_bytes(&bytes),
-        Ok(None) => ReceiptCheck::TooLarge,
-        Err(_) => ReceiptCheck::Unreadable,
+        Ok(Some(bytes)) => {
+            let check = check_receipt_bytes(&bytes);
+            let summary = if matches!(check, ReceiptCheck::Intact { .. }) {
+                serde_json::from_slice::<ReceiptBundle>(&bytes)
+                    .ok()
+                    .and_then(|bundle| usage_summary_line(&bundle.entries))
+            } else {
+                None
+            };
+            (check, summary)
+        }
+        Ok(None) => (ReceiptCheck::TooLarge, None),
+        Err(_) => (ReceiptCheck::Unreadable, None),
     }
 }
 
@@ -870,6 +1050,8 @@ pub struct VerifyReceiptBundleResultDto {
     file_name: String,
     #[serde(flatten)]
     check: ReceiptCheck,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1456,12 +1638,14 @@ pub async fn verify_trust_receipt_file(
         let path = path.into_path().map_err(|_| {
             AppError::Storage("Cloak can't open files from that place.".to_string())
         })?;
+        let (check, usage_summary) = check_receipt_file_with_usage(&path);
         Ok(Some(VerifyReceiptBundleResultDto {
             file_name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            check: check_receipt_file(&path),
+            check,
+            usage_summary,
         }))
     })
     .await
@@ -1825,6 +2009,59 @@ mod tests {
             check_receipt_bytes(tampered.as_bytes()),
             ReceiptCheck::Altered
         );
+
+        // Structured usage summary line surfaces reported DIEM + USD credits + compute.
+        let summary = usage_summary_line(&decoded.entries).expect("usage summary");
+        assert!(summary.contains("DIEM"), "{summary}");
+        assert!(summary.contains("credits"), "{summary}");
+        assert!(summary.contains("compute"), "{summary}");
+    }
+
+    #[test]
+    fn build_turn_usage_records_reported_venice_cost_and_never_fabricates_zero() {
+        let reported = VeniceCost {
+            diem: Some(0.014),
+            usd: Some(0.0005),
+        };
+        let key_usage = build_turn_usage(DoorRoute::Venice, VenicePays::Key, Some(&reported), false);
+        assert_eq!(key_usage.funding_kind, "account_credit");
+        assert_eq!(key_usage.cost_source, "reported");
+        assert_eq!(key_usage.status, "settled");
+        assert_eq!(key_usage.diem_credits_micro_usd, Some(14_000));
+        assert_eq!(key_usage.usd_credits_micro_usd, Some(500));
+        assert_eq!(key_usage.compute_value_micro_usd, Some(14_500));
+
+        // Missing provider cost stays explicitly unresolved/unknown, never 0.
+        let missing = build_turn_usage(DoorRoute::Venice, VenicePays::Key, None, false);
+        assert_eq!(missing.status, "unresolved");
+        assert_eq!(missing.cost_source, "unknown");
+        assert_eq!(missing.compute_value_micro_usd, None);
+
+        // Interrupted turn never claims reported settlement even if partial cost was attached.
+        let failed = build_turn_usage(DoorRoute::Venice, VenicePays::Wallet, Some(&reported), true);
+        assert_eq!(failed.funding_kind, "wallet_payment");
+        assert_eq!(failed.status, "unresolved");
+        assert_eq!(failed.compute_value_micro_usd, None);
+
+        // Exporting a Windows receipt with `build_turn_usage` verifies intact byte for byte.
+        let entry = ReceiptEntry::from_sent_with_usage(
+            &sent("11111111-2222-3333-4444-55555555aaaa", "2026-12-06T12:00:00Z", 1),
+            None,
+            1,
+            Some(key_usage),
+        )
+        .unwrap();
+        let saved = receipt_bundle(
+            vec![entry],
+            BuildPosture::windows("0.7.1".to_string(), "Cloud allowed", None),
+            None,
+            at("2026-12-06T12:01:00Z"),
+        )
+        .unwrap();
+        assert!(matches!(
+            check_receipt_bytes(&saved.bytes),
+            ReceiptCheck::Intact { entry_count: 1, .. }
+        ));
     }
 
     #[test]

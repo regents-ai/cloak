@@ -204,6 +204,102 @@ async function qualifyRecipePolicy(page, record) {
   assert.match(stale,/review|block/i);
   record("Changing privacy mode invalidated the previously reviewed NEAR request");
 }
+const MAC_070_RECEIPT_FIXTURE = `{
+  "build" : {
+    "appleCDHash" : "abc123",
+    "appleTeamID" : "367G3Z7G3J",
+    "binarySHA256" : "deadbeef",
+    "release" : "0.7.0",
+    "securityProfile" : "Cloud allowed"
+  },
+  "bundleSHA256" : "2db0683a896e48311602406fff6d4df46ddf8c52a378da7a77e24459278122d1",
+  "entries" : [
+    {
+      "destination" : "Venice AI · llama-3.3-70b",
+      "modelName" : "llama-3.3-70b",
+      "outgoingTextSHA256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "priorTurnCount" : 2,
+      "providerName" : "Venice AI",
+      "receiptID" : "11111111-2222-4333-8444-55555555AAAA",
+      "replacedKinds" : [
+        "PERSON"
+      ],
+      "replacementCount" : 1,
+      "restoredPlaceholderCount" : 1,
+      "rewrittenLocally" : true,
+      "sentAt" : "2026-12-06T16:25:00Z",
+      "spendingDetail" : "0.014 DIEM",
+      "spendingMethod" : "Venice API key",
+      "transport" : "Tor · Venice AI",
+      "usage" : {
+        "computeValueMicroUSD" : 14500,
+        "costSource" : "reported",
+        "diemCreditsMicroUSD" : 14000,
+        "fundingKind" : "account_credit",
+        "note" : "Reported by Venice API key.",
+        "railLabel" : "Venice account — DIEM / credits",
+        "status" : "settled",
+        "usdCreditsMicroUSD" : 500
+      }
+    }
+  ],
+  "exportedAt" : "2026-12-06T16:30:00Z",
+  "redactionPolicy" : "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted.",
+  "schemaVersion" : 1
+}`;
+
+async function verifyTrustProofsAndCli({ page, cloak, proofDir, record }) {
+  await page().keyboard.press("Control+,");
+  await page().getByRole("heading", { name: "General", exact: true }).waitFor();
+  const aboutCard = page().locator("section").filter({ hasText: "Trust & Proofs" });
+  await aboutCard.getByRole("button", { name: "Open…", exact: true }).click();
+  const dialog = page().getByRole("dialog");
+  await dialog.getByRole("heading", { name: "Trust & Proofs", exact: true }).waitFor();
+  await dialog.getByText("Checking…", { exact: true }).waitFor({ state: "detached", timeout: 30000 });
+  const text = await dialog.innerText();
+  assert.match(text, /14 models \(61 configs\)/, "Trust & Proofs formal model count did not match main");
+  assert.match(text, /6 VM checks · 0 undecided/, "Trust & Proofs Z3 count did not match main");
+  assert.match(text, /(Signed|Unsigned|Altered|Untrusted|Unchecked)/, "Trust & Proofs Release card missing Windows signature status");
+  assert.match(text, /[0-9a-f]{12}/i, "Trust & Proofs Release card missing executable SHA-256 fingerprint");
+  const testAlertBtn = dialog.getByRole("button", { name: "Test Alert", exact: true });
+  await testAlertBtn.click();
+  await testAlertBtn.waitFor({ timeout: 30000 });
+  const afterAlert = await dialog.innerText();
+  assert.match(
+    afterAlert,
+    /Windows accepted the test alert|Alerts from Cloak are off|Alerts are off|organization turned off|doesn't allow alerts|didn't show the test alert|Windows PowerShell/i,
+    "Test Alert did not return an honest Windows notification result"
+  );
+  await page().screenshot({ path: path.join(proofDir, "trust-proofs.png") });
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+  await dialog.waitFor({ state: "detached" });
+  record("Trust & Proofs ran Windows PowerShell signature/alert checks and reported 14 formal models and 6 decisive VM checks");
+
+  const trustStatus = JSON.parse((await runProcess(cloak, ["trust", "status", "--json"])).stdout);
+  assert.match(trustStatus.executableSha256 || "", /^[0-9a-f]{64}$/, "cloak trust status missing 64-hex binary SHA-256");
+  assert.equal(trustStatus.formalVerification.tlaModelCount, 14);
+  assert.equal(trustStatus.formalVerification.tlaConfigCount, 61);
+  assert.equal(trustStatus.formalVerification.z3EvaluatedCount, 6);
+  assert.equal(trustStatus.formalVerification.z3UnsupportedCount, 0);
+
+  const validReceipt = path.join(proofDir, "mac-070-receipt.json");
+  const tamperedReceipt = path.join(proofDir, "mac-070-receipt-tampered.json");
+  await fs.writeFile(validReceipt, MAC_070_RECEIPT_FIXTURE, "utf8");
+  await fs.writeFile(
+    tamperedReceipt,
+    MAC_070_RECEIPT_FIXTURE.replace('"diemCreditsMicroUSD" : 14000', '"diemCreditsMicroUSD" : 14001'),
+    "utf8"
+  );
+  const okVerify = JSON.parse((await runProcess(cloak, ["trust", "verify", validReceipt, "--json"])).stdout);
+  assert.equal(okVerify.outcome, "intact");
+  assert.equal(okVerify.usageTotals.usageEntryCount, 1);
+  assert.equal(okVerify.usageTotals.totalDiemMicroUsd, 14000);
+  const badVerify = await runProcess(cloak, ["trust", "verify", tamperedReceipt, "--json"]).catch(error => error);
+  assert.equal(badVerify.code, 2, "Tampered Mac 0.7.0 receipt did not exit 2");
+  assert.equal(JSON.parse(badVerify.stdout).outcome, "altered");
+  record("Installed cloak trust status and trust verify proved cross-platform Mac 0.7.0 Entry.usage integrity on Windows");
+}
+
 async function run(exe, proofDir) {
   const proof = { passed: false, checks: [], driverArchitecture: process.arch };
   const resultFile = path.join(proofDir, "workspace-results.json");
@@ -439,6 +535,7 @@ async function run(exe, proofDir) {
       restart: async () => { await current.close(); current = await launchInstalled(exe); },
     });
     if (toolsError) throw toolsError;
+    await verifyTrustProofsAndCli({ page, cloak, proofDir, record });
     // `cloak start` opens a closed Cloak in the tray and returns its answer. Under Local PC only that
     // answer is a refusal, so nothing else starts.
     await page().evaluate(() => window.__TAURI_INTERNALS__.invoke("set_security_profile", { profile: "localOnly" }));

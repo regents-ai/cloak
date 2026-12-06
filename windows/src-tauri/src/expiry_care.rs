@@ -24,6 +24,10 @@ const AUTO_WITHDRAW_LEAD: u64 = 3 * DAY;
 const LOOK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The days before expiry each reminder comes, with its tag (`notificationIDs`).
 const MARKS: [(u64, &str); 4] = [(10, "10d"), (5, "5d"), (2, "2d"), (1, "1d")];
+/// Venice API key expiration reminders (`ExpiryGuard.veniceKeyExpiryIDs`).
+const VENICE_KEY_MARKS: [(u64, &str); 2] = [(7, "7d"), (1, "1d")];
+const ZKAPI_GROUP: &str = "expiry";
+const VENICE_KEY_GROUP: &str = "venice-key-expiry";
 const ATTENTION_TITLE: &str = "Auto-withdraw";
 
 /// Outcome of registering or clearing zkAPI expiry reminders in Windows notifications.
@@ -55,6 +59,15 @@ pub struct ExpiryReminderDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VeniceKeyExpiryCareDto {
+    pub expires_at: DateTime<Utc>,
+    pub status: ExpiryScheduleStatus,
+    pub detail: String,
+    pub reminders: Vec<ExpiryReminderDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExpiryCareDto {
     pub status: ExpiryScheduleStatus,
     pub scheduled_count: usize,
@@ -62,12 +75,16 @@ pub struct ExpiryCareDto {
     pub detail: String,
     pub auto_withdraw_before_expiry: bool,
     pub reminders: Vec<ExpiryReminderDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub venice_key_expiry: Option<VeniceKeyExpiryCareDto>,
 }
 
 #[derive(Debug, Default)]
 struct TrackerInner {
     last_outcome: Option<ScheduleOutcome>,
     retry_requested: bool,
+    venice_key_expiry: Option<u64>,
+    venice_key_outcome: Option<ScheduleOutcome>,
 }
 
 /// Session tracker bridging `expiry_care` scheduling with Trust & Proofs.
@@ -99,6 +116,56 @@ impl ExpiryScheduleTracker {
     fn last_outcome(&self) -> Option<ScheduleOutcome> {
         self.lock().last_outcome.clone()
     }
+
+    fn venice_key_state(&self) -> (Option<u64>, Option<ScheduleOutcome>) {
+        let inner = self.lock();
+        (inner.venice_key_expiry, inner.venice_key_outcome.clone())
+    }
+
+    fn record_venice_key(&self, expiry: Option<u64>, outcome: ScheduleOutcome) {
+        let mut inner = self.lock();
+        inner.venice_key_expiry = expiry;
+        inner.venice_key_outcome = Some(outcome);
+    }
+}
+
+/// Parses an ISO-8601 / RFC3339 or `YYYY-MM-DD` key expiration string returned by
+/// Venice `GET /api_keys/rate_limits` into a Unix timestamp in seconds.
+pub(crate) fn parse_iso_expiry_secs(raw: Option<&str>) -> Option<u64> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return u64::try_from(dt.timestamp()).ok();
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        && let Some(dt) = date.and_hms_opt(0, 0, 0)
+    {
+        return u64::try_from(dt.and_utc().timestamp()).ok();
+    }
+    None
+}
+
+/// Schedules or clears Windows local notifications (7d and 1d before expiry) for a
+/// Venice Inference API key carrying a `keyExpiration` date, matching Mac
+/// `VeniceKeyExpiryReminders`. Always clears pending key alerts when removed.
+pub(crate) async fn sync_venice_key_expiry(runtime: &CloakRuntime, expiration_raw: Option<&str>) {
+    let expiry = parse_iso_expiry_secs(expiration_raw);
+    let (prev_expiry, prev_outcome) = runtime.expiry_schedule.venice_key_state();
+    if prev_expiry == expiry
+        && prev_outcome.as_ref().is_some_and(|o| {
+            !matches!(
+                o.status,
+                ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed
+            )
+        })
+    {
+        return;
+    }
+    let planned = venice_key_reminders(expiry, now());
+    let outcome = schedule_reminders_in_group(VENICE_KEY_GROUP, &planned).await;
+    runtime.expiry_schedule.record_venice_key(expiry, outcome);
 }
 
 /// Syncs an expiry timestamp observed by Trust & Proofs into `config.json` and wakes the
@@ -165,6 +232,38 @@ pub(crate) fn care_snapshot(
             "Windows scheduled expiry alerts run on Windows.".to_string(),
         ),
     };
+    let (venice_expiry, venice_outcome) = runtime.expiry_schedule.venice_key_state();
+    let venice_key_expiry = venice_expiry.and_then(|secs| {
+        let expires_at = DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)?;
+        let planned_key: Vec<ExpiryReminderDto> = venice_key_reminders(Some(secs), now())
+            .into_iter()
+            .filter_map(|item| {
+                let fire_at = DateTime::from_timestamp(i64::try_from(item.at).ok()?, 0)?;
+                Some(ExpiryReminderDto {
+                    tag: item.tag,
+                    fire_at,
+                    title: item.title,
+                })
+            })
+            .collect();
+        let (v_status, v_detail) = match venice_outcome {
+            Some(outcome) => (outcome.status, outcome.detail),
+            None if planned_key.is_empty() => (
+                ExpiryScheduleStatus::Cleared,
+                "No upcoming Venice API key expiry reminders are scheduled.".to_string(),
+            ),
+            None => (
+                ExpiryScheduleStatus::Unverified,
+                "Windows scheduled expiry alerts run on Windows.".to_string(),
+            ),
+        };
+        Some(VeniceKeyExpiryCareDto {
+            expires_at,
+            status: v_status,
+            detail: v_detail,
+            reminders: planned_key,
+        })
+    });
     ExpiryCareDto {
         status,
         scheduled_count,
@@ -172,6 +271,7 @@ pub(crate) fn care_snapshot(
         detail,
         auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry,
         reminders: reminder_dtos,
+        venice_key_expiry,
     }
 }
 
@@ -464,9 +564,60 @@ impl Notice {
     }
 }
 
+/// The reminders still ahead at `now` for a Venice API key expiring at `expiration`
+/// (`ExpiryGuard.veniceKeyReminders(for:now:)` — 7 days and 1 day before).
+fn venice_key_reminders(expiration: Option<u64>, now: u64) -> Vec<Reminder> {
+    let Some(expiration) = expiration.filter(|exp| *exp > now) else {
+        return Vec::new();
+    };
+    let Some(date) = i64::try_from(expiration)
+        .ok()
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+    else {
+        return Vec::new();
+    };
+    let date = date.with_timezone(&Local).format("%b %-d, %Y").to_string();
+    VENICE_KEY_MARKS
+        .into_iter()
+        .map(|(days, tag)| (days, tag, expiration.saturating_sub(days * DAY)))
+        .filter(|(_, _, at)| *at > now)
+        .map(|(days, tag, at)| {
+            let (title, body) = match days {
+                7 => (
+                    "Venice API key expires in 7 days",
+                    format!(
+                        "Rotate your Venice Inference key at venice.ai/settings/api and save it in \
+                         Cloak Private Cloud before {date}."
+                    ),
+                ),
+                _ => (
+                    "Venice API key expires tomorrow",
+                    format!(
+                        "Replace your Venice Inference key in Cloak Private Cloud before {date} so \
+                         DIEM daily credits keep working."
+                    ),
+                ),
+            };
+            Reminder {
+                tag,
+                at,
+                title,
+                body,
+            }
+        })
+        .collect()
+}
+
 /// Puts `reminders` on Windows' schedule in place of the ones there, and verifies the result.
 async fn schedule_reminders(reminders: &[Reminder]) -> ScheduleOutcome {
-    let input = json!({ "reminders": reminders }).to_string();
+    schedule_reminders_in_group(ZKAPI_GROUP, reminders).await
+}
+
+async fn schedule_reminders_in_group(
+    group: &'static str,
+    reminders: &[Reminder],
+) -> ScheduleOutcome {
+    let input = json!({ "group": group, "reminders": reminders }).to_string();
     run_schedule_script(SCHEDULE_SCRIPT, &input, reminders.len()).await
 }
 
@@ -486,10 +637,12 @@ try { \
   [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
   [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
-  foreach ($old in @($notifier.GetScheduledToastNotifications())) { \
-    if ($null -ne $old -and $old.Group -eq 'expiry') { $notifier.RemoveFromSchedule($old) } \
-  }; \
   $data = ConvertFrom-Json $env:CLOAK_NOTICES; \
+  $group = [string]$data.group; \
+  if ([string]::IsNullOrWhiteSpace($group)) { $group = 'expiry' }; \
+  foreach ($old in @($notifier.GetScheduledToastNotifications())) { \
+    if ($null -ne $old -and $old.Group -eq $group) { $notifier.RemoveFromSchedule($old) } \
+  }; \
   $items = @(); \
   if ($null -ne $data.reminders) { $items = @($data.reminders) }; \
   if ($items.Count -eq 0) { \
@@ -508,12 +661,12 @@ try { \
         $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$r.at); \
         $toast = [Windows.UI.Notifications.ScheduledToastNotification]::new($xml, $at); \
         $toast.Tag = [string]$r.tag; \
-        $toast.Group = 'expiry'; \
+        $toast.Group = $group; \
         $notifier.AddToSchedule($toast) \
       }; \
       $count = 0; \
       foreach ($s in @($notifier.GetScheduledToastNotifications())) { \
-        if ($null -ne $s -and $s.Group -eq 'expiry') { $count++ } \
+        if ($null -ne $s -and $s.Group -eq $group) { $count++ } \
       }; \
       'Scheduled:' + [string]$count \
     } \
@@ -920,5 +1073,30 @@ mod tests {
         tracker.request_retry();
         assert!(tracker.take_retry_requested());
         assert!(!tracker.take_retry_requested());
+    }
+
+    #[test]
+    fn venice_key_reminders_schedule_7d_and_1d_ahead_and_parse_iso_dates() {
+        let marks: Vec<(&'static str, u64)> = venice_key_reminders(Some(EXPIRY), EXPIRY - 14 * DAY)
+            .into_iter()
+            .map(|r| (r.tag, r.at))
+            .collect();
+        assert_eq!(marks, vec![("7d", EXPIRY - 7 * DAY), ("1d", EXPIRY - DAY)]);
+
+        let near: Vec<&'static str> = venice_key_reminders(Some(EXPIRY), EXPIRY - 3 * DAY)
+            .into_iter()
+            .map(|r| r.tag)
+            .collect();
+        assert_eq!(near, vec!["1d"]);
+
+        assert!(venice_key_reminders(Some(EXPIRY), EXPIRY - DAY).is_empty());
+        assert!(venice_key_reminders(None, EXPIRY - 14 * DAY).is_empty());
+
+        assert!(parse_iso_expiry_secs(Some("2027-01-15T00:00:00Z")).is_some());
+        assert!(parse_iso_expiry_secs(Some("2027-01-15T00:00:00.000Z")).is_some());
+        assert!(parse_iso_expiry_secs(Some("2027-01-15")).is_some());
+        assert_eq!(parse_iso_expiry_secs(Some("")), None);
+        assert_eq!(parse_iso_expiry_secs(Some("not-a-date")), None);
+        assert_eq!(parse_iso_expiry_secs(None), None);
     }
 }

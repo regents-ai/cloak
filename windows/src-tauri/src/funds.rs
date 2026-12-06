@@ -508,12 +508,19 @@ pub async fn get_venice_credit_balance(
                 out.api_key_rate_limits = bal.rate_limits;
                 out.api_key_checked_at = Some(bal.checked_at);
                 out.via_tor = bal.via_tor;
+                crate::expiry_care::sync_venice_key_expiry(
+                    &runtime,
+                    out.api_key_expiration.as_deref(),
+                )
+                .await;
             }
             Err(err) => {
                 note_failure("venice", &err);
                 out.api_key_stop = Some(err.message);
             }
         }
+    } else {
+        crate::expiry_care::sync_venice_key_expiry(&runtime, None).await;
     }
 
     if let Some((addr, priv_key)) = venice_wallet {

@@ -181,6 +181,7 @@ const EXPIRY_SCHEDULE_PILL: Record<ExpiryScheduleStatus, { label: string; tone: 
 
 const REMINDER_LABEL: Record<ExpiryCareDto["reminders"][number]["tag"], string> = {
   "10d": "10 days before",
+  "7d": "7 days before",
   "5d": "5 days before",
   "2d": "2 days before",
   "1d": "24 hours before",
@@ -623,9 +624,53 @@ function ExpiryCard({
           ))}
         </ul>
       )}
+      {care.veniceKeyExpiry && (
+        <div
+          className="space-y-1.5 rounded-[7px] p-2.5"
+          style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span className="font-semibold">Venice API key expiry</span>
+            <StatusPill tone={EXPIRY_SCHEDULE_PILL[care.veniceKeyExpiry.status].tone}>
+              {EXPIRY_SCHEDULE_PILL[care.veniceKeyExpiry.status].label}
+            </StatusPill>
+          </div>
+          <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            Expires{" "}
+            <span className="tabular-nums">
+              {new Date(care.veniceKeyExpiry.expiresAt).toLocaleDateString(undefined, {
+                dateStyle: "medium",
+              })}
+            </span>
+            {" · "}
+            {care.veniceKeyExpiry.detail}
+          </p>
+          {care.veniceKeyExpiry.reminders.length > 0 && (
+            <ul className="space-y-1 pt-0.5">
+              {care.veniceKeyExpiry.reminders.map((reminder) => (
+                <li
+                  key={`venice-${reminder.tag}`}
+                  className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                >
+                  <span className="font-medium">
+                    {REMINDER_LABEL[reminder.tag]} · {reminder.title}
+                  </span>
+                  <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                    {new Date(reminder.fireAt).toLocaleString(undefined, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <Muted>
-        Cloak schedules Windows notifications 10, 5, 2, and 1 day before a zkAPI deposit expires so Windows can
-        deliver them even when Cloak is closed. Test Alert verifies that Windows allows alerts from Cloak.
+        Cloak schedules Windows notifications 10, 5, 2, and 1 day before a zkAPI deposit expires (and 7 days and
+        24 hours before an expiring Venice API key) so Windows can deliver them even when Cloak is closed. Test
+        Alert verifies that Windows allows alerts from Cloak.
       </Muted>
       <NoteLine note={note} />
     </section>
@@ -647,11 +692,13 @@ function receiptSignature(receipt: CloudReceipt): { label: string; tone: Tone } 
 
 function verifyNote(result: VerifyReceiptBundleResultDto): Note {
   switch (result.outcome) {
-    case "intact":
+    case "intact": {
+      const usagePart = result.usageSummary ? ` · Usage: ${result.usageSummary}` : "";
       return {
         tone: "green",
-        text: `${result.fileName} hasn't changed: ${plural(result.entryCount, "receipt", "receipts")} from Cloak ${result.release}, fingerprint ${result.bundleSha256.slice(0, 12)}…`,
+        text: `${result.fileName} hasn't changed: ${plural(result.entryCount, "receipt", "receipts")} from Cloak ${result.release}, fingerprint ${result.bundleSha256.slice(0, 12)}…${usagePart}`,
       };
+    }
     case "altered":
       return { tone: "red", text: `${result.fileName} changed after it was saved.` };
     case "unsupported":
@@ -661,6 +708,20 @@ function verifyNote(result: VerifyReceiptBundleResultDto): Note {
     case "tooLarge":
       return { tone: "red", text: `${result.fileName} is too large to be a Cloak receipt.` };
   }
+}
+
+function receiptUsageLabel(usage: CloudReceipt["usage"]): string | null {
+  if (!usage) return null;
+  if (usage.diemCreditsMicroUSD && usage.diemCreditsMicroUSD > 0) {
+    return `${(usage.diemCreditsMicroUSD / 1_000_000).toFixed(4)} DIEM`;
+  }
+  if (usage.usdCreditsMicroUSD && usage.usdCreditsMicroUSD > 0) {
+    return `$${(usage.usdCreditsMicroUSD / 1_000_000).toFixed(4)} credits`;
+  }
+  if (usage.computeValueMicroUSD && usage.computeValueMicroUSD > 0) {
+    return `$${(usage.computeValueMicroUSD / 1_000_000).toFixed(4)}`;
+  }
+  return null;
 }
 
 function ReceiptsCard({
@@ -719,6 +780,7 @@ function ReceiptsCard({
         <ul className="space-y-1.5 pt-1">
           {receipts.slice(0, RECEIPTS_SHOWN).map((receipt) => {
             const signature = receiptSignature(receipt);
+            const usageLabel = receiptUsageLabel(receipt.usage);
             return (
               <li
                 key={receipt.receiptID}
@@ -733,6 +795,7 @@ function ReceiptsCard({
                     {receipt.destination} · {receipt.transport} · {formatRelativeTime(receipt.sentAt)}
                     {receipt.rewrittenLocally ? " · Rewritten" : ""}
                     {receipt.replacementCount > 0 ? ` · ${receipt.replacementCount} masked` : ""}
+                    {usageLabel ? ` · ${usageLabel}` : ""}
                   </p>
                 </div>
                 {signature && <StatusPill tone={signature.tone}>{signature.label}</StatusPill>}
