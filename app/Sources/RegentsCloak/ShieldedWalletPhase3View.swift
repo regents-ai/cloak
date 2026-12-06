@@ -186,6 +186,7 @@ struct ShieldedPrivateSwapView: View {
         recentActivity: [ShieldedActivityEntry] = [],
         spendableNotes: [ShieldedNoteRecord] = [],
         transport: ShieldedTransportPosture = .tor,
+        initialSourceChainId: ShieldedChainId = .ethereum,
         onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
         onSubmitted: ((PrivateSwapExecuteResponse) -> Void)? = nil
     ) {
@@ -196,6 +197,11 @@ struct ShieldedPrivateSwapView: View {
         self.recentActivity = recentActivity
         self.spendableNotes = spendableNotes
         self.transport = transport
+        self._sourceChainId = State(initialValue: initialSourceChainId)
+        if initialSourceChainId == .localTestchain {
+            self._destinationChainId = State(initialValue: .localTestchain)
+            self._preferredRail = State(initialValue: .cow)
+        }
         self.onAuthenticateOwner = onAuthenticateOwner
         self.onSubmitted = onSubmitted
     }

@@ -14,7 +14,8 @@ sandbox/mode isolation, and fail-closed proof before sending):
   10. ShieldedWallet          — single-use quote binding, live pool fee recheck, full simulation, view-only/offline gates, pending-op cleanup
   11. KeychainKeySafety       — unique key non-overwrite, sealed-file lockout guard, isolated dev legacy-keychain block
   12. ShieldedWalletBroadcast — gasless broadcaster fee-cap/oracle pinning, shared-nullifier retry mutual exclusion, Tor fail-closed, SHA-256 artifact integrity
-  13. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
+  13. ShieldedWalletPhase3SwapAndAIFund — single-use exact-quote SHA-256 binding, monotonic disjoint ephemeral HD addresses, Chainlink staleness/slippage fail-closed, Tor isolation under Anon
+  14. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -85,6 +86,11 @@ MODEL_CHECKS = [
     ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeFeeCap", 12, "invariant", "BroadcasterFeeCapRespected"),
     ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeClearnetLeak", 12, "invariant", "NoClearnetLeakUnderTorPolicy"),
     ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeArtifact", 12, "invariant", "NoUnverifiedArtifactInProver"),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund", 0, "ok", None),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeReplay", 12, "invariant", "NoReplayOrTamperedQuoteExecution"),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeEphemeral", 12, "invariant", "NoEphemeralReuseOrEOALinkage"),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeStaleOracle", 12, "invariant", "NoExecutionOnStaleOracleOrExcessSlippage"),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeAnonClearnet", 12, "invariant", "NoClearnetSwapOrAIFundUnderAnon"),
 ]
 
 CONFORM_CHECKS = [
@@ -211,6 +217,23 @@ CONFORM_CHECKS = [
         "shielded-broadcast-clearnet-bug.jsonl",
         12,
         "NoClearnetLeakUnderTorPolicy",
+    ),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund", "phase3-swap-ai-valid.jsonl", 0, None),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund", "phase3-replay-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletPhase3SwapAndAIFund",
+        "ShieldedWalletPhase3UnsafeReplay",
+        "phase3-replay-bug.jsonl",
+        12,
+        "NoReplayOrTamperedQuoteExecution",
+    ),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund", "phase3-ephemeral-reuse-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletPhase3SwapAndAIFund",
+        "ShieldedWalletPhase3UnsafeEphemeral",
+        "phase3-ephemeral-reuse-bug.jsonl",
+        12,
+        "NoEphemeralReuseOrEOALinkage",
     ),
 ]
 

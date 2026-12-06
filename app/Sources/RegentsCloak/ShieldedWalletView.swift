@@ -19,7 +19,7 @@ struct ShieldedWalletView: View {
         // shown phrase outlives a closing of the window.
         WalletScreens(wallet: .shared)
             .id(ShieldedWallet.shared.visit)
-            .frame(minWidth: 540, minHeight: 520)
+            .frame(minWidth: 580, minHeight: 580)
         #else
         EmptyView()
         #endif
@@ -152,13 +152,122 @@ private struct TorPosturePill: View {
 }
 
 private struct WalletForm: View {
+    private enum WalletTab: String, CaseIterable, Identifiable {
+        case overview = "Overview"
+        case poolAndNotes = "Pool & Notes"
+        case swap = "Swap"
+        case fundAI = "Fund AI"
+
+        var id: Self { self }
+    }
+
+    private struct SheetLaunch: Identifiable {
+        let id = UUID()
+        let kind: ShieldedWalletAction.Kind
+        let tokenSymbol: String?
+        let amount: String?
+    }
+
     @Bindable var wallet: ShieldedWallet
     let opened: ShieldedWalletOpened
-    @State private var action: ShieldedWalletAction.Kind?
+    @State private var selectedTab: WalletTab = .overview
+    @State private var sheetLaunch: SheetLaunch?
     @State private var phrase: String?
     @State private var showingNodes = false
 
+    private var knownPublicEOAs: Set<String> {
+        Set([opened.publicAddress].compactMap { $0 })
+    }
+
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("Wallet section", selection: $selectedTab) {
+                ForEach(WalletTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            .accessibilityLabel("Shielded Wallet sections")
+
+            Divider()
+
+            switch selectedTab {
+            case .overview:
+                overviewForm
+            case .poolAndNotes:
+                poolAndNotesForm
+            case .swap:
+                if opened.canSend {
+                    ShieldedPrivateSwapView(
+                        dataSource: wallet.liveDataSource,
+                        securityProfile: wallet.securityProfile,
+                        ledger: wallet.phase3Ledger,
+                        poolSnapshot: wallet.poolSnapshot,
+                        recentActivity: wallet.activitySnapshot?.entries ?? [],
+                        spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
+                        transport: wallet.phase2TransportPosture,
+                        initialSourceChainId: wallet.network.shieldedChainId
+                    )
+                } else {
+                    viewOnlyUnavailableForm(feature: "Private swaps")
+                }
+            case .fundAI:
+                if opened.canSend {
+                    ShieldedFundPrivateAIView(
+                        dataSource: wallet.liveDataSource,
+                        securityProfile: wallet.securityProfile,
+                        ledger: wallet.phase3Ledger,
+                        knownPublicEOAs: knownPublicEOAs,
+                        sourceChainId: wallet.network.shieldedChainId
+                    )
+                } else {
+                    viewOnlyUnavailableForm(feature: "1-click Private AI funding")
+                }
+            }
+        }
+        .sheet(item: $sheetLaunch) { launch in
+            ShieldedWalletActionSheet(
+                wallet: wallet,
+                opened: opened,
+                kind: launch.kind,
+                initialTokenSymbol: launch.tokenSymbol,
+                initialAmount: launch.amount
+            )
+        }
+        .sheet(isPresented: $showingNodes) {
+            PrivacyNodesSheet(wallet: wallet)
+        }
+        .sheet(isPresented: Binding(get: { phrase != nil }, set: { if !$0 { phrase = nil } })) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Recovery phrase")
+                    .font(.title2.weight(.semibold))
+                PhraseGrid(words: phrase?.components(separatedBy: " ") ?? [])
+                HStack(alignment: .center) {
+                    if let phrase {
+                        ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase")
+                    }
+                    Spacer()
+                    Button("Done") {
+                        ShieldedWalletClipboard.shared.clearNowIfOwned()
+                        phrase = nil
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+                Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(24)
+            .frame(width: 480)
+        }
+    }
+
+    private var overviewForm: some View {
         Form {
             NetworkSection(wallet: wallet)
             Section {
@@ -179,9 +288,15 @@ private struct WalletForm: View {
             Section {
                 if opened.canSend {
                     HStack(spacing: 10) {
-                        Button("Deposit") { action = .deposit }
-                        Button("Send") { action = .send }
-                        Button("Withdraw") { action = .withdraw }
+                        Button("Deposit") {
+                            sheetLaunch = SheetLaunch(kind: .deposit, tokenSymbol: nil, amount: nil)
+                        }
+                        Button("Send") {
+                            sheetLaunch = SheetLaunch(kind: .send, tokenSymbol: nil, amount: nil)
+                        }
+                        Button("Withdraw") {
+                            sheetLaunch = SheetLaunch(kind: .withdraw, tokenSymbol: nil, amount: nil)
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
@@ -233,36 +348,39 @@ private struct WalletForm: View {
             }
         }
         .formStyle(.grouped)
-        .sheet(item: $action) { kind in
-            ShieldedWalletActionSheet(wallet: wallet, opened: opened, kind: kind)
-        }
-        .sheet(isPresented: $showingNodes) {
-            PrivacyNodesSheet(wallet: wallet)
-        }
-        .sheet(isPresented: Binding(get: { phrase != nil }, set: { if !$0 { phrase = nil } })) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Recovery phrase")
-                    .font(.title2.weight(.semibold))
-                PhraseGrid(words: phrase?.components(separatedBy: " ") ?? [])
-                HStack(alignment: .center) {
-                    if let phrase {
-                        ShieldedCopyButton(text: phrase, sensitive: true, label: "Copy phrase")
-                    }
-                    Spacer()
-                    Button("Done") {
-                        ShieldedWalletClipboard.shared.clearNowIfOwned()
-                        phrase = nil
-                    }
-                    .keyboardShortcut(.defaultAction)
-                }
-                Text("Copied secrets clear automatically after 30 seconds, or immediately when you close this window or sleep your Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var poolAndNotesForm: some View {
+        Form {
+            NetworkSection(wallet: wallet)
+            Section {
+                ShieldedWalletPhase2Panel(
+                    dataSource: wallet.liveDataSource,
+                    chainId: wallet.network.chainId,
+                    onSelectBucketAmount: opened.canSend ? { symbol, bucketAmount in
+                        sheetLaunch = SheetLaunch(kind: .deposit, tokenSymbol: symbol, amount: bucketAmount)
+                    } : nil
+                )
             }
-            .padding(24)
-            .frame(width: 480)
         }
+        .formStyle(.grouped)
+    }
+
+    private func viewOnlyUnavailableForm(feature: String) -> some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("View-only wallet", systemImage: "eye")
+                        .font(.headline)
+                    Text("\(feature) require spending keys. Add a wallet with a recovery phrase to sign transactions.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

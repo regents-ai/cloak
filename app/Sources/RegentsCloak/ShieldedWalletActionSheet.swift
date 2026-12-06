@@ -10,6 +10,8 @@ struct ShieldedWalletActionSheet: View {
     let wallet: ShieldedWallet
     let opened: ShieldedWalletOpened
     let kind: ShieldedWalletAction.Kind
+    var initialTokenSymbol: String? = nil
+    var initialAmount: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var tokenID: String?
     @State private var amount = ""
@@ -69,10 +71,19 @@ struct ShieldedWalletActionSheet: View {
                 form
             }
         }
-        .frame(width: 500, height: kind == .deposit ? 440 : 560)
+        .frame(width: 520, height: kind == .deposit ? 480 : 600)
         .interactiveDismissDisabled(sends > 0)
         .onAppear {
-            tokenID = tokens.first?.id
+            if let initialTokenSymbol,
+               let matched = tokens.first(where: { $0.symbol.caseInsensitiveCompare(initialTokenSymbol) == .orderedSame })
+            {
+                tokenID = matched.id
+            } else {
+                tokenID = tokens.first?.id
+            }
+            if let initialAmount, !initialAmount.isEmpty {
+                amount = initialAmount
+            }
             if kind != .deposit,
                !wallet.configuredBroadcasterURL.isEmpty,
                !wallet.configuredBroadcasterAddress.isEmpty
@@ -80,6 +91,11 @@ struct ShieldedWalletActionSheet: View {
                 broadcastMode = .publicBroadcaster
             } else {
                 broadcastMode = .selfEoa
+            }
+        }
+        .task {
+            if wallet.poolSnapshot == nil {
+                await wallet.refreshPhase2ReadModelsQuietly()
             }
         }
     }
@@ -131,6 +147,26 @@ struct ShieldedWalletActionSheet: View {
                             }
                         }
                         problemText(.to)
+                    }
+                }
+                if let selected {
+                    let hintContext = ShieldedHintContext(
+                        action: kind.phase2ActionKind,
+                        tokenSymbol: selected.symbol,
+                        amountDecimal: amount,
+                        poolSnapshot: wallet.poolSnapshot,
+                        recentActivity: wallet.activitySnapshot?.entries ?? [],
+                        spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
+                        transport: wallet.phase2TransportPosture,
+                        nowUnix: Int64(Date().timeIntervalSince1970)
+                    )
+                    let hints = ShieldedPrivacyHintEngine.evaluate(hintContext)
+                    if !hints.isEmpty {
+                        Section("Privacy guidance") {
+                            ShieldedPrivacyHintsBanner(hints: hints, tokenSymbol: selected.symbol) { suggested in
+                                amount = suggested
+                            }
+                        }
                     }
                 }
                 if kind != .deposit {
@@ -501,6 +537,14 @@ private extension ShieldedWalletAction.Kind {
         case .deposit: "Deposit"
         case .send: "Send"
         case .withdraw: "Withdraw"
+        }
+    }
+
+    var phase2ActionKind: ShieldedActionKind {
+        switch self {
+        case .deposit: .shield
+        case .send: .privateTransfer
+        case .withdraw: .unshield
         }
     }
 

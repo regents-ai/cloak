@@ -25,6 +25,32 @@ pub enum Op {
     Quote,
     Send,
     Faucet,
+    // Phase 2 read models (both camelCase and snake_case accepted).
+    #[serde(alias = "pool_stats")]
+    PoolStats,
+    #[serde(alias = "notes_and_utxos")]
+    NotesAndUtxos,
+    #[serde(alias = "activity_history")]
+    ActivityHistory,
+    // Phase 3 multi-chain, private swaps & 1-click Private AI funding (both casings + aliases).
+    #[serde(alias = "supported_chains")]
+    SupportedChains,
+    #[serde(alias = "private_swap_quote")]
+    PrivateSwapQuote,
+    #[serde(alias = "private_swap_execute")]
+    PrivateSwapExecute,
+    #[serde(
+        alias = "private_ai_fund_quote",
+        alias = "fundPrivateAiQuote",
+        alias = "fund_private_ai_quote"
+    )]
+    PrivateAiFundQuote,
+    #[serde(
+        alias = "private_ai_fund_execute",
+        alias = "fundPrivateAiExecute",
+        alias = "fund_private_ai_execute"
+    )]
+    PrivateAiFundExecute,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +270,290 @@ pub struct Sent {
     pub recovery_key: Option<String>,
 }
 
+// MARK: - Phase 2 Read Models (`pool_stats`, `notes_and_utxos`, `activity_history`)
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolBucketStat {
+    pub token_symbol: String,
+    pub bucket_amount_decimal: String,
+    pub deposit_count: i64,
+    pub exit_count: i64,
+    pub window_days: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolStatsSnapshot {
+    pub chain_id: u64,
+    pub as_of_unix: i64,
+    pub stale_after_seconds: i32,
+    pub buckets: Vec<PoolBucketStat>,
+    pub is_distinct_depositor_estimate: bool,
+    pub disclaimer: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NoteLockReason {
+    Spendable,
+    #[serde(rename_all = "camelCase")]
+    PoiStandby {
+        remaining_seconds: i32,
+        standby_ends_at_unix: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    InFlightBroadcast {
+        tx_ref: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UnconfirmedBlock {
+        confirmations: i32,
+        required: i32,
+    },
+    Spent,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub id: String,
+    pub token_symbol: String,
+    pub amount_decimal: String,
+    pub chain_id: u64,
+    pub lock_reason: NoteLockReason,
+    pub received_at_unix: i64,
+    pub commitment_prefix: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotesSnapshot {
+    pub chain_id: u64,
+    pub as_of_block: u64,
+    pub as_of_unix: i64,
+    pub notes: Vec<NoteRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEntry {
+    pub id: String,
+    pub kind: String,
+    pub token_symbol: String,
+    pub amount_decimal: String,
+    pub fee_decimal: String,
+    pub status: String,
+    pub timestamp_unix: i64,
+    pub tx_hash: String,
+    pub counterparty_label: String,
+    pub broadcast_mode: BroadcastMode,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySnapshot {
+    pub chain_id: u64,
+    pub as_of_unix: i64,
+    pub is_encrypted_at_rest: bool,
+    pub entries: Vec<ActivityEntry>,
+}
+
+// MARK: - Phase 3 Multi-Chain, Verified Private Swaps & 1-Click Private AI Funding
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportedChainInfo {
+    pub chain_id: u64,
+    pub name: String,
+    pub native_symbol: String,
+    pub is_testnet: bool,
+    pub has_native_railgun_pool: bool,
+    pub available_rails: Vec<String>,
+    pub supported_tokens: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportedChainsResponse {
+    pub chains: Vec<SupportedChainInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainlinkOracleReference {
+    #[serde(alias = "feed_address")]
+    pub feed_address: String,
+    #[serde(alias = "pair_label")]
+    pub pair_label: String,
+    #[serde(alias = "reference_rate_decimal")]
+    pub reference_rate_decimal: String,
+    #[serde(alias = "updated_at_unix")]
+    pub updated_at_unix: i64,
+    #[serde(alias = "heartbeat_seconds")]
+    pub heartbeat_seconds: i64,
+    #[serde(default, alias = "round_id", skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapQuoteRequest {
+    #[serde(alias = "source_chain_id")]
+    pub source_chain_id: u64,
+    #[serde(alias = "destination_chain_id")]
+    pub destination_chain_id: u64,
+    #[serde(alias = "sell_token_symbol")]
+    pub sell_token_symbol: String,
+    #[serde(default, alias = "sell_token_address")]
+    pub sell_token_address: Option<String>,
+    #[serde(alias = "buy_token_symbol")]
+    pub buy_token_symbol: String,
+    #[serde(default, alias = "buy_token_address")]
+    pub buy_token_address: Option<String>,
+    #[serde(alias = "sell_amount_decimal")]
+    pub sell_amount_decimal: String,
+    #[serde(default = "default_slippage_bps", alias = "max_slippage_bps")]
+    pub max_slippage_bps: u32,
+    #[serde(default, alias = "preferred_rail")]
+    pub preferred_rail: Option<String>,
+    #[serde(default, alias = "recipient_address")]
+    pub recipient_address: Option<String>,
+}
+
+fn default_slippage_bps() -> u32 {
+    50
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapQuote {
+    pub quote_id: String,
+    pub rail: String,
+    pub source_chain_id: u64,
+    pub destination_chain_id: u64,
+    pub sell_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sell_token_address: Option<String>,
+    pub buy_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buy_token_address: Option<String>,
+    pub sell_amount_decimal: String,
+    pub expected_buy_amount_decimal: String,
+    pub min_buy_amount_decimal: String,
+    pub fee_decimal: String,
+    pub slippage_bps: u32,
+    pub price_impact_bps: u32,
+    pub chainlink_oracle: ChainlinkOracleReference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_tor_circuit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_address: Option<String>,
+    pub expires_at_unix: i64,
+    pub exact_quote_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapExecuteRequest {
+    #[serde(alias = "quote_id")]
+    pub quote_id: String,
+    #[serde(alias = "exact_quote_sha256")]
+    pub exact_quote_sha256: String,
+    #[serde(default, alias = "isolated_tor_circuit_id")]
+    pub isolated_tor_circuit_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapExecuteResponse {
+    pub quote_id: String,
+    pub exact_quote_sha256: String,
+    pub tx_hash: String,
+    pub status: String,
+    pub submitted_at_unix: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingQuoteRequest {
+    pub target: String,
+    #[serde(default = "default_source_chain", alias = "source_chain_id")]
+    pub source_chain_id: u64,
+    #[serde(alias = "source_token_symbol")]
+    pub source_token_symbol: String,
+    #[serde(default, alias = "source_token_address")]
+    pub source_token_address: Option<String>,
+    #[serde(alias = "source_amount_decimal")]
+    pub source_amount_decimal: String,
+    #[serde(default = "default_slippage_bps", alias = "max_slippage_bps")]
+    pub max_slippage_bps: u32,
+    #[serde(default = "default_true", alias = "require_isolated_tor_circuit")]
+    pub require_isolated_tor_circuit: bool,
+}
+
+fn default_source_chain() -> u64 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingQuote {
+    pub quote_id: String,
+    pub target: String,
+    pub source_chain_id: u64,
+    pub destination_chain_id: u64,
+    pub source_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_token_address: Option<String>,
+    pub source_amount_decimal: String,
+    pub destination_token_symbol: String,
+    pub fresh_ephemeral_address: String,
+    pub address_index: u32,
+    pub isolated_tor_circuit_id: String,
+    pub route_summary: String,
+    pub estimated_ai_credits_usd: String,
+    pub min_received_decimal: String,
+    pub fee_decimal: String,
+    pub chainlink_reference_rate_decimal: String,
+    pub chainlink_oracle: ChainlinkOracleReference,
+    pub expires_at_unix: i64,
+    pub exact_quote_sha256: String,
+    pub privacy_guarantees: Vec<String>,
+    pub residual_risks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingExecuteRequest {
+    #[serde(alias = "quote_id")]
+    pub quote_id: String,
+    #[serde(alias = "exact_quote_sha256")]
+    pub exact_quote_sha256: String,
+    #[serde(alias = "fresh_ephemeral_address")]
+    pub fresh_ephemeral_address: String,
+    #[serde(alias = "isolated_tor_circuit_id")]
+    pub isolated_tor_circuit_id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingExecuteResponse {
+    pub quote_id: String,
+    pub exact_quote_sha256: String,
+    pub fresh_ephemeral_address: String,
+    pub tx_hash: String,
+    pub status: String,
+    pub submitted_at_unix: i64,
+}
+
 /// The value of an `ok` line.
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -254,6 +564,14 @@ pub enum Reply {
     Artifacts(ArtifactStatus),
     Quote(Box<Quote>),
     Sent(Sent),
+    PoolStats(PoolStatsSnapshot),
+    Notes(NotesSnapshot),
+    Activity(ActivitySnapshot),
+    SupportedChains(SupportedChainsResponse),
+    PrivateSwapQuote(Box<PrivateSwapQuote>),
+    PrivateSwapExecute(PrivateSwapExecuteResponse),
+    PrivateAIFundingQuote(Box<PrivateAIFundingQuote>),
+    PrivateAIFundingExecute(PrivateAIFundingExecuteResponse),
 }
 
 #[derive(Clone, Serialize)]

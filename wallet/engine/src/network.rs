@@ -4,11 +4,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use alloy::{
-    primitives::{Address, address},
-    providers::DynProvider,
-    transports::http::reqwest::Url,
-};
+use alloy::{primitives::Address, providers::DynProvider, transports::http::reqwest::Url};
 use kohaku_railgun::{
     RailgunCheckpoint,
     account::{address::RailgunAddress, signer::RailgunSigner},
@@ -30,11 +26,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     action::Destination,
     broadcast::OracleFeeds,
+    chains,
     protocol::{Code, Failure},
 };
 
-const ETHEREUM_USDC: Address = address!("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
-const SEPOLIA_USDC: Address = address!("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238");
+const ETHEREUM_USDC: Address = chains::ETHEREUM_USDC;
+const SEPOLIA_USDC: Address = chains::SEPOLIA_USDC;
 /// The shield and unshield fee the test chain's RAILGUN is deployed with.
 const TEST_FEE_BPS: u16 = 25;
 
@@ -66,10 +63,23 @@ pub struct TestChain {
     pub eth_usd_feed: Option<Address>,
     #[serde(default)]
     pub usdc_usd_feed: Option<Address>,
+    #[serde(default)]
+    pub broadcaster_url: Option<String>,
+    #[serde(default)]
+    pub broadcaster_address: Option<String>,
+    #[serde(default)]
+    pub swap_url: Option<String>,
+    #[serde(default)]
+    pub swap_router: Option<Address>,
+    #[serde(default)]
+    pub ai_fund_url: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum Network {
     Ethereum,
+    Arbitrum,
+    Polygon,
     Sepolia,
     Test(TestChain),
 }
@@ -93,6 +103,8 @@ impl Network {
         }
         let network = match (request.chain_id, request.test_chain) {
             (1, None) => Network::Ethereum,
+            (42_161, None) => Network::Arbitrum,
+            (137, None) => Network::Polygon,
             (11_155_111, None) => Network::Sepolia,
             (31_337, Some(test))
                 if test.chain_id == 31_337
@@ -109,6 +121,8 @@ impl Network {
     pub fn chain_id(&self) -> u64 {
         match self {
             Network::Ethereum => 1,
+            Network::Arbitrum => 42_161,
+            Network::Polygon => 137,
             Network::Sepolia => 11_155_111,
             Network::Test(_) => 31_337,
         }
@@ -116,6 +130,13 @@ impl Network {
 
     pub fn is_test(&self) -> bool {
         matches!(self, Network::Test(_))
+    }
+
+    pub fn test_chain(&self) -> Option<&TestChain> {
+        match self {
+            Network::Test(test) => Some(test),
+            _ => None,
+        }
     }
 
     pub fn instance(&self) -> Option<&str> {
@@ -127,7 +148,9 @@ impl Network {
 
     pub fn poi_posture(&self) -> &'static str {
         match self {
-            Network::Ethereum | Network::Sepolia => "local-merkle-poi",
+            Network::Ethereum | Network::Arbitrum | Network::Polygon | Network::Sepolia => {
+                "local-merkle-poi"
+            }
             Network::Test(_) => "disabled-testchain",
         }
     }
@@ -144,6 +167,8 @@ impl Network {
     pub fn config(&self) -> ChainConfig {
         match self {
             Network::Ethereum => ChainConfig::mainnet(),
+            Network::Arbitrum => chains::arbitrum_railgun_config(),
+            Network::Polygon => chains::polygon_railgun_config(),
             Network::Sepolia => ChainConfig::sepolia(),
             Network::Test(test) => ChainConfig::new(
                 31_337,
@@ -165,6 +190,8 @@ impl Network {
     pub fn usdc(&self) -> Address {
         match self {
             Network::Ethereum => ETHEREUM_USDC,
+            Network::Arbitrum => chains::ARBITRUM_USDC,
+            Network::Polygon => chains::POLYGON_USDC,
             Network::Sepolia => SEPOLIA_USDC,
             Network::Test(test) => test.usdc,
         }
@@ -259,7 +286,7 @@ impl Railgun {
                     .map_err(|_| Failure::internal("register"))?;
                 Ok(Railgun::Core(wallet))
             }
-            Network::Ethereum | Network::Sepolia => {
+            Network::Ethereum | Network::Arbitrum | Network::Polygon | Network::Sepolia => {
                 let state = match checkpoint {
                     None => PoiWalletCheckpoint::default(),
                     Some(Checkpoint::Poi(state)) => state,

@@ -7,7 +7,7 @@ use std::time::Duration;
 use alloy::{
     consensus::{SignableTransaction, TxEip7702},
     eips::{BlockId, eip2718::Encodable2718, eip7702::Authorization},
-    primitives::{Address, B256, Bytes, TxKind, U256, address, keccak256},
+    primitives::{Address, B256, Bytes, TxKind, U256, keccak256},
     providers::{DynProvider, Provider},
     rpc::types::TransactionRequest,
     signers::{SignerSync, local::PrivateKeySigner},
@@ -18,16 +18,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     chain::{self, QuorumRpc},
-    http,
+    chains, http,
     protocol::{BroadcasterSpec, Code, Failure, OracleSanity, RelayAdapt7702Spec},
 };
 
 /// Mainnet Chainlink AggregatorV3 feeds (Ethereum mainnet, chain ID 1).
-pub const MAINNET_ETH_USD_FEED: Address = address!("0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419");
-pub const MAINNET_USDC_USD_FEED: Address = address!("0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6");
+pub const MAINNET_ETH_USD_FEED: Address = chains::MAINNET_ETH_USD_FEED;
+pub const MAINNET_USDC_USD_FEED: Address = chains::MAINNET_USDC_USD_FEED;
 
 /// Sepolia Chainlink ETH/USD feed (USDC treated as 1 USD peg on Sepolia testnet when no feed exists).
-pub const SEPOLIA_ETH_USD_FEED: Address = address!("0x694AA1769357215DE4FAC081bf1f309aDC325306");
+pub const SEPOLIA_ETH_USD_FEED: Address = chains::SEPOLIA_ETH_USD_FEED;
 
 /// Maximum allowed Chainlink oracle age (seconds) before failing closed.
 const MAINNET_MAX_ORACLE_AGE_SECS: u64 = 3_600;
@@ -83,12 +83,27 @@ impl OracleFeeds {
     ) -> Self {
         match chain_id {
             1 => Self {
-                eth_usd: Some(MAINNET_ETH_USD_FEED),
-                usdc_usd: Some(MAINNET_USDC_USD_FEED),
+                eth_usd: Some(chains::MAINNET_ETH_USD_FEED),
+                usdc_usd: Some(chains::MAINNET_USDC_USD_FEED),
+                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
+            },
+            42_161 => Self {
+                eth_usd: Some(chains::ARBITRUM_ETH_USD_FEED),
+                usdc_usd: Some(chains::ARBITRUM_USDC_USD_FEED),
+                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
+            },
+            137 => Self {
+                eth_usd: Some(chains::POLYGON_ETH_USD_FEED),
+                usdc_usd: Some(chains::POLYGON_USDC_USD_FEED),
+                max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
+            },
+            8_453 => Self {
+                eth_usd: Some(chains::BASE_ETH_USD_FEED),
+                usdc_usd: Some(chains::BASE_USDC_USD_FEED),
                 max_age_secs: MAINNET_MAX_ORACLE_AGE_SECS,
             },
             11_155_111 => Self {
-                eth_usd: Some(SEPOLIA_ETH_USD_FEED),
+                eth_usd: Some(chains::SEPOLIA_ETH_USD_FEED),
                 usdc_usd: None,
                 max_age_secs: TESTNET_MAX_ORACLE_AGE_SECS,
             },
@@ -106,15 +121,26 @@ impl OracleFeeds {
     }
 }
 
+/// Verified reading from an on-chain Chainlink `AggregatorV3Interface` feed.
+#[derive(Clone, Debug)]
+pub struct ChainlinkReading {
+    pub feed: Address,
+    pub answer: U256,
+    pub decimals: u8,
+    pub updated_at: u64,
+    pub round_id: u128,
+}
+
 /// Reads a Chainlink `AggregatorV3Interface` price feed (across quorum RPCs when >= 2
-/// endpoints are configured), verifying positivity, round completeness, and staleness.
-async fn read_chainlink_price(
+/// endpoints are configured), verifying positivity, round completeness, future skew,
+/// and staleness.
+pub async fn read_chainlink_round(
     rpc: &QuorumRpc,
     feed: Address,
     block_timestamp: u64,
     max_age_secs: u64,
     block: BlockId,
-) -> Result<(U256, u8), Failure> {
+) -> Result<ChainlinkReading, Failure> {
     let decimals = rpc
         .read_required(feed, AggregatorV3Interface::decimalsCall {}, block)
         .await?;
@@ -143,7 +169,32 @@ async fn read_chainlink_price(
             "chainlink stale",
         ));
     }
-    Ok((round.answer.into_raw(), decimals))
+    if updated_at > block_timestamp.saturating_add(120) {
+        return Err(Failure::new(
+            Code::Rejected,
+            "The on-chain price oracle timestamp is in the future.",
+            "chainlink skew",
+        ));
+    }
+    let round_id: u128 = round.roundId.try_into().unwrap_or(0);
+    Ok(ChainlinkReading {
+        feed,
+        answer: round.answer.into_raw(),
+        decimals,
+        updated_at,
+        round_id,
+    })
+}
+
+async fn read_chainlink_price(
+    rpc: &QuorumRpc,
+    feed: Address,
+    block_timestamp: u64,
+    max_age_secs: u64,
+    block: BlockId,
+) -> Result<(U256, u8), Failure> {
+    let reading = read_chainlink_round(rpc, feed, block_timestamp, max_age_secs, block).await?;
+    Ok((reading.answer, reading.decimals))
 }
 
 /// Verifies a broadcaster's quoted fee against BOTH the user's hard `max_fee_cap` AND
@@ -538,6 +589,7 @@ fn _tx_kind_call(addr: Address) -> TxKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloy::primitives::address;
 
     #[test]
     fn shared_nullifier_guard_blocks_disjoint_retries() {

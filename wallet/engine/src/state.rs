@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     network::Checkpoint,
-    protocol::{Action, BroadcastMode, Failure, Snapshot},
+    protocol::{Action, ActivityEntry, BroadcastMode, Failure, Snapshot},
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -59,6 +59,18 @@ pub struct Saved {
     /// Opaque HMAC-keyed recovery rows for crash-safe double-payment protection.
     #[serde(default)]
     pub recovery_rows: BTreeMap<String, RecoveryRow>,
+    /// Locally encrypted activity timeline (Phase 2A/2B `activity_history`).
+    #[serde(default)]
+    pub activity_history: Vec<ActivityEntry>,
+    /// Monotonic derivation index for single-use Private AI ephemeral addresses.
+    #[serde(default)]
+    pub next_ephemeral_index: u32,
+    /// Lowercase `0x...` ephemeral funding addresses already consumed (never reused).
+    #[serde(default)]
+    pub used_ephemeral_addresses: Vec<String>,
+    /// Exact SHA-256 digests of already-executed swap & Private AI funding quotes (never replayed).
+    #[serde(default)]
+    pub consumed_quote_hashes: Vec<String>,
 }
 
 pub struct StateFile {

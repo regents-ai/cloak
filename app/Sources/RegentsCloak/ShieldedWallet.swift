@@ -6,21 +6,45 @@ import Foundation
 import LocalAuthentication
 
 enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
-    case ethereum, sepolia, testChain
+    case ethereum, arbitrum, polygon, sepolia, testChain
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .ethereum: "Ethereum"
+        case .arbitrum: "Arbitrum"
+        case .polygon: "Polygon"
         case .sepolia: "Sepolia"
         case .testChain: "Test chain"
+        }
+    }
+
+    var chainId: UInt64 {
+        switch self {
+        case .ethereum: 1
+        case .arbitrum: 42_161
+        case .polygon: 137
+        case .sepolia: 11_155_111
+        case .testChain: 31_337
+        }
+    }
+
+    var shieldedChainId: ShieldedChainId {
+        switch self {
+        case .ethereum: .ethereum
+        case .arbitrum: .arbitrum
+        case .polygon: .polygon
+        case .sepolia: .sepolia
+        case .testChain: .localTestchain
         }
     }
 
     var defaultRPCURL: String {
         switch self {
         case .ethereum: "https://ethereum-rpc.publicnode.com"
+        case .arbitrum: "https://arbitrum-one-rpc.publicnode.com"
+        case .polygon: "https://polygon-bor-rpc.publicnode.com"
         case .sepolia: "https://ethereum-sepolia-rpc.publicnode.com"
         case .testChain: ""
         }
@@ -28,23 +52,23 @@ enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
 
     /// What `open` takes for this network, with the exact set of HTTPS hosts
     /// the tunnel allowlists (default services + user-configured quorum RPCs +
-    /// optional broadcaster/builder hosts).
+    /// optional broadcaster/builder/swap/bridge hosts).
     func config(
         testChain file: URL,
         customRPCs: [String] = [],
         extraAllowedHosts: Set<String> = []
     ) throws -> ShieldedWalletNetworkConfig {
-        let services: Set = ["rail-squid.squids.live", "ppoi.fdi.network", "raw.githubusercontent.com"]
+        let services: Set = [
+            "rail-squid.squids.live",
+            "ppoi.fdi.network",
+            "raw.githubusercontent.com",
+            "api.cow.fi",
+            "app.across.to",
+        ]
         switch self {
-        case .ethereum:
+        case .ethereum, .arbitrum, .polygon, .sepolia:
             return try .init(
-                chainID: 1,
-                defaultRPC: defaultRPCURL,
-                customRPCs: customRPCs,
-                services: services.union(extraAllowedHosts))
-        case .sepolia:
-            return try .init(
-                chainID: 11_155_111,
+                chainID: chainId,
                 defaultRPC: defaultRPCURL,
                 customRPCs: customRPCs,
                 services: services.union(extraAllowedHosts))
@@ -57,6 +81,8 @@ enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
 struct ShieldedTestChainMetadata: Equatable, Sendable {
     let broadcasterURL: String?
     let broadcasterAddress: String?
+    let swapURL: String?
+    let aiFundURL: String?
 }
 
 struct ShieldedWalletNetworkConfig {
@@ -110,6 +136,8 @@ struct ShieldedWalletNetworkConfig {
             let instance: String
             let broadcasterUrl: String?
             let broadcasterAddress: String?
+            let swapUrl: String?
+            let aiFundUrl: String?
         }
         let data: Data
         do {
@@ -125,14 +153,15 @@ struct ShieldedWalletNetworkConfig {
             throw ShieldedWalletProblem.testChainUnreadable
         }
         var ports = [port]
-        if let broadcasterUrl = chain.broadcasterUrl,
-           let comps = URLComponents(string: broadcasterUrl),
-           comps.scheme == "http",
-           comps.host == "127.0.0.1",
-           let broadcasterPort = comps.port.flatMap({ UInt16(exactly: $0) }),
-           !ports.contains(broadcasterPort)
-        {
-            ports.append(broadcasterPort)
+        for localURL in [chain.broadcasterUrl, chain.swapUrl, chain.aiFundUrl].compactMap({ $0 }) {
+            if let comps = URLComponents(string: localURL),
+               comps.scheme == "http",
+               comps.host == "127.0.0.1",
+               let localPort = comps.port.flatMap({ UInt16(exactly: $0) }),
+               !ports.contains(localPort)
+            {
+                ports.append(localPort)
+            }
         }
         json = ShieldedWalletJSON.object([
             ("chainID", try ShieldedWalletJSON.value(chain.chainID)),
@@ -144,7 +173,9 @@ struct ShieldedWalletNetworkConfig {
         rpcCount = 1
         testChainMetadata = ShieldedTestChainMetadata(
             broadcasterURL: chain.broadcasterUrl,
-            broadcasterAddress: chain.broadcasterAddress)
+            broadcasterAddress: chain.broadcasterAddress,
+            swapURL: chain.swapUrl,
+            aiFundURL: chain.aiFundUrl)
     }
 
     /// Filters user-entered RPC strings to valid deduplicated `https://` URLs.
@@ -205,6 +236,13 @@ final class ShieldedWallet {
 
     private(set) var phase = Phase.closed
     private(set) var snapshot: ShieldedWalletSnapshot?
+    /// Cached Phase 2 read-model snapshots (pool buckets, notes/UTXOs, encrypted activity).
+    private(set) var poolSnapshot: PoolAnonymitySnapshot?
+    private(set) var notesSnapshot: ShieldedNotesSnapshot?
+    private(set) var activitySnapshot: ShieldedActivitySnapshot?
+    /// Shared session ledger enforcing single-use quotes and zero ephemeral-address reuse
+    /// on the client side in lockstep with the engine's persisted `.state2` records.
+    @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
     /// When this wallet's state on this network was last saved; none before
     /// its first sync here.
     private(set) var savedAt: Date?
@@ -392,6 +430,18 @@ final class ShieldedWallet {
     /// True when `Anon only` locks Tor ON and hides/disables clearnet opt-in.
     var isTorLocked: Bool { securityProfile == .anonCloud }
 
+    var phase2TransportPosture: ShieldedTransportPosture {
+        switch transportDecision {
+        case .torRequired: .tor
+        case .directClearnetOptIn: .directClearnet
+        case .offline: ShieldedTransportPosture(viaTor: true, label: "Offline (Local only)")
+        }
+    }
+
+    var liveDataSource: ShieldedWalletLiveDataSource {
+        ShieldedWalletLiveDataSource(wallet: self)
+    }
+
     /// The window opened.
     func open() {
         guard !showing else { return }
@@ -408,6 +458,9 @@ final class ShieldedWallet {
         stopWatching()
         phase = .closed
         snapshot = nil
+        poolSnapshot = nil
+        notesSnapshot = nil
+        activitySnapshot = nil
         savedAt = nil
         artifactStatus = nil
         artifactProgress = nil
@@ -491,6 +544,7 @@ final class ShieldedWallet {
             do {
                 let fresh = try await engine().sync { self.syncProgress = $0 }
                 apply(fresh, justSaved: true)
+                await refreshPhase2ReadModelsQuietly()
             } catch {
                 show(error, at: .sync)
             }
@@ -564,7 +618,75 @@ final class ShieldedWallet {
         }
         let sent = try await engine().send(quote, progress: progress)
         apply(sent.snapshot, justSaved: true)
+        await refreshPhase2ReadModelsQuietly()
         return sent.transactions
+    }
+
+    // MARK: - Phase 2 Read Models & Phase 3 Private Swaps / Private AI Funding
+
+    func loadPoolStats() async throws -> PoolAnonymitySnapshot {
+        let stats = try await engine().poolStats()
+        poolSnapshot = stats
+        return stats
+    }
+
+    func loadNotesAndUTXOs() async throws -> ShieldedNotesSnapshot {
+        let notes = try await engine().notesAndUTXOs()
+        notesSnapshot = notes
+        return notes
+    }
+
+    func loadActivityHistory() async throws -> ShieldedActivitySnapshot {
+        let activity = try await engine().activityHistory()
+        activitySnapshot = activity
+        return activity
+    }
+
+    func refreshPhase2ReadModelsQuietly() async {
+        guard case .ready = phase else { return }
+        if let stats = try? await engine().poolStats() {
+            poolSnapshot = stats
+        }
+        if let notes = try? await engine().notesAndUTXOs() {
+            notesSnapshot = notes
+        }
+        if let activity = try? await engine().activityHistory() {
+            activitySnapshot = activity
+        }
+    }
+
+    func loadSupportedChains() async throws -> SupportedChainsResponse {
+        try await engine().supportedChains()
+    }
+
+    func requestPrivateSwapQuote(_ request: PrivateSwapQuoteRequest) async throws -> PrivateSwapQuote {
+        guard online else { throw ShieldedWalletProblem.offline }
+        return try await engine().privateSwapQuote(request)
+    }
+
+    func executePrivateSwap(_ request: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
+        guard online else { throw ShieldedWalletProblem.offline }
+        let response = try await engine().privateSwapExecute(request)
+        if let fresh = try? await engine().sync(progress: { _ in }) {
+            apply(fresh, justSaved: true)
+        }
+        await refreshPhase2ReadModelsQuietly()
+        return response
+    }
+
+    func requestPrivateAIFundingQuote(_ request: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote {
+        guard online else { throw ShieldedWalletProblem.offline }
+        return try await engine().privateAIFundQuote(request)
+    }
+
+    func executePrivateAIFunding(_ request: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
+        guard online else { throw ShieldedWalletProblem.offline }
+        let response = try await engine().privateAIFundExecute(request)
+        if let fresh = try? await engine().sync(progress: { _ in }) {
+            apply(fresh, justSaved: true)
+        }
+        await refreshPhase2ReadModelsQuietly()
+        return response
     }
 
     /// The recovery phrase, after the Mac's own owner check; none when the
@@ -665,6 +787,9 @@ final class ShieldedWallet {
         guard showing else { return }
         stopEngine()
         snapshot = nil
+        poolSnapshot = nil
+        notesSnapshot = nil
+        activitySnapshot = nil
         savedAt = nil
         artifactStatus = nil
         testChainMetadata = nil
@@ -926,6 +1051,44 @@ final class ShieldedWallet {
         guard startingTestChain else { return }
         startingTestChain = false
         show(ShieldedWalletProblem.testChainStopped, at: .testChain)
+    }
+}
+
+/// Live `cloak-wallet` JSON-RPC bridge conforming to both Phase 2 and Phase 3
+/// SwiftUI data-source seams (`ShieldedWalletPhase2DataSource`, `ShieldedWalletPhase3DataSource`).
+struct ShieldedWalletLiveDataSource: ShieldedWalletPhase2DataSource, ShieldedWalletPhase3DataSource {
+    let wallet: ShieldedWallet
+
+    func loadPoolStats(chainId _: UInt64) async throws -> PoolAnonymitySnapshot {
+        try await wallet.loadPoolStats()
+    }
+
+    func loadNotesAndUTXOs(chainId _: UInt64) async throws -> ShieldedNotesSnapshot {
+        try await wallet.loadNotesAndUTXOs()
+    }
+
+    func loadActivityHistory(chainId _: UInt64) async throws -> ShieldedActivitySnapshot {
+        try await wallet.loadActivityHistory()
+    }
+
+    func loadSupportedChains() async throws -> SupportedChainsResponse {
+        try await wallet.loadSupportedChains()
+    }
+
+    func requestPrivateSwapQuote(_ request: PrivateSwapQuoteRequest) async throws -> PrivateSwapQuote {
+        try await wallet.requestPrivateSwapQuote(request)
+    }
+
+    func executePrivateSwap(_ request: PrivateSwapExecuteRequest) async throws -> PrivateSwapExecuteResponse {
+        try await wallet.executePrivateSwap(request)
+    }
+
+    func requestPrivateAIFundingQuote(_ request: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote {
+        try await wallet.requestPrivateAIFundingQuote(request)
+    }
+
+    func executePrivateAIFunding(_ request: PrivateAIFundingExecuteRequest) async throws -> PrivateAIFundingExecuteResponse {
+        try await wallet.executePrivateAIFunding(request)
     }
 }
 #endif

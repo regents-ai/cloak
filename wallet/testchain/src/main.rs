@@ -47,6 +47,8 @@ const TEST_BROADCASTER_MNEMONIC: &str =
 
 /// Anvil's pre-funded, unlocked account #1 (distinct from account #0 used by `Fork` and faucet).
 const ANVIL_RELAYER: Address = address!("0x70997970C51812dc3A010C7d01b50e0d17dc79C8");
+/// Deterministic mock CoW/Across settlement router address on the local test chain.
+const MOCK_SWAP_ROUTER: Address = address!("0x0000000000000000000000000000000000005a01");
 
 /// 70-byte EVM runtime implementing Chainlink `AggregatorV3Interface`:
 /// - `decimals()` (`0x313ce567`) -> `8`
@@ -149,6 +151,9 @@ async fn run(file: &Path) -> Result<(), Failure> {
         "usdcUsdFeed": MOCK_USDC_USD_FEED.to_checksum(None),
         "broadcasterUrl": format!("http://127.0.0.1:{broadcaster_port}/submit"),
         "broadcasterAddress": broadcaster_address,
+        "swapUrl": format!("http://127.0.0.1:{broadcaster_port}"),
+        "swapRouter": MOCK_SWAP_ROUTER.to_checksum(None),
+        "aiFundUrl": format!("http://127.0.0.1:{broadcaster_port}"),
     });
     write_atomically(file, &format!("{description}\n"))?;
     println!("Test chain ready on port {port}.");
@@ -239,10 +244,18 @@ async fn handle_broadcaster_conn(
     };
     let head = String::from_utf8_lossy(&buf[..header_end]);
     let request_line = head.lines().next().unwrap_or("");
-    if !request_line.starts_with("POST /submit ") {
+    let route = if request_line.starts_with("POST /submit ") {
+        "submit"
+    } else if request_line.starts_with("POST /quote ") {
+        "quote"
+    } else if request_line.starts_with("POST /execute ") {
+        "execute"
+    } else if request_line.starts_with("POST /credit ") {
+        "credit"
+    } else {
         write_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#).await?;
         return Ok(());
-    }
+    };
     let content_length: usize = head
         .lines()
         .skip(1)
@@ -284,6 +297,60 @@ async fn handle_broadcaster_conn(
             return Ok(());
         }
     };
+    if route == "quote" {
+        let sell_token = payload["sellToken"].as_str().unwrap_or("USDC");
+        let buy_token = payload["buyToken"].as_str().unwrap_or("ETH");
+        let sell_dec = payload["sellAmountDecimal"].as_str().unwrap_or("0");
+        let sell_e8 =
+            cloak_wallet::phase3_swap_ai::parse_decimal_to_units(sell_dec, 8).unwrap_or(0);
+        if sell_e8 == 0 {
+            write_json(&mut stream, "400 Bad Request", r#"{"error":"zero amount"}"#).await?;
+            return Ok(());
+        }
+        // Mock Chainlink-aligned rate: ETH = $2,500, USDC = $1, 0.30% fee.
+        let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
+        let net_e8 = sell_e8.saturating_sub(fee_e8);
+        let buy_e8 = match (
+            sell_token.to_ascii_uppercase().as_str(),
+            buy_token.to_ascii_uppercase().as_str(),
+        ) {
+            ("USDC", "ETH" | "WETH") => net_e8 / 2_500,
+            ("ETH" | "WETH", "USDC") => net_e8.saturating_mul(2_500),
+            _ => net_e8,
+        };
+        let resp = serde_json::json!({
+            "expectedBuyAmountDecimal": cloak_wallet::phase3_swap_ai::format_units_decimal(buy_e8, 8),
+            "feeDecimal": cloak_wallet::phase3_swap_ai::format_units_decimal(fee_e8, 8),
+            "priceImpactBps": 12,
+            "routerAddress": MOCK_SWAP_ROUTER.to_checksum(None),
+        })
+        .to_string();
+        write_json(&mut stream, "200 OK", &resp).await?;
+        return Ok(());
+    }
+    if route == "execute" || route == "credit" {
+        let valid = payload["quoteId"].as_str().is_some_and(|s| !s.is_empty())
+            && payload["exactQuoteSha256"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64)
+            && payload["txHash"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("0x"))
+            && payload["isolatedTorCircuitId"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        if !valid {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"missing execution fields"}"#,
+            )
+            .await?;
+            return Ok(());
+        }
+        write_json(&mut stream, "200 OK", r#"{"ok":true}"#).await?;
+        return Ok(());
+    }
     let chain_id = payload["chainId"].as_u64().unwrap_or(0);
     let to: Address = match payload["to"].as_str().and_then(|s| s.parse().ok()) {
         Some(addr) => addr,

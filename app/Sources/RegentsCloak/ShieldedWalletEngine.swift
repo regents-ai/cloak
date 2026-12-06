@@ -187,6 +187,60 @@ final class ShieldedWalletEngine {
         try decode(ShieldedWalletSnapshot.self, from: await request("faucet"))
     }
 
+    // MARK: - Phase 2 Read Models (`poolStats`, `notesAndUtxos`, `activityHistory`)
+
+    func poolStats() async throws -> PoolAnonymitySnapshot {
+        try decodePhase2Or3(from: await request("poolStats"), using: PoolAnonymitySnapshot.decodeRPC)
+    }
+
+    func notesAndUTXOs() async throws -> ShieldedNotesSnapshot {
+        try decodePhase2Or3(from: await request("notesAndUtxos"), using: ShieldedNotesSnapshot.decodeRPC)
+    }
+
+    func activityHistory() async throws -> ShieldedActivitySnapshot {
+        try decodePhase2Or3(from: await request("activityHistory"), using: ShieldedActivitySnapshot.decodeRPC)
+    }
+
+    // MARK: - Phase 3 Multi-Chain, Verified Private Swaps & 1-Click Private AI Funding
+
+    func supportedChains() async throws -> SupportedChainsResponse {
+        try decodePhase2Or3(from: await request("supportedChains"), using: SupportedChainsResponse.decodeRPC)
+    }
+
+    func privateSwapQuote(_ req: PrivateSwapQuoteRequest) async throws -> PrivateSwapQuote {
+        let data = try await request("privateSwapQuote", merging: try req.encodeRPC())
+        return try decodePhase2Or3(from: data, using: PrivateSwapQuote.decodeRPC)
+    }
+
+    func privateSwapExecute(
+        _ req: PrivateSwapExecuteRequest,
+        progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }
+    ) async throws -> PrivateSwapExecuteResponse {
+        let data = try await request(
+            "privateSwapExecute",
+            merging: try req.encodeRPC(),
+            progress: Self.updates { (update: ShieldedWalletSendProgress) in progress(update.step) }
+        )
+        return try decodePhase2Or3(from: data, using: PrivateSwapExecuteResponse.decodeRPC)
+    }
+
+    func privateAIFundQuote(_ req: PrivateAIFundingQuoteRequest) async throws -> PrivateAIFundingQuote {
+        let data = try await request("privateAiFundQuote", merging: try req.encodeRPC())
+        return try decodePhase2Or3(from: data, using: PrivateAIFundingQuote.decodeRPC)
+    }
+
+    func privateAIFundExecute(
+        _ req: PrivateAIFundingExecuteRequest,
+        progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }
+    ) async throws -> PrivateAIFundingExecuteResponse {
+        let data = try await request(
+            "privateAiFundExecute",
+            merging: try req.encodeRPC(),
+            progress: Self.updates { (update: ShieldedWalletSendProgress) in progress(update.step) }
+        )
+        return try decodePhase2Or3(from: data, using: PrivateAIFundingExecuteResponse.decodeRPC)
+    }
+
     /// Writes one request and waits for its final answer, passing each
     /// progress line on as it comes.
     private func request(
@@ -195,11 +249,50 @@ final class ShieldedWalletEngine {
         guard isRunning else { throw stoppedWith }
         var line = ShieldedWalletJSON.object([("op", try ShieldedWalletJSON.value(op))] + fields)
         line.append(0x0A)
+        return try await writeAndAwait(&line, progress: progress)
+    }
+
+    /// Merges `"op"` into an already-encoded JSON object payload for flat RPC requests.
+    private func request(
+        _ op: String,
+        merging payloadObject: Data,
+        progress: @escaping (Data) throws -> Void = { _ in }
+    ) async throws -> Data {
+        guard isRunning else { throw stoppedWith }
+        guard let openBrace = payloadObject.firstIndex(of: 0x7B),
+              let closeBrace = payloadObject.lastIndex(of: 0x7D),
+              openBrace < closeBrace
+        else {
+            throw ShieldedWalletProblem.unreadable
+        }
+        let opBytes = try ShieldedWalletJSON.value(op)
+        let inner = payloadObject[payloadObject.index(after: openBrace)..<closeBrace]
+        let hasFields = inner.contains { byte in
+            byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D
+        }
+        var line = Data("{\"op\":".utf8)
+        line.append(opBytes)
+        if hasFields {
+            line.append(0x2C)
+            line.append(inner)
+        }
+        line.append(0x7D)
+        line.append(0x0A)
+        return try await writeAndAwait(&line, progress: progress)
+    }
+
+    private func writeAndAwait(
+        _ line: inout Data,
+        progress: @escaping (Data) throws -> Void
+    ) async throws -> Data {
+        let outbound = line
+        Places.zeroize(&line)
         return try await withCheckedThrowingContinuation { answer in
-            defer { Places.zeroize(&line) }
+            var copy = outbound
+            defer { Places.zeroize(&copy) }
             waiting.append(Request(progress: progress, answer: answer))
             do {
-                try input.write(contentsOf: line)
+                try input.write(contentsOf: copy)
             } catch {
                 stop(with: ShieldedWalletProblem.stopped)
             }
@@ -249,6 +342,10 @@ final class ShieldedWalletEngine {
 
     private func decode<Answer: Decodable>(_ type: Answer.Type, from data: Data) throws -> Answer {
         do { return try JSONDecoder().decode(type, from: data) } catch { throw ShieldedWalletProblem.unreadable }
+    }
+
+    private func decodePhase2Or3<Answer>(from data: Data, using decoder: (Data) throws -> Answer) throws -> Answer {
+        do { return try decoder(data) } catch { throw ShieldedWalletProblem.unreadable }
     }
 
     /// Reserves an ephemeral loopback TCP port on `127.0.0.1` so `sandbox-exec`

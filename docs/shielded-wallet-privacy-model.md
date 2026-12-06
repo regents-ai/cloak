@@ -6,7 +6,7 @@ This document states exactly what Cloak's Shielded Wallet (`CLOAK_SHIELDED_WALLE
 
 ## 1. Cryptographic Engine & Audit Posture
 
-- **Protocol:** RAILGUN v2 shielded pool (Groth16 proofs over BN254) on Ethereum mainnet (`0xFA7093CDD9EE6932B4eb2c9e1cde7CE00B1FA4b9`), Sepolia (`0xeCFCf3b4eC647c4Ca6D49108b311b7a7C9543fea`), and local Anvil test chains.
+- **Protocol:** RAILGUN v2 shielded pools (Groth16 proofs over BN254) on Ethereum (`1`: `0xFA7093CDD9EE6932B4eb2c9e1cde7CE00B1FA4b9`), Arbitrum (`42161`: `0xFA7093CDD9EE6932B4eb2c9e1cde7CE00B1FA4b9`), Polygon (`137`: `0x19b620929f97b7b990801496c3b361ca5def8c71`), Sepolia (`11155111`: `0xeCFCf3b4eC647c4Ca6D49108b311b7a7C9543fea`), and local Anvil test chains (`31337`), plus cross-chain swap/bridge destinations on Base (`8453`), Tempo (`4217`), and Arc (`5042`).
 - **Rust client engine:** Built on [`ethereum/kohaku-rs`](https://github.com/ethereum/kohaku-rs) pinned to commit `a1936eb6dfe7ec505f9c939a2a789da79883ac12` (`kohaku-railgun`, `kohaku-railgun-poi`, `kohaku-railgun-sync`).
 - **Audit honesty:** While the RAILGUN v2 smart contracts have public audits, **`kohaku-rs` and Cloak's `cloak-wallet` engine have not completed an independent third-party security audit.** The Shielded Wallet remains gated behind `CLOAK_SHIELDED_WALLET_DEV` (`Cloak Dev.app`) and is completely stripped from production `Cloak.app` builds (`-DDARKBLOOM`).
 
@@ -30,7 +30,7 @@ The `cloak-wallet` Rust helper runs inside a macOS `sandbox-exec` profile that d
 - **Dedicated Tor instance:** `ShieldedWalletTor` runs Cloak's bundled `Contents/Resources/tor/tor` on an owner-only data directory (`Shielded Wallet/tor`, `0o700`) with a Unix-domain `SocksPort` (`IsolateSOCKSAuth`) — never listening on TCP and never sharing state with Supervisor's VM Tor process.
 - **Remote DNS & Circuit Isolation:** `ShieldedWalletTunnel` performs RFC 1928 + RFC 1929 SOCKS5 handshakes with `ATYP = 0x03` (`DOMAINNAME` — Tor exit resolves DNS; zero local DNS leaks) and unique per-connection/per-operation CSPRNG credentials incorporating the Rust engine's `Proxy-Authorization: Basic` operation scope (`sync`, `rpc`, `broadcast`, `artifact`).
 - **Fail-closed:** If Tor is missing, fails to bootstrap, or rejects SOCKS5 auth, the tunnel returns `502 Bad Gateway` and **never falls back to clearnet**.
-- **Strict Host Allowlist:** Only fixed protocol endpoints (`rail-squid.squids.live`, `ppoi.fdi.network`, `raw.githubusercontent.com`), user-configured HTTPS RPC hosts, and user-pinned HTTPS broadcaster/builder hosts may pass (`CONNECT host:443` only; everything else returns `403 Forbidden`).
+- **Strict Host Allowlist:** Only fixed protocol endpoints (`rail-squid.squids.live`, `ppoi.fdi.network`, `raw.githubusercontent.com`, `api.cow.fi`, `app.across.to`), user-configured HTTPS RPC hosts, and user-pinned HTTPS broadcaster/builder hosts may pass (`CONNECT host:443` only; everything else returns `403 Forbidden`).
 - **TLS & HTTP Hygiene (`wallet/engine/src/http.rs`):** Every Rust `reqwest` client explicitly disables TLS session resumption (`rustls::client::Resumption::disabled()`), Referer headers, automatic redirects, and cross-operation idle connection pooling (`pool_max_idle_per_host(0)`).
 
 ### What Tor Does Not Solve
@@ -80,17 +80,48 @@ The `cloak-wallet` Rust helper runs inside a macOS `sandbox-exec` profile that d
 
 ---
 
-## 6. Formal Verification (`formal/`)
+## 6. Phase 2 Pool Intelligence, Note Visibility & Redacted Activity
 
-Two bounded Everystate TLA+ specifications verify critical state transitions (with planted-bug counterexample configs and JSONL conformance traces):
+- **Honest Pool Anonymity Stats (`pool_stats`):** Denominations and rolling-window counts report observed on-chain deposit/exit event counts with `isDistinctDepositorEstimate = false` and a mandatory non-depositor disclaimer. One participant can generate multiple events; Cloak never overclaims distinct-depositor anonymity-set sizes.
+- **Inline Non-Blocking Privacy Guidance (`ShieldedPrivacyHintsBanner`):** Flags unique or dust amounts, rapid deposit-to-exit round-trips, multi-note change splits, degraded direct-clearnet transport, and stale pool snapshots without blocking the user, offering optional one-click rounding to common pool buckets.
+- **Spendable vs. Locked Notes (`notes_and_utxos`):** Surfaces per-note spendable status, live Proof-of-Innocence standby countdowns, and encrypted in-flight broadcast recovery rows (`inFlightBroadcast`) without exposing plaintext memos or unredacted secrets on disk.
+- **Encrypted Activity & Redacted-by-Default Export (`activity_history`):** Local transaction history is stored exclusively inside encrypted `.state2` (never uploaded). CSV/plain-text exports default to **Redacted** mode (shortened hashes/addresses, `0o600` atomic writes) and show an explicit warning if the user opts into unredacted export.
+
+---
+
+## 7. Phase 3 Multi-Chain, Verified Private Swaps & 1-Click Private AI Funding
+
+### Verified Private Swaps (`private_swap_quote`, `private_swap_execute`)
+- **Venues & Isolation:** Supports CoW Protocol (`api.cow.fi`) for same-chain swaps and Across (`app.across.to`) for cross-chain swaps over dedicated isolated Tor circuits (`isolatedTorCircuitId`).
+- **Fail-Closed Verification (Engine + macOS + Windows):** Before signing or broadcasting, both the Rust engine and client verifiers independently verify:
+  1. On-chain Chainlink `AggregatorV3Interface` reference pricing (round completeness, positive answer, staleness <= heartbeat, future clock skew <= 120s, and oracle deviation ceiling <= 250 bps),
+  2. Strict slippage floor (`minBuyAmount` <= `expectedBuyAmount` and within user `maxSlippageBps`),
+  3. Canonical single-use quote digest (`exactQuoteSha256` over `\u{1F}`-delimited `cloak.private_swap_quote.v1` fields),
+  4. Quote expiration and strict replay rejection against persisted encrypted `consumed_quote_hashes` in `.state2` (written before broadcast).
+
+### 1-Click "Fund Private AI From Shielded Pool" (`private_ai_fund_quote`, `private_ai_fund_execute`)
+- **Supported Targets:** `zkapiEth` (zkAPI ETH), `veniceBaseUsdc` (Venice Base USDC), and `boundlessTempoUsdce` (Boundless Tempo USDC.e), gated by the active `SecurityProfile` (blocked under `Local only`; `Anon only` requires isolated Tor).
+- **Monotonic One-Time HD Ephemeral Addresses:** Derived inside the Rust engine via domain-separated HMAC-SHA256 from a zeroized ephemeral root (`m/44'/60'/1984'/1'/<index>`), never retaining the BIP-39 mnemonic in RAM. Before broadcast, the engine persists incremented `next_ephemeral_index`, `used_ephemeral_addresses`, and `consumed_quote_hashes` into encrypted `.state2`.
+- **Hard Unlinkability Guards:** Both engine and UI fail closed if a proposed funding address has ever been used before, matches any known public EOA of the user, lacks a non-empty `isolatedTorCircuitId`, fails EIP-55 checksum validation, or fails canonical `exactQuoteSha256` (`cloak.private_ai_fund_quote.v1`) / Chainlink / slippage checks.
+- **Honest Residual Risks:**
+  - The destination deposit amount and timestamp are visible publicly on the destination chain (Ethereum, Base, or Tempo).
+  - Funding immediately after shielding a matching amount weakens timing/amount unlinkability.
+  - Cross-chain fills rely on Across/bridge relayer settlement honesty and liveness; unshielding directly to an ephemeral address still exposes the destination fill event on-chain.
+
+---
+
+## 8. Formal Verification (`formal/`)
+
+Three bounded Everystate TLA+ specifications verify critical Shielded Wallet state transitions (with planted-bug counterexample configs and JSONL conformance traces, part of Cloak's 56 TLA+ configs across 13 state machines):
 - `formal/models/ShieldedWallet.tla` — single-use quote binding, live pool fee recheck, full `eth_simulateV1` verification, view-only/offline gates, pending-op discard on failure, and liveness.
 - `formal/models/ShieldedWalletBroadcast.tla` — `NoDoublePaymentOnBroadcasterRetry`, `BroadcasterFeeCapRespected`, `NoClearnetLeakUnderTorPolicy`, `NoUnverifiedArtifactInProver`, and liveness `BroadcastAttemptEventuallyResolves`.
+- `formal/models/ShieldedWalletPhase3SwapAndAIFund.tla` — `NoReplayOrTamperedQuoteExecution`, `NoEphemeralReuseOrEOALinkage`, `NoExecutionOnStaleOracleOrExcessSlippage`, `NoClearnetSwapOrAIFundUnderAnon`, and liveness `Phase3QuoteEventuallyResolves`.
 
 *Scope honesty:* Bounded TLA+ checks verify stated invariants inside the modeled bounds during CI/review. They are not run inside the desktop app at runtime and do not prove the full Rust/Swift implementation bug-free or replace an audit.
 
 ---
 
-## 7. Proven vs. Not Yet Proven
+## 9. Proven vs. Not Yet Proven
 
 | Capability | Verification Status |
 | --- | --- |
@@ -102,5 +133,7 @@ Two bounded Everystate TLA+ specifications verify critical state transitions (wi
 | Tor SOCKS5 (`ATYP=0x03`, per-op `IsolateSOCKSAuth`, `403` allowlist, `502` fail-closed zero clearnet fallback) | **Proven** against local Unix-socket mock SOCKS5 server (`ShieldedWalletPhase1Tests.swift`) |
 | 30s `changeCount`-guarded clipboard auto-clear, pure-Swift EIP-55 Keccak-256, `SecurityProfile` transport matrix | **Proven** in `ShieldedWalletPhase1Tests.swift` |
 | Opaque v2 AEAD (`CSW2`) state encryption, `0o700`/`0o600` permissions, flipped-byte rejection | **Proven** in Rust unit & testchain integration tests |
-| Live Ethereum mainnet `public_broadcaster` / `relay_adapt_7702` spend with real funds | **NOT proven yet** — awaiting explicit mainnet dry-run authorization |
+| Phase 2 read models (`pool_stats`, `notes_and_utxos`, encrypted `activity_history`) + inline privacy hints & redacted-by-default export | **Proven** in local Anvil E2E (`phase2_views_and_phase3_swap_ai_fund_e2e`) + `ShieldedWalletPhase2Tests.swift` |
+| Phase 3 zero-ETH gasless private swap, tampered SHA-256 & replay refusal, and multi-round 1-click Private AI funding with monotonic non-reused ephemeral HD addresses across restart (`EOA nonce == 0`, exact on-chain USDC balances) | **Proven end-to-end** on local Anvil testchain (`wallet.rs`) + `ShieldedWalletPhase3Tests.swift` + `ShieldedWalletPhase3SwapAndAIFund.tla` |
+| Live mainnet `public_broadcaster`, `relay_adapt_7702`, CoW Protocol, Across, Arbitrum/Polygon RAILGUN pools, or Private AI funding with real funds | **NOT proven yet** — awaiting explicit mainnet dry-run authorization |
 | Independent third-party security audit of `kohaku-rs` & `cloak-wallet` | **NOT completed** |

@@ -265,7 +265,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 51
+    public static let tlaConfigCount = 56
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -407,6 +407,19 @@ public enum FormalVerificationCatalog {
                 "NoClearnetLeakUnderTorPolicy",
                 "NoUnverifiedArtifactInProver",
                 "BroadcastAttemptEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletPhase3SwapAndAIFund",
+            name: "ShieldedWalletPhase3SwapAndAIFund.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs · ShieldedWalletMultiChain.swift · ShieldedWalletPrivateAIFund.swift",
+            invariants: [
+                "NoReplayOrTamperedQuoteExecution",
+                "NoEphemeralReuseOrEOALinkage",
+                "NoExecutionOnStaleOracleOrExcessSlippage",
+                "NoClearnetSwapOrAIFundUnderAnon",
+                "Phase3QuoteEventuallyResolves",
             ]
         ),
     ]

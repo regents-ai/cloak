@@ -1024,6 +1024,231 @@ fn multi_rpc_quorum_and_tampered_artifact_rejection() {
     test_chain.stop();
 }
 
+/// Phase 2 + Phase 3 end-to-end on local Anvil testchain:
+/// - `supported_chains` (all 8 chains)
+/// - `pool_stats`, `notes_and_utxos`, `activity_history` (encrypted at rest, both casings)
+/// - Verified Private Swap (`private_swap_quote` + `private_swap_execute`, tampered SHA-256
+///   refusal, replay refusal, zero-ETH sender EOA nonce == 0)
+/// - 1-Click "Fund Private AI From Shielded Pool" (`fund_private_ai_quote/execute` &
+///   `private_ai_fund_quote/execute`, monotonic fresh ephemeral HD addresses surviving restart,
+///   disjoint from main EOA, real on-chain unshield receipts, zero replay/reuse).
+#[test]
+fn phase2_views_and_phase3_swap_ai_fund_e2e() {
+    let folder = Folder::new("phase3-e2e");
+    let test_chain = TestChain::start(&folder);
+    let chain = Chain::new(&test_chain);
+    let usdc = test_chain.usdc().to_checksum(None);
+    let swap_router: Address = test_chain.description["swapRouter"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 1. supported_chains works even before opening a wallet.
+    let mut wallet_a = Engine::start();
+    let chains_resp = wallet_a.ok(json!({"op": "supported_chains"}));
+    let chain_ids: Vec<u64> = chains_resp["chains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["chainId"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        chain_ids,
+        vec![1, 42161, 137, 8453, 4217, 5042, 11155111, 31337]
+    );
+
+    // 2. Fund Wallet A, deposit 100 USDC, send 60 USDC privately to zero-ETH Wallet B.
+    let phrase_a = wallet_a.phrase();
+    wallet_a.open(
+        json!({"phrase": phrase_a}),
+        test_chain.network(),
+        &folder.join("a"),
+    );
+    wallet_a.ok(json!({"op": "faucet"}));
+    quote_and_send(
+        &mut wallet_a,
+        json!({"kind": "deposit", "token": usdc, "amount": "100000000"}),
+    );
+
+    let mut wallet_b = Engine::start();
+    let phrase_b = wallet_b.phrase();
+    let opened_b = wallet_b.open(
+        json!({"phrase": phrase_b}),
+        test_chain.network(),
+        &folder.join("b"),
+    );
+    let owner_b: Address = opened_b["publicAddress"].as_str().unwrap().parse().unwrap();
+    let addr_b = opened_b["privateAddress"].as_str().unwrap().to_owned();
+
+    quote_and_send(
+        &mut wallet_a,
+        json!({"kind": "send", "token": usdc, "amount": "60000000", "to": addr_b}),
+    );
+
+    // Phase 2 activity_history on Wallet A (encrypted at rest, records shield + privateTransfer).
+    let act_a = wallet_a.ok(json!({"op": "activity_history"}));
+    assert_eq!(act_a["isEncryptedAtRest"], true);
+    assert_eq!(act_a["entries"].as_array().unwrap().len(), 2);
+    wallet_a.finish();
+
+    // Sync zero-ETH Wallet B and check Phase 2 pool_stats + notes_and_utxos (both casings).
+    let snap_b = wallet_b.ok(json!({"op": "sync"}));
+    assert_eq!(private(&snap_b, &usdc)["available"], "60000000");
+    assert_eq!(chain.transaction_count(owner_b), 0);
+
+    let pool_stats = wallet_b.ok(json!({"op": "pool_stats"}));
+    assert_eq!(pool_stats["isDistinctDepositorEstimate"], false);
+    assert!(pool_stats["buckets"].as_array().unwrap().len() >= 7);
+    let pool_stats_camel = wallet_b.ok(json!({"op": "poolStats"}));
+    assert_eq!(pool_stats_camel["chainId"], 31337);
+
+    let notes_b = wallet_b.ok(json!({"op": "notes_and_utxos"}));
+    let notes_arr = notes_b["notes"].as_array().unwrap();
+    assert_eq!(notes_arr.len(), 1);
+    assert_eq!(notes_arr[0]["amountDecimal"], "60");
+    assert_eq!(notes_arr[0]["lockReason"]["kind"], "spendable");
+
+    // 3. Phase 3 Verified Private Swap (20 USDC -> ETH via CoW mock over isolated circuit).
+    let swap_quote = wallet_b.ok(json!({
+        "op": "private_swap_quote",
+        "sourceChainId": 31337,
+        "destinationChainId": 31337,
+        "sellTokenSymbol": "USDC",
+        "sellTokenAddress": usdc,
+        "buyTokenSymbol": "ETH",
+        "sellAmountDecimal": "20",
+        "maxSlippageBps": 50,
+        "preferredRail": "cow"
+    }));
+    let swap_qid = swap_quote["quoteId"].as_str().unwrap().to_owned();
+    let swap_sha = swap_quote["exactQuoteSha256"].as_str().unwrap().to_owned();
+    assert_eq!(swap_sha.len(), 64);
+    assert!(swap_quote["isolatedTorCircuitId"].as_str().is_some());
+
+    // Tampered SHA-256 must be refused with zero broadcast.
+    let (code, _) = wallet_b.refused(json!({
+        "op": "private_swap_execute",
+        "quoteId": swap_qid,
+        "exactQuoteSha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }));
+    assert_eq!(code, "rejected");
+
+    // Exact bound swap executes gaslessly (EOA nonce == 0) and delivers USDC to swapRouter.
+    let swap_exec = wallet_b.ok(json!({
+        "op": "private_swap_execute",
+        "quoteId": swap_qid,
+        "exactQuoteSha256": swap_sha
+    }));
+    assert_eq!(swap_exec["status"], "confirmed");
+    assert_eq!(
+        chain.token_balance(test_chain.usdc(), swap_router),
+        U256::from(19_950_000u64)
+    );
+    assert_eq!(chain.transaction_count(owner_b), 0);
+
+    // Replaying the consumed swap quote must fail closed.
+    let (code, _) = wallet_b.refused(json!({
+        "op": "private_swap_execute",
+        "quoteId": swap_qid,
+        "exactQuoteSha256": swap_sha
+    }));
+    assert_eq!(code, "rejected");
+
+    // 4. Phase 3 1-Click "Fund Private AI From Shielded Pool" (#1: Venice Base USDC).
+    let ai_q1 = wallet_b.ok(json!({
+        "op": "fund_private_ai_quote",
+        "target": "venice_base_usdc",
+        "sourceChainId": 31337,
+        "sourceTokenSymbol": "USDC",
+        "sourceTokenAddress": usdc,
+        "sourceAmountDecimal": "10",
+        "maxSlippageBps": 50,
+        "requireIsolatedTorCircuit": true
+    }));
+    assert_eq!(ai_q1["target"], "veniceBaseUsdc");
+    assert_eq!(ai_q1["addressIndex"], 0);
+    let eph0_str = ai_q1["freshEphemeralAddress"].as_str().unwrap().to_owned();
+    let eph0: Address = eph0_str.parse().unwrap();
+    assert_ne!(eph0, owner_b, "ephemeral address must never equal main EOA");
+
+    let ai_exec1 = wallet_b.ok(json!({
+        "op": "fund_private_ai_execute",
+        "quoteId": ai_q1["quoteId"],
+        "exactQuoteSha256": ai_q1["exactQuoteSha256"],
+        "freshEphemeralAddress": eph0_str,
+        "isolatedTorCircuitId": ai_q1["isolatedTorCircuitId"]
+    }));
+    assert_eq!(ai_exec1["status"], "confirmed");
+    assert_eq!(
+        chain.token_balance(test_chain.usdc(), eph0),
+        U256::from(9_975_000u64)
+    );
+    assert_eq!(chain.transaction_count(owner_b), 0);
+
+    // Replaying AI funding quote #1 must fail closed.
+    let (code, _) = wallet_b.refused(json!({
+        "op": "private_ai_fund_execute",
+        "quoteId": ai_q1["quoteId"],
+        "exactQuoteSha256": ai_q1["exactQuoteSha256"],
+        "freshEphemeralAddress": eph0_str,
+        "isolatedTorCircuitId": ai_q1["isolatedTorCircuitId"]
+    }));
+    assert_eq!(code, "rejected");
+    wallet_b.finish();
+
+    // 5. Restart Wallet B: verify monotonic ephemeral index persisted in encrypted .state2,
+    // and execute AI funding #2 (Boundless Tempo USDC.e) to fresh index #1 != index #0!
+    let mut wallet_b2 = Engine::start();
+    wallet_b2.open(
+        json!({"phrase": phrase_b}),
+        test_chain.network(),
+        &folder.join("b"),
+    );
+    let ai_q2 = wallet_b2.ok(json!({
+        "op": "private_ai_fund_quote",
+        "target": "boundless_tempo_usdce",
+        "sourceChainId": 31337,
+        "sourceTokenSymbol": "USDC",
+        "sourceTokenAddress": usdc,
+        "sourceAmountDecimal": "10",
+        "maxSlippageBps": 50,
+        "requireIsolatedTorCircuit": true
+    }));
+    assert_eq!(ai_q2["target"], "boundlessTempoUsdce");
+    assert_eq!(
+        ai_q2["addressIndex"], 1,
+        "monotonic ephemeral index must survive restart"
+    );
+    let eph1_str = ai_q2["freshEphemeralAddress"].as_str().unwrap().to_owned();
+    let eph1: Address = eph1_str.parse().unwrap();
+    assert_ne!(eph1, eph0, "ephemeral addresses must never be reused");
+    assert_ne!(eph1, owner_b, "ephemeral address must never equal main EOA");
+
+    let ai_exec2 = wallet_b2.ok(json!({
+        "op": "private_ai_fund_execute",
+        "quoteId": ai_q2["quoteId"],
+        "exactQuoteSha256": ai_q2["exactQuoteSha256"],
+        "freshEphemeralAddress": eph1_str,
+        "isolatedTorCircuitId": ai_q2["isolatedTorCircuitId"]
+    }));
+    assert_eq!(ai_exec2["status"], "confirmed");
+    assert_eq!(
+        chain.token_balance(test_chain.usdc(), eph1),
+        U256::from(9_975_000u64)
+    );
+    assert_eq!(chain.transaction_count(owner_b), 0);
+
+    // Check encrypted activity_history persisted across restart and includes swap + both AI funds!
+    let act_b = wallet_b2.ok(json!({"op": "activity_history"}));
+    assert_eq!(act_b["isEncryptedAtRest"], true);
+    assert_eq!(act_b["entries"].as_array().unwrap().len(), 3);
+    wallet_b2.finish();
+
+    drop(chain);
+    test_chain.stop();
+}
+
 /// Live and read-only: the public demo viewing key on Ethereum mainnet, synced twice.
 #[test]
 #[ignore = "reads Ethereum mainnet through public services"]
