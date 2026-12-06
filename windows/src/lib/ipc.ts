@@ -199,15 +199,21 @@ function customHighlights(s: FirewallSettingsSnapshot): string[] {
   return notes;
 }
 
+/** The stand-in's scan, with each placeholder it made and the text it stands for, in the order they were made. */
+interface BrowserScrub extends ScrubPreviewResult {
+  masked: Array<[placeholder: string, original: string]>;
+}
+
 function browserScrub(
   text: string,
   maskEntities: boolean,
   privateWords: string
-): ScrubPreviewResult {
+): BrowserScrub {
   let scrubbed = text;
   let secretCount = 0;
   const secretKinds: string[] = [];
   let entityCount = 0;
+  const masked: BrowserScrub["masked"] = [];
 
   const pushKind = (k: string) => {
     if (!secretKinds.includes(k)) secretKinds.push(k);
@@ -249,42 +255,62 @@ function browserScrub(
     words.forEach((word, i) => {
       const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const re = new RegExp(escaped, "gi");
-      scrubbed = scrubbed.replace(re, () => {
+      scrubbed = scrubbed.replace(re, (original) => {
         entityCount += 1;
+        masked.push([`[PRIVATE_${i + 1}]`, original]);
         return `[PRIVATE_${i + 1}]`;
       });
     });
 
     let emailN = 0;
-    scrubbed = scrubbed.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => {
+    scrubbed = scrubbed.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, (original) => {
       emailN += 1;
       entityCount += 1;
+      masked.push([`[EMAIL_${emailN}]`, original]);
       return `[EMAIL_${emailN}]`;
     });
 
     let walletN = 0;
-    scrubbed = scrubbed.replace(/\b0x[a-fA-F0-9]{40}\b/g, () => {
+    scrubbed = scrubbed.replace(/\b0x[a-fA-F0-9]{40}\b/g, (original) => {
       walletN += 1;
       entityCount += 1;
+      masked.push([`[WALLET_${walletN}]`, original]);
       return `[WALLET_${walletN}]`;
     });
 
     let ensN = 0;
-    scrubbed = scrubbed.replace(/\b[a-z0-9-]{3,}\.eth\b/gi, () => {
+    scrubbed = scrubbed.replace(/\b[a-z0-9-]{3,}\.eth\b/gi, (original) => {
       ensN += 1;
       entityCount += 1;
+      masked.push([`[ENS_${ensN}]`, original]);
       return `[ENS_${ensN}]`;
     });
 
     let pathN = 0;
-    scrubbed = scrubbed.replace(/(?:C:\\Users\\[^\s,;]+|\/Users\/[^\s,;]+|\\\\wsl\$\\[^\s,;]+)/gi, () => {
+    scrubbed = scrubbed.replace(/(?:C:\\Users\\[^\s,;]+|\/Users\/[^\s,;]+|\\\\wsl\$\\[^\s,;]+)/gi, (original) => {
       pathN += 1;
       entityCount += 1;
+      masked.push([`[PATH_${pathN}]`, original]);
       return `[PATH_${pathN}]`;
     });
   }
 
-  return { scrubbed, secretCount, secretKinds, entityCount };
+  return { scrubbed, secretCount, secretKinds, entityCount, masked };
+}
+
+/**
+ * Puts the masked text back into a reply, as Cloak does on this PC; secrets stay
+ * redacted. The last placeholder made goes back first, so one made inside a later
+ * one's text (an email inside a path) comes back too.
+ */
+function browserRestore(reply: string, masked: BrowserScrub["masked"]): { text: string; restored: number } {
+  let restored = 0;
+  const text = masked.reduceRight((out, [placeholder, original]) => {
+    const parts = out.split(placeholder);
+    restored += parts.length - 1;
+    return parts.join(original);
+  }, reply);
+  return { text, restored };
 }
 
 /** Why the secret scan stopped a cloud turn, as the back end words it. */
@@ -1259,7 +1285,7 @@ class BrowserMockBackend {
   }
 
   /** The checks and secret scan a turn gets before anything leaves, shared by a review and a send. */
-  private prepareTurn(request: ChatTurnRequest): ScrubPreviewResult {
+  private prepareTurn(request: ChatTurnRequest): BrowserScrub {
     const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
     if (request.route !== "local" && attached.length > 0) {
       throw new Error("Invalid input: Attached files stay on this PC. Use them in a Local AI chat.");
@@ -1487,9 +1513,16 @@ class BrowserMockBackend {
           ]
         : undefined;
 
-    const reply = isLocal
-      ? `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`
-      : `${request.route.toUpperCase()} (${request.model}) processed the scrubbed payload:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`;
+    // A cloud provider answers with the placeholders it was sent, and Cloak puts the masked text back.
+    const { text: reply, restored } = isLocal
+      ? {
+          text: `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`,
+          restored: 0,
+        }
+      : browserRestore(
+          `${request.route.toUpperCase()} (${request.model}) got your message with private details masked, and Cloak put them back here:\n\n"${scrub.scrubbed.slice(0, 160)}"\n\n${earlier}`,
+          scrub.masked,
+        );
 
     // Four words every 35 ms, until the reply is whole or the turn is stopped.
     if (streams) {
@@ -1553,7 +1586,7 @@ class BrowserMockBackend {
       costMicroUsd: cost,
       // Preview counts, on the providers that report them (NEAR and Venice).
       tokens: request.route === "near" || request.route === "venice" ? { input: 1204, output: 356 } : null,
-      restoredCount: isLocal ? 0 : scrub.entityCount,
+      restoredCount: restored,
       nearSignature,
       sentRequest,
       guarantees,

@@ -493,11 +493,13 @@ export interface ContinueSource {
   attachments: boolean;
 }
 
+/** What each provider promises, in plain words (`CloudContinuationSheet.label`, CloudRequestInspectorSheet.swift:549). */
 const CONTINUE_DETAILS: Record<CloudRoute, string> = {
-  near: "Hardware-attested TEE · end-to-end encrypted (v4) · NEAR API key",
-  venice: "Zero-retention · Venice API key",
-  tempo: "Tempo USDC.e wallet",
-  zkapi: "Unlinkable one-time ZK proofs · Tor + local rewrite · ETH deposit",
+  near: "Encrypted to sealed, verified hardware. Uses your NEAR key.",
+  venice: "Venice promises not to keep your messages. Uses your Venice key.",
+  tempo: "Paid from your Tempo wallet.",
+  zkapi:
+    "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent through Tor.",
 };
 
 /** The question, and the local answer when asked for, as the Mac carries them (`CloudRequestInspector.swift:277`). */
@@ -604,8 +606,12 @@ function ContinueForm({
               </button>
             );
           })}
-          {chosen?.route === "near" && !nearKey && (
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          {/* Kept in place while another destination is picked, so a choice never changes the dialog's height. */}
+          {!nearKey && options.some((option) => option.route === "near") && (
+            <div
+              className={`flex flex-wrap items-center gap-2 pt-1 text-[12px] ${chosen?.route === "near" ? "" : "invisible"}`}
+              style={{ color: "var(--text-secondary)" }}
+            >
               <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
               <span className="min-w-0 flex-1">Add your NEAR API key in Private Cloud before sending.</span>
               <button type="button" className="cloak-btn-secondary text-[11.5px]" onClick={onAddNearKey}>
@@ -630,7 +636,7 @@ function ContinueForm({
         {hasAnswer && (
           <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
             <input type="checkbox" checked={withAnswer} onChange={(e) => setWithAnswer(e.target.checked)} />
-            <span>Include the local answer excerpt for comparison</span>
+            <span>Include answer</span>
           </label>
         )}
         <div className="space-y-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>

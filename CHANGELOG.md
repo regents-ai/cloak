@@ -60,6 +60,9 @@ All notable changes to Cloak are documented in this file.
 - Windows sizes a paid connected-app request's spending hold from the request and the model's price, and shortens an answer with no set length so it fits your limits, as the Mac does. Each answer is charged what the provider counted.
 - With **Smart Private Cloud failover** on in Windows, a connected app moves to another cloud provider your security profile allows when its own can't be reached, and tries one that just failed last. A request that was sent is never sent again elsewhere.
 - Windows turns away a Direct Venice reply that comes from a different model than the one picked, in Chat and for connected apps.
+- In Windows **Apps & Firewall**, press **Connect app…**, type a name or pick Claude Code, Codex, Grok Build, OpenCode or Goose, and press **Create Key**. Cloak shows the app's key and address with setup steps for Claude Code, OpenCode, Goose or any OpenAI-style app, ready to paste into PowerShell or OpenCode's settings.
+- The Windows **Cloud model** window describes each provider in plain words: what it promises about your messages and how it is paid for.
+- After you delete a Windows chat, the keyboard moves to the next chat in the list, or to the message box when no chat is left. Deleting the chat you have open now opens the next one, as on the Mac.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
