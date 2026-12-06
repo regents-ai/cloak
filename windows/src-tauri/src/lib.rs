@@ -36,8 +36,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -85,7 +85,8 @@ use crate::contract::{
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
     ChatAttachment, ChatAttachmentKind, ChatHistoryMessage, ChatRole, ChatTurnFailure,
     ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto, CreatedAppResponse,
-    DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
+    DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRefusalDto, DoorRoute,
+    DoorStateDto, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
     GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto,
     NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto, ProjectProfileDto,
@@ -221,6 +222,39 @@ async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
     Err(cloak_door::DoorFailure::new(status, code, reason.to_string()).with_detail(detail))
 }
 
+/// The payment helper on this PC, which goes direct, once it has started.
+type Helper = Arc<tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>>;
+
+/// The helper on this PC, started first if it is not running and only once it matches its
+/// pin, as the Mac starts its own (`DirectSender.ensureRunning`, `DirectSender.swift:55`).
+/// One start at a time; a helper refused or not started has sent nothing.
+async fn start_helper(
+    helper: Helper,
+    data_dir: PathBuf,
+) -> Result<Arc<SenderSidecarClient>, cloak_door::DoorFailure> {
+    let mut running = helper.lock().await;
+    if let Some(started) = running.as_ref() {
+        return Ok(Arc::clone(started));
+    }
+    let unavailable = |words: String| {
+        let status = reqwest::StatusCode::SERVICE_UNAVAILABLE;
+        cloak_door::DoorFailure::new(status, "sender_sidecar_unavailable", words)
+    };
+    let started = async {
+        let path = pins::checked(pins::SENDER, locate_sender_sidecar())
+            .await
+            .map_err(|(reason, detail)| unavailable(reason.to_string()).with_detail(detail))?;
+        tokio::task::spawn_blocking(move || SenderSidecarClient::spawn(&path, &data_dir))
+            .await
+            .map_err(|_| unavailable("Cloak was interrupted. Try again.".to_string()))?
+    }
+    .await
+    .inspect_err(|stop| note_failure("payment", stop))?;
+    let started = Arc::new(started);
+    *running = Some(Arc::clone(&started));
+    Ok(started)
+}
+
 /// Fixed words for the screen in place of a failure that has none for a person. The
 /// failure goes to this session's log.
 fn noted<E: std::fmt::Debug>(part: &'static str, words: &'static str) -> impl Fn(E) -> String {
@@ -275,12 +309,15 @@ pub struct CloakRuntime {
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
     /// The payment helper on this PC, which goes direct: started on the
-    /// first request while "Route through Tor" is off.
-    sender_client: tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>,
+    /// first request that needs it, from Cloak's window or a connected app.
+    helper: Helper,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
-    door_running: AtomicBool,
-    bound_port: AtomicU16,
+    /// How the door for connected apps stands, as `turn_door` last left it.
+    door: Mutex<DoorStateDto>,
     door_server: tokio::sync::Mutex<Option<DoorServer>>,
+    /// Wakes the door's keeper when a setting or a connected app its rule reads changes,
+    /// or Try Again is pressed.
+    door_nudge: tokio::sync::Notify,
     persisted_apps: Mutex<Vec<ConnectedAppRecord>>,
     tool_app_links: Mutex<HashMap<String, Uuid>>,
     ui_activity: Mutex<Vec<ActivityEntryDto>>,
@@ -341,7 +378,6 @@ impl CloakRuntime {
 
         let mut config = CloakConfig::load_or_default(&config_path);
         enforce_core_profile_invariants(&mut config);
-        let initial_port = config.door_port;
 
         let valid_local_url = config
             .local_server_url
@@ -365,6 +401,8 @@ impl CloakRuntime {
 
         let tempo_deposit_path = data_dir.join("wallet").join("tempo-deposit.json");
         let cloud_settings = Arc::new(Mutex::new(CloudRouteSettings::from_config(&config)));
+        let helper = Helper::default();
+        let (door_helper, helper_dir) = (Arc::clone(&helper), data_dir.clone());
         let composite_upstream = Arc::new(
             CompositeUpstreamAdapter::new(
                 Arc::clone(&local_upstream),
@@ -372,6 +410,9 @@ impl CloakRuntime {
                 Arc::clone(&cloud_settings),
             )
             .with_near_client(Arc::new(|| Box::pin(near_client())))
+            .with_helper_sender(Arc::new(move || {
+                Box::pin(start_helper(Arc::clone(&door_helper), helper_dir.clone()))
+            }))
             .with_tempo_deposit_path(Some(tempo_deposit_path)),
         );
 
@@ -454,11 +495,11 @@ impl CloakRuntime {
             rewording: rewording::Rewording::default(),
             tor_manager,
             hyperv_supervisor,
-            sender_client: tokio::sync::Mutex::new(None),
+            helper,
             zkapi_client: Mutex::new(None),
-            door_running: AtomicBool::new(false),
-            bound_port: AtomicU16::new(initial_port),
+            door: Mutex::new(DoorStateDto::Closed),
             door_server: tokio::sync::Mutex::new(None),
+            door_nudge: tokio::sync::Notify::new(),
             persisted_apps: Mutex::new(loaded_apps),
             tool_app_links: Mutex::new(HashMap::new()),
             ui_activity: Mutex::new(Vec::new()),
@@ -571,34 +612,9 @@ impl CloakRuntime {
     /// bridges between chains always use it, whatever "Route through Tor" says,
     /// as on the Mac (`ArcMode.directExchange`, `CrossRailBridgeSheet.exchange`).
     async fn helper_sender(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
-        let mut guard = self.sender_client.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-
-        // As the Mac checks it before each launch (`DirectSender.swift`).
-        let sidecar_path = pins::checked(pins::SENDER, locate_sender_sidecar())
+        start_helper(Arc::clone(&self.helper), self.data_dir.clone())
             .await
-            .map_err(|(reason, detail)| {
-                session_log::note("payment", detail);
-                AppError::Runtime(reason.to_string())
-            })?;
-        let data_dir = self.data_dir.clone();
-
-        let spawned = tokio::task::spawn_blocking(move || {
-            SenderSidecarClient::spawn(&sidecar_path, &data_dir)
-        })
-        .await?
-        .map_err(|e| {
-            note_failure("payment", &e);
-            AppError::Runtime(e.message)
-        })?;
-
-        let arc = Arc::new(spawned);
-        self.composite_upstream
-            .set_sender_client(Some(Arc::clone(&arc)));
-        *guard = Some(Arc::clone(&arc));
-        Ok(arc)
+            .map_err(|stop| AppError::Runtime(stop.message))
     }
 
     fn shutdown_subprocesses(&self) {
@@ -612,17 +628,20 @@ impl CloakRuntime {
         let _ = self.tor_manager.stop();
     }
 
+    /// The port chosen for the door, which it listens on while open.
     pub fn door_port(&self) -> u16 {
-        self.bound_port.load(Ordering::SeqCst)
+        self.door_state.config().door_port
     }
 
-    pub fn door_running(&self) -> bool {
-        self.door_running.load(Ordering::SeqCst)
+    /// How the door for connected apps stands now.
+    pub fn door(&self) -> DoorStateDto {
+        *self.door.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn save_config_and_sync(&self, cfg: &CloakConfig) -> Result<(), AppError> {
         self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
+        self.door_nudge.notify_one();
         cfg.save(&self.config_path()).map_err(|_| {
             AppError::Storage("Couldn't save your settings. Check free space, then try again.".to_string())
         })
@@ -636,56 +655,102 @@ impl CloakRuntime {
             .map_err(|_| AppError::Storage(UNSAVED.to_string()))
     }
 
-    /// Starts the live localhost-only (`127.0.0.1:<port>`) `cloak-door` HTTP server.
-    /// Pass `Some(0)` in tests for an ephemeral loopback port.
-    pub async fn start_door_server(
-        &self,
-        port_override: Option<u16>,
-    ) -> Result<u16, std::io::Error> {
-        let target_port = port_override.unwrap_or_else(|| self.door_state.config().door_port);
-        let server = DoorServer::bind(self.door_state.clone(), target_port).await?;
-        Ok(self.install_door(server).await)
+    /// Whether the door opens while the Sealed VM is stopped: the security profile allows no
+    /// cloud, or the default route or a connected app that isn't paused, by its own route or
+    /// one of its alternatives, is one the profile allows and that needs no Sealed VM: Local,
+    /// NEAR with its Tor switch off, or Venice with "Tor for Boundless & Venice" off
+    /// (`turnDoor`, `RegentsCloakApp.swift:1297`).
+    fn door_opens_without_vm(&self) -> bool {
+        let cfg = self.door_state.config();
+        let profile = cfg.security_profile();
+        let switches = &cfg.firewall_snapshot;
+        let without_vm = |route: cloak_core::DoorRoute| {
+            profile.allows_route(route)
+                && match route {
+                    cloak_core::DoorRoute::Local => true,
+                    cloak_core::DoorRoute::Near => !switches.near_tor,
+                    cloak_core::DoorRoute::Venice => !switches.token_tor,
+                    cloak_core::DoorRoute::Tempo | cloak_core::DoorRoute::Zkapi => false,
+                }
+        };
+        !profile.allows_any_cloud()
+            || without_vm(cfg.default_route)
+            || self.door_state.list_apps().iter().any(|app| {
+                let route = match app.policy.local_only {
+                    true => cloak_core::DoorRoute::Local,
+                    false => app.policy.route.unwrap_or(cfg.default_route),
+                };
+                !app.policy.is_paused
+                    && (without_vm(route) || app.policy.allowed_alternatives.iter().any(|&r| without_vm(r)))
+            })
     }
 
-    /// Makes `server` the running door. The door it replaces takes no new requests and
-    /// finishes the ones under way in the background.
-    async fn install_door(&self, server: DoorServer) -> u16 {
-        let bound = server.port();
-        self.bound_port.store(bound, Ordering::SeqCst);
-        self.door_running.store(true, Ordering::SeqCst);
-        if let Some(previous) = self.door_server.lock().await.replace(server) {
+    /// Opens the door on the chosen port, moves it there, or closes it, as `wanted` says, and
+    /// keeps how it then stands (`Door.open`, `Door.close`). A door that closes or moves takes
+    /// no new requests and finishes those under way in the background. Answers whether how
+    /// the door stands changed.
+    async fn turn_door(&self, wanted: bool) -> bool {
+        let port = self.door_port();
+        let mut server = self.door_server.lock().await;
+        let open_here = server.as_ref().is_some_and(|open| open.port() == port);
+        if (!wanted || !open_here)
+            && let Some(previous) = server.take()
+        {
             tokio::spawn(previous.shutdown());
         }
-        bound
+        let next = if !wanted {
+            DoorStateDto::Closed
+        } else if open_here {
+            DoorStateDto::Open { port }
+        } else {
+            match DoorServer::bind(self.door_state.clone(), port).await {
+                Ok(opened) => {
+                    *server = Some(opened);
+                    DoorStateDto::Open { port }
+                }
+                Err(error) => {
+                    let line = format!("could not listen for connected apps on 127.0.0.1:{port}: {error}");
+                    session_log::note("door", line);
+                    let refusal = match error.kind() {
+                        std::io::ErrorKind::AddrInUse => DoorRefusalDto::PortTaken { port },
+                        _ => DoorRefusalDto::Address,
+                    };
+                    DoorStateDto::Refused { refusal }
+                }
+            }
+        };
+        let mut door = self.door.lock().unwrap_or_else(PoisonError::into_inner);
+        if *door == next {
+            return false;
+        }
+        match &next {
+            DoorStateDto::Open { port } => {
+                session_log::note("door", format!("listening for connected apps on 127.0.0.1:{port}"));
+            }
+            DoorStateDto::Closed => session_log::note("door", "closed to connected apps".to_string()),
+            DoorStateDto::Refused { .. } => {}
+        }
+        *door = next;
+        true
     }
 
-    /// Moves the door to `port` (`AppSettings.choose(port:open:)` on the Mac). The new port
-    /// opens before the setting is saved, so a port another app holds is refused and the door
-    /// stays where it was.
-    pub async fn move_door(&self, port: u16) -> Result<(), AppError> {
+    /// Makes `port` the door's port when it is from 1024 to 65535 and no other app holds it on
+    /// 127.0.0.1; a refused one changes nothing. The port already chosen is taken without a
+    /// check, since the door may hold it (`AppSettings.choose(port:open:)`). The door's keeper
+    /// then moves the door there.
+    pub fn move_door(&self, port: u16) -> Result<(), AppError> {
         if port < MIN_DOOR_PORT {
             return Err(AppError::InvalidInput(
                 "Use a number from 1024 to 65535.".to_string(),
             ));
         }
-        if self.door_running() && self.door_port() == port {
+        if port == self.door_port() {
             return Ok(());
         }
-        let server = DoorServer::bind(self.door_state.clone(), port)
-            .await
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             .map_err(|_| AppError::InvalidInput("Another app is using this port.".to_string()))?;
         let updated_cfg = self.door_state.update_config(|cfg| cfg.door_port = port);
-        self.save_config_and_sync(&updated_cfg)?;
-        self.install_door(server).await;
-        Ok(())
-    }
-
-    pub async fn shutdown_door_server(&self) {
-        self.door_running.store(false, Ordering::SeqCst);
-        let server = { self.door_server.lock().await.take() };
-        if let Some(srv) = server {
-            srv.shutdown().await;
-        }
+        self.save_config_and_sync(&updated_cfg)
     }
 
     pub fn snapshot(&self) -> AppStateSnapshot {
@@ -710,7 +775,7 @@ impl CloakRuntime {
             firewall_snapshot: cfg.firewall_snapshot.clone().into(),
             firewall_custom_highlights: highlights,
             door_port: self.door_port(),
-            door_running: self.door_running(),
+            door: self.door(),
             door_paused: cfg.door_paused,
             default_route: cfg.default_route.into(),
             default_model: cfg.default_model.clone(),
@@ -1144,6 +1209,7 @@ impl CloakRuntime {
         let fingerprint = format_key_fingerprint(&record.key_sha256_hex);
 
         self.door_state.insert_app_record(record.clone());
+        self.door_nudge.notify_one();
 
         let snapshot_records = {
             let mut guard = self.persisted_apps.lock().map_err(|_| AppError::StateLock)?;
@@ -1169,6 +1235,7 @@ impl CloakRuntime {
 
     pub fn remove_connected_app_internal(&self, app_id: Uuid) -> Result<bool, AppError> {
         let removed_door = self.door_state.remove_app(app_id);
+        self.door_nudge.notify_one();
         let (removed_store, snapshot_records) = {
             let mut guard = self.persisted_apps.lock().map_err(|_| AppError::StateLock)?;
             let before = guard.len();
@@ -1203,6 +1270,7 @@ impl CloakRuntime {
         self.save_apps_snapshot(&records)?;
         *guard = records;
         self.door_state.set_app_policy(app_id, policy);
+        self.door_nudge.notify_one();
         Ok(())
     }
 
@@ -2455,10 +2523,17 @@ async fn set_door_port(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
-    runtime.move_door(port).await?;
+    runtime.move_door(port)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Try Again beside a door that couldn't open: it is turned again (`openDoor`,
+/// `AgentsView.swift:205`).
+#[tauri::command]
+fn open_door_again(runtime: State<'_, Arc<CloakRuntime>>) {
+    runtime.door_nudge.notify_one();
 }
 
 /// Clears finished receipts from the list; spending totals and limits stay.
@@ -2710,7 +2785,7 @@ async fn restore_defaults(
         .await
         .map_err(AppError::from)
         .and_then(std::convert::identity);
-    let moved = runtime.move_door(DEFAULT_DOOR_PORT).await;
+    let moved = runtime.move_door(DEFAULT_DOOR_PORT);
     let login = login_item::turn(false).map(|_| ());
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -6582,30 +6657,9 @@ pub fn run() {
             );
             // Start cover traffic on the PC (runs only while Tor is up and its switch is on).
             cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
-            // Answer `cloak` on the command line (plan row 120).
+            // Answer `cloak` on the command line (plan row 120), and keep the door for
+            // connected apps open, moved or closed as Cloak's phase and settings say.
             control::start(app.handle(), Arc::clone(&runtime));
-
-            // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
-            let rt_bg = Arc::clone(&runtime);
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                match rt_bg.start_door_server(None).await {
-                    Ok(bound_port) => {
-                        let snap = rt_bg.snapshot();
-                        sync_tray_and_emit(&app_handle, &snap);
-                        session_log::note(
-                            "door",
-                            format!("listening for connected apps on 127.0.0.1:{bound_port}"),
-                        );
-                    }
-                    Err(err) => {
-                        session_log::note(
-                            "door",
-                            format!("could not listen for connected apps on 127.0.0.1: {err}"),
-                        );
-                    }
-                }
-            });
 
             Ok(())
         })
@@ -6630,6 +6684,7 @@ pub fn run() {
             set_local_voice_auto_speak,
             set_response_effort,
             set_door_port,
+            open_door_again,
             clear_spend_receipts,
             reveal_ledger_backup,
             reset_spend_ledger,
@@ -7053,12 +7108,13 @@ mod tests {
     async fn live_cloak_door_server_enforces_auth_secret_shield_and_pause() {
         let tmp = TempDirGuard::new("door");
         let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
-        let port = rt
-            .start_door_server(Some(0))
-            .await
-            .expect("bind ephemeral 127.0.0.1 port");
-        assert!(rt.door_running());
-        assert_eq!(rt.door_port(), port);
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|free| free.local_addr())
+            .expect("a free 127.0.0.1 port")
+            .port();
+        rt.door_state.update_config(|cfg| cfg.door_port = port);
+        assert!(rt.turn_door(true).await);
+        assert_eq!(rt.door(), DoorStateDto::Open { port });
 
         let check = verify_door_connection(port, None).await;
         assert!(check.ok);
@@ -7096,8 +7152,8 @@ mod tests {
         let (paused_status, _) = send_raw_http(port, &auth_req).await;
         assert_eq!(paused_status, 503);
 
-        rt.shutdown_door_server().await;
-        assert!(!rt.door_running());
+        assert!(rt.turn_door(false).await);
+        assert_eq!(rt.door(), DoorStateDto::Closed);
     }
 
     #[test]
@@ -7717,7 +7773,7 @@ mod tests {
         // Tor on and Cloak stopped: nothing to send through, and no helper starts.
         let stopped = rt.ensure_sender_client().await.err().expect("no sender");
         assert_eq!(stopped.to_string(), START_CLOAK_WORDS);
-        assert!(rt.sender_client.lock().await.is_none());
+        assert!(rt.helper.lock().await.is_none());
 
         // A sender that answers every request with an empty model list.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7750,11 +7806,11 @@ mod tests {
         assert!(Arc::ptr_eq(&sender, &vm));
         sender.list_boundless_models().await.expect("listed");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
-        assert!(rt.sender_client.lock().await.is_none());
+        assert!(rt.helper.lock().await.is_none());
 
         // Tor off: the helper on this PC, never the Sealed VM's sender.
         let helper = Arc::new(SenderSidecarClient::connect_tcp(addr).unwrap());
-        *rt.sender_client.lock().await = Some(Arc::clone(&helper));
+        *rt.helper.lock().await = Some(Arc::clone(&helper));
         rt.door_state.update_config(|cfg| cfg.firewall_snapshot.token_tor = false);
         let sender = rt.ensure_sender_client().await.expect("the helper");
         assert!(Arc::ptr_eq(&sender, &helper));

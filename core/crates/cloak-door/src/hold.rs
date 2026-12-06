@@ -175,7 +175,7 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
                 // Boundless and Venice: Cloak stopped, so the Sealed VM's
                 // sender was not there or not reached.
                 | "cloak_stopped"
-                // Venice: the helper on this PC not running yet.
+                // Venice: the helper on this PC did not start.
                 | "sender_sidecar_unavailable"
                 // Boundless: cloak-sender not reached, or no turn given.
                 | "sender_unreachable"

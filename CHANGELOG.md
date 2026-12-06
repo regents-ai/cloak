@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, a zkAPI message, and a NEAR message with Tor on for NEAR, now start Cloak first when it isn't running, as on the Mac, so zkAPI can be picked in Chat while Cloak is stopped. Cloak doesn't start this way if something stopped it that needs fixing first; Chat says what instead.
+- On Windows, connected apps can now reach Cloak only when the Mac would let them in: while Cloak is stopped, only if an app is answered on this PC, by NEAR without Tor, or by Venice without Tor. Connected Apps now says when Tor is needed, with **Start** beside it, and when another app holds the port, with **Change Port…** and **Try Again**.
+- On Windows, connected apps on Venice with **Tor for Boundless & Venice** off now start the payment helper themselves, as on the Mac, instead of waiting for a Venice chat to start it first.
 - On Windows, installing Cloak now puts `cloak` on your PATH, so a new terminal can run it by name, as Homebrew does on the Mac; uninstalling takes just that entry off again. A PATH too long for the installer to change safely is left as it is.
 - On Windows, before Cloak starts Tor, the Sealed VM, the NEAR or payment helper or a local model, it now checks that the files are exactly the ones it was installed with, as on the Mac. If one was changed or is missing, nothing starts and Cloak says to reinstall it, and `cloak doctor` shows the check for each part.
 - On Windows, Chat now rewords your Venice, Boundless and zkAPI messages on your PC before they go, as the Mac does: you can check and edit the new wording, send your own words instead, or turn rewording off, and while rewording is on nothing goes as you wrote it until the model is ready. Download the model in Local Models. It has not been tried on a Windows PC yet.
