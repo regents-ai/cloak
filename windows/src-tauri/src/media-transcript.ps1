@@ -43,12 +43,21 @@ try {
         if (-not $prepared.CanTranscode) { exit 3 }
         Wait-Progress ($prepared.TranscodeAsync()) ([double])
         $source.Dispose()
+        # Windows writes a filler chunk ahead of the format, which Windows Speech's own WAV reader
+        # refuses, so the samples are found here and handed over as the format asked for above.
+        $sound = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($wav)
+        $chunks = New-Object System.IO.BinaryReader($sound)
+        $sound.Position = 12
+        while ([System.Text.Encoding]::ASCII.GetString($chunks.ReadBytes(4)) -ne 'data') {
+            $skip = [long]$chunks.ReadUInt32()
+            $sound.Position += $skip + ($skip % 2)
+        }
+        $sound.Position += 4
     } catch { exit 3 }
-    $wav.Seek(0)
-    $sound = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($wav)
+    $pcm = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
     $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($english)
     $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-    $engine.SetInputToWaveStream($sound)
+    $engine.SetInputToAudioStream($sound, $pcm)
     # One recognition operation over the whole recording, as voice-transcribe.ps1 runs it.
     Register-ObjectEvent -InputObject $engine -EventName SpeechRecognized -SourceIdentifier 'CloakPhrase' | Out-Null
     Register-ObjectEvent -InputObject $engine -EventName RecognizeCompleted -SourceIdentifier 'CloakFinished' | Out-Null
