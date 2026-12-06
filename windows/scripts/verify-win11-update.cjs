@@ -107,6 +107,8 @@ async function verify(exe, installer, kit, proof) {
     catch {
       // A restarted WebView can omit the test debugging flags. Reopen to read Settings.
       process.kill(receipt.restartedProcessId);
+      // A second launch hands over to a copy that is still running, so wait until it is gone.
+      await eventually(() => { try { process.kill(receipt.restartedProcessId, 0); return false; } catch { return true; } }, 15000);
       app = launch(); browser = await eventually(connect);
     }
     await settings();
