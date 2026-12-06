@@ -646,7 +646,7 @@ export function GeneralView({
           <div>
             <p className="text-[13.5px] font-medium">Trust &amp; Proofs</p>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Hardware checks, build fingerprint, formal specs, expiry tracking, and receipt verification.
+              Proof of what Cloak runs and sends.
             </p>
           </div>
           <button type="button" className="cloak-btn-secondary" onClick={() => setTrustProofsOpen(true)}>

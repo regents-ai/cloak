@@ -81,7 +81,7 @@ import type {
 } from "../types/cloak";
 import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
-import type { CloudRoute } from "./models";
+import { NEAR_DEFAULT_MODEL, type CloudRoute } from "./models";
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
@@ -3415,31 +3415,75 @@ export const cloakIpc = {
   /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
   onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_QUICKBAR_HIDDEN, handler) : () => {},
-  /** Live Trust & Proofs snapshot covering hardware, build, formal specs, expiry, and receipts. */
-  getTrustProofsSnapshot: (): Promise<TrustProofsSnapshotDto> =>
-    isTauriRuntime()
-      ? invoke("get_trust_proofs_snapshot")
-      : Promise.reject(new Error("Trust & Proofs requires the desktop Tauri runtime.")),
+  /**
+   * What Trust & Proofs shows. The stand-in has the preview's settings and
+   * deposit, and nothing it could prove: no check, release facts or receipts.
+   */
+  getTrustProofsSnapshot: async (): Promise<TrustProofsSnapshotDto> => {
+    if (isTauriRuntime()) return invoke("get_trust_proofs_snapshot");
+    const state = mock.getAppState();
+    const runtime = mock.getPhase3RuntimeStatus();
+    const deposit = (): TrustProofsSnapshotDto["expiry"] => {
+      if (!routeAllowedInProfile("zkapi", state.securityProfile)) return { state: "off" };
+      if (!runtime.zkapiReady) return { state: "notRunning" };
+      try {
+        const wallet = mock.getZkapiWalletStatus();
+        return wallet.hasNote && wallet.expiryTs !== null
+          ? { state: "deposit", expiresAt: new Date(wallet.expiryTs * 1000).toISOString() }
+          : { state: "noDeposit" };
+      } catch (err) {
+        return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
+      }
+    };
+    return {
+      profile: state.securityProfile,
+      hardware: {
+        allowsNear: routeAllowedInProfile("near", state.securityProfile),
+        model: state.chatModels.near?.trim() ? state.chatModels.near : NEAR_DEFAULT_MODEL,
+        nearTor: state.firewallSnapshot.nearTor,
+        torRunning: runtime.torSocksAddr !== null,
+        helperInstalled: false,
+        requireSignature: state.firewallSnapshot.nearRequireSignature,
+        freshness: state.proofFreshness,
+        check: null,
+        checkStop: null,
+      },
+      release: {
+        version: "",
+        binarySha256: null,
+        signature: {
+          status: "unverified",
+          detail: "Signature checks run on Windows.",
+          signer: null,
+          thumbprint: null,
+        },
+        updateKeyId: null,
+        commands: [],
+      },
+      expiry: deposit(),
+      receipts: [],
+    };
+  },
 
-  /** Exports all in-memory session cloud receipts as a canonical SHA-256 JSON bundle. */
+  /** Saves this session's receipts as the Mac app does. `null` when the save is cancelled. */
   exportTrustReceiptBundle: (): Promise<ExportTrustBundleResultDto | null> =>
     isTauriRuntime()
       ? invoke("export_trust_receipt_bundle")
-      : Promise.reject(new Error("Exporting trust receipt bundles requires the desktop runtime.")),
+      : Promise.reject(new Error("Saving receipts works in the Cloak app on Windows.")),
 
-  /** Opens a file picker and verifies an exported Cloak receipt bundle's SHA-256 integrity. */
+  /** Checks a saved receipt file has not changed. `null` when no file is chosen. */
   verifyTrustReceiptFile: (): Promise<VerifyReceiptBundleResultDto | null> =>
     isTauriRuntime()
       ? invoke("verify_trust_receipt_file")
-      : Promise.reject(new Error("Verifying receipt files requires the desktop runtime.")),
+      : Promise.reject(new Error("Checking receipts works in the Cloak app on Windows.")),
 
-  /** Sends a live Windows Notification Center test alert and reports actual OS delivery outcome. */
+  /** Asks Windows to show a test alert and says what Windows answered. */
   sendExpiryTestAlert: (): Promise<ExpiryTestAlertResultDto> =>
     isTauriRuntime()
       ? invoke("send_expiry_test_alert")
       : Promise.resolve({
           ok: false,
-          message: "Desktop notification tests require the Windows Tauri runtime.",
+          message: "Test alerts work in the Cloak app on Windows.",
         }),
 
   onTripwirePrompt: async (
