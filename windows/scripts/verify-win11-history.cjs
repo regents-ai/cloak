@@ -495,25 +495,30 @@ async function verifySettings({ getPage, restart, record }) {
 
   await invoke("set_venice_all_tiers", { on: true });
   await invoke("set_proof_freshness", { freshness: "oneHour" });
-  const settings = state => [state.doorPort, state.veniceAllTiers, state.proofFreshness, state.doorModel];
+  await invoke("set_free_memory", { freeMemory: "oneHour" });
+  await invoke("set_quick_bar_shortcut", { shortcut: "Ctrl+Shift+K" });
+  const settings = state => [state.doorPort, state.veniceAllTiers, state.proofFreshness, state.doorModel,
+    state.freeMemory, state.quickBarShortcut, state.quickBarRefusal];
+  const defaults = [8742, false, "tenMinutes", "", "fifteenMinutes", "Alt+Space", null];
   assert.deepEqual(settings(await invoke("set_door_model", { model: "cloak-qa/every-app" })),
-    [moved, true, "oneHour", "cloak-qa/every-app"], "Changed settings were not reported.");
+    [moved, true, "oneHour", "cloak-qa/every-app", "oneHour", "Ctrl+Shift+K", null],
+    "Changed settings were not reported.");
   const savedPick = before.chatModels.zkapi;
   const folders = (await invoke("list_rag_folders")).length;
-  assert.deepEqual(settings(await invoke("restore_defaults")), [8742, false, "tenMinutes", ""],
+  assert.deepEqual(settings(await invoke("restore_defaults")), defaults,
     "Restore Defaults did not put the settings and the port back.");
   assert.ok(await closes(moved), "The gateway still accepted connections on the port it left.");
   assert.ok(await answersOn(8742), "The gateway did not answer on its default port.");
   await restart();
   const restored = await invoke("get_app_state");
-  assert.deepEqual(settings(restored), [8742, false, "tenMinutes", ""], "Restored settings were lost across a restart.");
+  assert.deepEqual(settings(restored), defaults, "Restored settings were lost across a restart.");
   assert.equal(restored.chatModels.zkapi, savedPick, "Restore Defaults lost the saved model for a provider.");
   assert.equal(restored.welcomed, true, "Restore Defaults forgot that the welcome tour was shown.");
   assert.deepEqual(await invoke("list_rag_folders"), [], "Restore Defaults kept an approved folder.");
   assert.ok((await invoke("list_connected_apps")).some(app => app.id === connected.app.id),
     "Restore Defaults removed a connected app.");
   assert.equal(await invoke("remove_connected_app", { appId: connected.app.id }), true);
-  record("Restore Defaults put the port, All tiers, Hardware check and the model for every app back, forgot " + folders
+  record("Restore Defaults put the port, All tiers, Hardware check, Free Memory, the Quick Bar's shortcut and the model for every app back, forgot " + folders
     + " approved folder(s), and kept the connected app, the saved model for a provider and the welcome. All of it held after restarting.");
 }
 

@@ -9,26 +9,34 @@ import {
   HardDrive,
   Hash,
   Link2,
+  MemoryStick,
+  Pause,
   Play,
   RefreshCw,
   Search,
   Server,
   Square,
   Trash2,
+  X,
 } from "lucide-react";
 import {
+  RESPONSE_EFFORT_META,
   formatRelativeTime,
   type AppStateSnapshot,
   type DiscoveredLocalServerDto,
+  type FreeMemory,
   type GgufCatalogSnapshotDto,
   type GgufModelStatusDto,
   type ManagedLlamaStatusDto,
   type ModelDownloadProgressEvent,
   type RagFolderDto,
   type RagHitDto,
+  type RagIndexSize,
+  type ResponseEffort,
+  type UnfilteredAdapterDto,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
-import { Disclosure, Modal, StatusPill } from "../components/Controls";
+import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
 interface LocalModelsViewProps {
   state: AppStateSnapshot;
@@ -66,10 +74,29 @@ function roleLabel(role: string): string {
   }
 }
 
+/** "1.2 of 9.1 GB", as the Mac's download row reads. */
 function formatBytesProgress(downloaded: number, total: number): string {
-  const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(2);
-  if (total <= 0) return "";
-  return `${toGb(downloaded)} / ${toGb(total)} GB`;
+  const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(1);
+  return `${toGb(downloaded)} of ${toGb(total)} GB`;
+}
+
+/** A file size the way the Mac's index line shows it (`ByteCountFormatter`, `.file`). */
+function formatFileSize(bytes: number): string {
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`;
+  if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+}
+
+/** The word a download's state shows beside its amount (`DownloadSection.status` on the Mac). */
+function downloadWord(phase: string | undefined): string {
+  switch (phase) {
+    case "verifying":
+      return "Checking";
+    case "paused":
+      return "Paused";
+    default:
+      return "Downloading";
+  }
 }
 
 export function LocalModelsView({
@@ -98,6 +125,8 @@ export function LocalModelsView({
     Record<string, ModelDownloadProgressEvent>
   >({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<GgufModelStatusDto | null>(null);
+  const [adapterDownloading, setAdapterDownloading] = useState(false);
 
   // RAG folder state
   const [addingFolder, setAddingFolder] = useState(false);
@@ -105,6 +134,8 @@ export function LocalModelsView({
   const [manualFolderPath, setManualFolderPath] = useState("");
   const [ragError, setRagError] = useState<string | null>(null);
   const [reindexingId, setReindexingId] = useState<string | null>(null);
+  const [ragSize, setRagSize] = useState<RagIndexSize | null>(null);
+  const [clearingIndex, setClearingIndex] = useState(false);
 
   // Instant Local Search Preview state
   const [searchQuery, setSearchQuery] = useState("");
@@ -152,10 +183,17 @@ export function LocalModelsView({
     return () => unlisten?.();
   }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
 
+  // The index line follows every change to the folder list: add, remove, reindex or clear.
+  useEffect(() => {
+    void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err)));
+  }, [ragFolders]);
+
   const allModels = (catalog?.models ?? []).filter((model) => model.installed || model.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
   const specialistModels = allModels.filter((m) => m.role === "specialist");
   const activeExternalServer = localServers.find((s) => s.active) ?? null;
+  // The Inkling models share one Unfiltered adapter; this row shows it.
+  const unfilteredModel = allModels.find((m) => m.unfiltered) ?? null;
 
   const handleRescan = async () => {
     setScanning(true);
@@ -191,14 +229,25 @@ export function LocalModelsView({
     }
   };
 
-  const handleUseBuiltInModel = async (modelName: string) => {
-    setSelectingKey(`builtin::${modelName}`);
+  // Use Built-in goes back to the running built-in model, or starts the recommended downloaded one.
+  const builtInToStart =
+    allModels.find((m) => m.recommended && m.installed) ?? allModels.find((m) => m.installed) ?? null;
+  const canUseBuiltIn = Boolean(managedLlama?.running) || builtInToStart !== null;
+
+  const handleUseBuiltIn = async () => {
+    setSelectingKey("builtin");
     setServerError(null);
     try {
-      const next = await cloakIpc.setLocalServer(null, modelName);
-      onStateUpdated(next);
+      if (managedLlama?.running && managedLlama.baseUrl && managedLlama.modelName) {
+        onStateUpdated(await cloakIpc.setLocalServer(managedLlama.baseUrl, managedLlama.modelName));
+        onAnnounce(`Using built-in model ${managedLlama.modelName}`);
+      } else if (builtInToStart) {
+        const status = await cloakIpc.startManagedLlama(builtInToStart.id);
+        setManagedLlama(status);
+        onStateUpdated(await cloakIpc.getAppState());
+        onAnnounce(`Using built-in model ${builtInToStart.name}`);
+      }
       await onRefreshServers();
-      onAnnounce(`Using built-in model ${modelName}`);
     } catch (err) {
       setServerError(String(err));
     } finally {
@@ -210,14 +259,155 @@ export function LocalModelsView({
     setDownloadingId(model.id);
     setCatalogError(null);
     try {
-      await cloakIpc.downloadGgufModel(model.id);
-      await refreshCatalogAndRuntime();
-      onAnnounce(`Downloaded and checked ${model.name}`);
+      const result = await cloakIpc.downloadGgufModel(model.id);
+      if (result.installed) onAnnounce(`Downloaded and checked ${model.name}`);
     } catch (err) {
       setCatalogError(String(err));
     } finally {
       setDownloadingId(null);
+      await refreshCatalogAndRuntime();
     }
+  };
+
+  const handlePauseDownload = async (model: GgufModelStatusDto) => {
+    try {
+      if (await cloakIpc.pauseGgufDownload(model.id)) onAnnounce(`Paused ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    const model = cancelling;
+    setCancelling(null);
+    if (!model) return;
+    try {
+      if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleThinkingDepth = async (next: ResponseEffort) => {
+    try {
+      onStateUpdated(await cloakIpc.setResponseEffort(next));
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleFreeMemory = async (next: FreeMemory) => {
+    try {
+      onStateUpdated(await cloakIpc.setFreeMemory(next));
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleDownloadAdapter = async (model: GgufModelStatusDto) => {
+    setAdapterDownloading(true);
+    setCatalogError(null);
+    try {
+      const adapter = await cloakIpc.downloadUnfilteredAdapter(model.id);
+      if (adapter.installed) onAnnounce("Downloaded and checked the Unfiltered adapter");
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setAdapterDownloading(false);
+      await refreshCatalogAndRuntime();
+    }
+  };
+
+  const handlePauseAdapter = async (adapter: UnfilteredAdapterDto) => {
+    try {
+      if (await cloakIpc.pauseGgufDownload(adapter.id)) onAnnounce("Paused the Unfiltered adapter");
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  // Turning Unfiltered on starts the adapter's download when it isn't on this PC yet (the Mac's toggle).
+  const handleUnfiltered = async (on: boolean, model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
+    try {
+      onStateUpdated(await cloakIpc.setUnfilteredLocal(on));
+    } catch (err) {
+      setCatalogError(String(err));
+      return;
+    }
+    if (on && !adapter.installed && !adapterDownloading) await handleDownloadAdapter(model);
+  };
+
+  const renderUnfiltered = (model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
+    const prog = adapterDownloading ? downloadProgress[adapter.id] : undefined;
+    const bytes = prog?.downloadedBytes ?? adapter.downloadedBytes;
+    const size = formatFileSize(adapter.totalBytes);
+    const status = adapterDownloading
+      ? `${downloadWord(prog?.phase)} · ${formatFileSize(bytes)} of ${size}`
+      : adapter.installed
+        ? `Adapter downloaded · ${size}`
+        : adapter.downloadedBytes > 0
+          ? `Paused · ${formatFileSize(bytes)} of ${size}`
+          : state.unfilteredLocal
+            ? `Adapter needed · ${size}`
+            : `${size} download`;
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium">Unfiltered</p>
+          <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            Removes refusals, about 1.5% less accurate. Applies from its next start.
+          </p>
+          {/* One line in every state, so the row keeps its height as the download goes. */}
+          <p className="mt-0.5 truncate text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {status}
+            {" · "}
+            <a
+              href={`https://huggingface.co/${adapter.repo}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="View the Unfiltered adapter on Hugging Face"
+              className="inline-flex items-center gap-0.5 underline-offset-2 hover:underline"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              Hugging Face
+              <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+            </a>
+          </p>
+        </div>
+        <div className="flex w-[300px] max-w-full items-center justify-end gap-2">
+          {adapterDownloading ? (
+            <button
+              type="button"
+              aria-label="Pause the Unfiltered adapter"
+              onClick={() => void handlePauseAdapter(adapter)}
+              className="cloak-btn-secondary inline-flex items-center gap-1"
+            >
+              <Pause aria-hidden="true" className="h-3 w-3" />
+              Pause
+            </button>
+          ) : (
+            state.unfilteredLocal &&
+            !adapter.installed && (
+              <button
+                type="button"
+                aria-label={`${adapter.downloadedBytes > 0 ? "Continue" : "Download"} the Unfiltered adapter`}
+                onClick={() => void handleDownloadAdapter(model)}
+                className="cloak-btn-secondary inline-flex items-center gap-1.5"
+              >
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                {adapter.downloadedBytes > 0 ? "Continue" : "Download"}
+              </button>
+            )
+          )}
+          <Switch
+            label="Unfiltered"
+            checked={state.unfilteredLocal}
+            onChange={(on) => void handleUnfiltered(on, model, adapter)}
+          />
+        </div>
+      </div>
+    );
   };
 
   const handleDeleteModel = async (model: GgufModelStatusDto) => {
@@ -330,6 +520,21 @@ export function LocalModelsView({
     }
   };
 
+  const handleClearIndex = async () => {
+    setClearingIndex(true);
+    setRagError(null);
+    try {
+      setRagSize(await cloakIpc.clearRagIndex());
+      await onRefreshRag();
+      setSearchHits(null);
+      onAnnounce("Cleared the folder index");
+    } catch (err) {
+      setRagError(String(err));
+    } finally {
+      setClearingIndex(false);
+    }
+  };
+
   const handleSearchRag = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = searchQuery.trim();
@@ -355,7 +560,10 @@ export function LocalModelsView({
     const isSelected = !activeExternalServer && state.defaultModel === model.name;
     const isDownloading = downloadingId === model.id;
     const isDeleting = deletingId === model.id;
-    const prog = downloadProgress[model.id];
+    const prog = isDownloading ? downloadProgress[model.id] : undefined;
+    const isPaused = !model.installed && !isDownloading && model.downloadedBytes > 0;
+    const shownBytes = prog?.downloadedBytes ?? model.downloadedBytes;
+    const shownPercent = Math.min(100, (shownBytes / Math.max(model.totalBytes, 1)) * 100);
 
     return (
       <div
@@ -380,6 +588,11 @@ export function LocalModelsView({
               </span>
               <span className="text-[13.5px] font-semibold">{model.name}</span>
               {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
+              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && (
+                <span className="inline-flex" title="Needs more memory than this PC has">
+                  <StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill>
+                </span>
+              )}
               {isRunningHere && (
                 <StatusPill
                   tone="green"
@@ -452,66 +665,102 @@ export function LocalModelsView({
                   {isDeleting ? "Deleting…" : "Delete"}
                 </button>
               </>
+            ) : isDownloading ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Pause ${model.name}`}
+                  onClick={() => void handlePauseDownload(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <Pause aria-hidden="true" className="h-3 w-3" />
+                  Pause
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Cancel ${model.name}`}
+                  onClick={() => setCancelling(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  Cancel
+                </button>
+              </>
             ) : (
-              <button
-                type="button"
-                aria-label={`Download ${model.name}`}
-                disabled={isDownloading || downloadingId !== null}
-                onClick={() => void handleDownloadModel(model)}
-                className="cloak-btn-primary inline-flex items-center gap-1.5"
-              >
-                <Download aria-hidden="true" className="h-3.5 w-3.5" />
-                {isDownloading ? "Downloading…" : "Download"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  aria-label={`${isPaused ? "Continue" : "Download"} ${model.name}`}
+                  disabled={downloadingId !== null}
+                  onClick={() => void handleDownloadModel(model)}
+                  className="cloak-btn-primary inline-flex items-center gap-1.5"
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  {isPaused ? "Continue" : "Download"}
+                </button>
+                {isPaused && (
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    aria-label={`Delete ${model.name}`}
+                    onClick={() => void handleDeleteModel(model)}
+                    className="cloak-btn-secondary inline-flex items-center gap-1"
+                  >
+                    <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                    {isDeleting ? "Deleting…" : "Delete"}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {/* Live SHA-256 Streaming Download Progress */}
-        {isDownloading && prog && (
-          <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
+          {isDownloading || isPaused ? (
+            // The download's progress takes the place of the size line, so the card keeps its height.
             <div
-              className="h-[5px] w-full overflow-hidden rounded-full"
-              style={{ background: "var(--bg-hover)" }}
-              role="progressbar"
-              aria-label={`Downloading ${model.name}`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(prog.percent)}
+              className="flex min-w-[240px] flex-1 items-center gap-3 tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
             >
               <div
-                className="h-full rounded-full transition-[width] duration-150 ease-out"
-                style={{
-                  width: `${Math.min(100, Math.max(0, prog.percent))}%`,
-                  background: "var(--status-green)",
-                }}
-              />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] tabular-nums">
-              <span style={{ color: "var(--text-secondary)" }}>{prog.message}</span>
-              <span style={{ color: "var(--text-muted)" }}>
-                {formatBytesProgress(prog.downloadedBytes, prog.totalBytes)} ({Math.round(prog.percent)}%)
+                className="h-[5px] flex-1 overflow-hidden rounded-full"
+                style={{ background: "var(--bg-hover)" }}
+                role="progressbar"
+                aria-label={`${downloadWord(isPaused ? "paused" : prog?.phase)} ${model.name}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(shownPercent)}
+              >
+                <div
+                  className="h-full rounded-full transition-[width] duration-150 ease-out"
+                  style={{
+                    width: `${shownPercent}%`,
+                    background: isPaused ? "var(--text-muted)" : "var(--status-green)",
+                  }}
+                />
+              </div>
+              <span className="shrink-0">
+                {downloadWord(isPaused ? "paused" : prog?.phase)} ·{" "}
+                {formatBytesProgress(shownBytes, model.totalBytes)}
               </span>
             </div>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11.5px]">
-          <div
-            className="flex flex-wrap items-center gap-4 tabular-nums"
-            style={{ color: "var(--text-secondary)" }}
-          >
-            <span className="inline-flex items-center gap-1">
-              <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
-              Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
-            </span>
-            <span>
-              Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
-            </span>
-            <span>
-              Tested context: <strong>{model.testedContext}</strong>
-            </span>
-          </div>
+          ) : (
+            <div
+              className="flex flex-wrap items-center gap-4 tabular-nums"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span className="inline-flex items-center gap-1">
+                <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
+                Download: <strong>{model.downloadGb.toFixed(1)} GB</strong>
+              </span>
+              <span>
+                Memory: <strong>{model.workingMemoryGb.toFixed(1)} GB</strong>
+              </span>
+              <span>
+                Tested context: <strong>{model.testedContext}</strong>
+              </span>
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-1.5">
             {model.hasVisionMmproj && (
@@ -567,6 +816,14 @@ export function LocalModelsView({
             >
               {catalog?.gpuBackend ?? "Detecting GPU…"}
             </StatusPill>
+            {catalog?.memoryGb != null && (
+              <StatusPill
+                tone="neutral"
+                icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}
+              >
+                {catalog.memoryGb} GB RAM
+              </StatusPill>
+            )}
             <StatusPill
               tone={catalog?.llamaServerAvailable ? "green" : "amber"}
             >
@@ -609,6 +866,50 @@ export function LocalModelsView({
             )}
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium">Thinking Depth</p>
+            <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {RESPONSE_EFFORT_META[state.responseEffort].detail}
+            </p>
+          </div>
+          <div className="w-[300px] max-w-full">
+            <SegmentedControl<ResponseEffort>
+              ariaLabel="Thinking depth"
+              value={state.responseEffort}
+              onChange={(next) => void handleThinkingDepth(next)}
+              options={(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => ({
+                value,
+                label: RESPONSE_EFFORT_META[value].title,
+              }))}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium">Free Memory</p>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Unloads the model after idle time. Applies from its next start.
+            </p>
+          </div>
+          <div className="w-[300px] max-w-full">
+            <SegmentedControl<FreeMemory>
+              ariaLabel="Free memory"
+              value={state.freeMemory}
+              onChange={(next) => void handleFreeMemory(next)}
+              options={[
+                { value: "fiveMinutes", label: "5 min" },
+                { value: "fifteenMinutes", label: "15 min" },
+                { value: "oneHour", label: "1 hour" },
+                { value: "never", label: "Never" },
+              ]}
+            />
+          </div>
+        </div>
+
+        {unfilteredModel?.unfiltered && renderUnfiltered(unfilteredModel, unfilteredModel.unfiltered)}
 
         {catalogError && (
           <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>
@@ -670,15 +971,21 @@ export function LocalModelsView({
 
           <div className="flex items-center gap-2">
             {activeExternalServer && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleUseBuiltInModel("Inkling 2 Mini (2.6 bpw GGUF)")
-                }
-                className="cloak-btn-secondary"
-              >
-                Use Built-in
-              </button>
+              <>
+                {!canUseBuiltIn && (
+                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    Download a model first
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!canUseBuiltIn || selectingKey === "builtin" || llamaBusy}
+                  onClick={() => void handleUseBuiltIn()}
+                  className="cloak-btn-secondary"
+                >
+                  Use Built-in
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -991,6 +1298,31 @@ export function LocalModelsView({
           </div>
         )}
 
+        {(ragFolders.length > 0 || (ragSize?.chunkCount ?? 0) > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+              Index:{" "}
+              {ragSize ? (
+                <>
+                  <strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong>{" "}
+                  passages · <strong>{formatFileSize(ragSize.bytes)}</strong>
+                </>
+              ) : (
+                "…"
+              )}
+            </p>
+            <button
+              type="button"
+              disabled={clearingIndex || !ragSize || ragSize.chunkCount === 0}
+              onClick={() => void handleClearIndex()}
+              className="cloak-btn-secondary inline-flex items-center gap-1"
+            >
+              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+              {clearingIndex ? "Clearing…" : "Clear Index"}
+            </button>
+          </div>
+        )}
+
         {/* Instant Local Search Preview */}
         <div
           className="space-y-3 pt-3"
@@ -1149,6 +1481,25 @@ export function LocalModelsView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={cancelling !== null}
+        title="Cancel download?"
+        onClose={() => setCancelling(null)}
+        maxWidth="max-w-sm"
+      >
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          What has downloaded so far is deleted from this PC.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={() => setCancelling(null)}>
+            Keep Downloading
+          </button>
+          <button type="button" className="cloak-btn-danger" onClick={() => void handleCancelDownload()}>
+            Cancel Download
+          </button>
+        </div>
       </Modal>
     </div>
   );

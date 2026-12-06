@@ -390,16 +390,18 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           <span className="text-[13px] font-semibold tracking-tight">
             Cloak Quick Bar
           </span>
-          <kbd
-            className="font-mono-cloak rounded px-1.5 py-0.5 text-[10.5px]"
-            style={{
-              background: "var(--bg-card)",
-              border: "1px solid var(--border-hairline)",
-              color: "var(--text-muted)",
-            }}
-          >
-            Alt+Space
-          </kbd>
+          {state?.quickBarShortcut && (
+            <kbd
+              className="font-mono-cloak rounded px-1.5 py-0.5 text-[10.5px]"
+              style={{
+                background: "var(--bg-card)",
+                border: "1px solid var(--border-hairline)",
+                color: "var(--text-muted)",
+              }}
+            >
+              {state.quickBarShortcut}
+            </kbd>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">

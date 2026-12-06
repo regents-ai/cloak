@@ -130,6 +130,27 @@ pub struct CatalogModelSpec {
     pub memory_gib: f64,
     pub context_tokens: u32,
     pub files: Vec<ModelFileSpec>,
+    /// The optional adapter that takes the model's refusals away (the Mac's `unfilteredLora`).
+    pub unfiltered_lora: Option<AdapterSpec>,
+}
+
+/// A LoRA adapter a model can load: one pinned file, kept in `<models_dir>/<id>/`
+/// (the Mac's `Manifest.Model.Adapter`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterSpec {
+    pub id: String,
+    pub repo: String,
+    pub file: ModelFileSpec,
+}
+
+/// An adapter on this PC: whole, or the bytes a paused download left for Continue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterStatus {
+    pub spec: AdapterSpec,
+    pub installed: bool,
+    pub downloaded_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,8 +159,11 @@ pub struct InstalledModelStatus {
     pub spec: CatalogModelSpec,
     pub installed: bool,
     pub installed_bytes: u64,
+    /// Bytes of paused or interrupted downloads (`<file>.part`) that Continue picks up.
+    pub partial_bytes: u64,
     pub weights_path: Option<PathBuf>,
     pub mmproj_path: Option<PathBuf>,
+    pub unfiltered: Option<AdapterStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +201,8 @@ struct RawManifestModel {
     answers: Option<RawAnswers>,
     #[serde(default)]
     files: Vec<RawManifestFile>,
+    #[serde(default)]
+    unfiltered_lora: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -349,6 +375,11 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
         } else {
             curated.summary.to_string()
         };
+        let unfiltered_lora = entry
+            .unfiltered_lora
+            .as_deref()
+            .map(|name| resolve_adapter(name, &by_name))
+            .transpose()?;
 
         out.push(CatalogModelSpec {
             id: curated.id.to_string(),
@@ -370,9 +401,29 @@ pub fn parse_curated_catalog_json(json_str: &str) -> Result<Vec<CatalogModelSpec
             memory_gib,
             context_tokens,
             files,
+            unfiltered_lora,
         });
     }
     Ok(out)
+}
+
+/// The adapter named `name` in the manifest, with its one pinned file.
+fn resolve_adapter(
+    name: &str,
+    by_name: &HashMap<&str, &RawManifestModel>,
+) -> Result<AdapterSpec, ModelError> {
+    let entry = by_name
+        .get(name)
+        .ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?;
+    let file = resolve_manifest_files(entry, by_name)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?;
+    Ok(AdapterSpec {
+        id: entry.name.clone(),
+        repo: entry.repo.clone(),
+        file,
+    })
 }
 
 /// Finds a curated model by either its short catalog ID (`inkling-2-mini-2.6`) or its
@@ -486,16 +537,55 @@ pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Res
     Ok(())
 }
 
+/// Where `spec`'s adapter file sits once downloaded.
+fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf {
+    models_dir.join(&spec.id).join(&spec.file.path)
+}
+
+/// What of `spec`'s adapter is on this PC; it counts as installed once its whole file is there,
+/// and its SHA-256 is checked when a model loads it ([`verify_adapter`]).
+pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus {
+    let path = adapter_path(models_dir, &spec);
+    let partial = fs::metadata(part_file_path(&path)).map_or(0, |meta| meta.len());
+    let whole = fs::metadata(&path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map_or(0, |meta| meta.len());
+    AdapterStatus {
+        installed: whole == spec.file.size,
+        downloaded_bytes: whole.saturating_add(partial),
+        spec,
+    }
+}
+
+/// Rechecks the adapter's pinned SHA-256 before a model loads it, and answers its path.
+pub fn verify_adapter(models_dir: &Path, spec: &AdapterSpec) -> Result<PathBuf, ModelError> {
+    let path = adapter_path(models_dir, spec);
+    if verify_file_sha256(&path, &spec.file.sha256, spec.file.size)? {
+        Ok(path)
+    } else {
+        Err(ModelError::ModifiedModel(spec.file.path.clone()))
+    }
+}
+
 pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {
+    let unfiltered = spec
+        .unfiltered_lora
+        .clone()
+        .map(|adapter| inspect_adapter_on_disk(models_dir, adapter));
     let model_dir = installed_model_dir(models_dir, &spec);
 
     let mut installed_bytes = 0u64;
+    let mut partial_bytes = 0u64;
     let mut all_present = !spec.files.is_empty();
     let mut weights_path = None;
     let mut mmproj_path = None;
 
     for file in &spec.files {
         let candidate = model_dir.join(&file.path);
+        if let Ok(meta) = fs::metadata(part_file_path(&candidate)) {
+            partial_bytes = partial_bytes.saturating_add(meta.len());
+        }
         match fs::metadata(&candidate) {
             Ok(meta) if meta.is_file() => {
                 let len = meta.len();
@@ -519,14 +609,15 @@ pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> Insta
         spec,
         installed: all_present,
         installed_bytes,
+        partial_bytes,
         weights_path: if all_present { weights_path } else { None },
         mmproj_path: if all_present { mmproj_path } else { None },
+        unfiltered,
     }
 }
 
-/// Downloads all pinned files for `spec` from Hugging Face into `<models_dir>/<spec.id>/`,
-/// streaming each file to `<file>.part`, verifying its exact SHA-256 digest (deleting `.part`
-/// fail-closed on mismatch), and atomically renaming into place.
+/// Downloads all pinned files for `spec` from Hugging Face into `<models_dir>/<spec.id>/`, as
+/// [`download_files`] does.
 pub async fn download_model_files<F>(
     models_dir: &Path,
     spec: &CatalogModelSpec,
@@ -545,15 +636,46 @@ pub async fn download_model_files_from_base<F>(
     models_dir: &Path,
     spec: &CatalogModelSpec,
     base_url: &str,
-    mut progress_cb: F,
+    progress_cb: F,
 ) -> Result<InstalledModelStatus, ModelError>
 where
     F: FnMut(ModelDownloadProgress),
 {
-    if !is_safe_model_id(&spec.id) {
-        return Err(ModelError::UnsafePath(spec.id.clone()));
+    download_files_from_base(models_dir, &spec.id, &spec.files, base_url, progress_cb).await?;
+    Ok(inspect_model_on_disk(models_dir, spec.clone()))
+}
+
+/// Downloads pinned `files` from Hugging Face into `<models_dir>/<id>/`, streaming each file to
+/// `<file>.part`, verifying its exact SHA-256 digest (deleting `.part` fail-closed on mismatch),
+/// and atomically renaming into place. A `.part` left by a paused or interrupted download is
+/// continued with an HTTP range request (`ModelDownload.swift` on the Mac); dropping the
+/// returned future pauses, keeping each `.part` on disk.
+pub async fn download_files<F>(
+    models_dir: &Path,
+    id: &str,
+    files: &[ModelFileSpec],
+    progress_cb: F,
+) -> Result<(), ModelError>
+where
+    F: FnMut(ModelDownloadProgress),
+{
+    download_files_from_base(models_dir, id, files, DEFAULT_HUGGINGFACE_BASE_URL, progress_cb).await
+}
+
+async fn download_files_from_base<F>(
+    models_dir: &Path,
+    id: &str,
+    files: &[ModelFileSpec],
+    base_url: &str,
+    mut progress_cb: F,
+) -> Result<(), ModelError>
+where
+    F: FnMut(ModelDownloadProgress),
+{
+    if !is_safe_model_id(id) {
+        return Err(ModelError::UnsafePath(id.to_string()));
     }
-    let target_dir = models_dir.join(&spec.id);
+    let target_dir = models_dir.join(id);
     make_owner_only_dir(&target_dir)?;
 
     let client = reqwest::Client::builder()
@@ -561,15 +683,15 @@ where
         .user_agent("RegentsCloak/0.6.4")
         .build()
         .map_err(|e| ModelError::Download {
-            path: spec.id.clone(),
+            path: id.to_string(),
             detail: e.to_string(),
         })?;
 
-    let total_files = spec.files.len();
-    let overall_total_bytes: u64 = spec.files.iter().map(|f| f.size).sum();
+    let total_files = files.len();
+    let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum();
     let mut completed_bytes: u64 = 0;
 
-    for (idx, file) in spec.files.iter().enumerate() {
+    for (idx, file) in files.iter().enumerate() {
         validate_relative_model_path(&file.path)?;
         let dest = target_dir.join(&file.path);
         if let Some(parent) = dest.parent() {
@@ -580,7 +702,7 @@ where
         if dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false) {
             completed_bytes = completed_bytes.saturating_add(file.size);
             progress_cb(ModelDownloadProgress {
-                model_id: spec.id.clone(),
+                model_id: id.to_string(),
                 file_path: file.path.clone(),
                 file_index: idx,
                 total_files,
@@ -594,42 +716,36 @@ where
 
         let part_path = part_file_path(&dest);
         let url = file.download_url(base_url);
-        let result = stream_verified_file(
+        let downloaded = stream_verified_file(
             &client,
             &url,
             &part_path,
             file,
-            &spec.id,
+            id,
             idx,
             total_files,
             completed_bytes,
             overall_total_bytes,
             &mut progress_cb,
         )
-        .await;
-
-        match result {
-            Ok(downloaded) => {
-                set_owner_only_file_permissions(&part_path)?;
-                #[cfg(windows)]
-                {
-                    if dest.exists() {
-                        let _ = fs::remove_file(&dest);
-                    }
-                }
-                fs::rename(&part_path, &dest)?;
-                completed_bytes = completed_bytes.saturating_add(downloaded);
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&part_path);
-                return Err(err);
+        .await?;
+        set_owner_only_file_permissions(&part_path)?;
+        #[cfg(windows)]
+        {
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
             }
         }
+        fs::rename(&part_path, &dest)?;
+        completed_bytes = completed_bytes.saturating_add(downloaded);
     }
-
-    Ok(inspect_model_on_disk(models_dir, spec.clone()))
+    Ok(())
 }
 
+/// Streams `url` into `part_path`. Bytes a paused download left there are continued with a
+/// range request when the server answers it (206); a server that sends the whole file (200)
+/// starts it over. A network failure keeps the part for Continue; finished bytes that fail
+/// their SHA-256 or size check are deleted.
 #[allow(clippy::too_many_arguments)]
 async fn stream_verified_file<F>(
     client: &reqwest::Client,
@@ -646,50 +762,62 @@ async fn stream_verified_file<F>(
 where
     F: FnMut(ModelDownloadProgress),
 {
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ModelError::Download {
+    let progress = |downloaded: u64| ModelDownloadProgress {
+        model_id: model_id.to_string(),
+        file_path: file.path.clone(),
+        file_index,
+        total_files,
+        file_bytes_downloaded: downloaded,
+        file_total_bytes: file.size.max(downloaded),
+        overall_bytes_downloaded: completed_before.saturating_add(downloaded),
+        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)),
+    };
+    let mut hasher = Sha256::new();
+    let mut downloaded = hash_partial_file(part_path, file.size, &mut hasher)?;
+    if downloaded > 0 {
+        progress_cb(progress(downloaded));
+    }
+
+    if file.size == 0 || downloaded < file.size {
+        let mut request = client.get(url);
+        if downloaded > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
+        }
+        let mut resp = request.send().await.map_err(|e| ModelError::Download {
             path: file.path.clone(),
             detail: e.to_string(),
         })?;
-    if !resp.status().is_success() {
-        return Err(ModelError::Download {
+        if !resp.status().is_success() {
+            return Err(ModelError::Download {
+                path: file.path.clone(),
+                detail: format!("HTTP {}", resp.status()),
+            });
+        }
+        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            fs::OpenOptions::new().append(true).open(part_path)?
+        } else {
+            hasher = Sha256::new();
+            downloaded = 0;
+            File::create(part_path)?
+        };
+
+        while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download {
             path: file.path.clone(),
-            detail: format!("HTTP {}", resp.status()),
-        });
+            detail: e.to_string(),
+        })? {
+            out.write_all(&chunk)?;
+            hasher.update(&chunk);
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            progress_cb(progress(downloaded));
+        }
+        out.flush()?;
+        out.sync_all()?;
     }
-
-    let mut out = File::create(part_path)?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-
-    while let Some(chunk) = resp.chunk().await.map_err(|e| ModelError::Download {
-        path: file.path.clone(),
-        detail: e.to_string(),
-    })? {
-        out.write_all(&chunk)?;
-        hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        progress_cb(ModelDownloadProgress {
-            model_id: model_id.to_string(),
-            file_path: file.path.clone(),
-            file_index,
-            total_files,
-            file_bytes_downloaded: downloaded,
-            file_total_bytes: file.size.max(downloaded),
-            overall_bytes_downloaded: completed_before.saturating_add(downloaded),
-            overall_total_bytes: overall_total_bytes
-                .max(completed_before.saturating_add(downloaded)),
-        });
-    }
-    out.flush()?;
-    out.sync_all()?;
 
     let digest_hex = hex::encode(hasher.finalize());
     let expected = file.sha256.trim().to_ascii_lowercase();
     if expected.len() != 64 || digest_hex != expected {
+        let _ = fs::remove_file(part_path);
         return Err(ModelError::ChecksumMismatch {
             path: file.path.clone(),
             expected,
@@ -697,6 +825,7 @@ where
         });
     }
     if file.size > 0 && downloaded != file.size {
+        let _ = fs::remove_file(part_path);
         return Err(ModelError::Download {
             path: file.path.clone(),
             detail: format!(
@@ -706,6 +835,27 @@ where
         });
     }
     Ok(downloaded)
+}
+
+/// Hashes the bytes a paused download left in `part_path` and returns how many there are. A
+/// part with no known final size, or longer than the file, is not continued.
+fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> {
+    let Ok(mut part) = File::open(part_path) else {
+        return Ok(0);
+    };
+    let len = part.metadata()?.len();
+    if expected_size == 0 || len > expected_size {
+        return Ok(0);
+    }
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = part.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(len)
 }
 
 fn part_file_path(dest: &Path) -> PathBuf {
@@ -788,14 +938,13 @@ pub fn detect_gpu_backend() -> GpuBackend {
 pub fn detect_system_memory_gib() -> Option<u64> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::SystemInformation::{
-            GlobalMemoryStatusEx, MEMORYSTATUSEX,
-        };
-        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-        if ok != 0 && status.ullTotalPhys > 0 {
-            return Some(status.ullTotalPhys / (1024 * 1024 * 1024));
+        // The installed amount, as the Mac reads it, so a 16 GB PC reads 16 rather than the
+        // slightly smaller figure Windows leaves usable.
+        use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+        let mut kib: u64 = 0;
+        let ok = unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) };
+        if ok != 0 && kib > 0 {
+            return Some(kib / (1024 * 1024));
         }
         None
     }
@@ -946,6 +1095,7 @@ mod tests {
                 size: payload.len() as u64,
                 sha256: expected_sha,
             }],
+            unfiltered_lora: None,
         };
 
         let dir = tempfile::tempdir().unwrap();

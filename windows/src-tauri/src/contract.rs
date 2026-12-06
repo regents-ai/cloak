@@ -6,9 +6,9 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::{BridgeAsset, ProofFreshness, ResponseEffort};
+pub use cloak_core::{BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort};
 use cloak_core::{
-    AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
+    AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
     PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
@@ -519,6 +519,18 @@ pub struct AppStateSnapshot {
     pub venice_all_tiers: bool,
     /// How long a passed NEAR hardware check is used again.
     pub proof_freshness: ProofFreshness,
+    /// How long the built-in model may go unused before it leaves memory.
+    pub free_memory: FreeMemory,
+    /// The Quick Bar's shortcut, as "Alt+Space", or none.
+    pub quick_bar_shortcut: Option<String>,
+    /// Why the shortcut last chosen is not the one working, naming what still is.
+    pub quick_bar_refusal: Option<String>,
+    /// Cloak looks for a Windows update once a day and offers it.
+    pub check_updates_automatically: bool,
+    /// The version the last automatic check found, waiting to be installed.
+    pub update_available: Option<String>,
+    /// The built-in model loads its Unfiltered adapter when it has one.
+    pub unfiltered_local: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,
@@ -1515,13 +1527,46 @@ pub struct GgufModelStatusDto {
     pub filename: String,
     pub download_gb: f64,
     pub working_memory_gb: f64,
+    /// Memory this PC needs to run the model: its working memory, 2 GB for the engine and
+    /// 4 GB kept for Windows, the Mac's rule (`Manifest.swift` `localOverhead`, `Checks.swift`
+    /// `keptForMacOS`).
+    pub needs_memory_gb: u64,
     pub tested_context: String,
     pub capabilities: Vec<String>,
     pub has_vision_mmproj: bool,
     pub recommended: bool,
     pub installed: bool,
+    /// Bytes already on this PC, a paused download's included; Continue picks up after them.
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
     pub local_path: Option<String>,
     pub sha256_prefix: Option<String>,
+    /// The model's optional Unfiltered adapter and how much of it is on this PC.
+    pub unfiltered: Option<UnfilteredAdapterDto>,
+}
+
+/// An Unfiltered adapter: the id its download goes by (in command 94's progress events and for
+/// Pause and Cancel), its size, what of it is on this PC and its Hugging Face repository.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfilteredAdapterDto {
+    pub id: String,
+    pub repo: String,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub installed: bool,
+}
+
+impl From<&AdapterStatus> for UnfilteredAdapterDto {
+    fn from(status: &AdapterStatus) -> Self {
+        Self {
+            id: status.spec.id.clone(),
+            repo: status.spec.repo.clone(),
+            total_bytes: status.spec.file.size,
+            downloaded_bytes: status.downloaded_bytes,
+            installed: status.installed,
+        }
+    }
 }
 
 impl From<&InstalledModelStatus> for GgufModelStatusDto {
@@ -1574,16 +1619,20 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             filename,
             download_gb,
             working_memory_gb: spec.memory_gib,
+            needs_memory_gb: (spec.memory_gib + 2.0 + 4.0).ceil() as u64,
             tested_context,
             capabilities,
             has_vision_mmproj: spec.has_mmproj,
             recommended: spec.id == "inkling-2-mini-2.6",
             installed: status.installed,
+            downloaded_bytes: status.installed_bytes.saturating_add(status.partial_bytes),
+            total_bytes: spec.total_bytes,
             local_path: status
                 .weights_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             sha256_prefix,
+            unfiltered: status.unfiltered.as_ref().map(UnfilteredAdapterDto::from),
         }
     }
 }
@@ -1596,6 +1645,8 @@ pub struct GgufCatalogSnapshotDto {
     pub models_dir: String,
     pub llama_server_available: bool,
     pub llama_server_path: Option<String>,
+    /// This PC's installed memory in whole GB; `None` when Windows doesn't report it.
+    pub memory_gb: Option<u64>,
     pub models: Vec<GgufModelStatusDto>,
 }
 

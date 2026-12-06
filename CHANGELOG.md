@@ -80,6 +80,15 @@ All notable changes to Cloak are documented in this file.
 - Turn on **All tiers** under Advanced in the Venice card of Windows **Private Cloud** to list Venice's Anonymous models in Chat and for connected apps, as on the Mac. The company that runs each one can read your messages.
 - Pick how long a passed NEAR hardware check counts in Windows: **Hardware check** under Advanced in the NEAR card of **Private Cloud**, as on the Mac. By default a check counts for 10 minutes, so NEAR messages answer faster; before, every Windows NEAR message checked again.
 - **Restore Defaults…** at the end of Windows **General** puts every setting and the port back and forgets approved folders, as on the Mac. Wallets, keys, chats, connected apps, spending limits and downloaded models stay.
+- In Windows **Local Models**, press **Pause** or **Cancel** while a model downloads. **Continue** picks up a paused download where it stopped, also after restarting Cloak, and **Cancel** deletes what was downloaded after you confirm.
+- Windows **Local Models → Free Memory** unloads the built-in model after 5 minutes, 15 minutes or an hour unused, or never, as on the Mac. The next question loads it again. The default is 15 minutes, and a change applies the next time the model starts.
+- Windows **Local Models** has **Thinking Depth**: Quick, Standard or Thorough, as on the Mac. It is the same choice as Chat's response effort menu.
+- **Use Built-in** in Windows **Local Models** now switches Local AI from an outside server to the built-in model that is running, or starts your recommended downloaded model. Before, it named one fixed model even when it wasn't downloaded.
+- Windows **Local Models** shows this PC's memory, and a model that needs more carries an orange **Needs N GB RAM** label, as on the Mac.
+- Windows **Local Folders** shows how many files and passages the folder index holds and its size, with **Clear Index** to empty it, as on the Mac. Your folders stay; **Reindex** fills each one again.
+- Choose the Windows Quick Bar's shortcut in **General**: record your own keys, pick **Alt+Space** or **Ctrl+Shift+K**, or clear it. When Windows refuses a shortcut, the old one keeps working and Cloak says so. The tray menu, the Quick Bar and the welcome tour name the shortcut you chose.
+- Turn on **Check automatically** in Windows **General → Windows updates** and Cloak looks for a new version once a day, as on the Mac. When one is out, the tray menu reads **Update Available…** and General offers **Install and restart**; nothing installs until you press it.
+- Windows **Local Models** has **Unfiltered** for the Inkling 2 Mini models, as on the Mac. Turning it on downloads a 43.8 MB adapter that removes refusals and is about 1.5% less accurate. A change applies the next time the model starts.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

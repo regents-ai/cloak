@@ -227,7 +227,11 @@ export function WelcomeTour({
                   boxed
                   icon={<Command aria-hidden="true" className="h-5 w-5" style={{ color: "var(--text-secondary)" }} />}
                   title="Quick Bar"
-                  detail="Open Cloak over any app with Alt+Space."
+                  detail={
+                    state.quickBarShortcut
+                      ? `Open Cloak over any app with ${state.quickBarShortcut}.`
+                      : "Open Cloak over any app."
+                  }
                   action={
                     <button type="button" className="cloak-btn-secondary" onClick={onOpenQuickBar}>
                       Open Quick Bar

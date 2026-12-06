@@ -25,6 +25,7 @@ import type {
   FirewallPreset,
   FirewallRulePatch,
   FirewallSettingsSnapshot,
+  FreeMemory,
   GgufCatalogSnapshotDto,
   GgufModelStatusDto,
   ManagedLlamaStatusDto,
@@ -37,6 +38,7 @@ import type {
   RagCitationDto,
   RagFolderDto,
   RagHitDto,
+  RagIndexSize,
   ResponseEffort,
   ScrubPreviewResult,
   SecurityProfile,
@@ -44,6 +46,7 @@ import type {
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
+  UnfilteredAdapterDto,
   VaultExportResultDto,
   VaultImportResultDto,
   VaultInspectResultDto,
@@ -462,6 +465,8 @@ class BrowserMockBackend {
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
+  /** Model downloads under way, by model id, with how Pause or Cancel ends each. */
+  private downloadStops = new Map<string, "pause" | "cancel" | null>();
   private outgoingListeners = new Set<(sent: SentRequest) => void>();
   private composeListeners = new Set<(text: string) => void>();
   /** Chat turns being answered, by turn id. */
@@ -507,6 +512,12 @@ class BrowserMockBackend {
       welcomed: false,
       veniceAllTiers: false,
       proofFreshness: "tenMinutes",
+      freeMemory: "fifteenMinutes",
+      quickBarShortcut: "Alt+Space",
+      quickBarRefusal: null,
+      checkUpdatesAutomatically: false,
+      updateAvailable: null,
+      unfilteredLocal: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -716,11 +727,21 @@ class BrowserMockBackend {
       },
     ];
 
+    const gib = (gb: number) => Math.round(gb * 1024 ** 3);
+    // One adapter object, so both Inkling models show the same download.
+    const unfiltered: UnfilteredAdapterDto = {
+      id: "inkling-mini-uncensored-lora",
+      repo: "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+      totalBytes: 43_805_184,
+      downloadedBytes: 0,
+      installed: false,
+    };
     this.ggufCatalog = {
       gpuBackend: "CUDA (NVIDIA RTX)",
       modelsDir: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models",
       llamaServerAvailable: true,
       llamaServerPath: "C:\\Program Files\\Regents Cloak\\binaries\\llama-server.exe",
+      memoryGb: 24,
       models: [
         {
           id: "inkling-2-mini-2.6bpw",
@@ -731,13 +752,17 @@ class BrowserMockBackend {
           filename: "Inkling-2-Mini-2.6bpw.gguf",
           downloadGb: 8.4,
           workingMemoryGb: 10.2,
+          needsMemoryGb: 17,
           testedContext: "32k",
           capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: true,
           installed: true,
+          downloadedBytes: gib(8.4),
+          totalBytes: gib(8.4),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Inkling-2-Mini-2.6bpw.gguf",
           sha256Prefix: "7e41c9a0b8f2",
+          unfiltered: unfiltered,
         },
         {
           id: "qwen35-4b-q4km",
@@ -748,13 +773,17 @@ class BrowserMockBackend {
           filename: "Qwen3.5-4B-Q4_K_M.gguf",
           downloadGb: 3.1,
           workingMemoryGb: 4.6,
+          needsMemoryGb: 11,
           testedContext: "32k",
           capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: true,
+          downloadedBytes: gib(3.1),
+          totalBytes: gib(3.1),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Qwen3.5-4B-Q4_K_M.gguf",
           sha256Prefix: "a19d83f5e412",
+          unfiltered: null,
         },
         {
           id: "qwen38-27b-q4km",
@@ -765,13 +794,17 @@ class BrowserMockBackend {
           filename: "Qwen3.8-27B-Q4_K_M.gguf",
           downloadGb: 16.1,
           workingMemoryGb: 19.8,
+          needsMemoryGb: 26,
           testedContext: "64k",
           capabilities: ["Photos", "Coding tools", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: gib(6.4),
+          totalBytes: gib(16.1),
           localPath: null,
           sha256Prefix: "9c3f14d802a7",
+          unfiltered: null,
         },
         {
           id: "inkling-2-mini-2.4bpw",
@@ -782,13 +815,17 @@ class BrowserMockBackend {
           filename: "Inkling-2-Mini-2.4bpw.gguf",
           downloadGb: 7.8,
           workingMemoryGb: 9.4,
+          needsMemoryGb: 16,
           testedContext: "32k",
           capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(7.8),
           localPath: null,
           sha256Prefix: "3b72f0a19e4c",
+          unfiltered: unfiltered,
         },
         {
           id: "inkling-2-mini-cyber-iq4nl",
@@ -799,13 +836,17 @@ class BrowserMockBackend {
           filename: "Inkling-2-Mini-Cyber-IQ4_NL.gguf",
           downloadGb: 13.6,
           workingMemoryGb: 16.0,
+          needsMemoryGb: 22,
           testedContext: "32k",
           capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(13.6),
           localPath: null,
           sha256Prefix: "5f18e2b60c91",
+          unfiltered: null,
         },
         {
           id: "inkling-2-mini-cyber-q6k",
@@ -816,13 +857,17 @@ class BrowserMockBackend {
           filename: "Inkling-2-Mini-Cyber-Q6_K.gguf",
           downloadGb: 20.4,
           workingMemoryGb: 23.6,
+          needsMemoryGb: 30,
           testedContext: "32k",
           capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
+          downloadedBytes: 0,
+          totalBytes: gib(20.4),
           localPath: null,
           sha256Prefix: "8d24c7e13b05",
+          unfiltered: null,
         },
       ],
     };
@@ -1053,6 +1098,35 @@ class BrowserMockBackend {
 
   setResponseEffort(effort: ResponseEffort): AppStateSnapshot {
     this.state.responseEffort = effort;
+    return this.recompute();
+  }
+
+  setFreeMemory(freeMemory: FreeMemory): AppStateSnapshot {
+    this.state.freeMemory = freeMemory;
+    return this.recompute();
+  }
+
+  /** As the back end does, with Alt+Tab, Alt+F4 and Ctrl+Esc standing for ones Windows keeps. */
+  setQuickBarShortcut(shortcut: string | null): AppStateSnapshot {
+    const kept = this.state.quickBarShortcut;
+    if (shortcut !== null && ["Alt+Tab", "Alt+F4", "Ctrl+Esc"].includes(shortcut)) {
+      this.state.quickBarRefusal = kept
+        ? `Windows didn't accept ${shortcut}. ${kept} is still the shortcut.`
+        : `Windows didn't accept ${shortcut}. Choose another.`;
+      return this.recompute();
+    }
+    this.state.quickBarShortcut = shortcut;
+    this.state.quickBarRefusal = null;
+    return this.recompute();
+  }
+
+  setCheckUpdatesAutomatically(on: boolean): AppStateSnapshot {
+    this.state.checkUpdatesAutomatically = on;
+    return this.recompute();
+  }
+
+  setUnfilteredLocal(on: boolean): AppStateSnapshot {
+    this.state.unfilteredLocal = on;
     return this.recompute();
   }
 
@@ -1798,13 +1872,36 @@ class BrowserMockBackend {
     const folder = this.ragFolders.find((f) => f.id === folderId);
     if (!folder) throw new Error(`Folder '${folderId}' not found.`);
     folder.lastIndexedAt = new Date().toISOString();
-    folder.chunkCount += 2;
+    if (folder.fileCount === 0) {
+      Object.assign(folder, { fileCount: 14, chunkCount: 92, tagCount: 7, wikilinkCount: 18 });
+    } else {
+      folder.chunkCount += 2;
+    }
     return structuredClone(folder);
+  }
+
+  getRagIndexSize(): RagIndexSize {
+    const fileCount = this.ragFolders.reduce((sum, f) => sum + f.fileCount, 0);
+    const chunkCount = this.ragFolders.reduce((sum, f) => sum + f.chunkCount, 0);
+    return { fileCount, chunkCount, bytes: 94_208 + chunkCount * 3_300 };
+  }
+
+  clearRagIndex(): RagIndexSize {
+    for (const folder of this.ragFolders) {
+      Object.assign(folder, {
+        fileCount: 0,
+        chunkCount: 0,
+        tagCount: 0,
+        wikilinkCount: 0,
+        lastIndexedAt: null,
+      });
+    }
+    return this.getRagIndexSize();
   }
 
   searchRag(query: string, limit = 6): RagHitDto[] {
     const q = query.trim().toLowerCase();
-    if (!q || this.ragFolders.length === 0) return [];
+    if (!q || this.ragFolders.every((f) => f.chunkCount === 0)) return [];
     const folder = this.ragFolders[0];
     const samples: RagHitDto[] = [
       {
@@ -2217,44 +2314,84 @@ class BrowserMockBackend {
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
-    const totalBytes = Math.round(target.downloadGb * 1024 * 1024 * 1024);
-    const steps = [20, 52, 86, 100];
-    for (const pct of steps) {
+    if (await this.runDownload(modelId, target.name, target.filename, target)) {
+      target.installed = true;
+      target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
+    }
+    return structuredClone(target);
+  }
+
+  async downloadUnfilteredAdapter(modelId: string): Promise<UnfilteredAdapterDto> {
+    const target = this.ggufCatalog.models.find((m) => m.id === modelId);
+    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    const adapter = target.unfiltered;
+    if (!adapter) throw new Error(`Invalid input: ${target.name} has no Unfiltered adapter.`);
+    const done = await this.runDownload(
+      adapter.id,
+      "Unfiltered adapter",
+      "Inkling-2-Mini-Uncensored-LoRA.gguf",
+      adapter
+    );
+    if (done) adapter.installed = true;
+    return structuredClone(adapter);
+  }
+
+  /** Downloads `item` under `id` until it ends (true) or Pause or Cancel stops it (false). */
+  private async runDownload(
+    id: string,
+    name: string,
+    fileName: string,
+    item: { downloadedBytes: number; totalBytes: number }
+  ): Promise<boolean> {
+    if (this.downloadStops.has(id)) throw new Error(`${name} is already downloading.`);
+    this.downloadStops.set(id, null);
+    const emit = (phase: string, message: string) => {
       const ev: ModelDownloadProgressEvent = {
-        modelId,
-        fileName: target.filename,
-        downloadedBytes: Math.round((totalBytes * pct) / 100),
-        totalBytes,
-        percent: pct,
-        phase: pct < 100 ? "downloading" : "verifying",
-        message:
-          pct < 100
-            ? `Downloading ${target.filename} (${pct}%)…`
-            : `Verifying SHA-256 checksum for ${target.filename}…`,
+        modelId: id,
+        fileName,
+        downloadedBytes: item.downloadedBytes,
+        totalBytes: item.totalBytes,
+        percent: (item.downloadedBytes / item.totalBytes) * 100,
+        phase,
+        message,
       };
       this.downloadListeners.forEach((cb) => cb(ev));
-      await new Promise((r) => window.setTimeout(r, 180));
+    };
+    try {
+      emit("downloading", `Starting download of ${name}…`);
+      while (item.downloadedBytes < item.totalBytes) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        const stop = this.downloadStops.get(id);
+        if (stop === "pause") {
+          emit("paused", `Paused ${name}`);
+          return false;
+        }
+        if (stop === "cancel") {
+          item.downloadedBytes = 0;
+          emit("cancelled", `Cancelled ${name}`);
+          return false;
+        }
+        item.downloadedBytes = Math.min(item.totalBytes, item.downloadedBytes + item.totalBytes / 16);
+        emit(item.downloadedBytes < item.totalBytes ? "downloading" : "verifying", `Downloading ${name}`);
+      }
+    } finally {
+      this.downloadStops.delete(id);
     }
-    target.installed = true;
-    target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
-    this.downloadListeners.forEach((cb) =>
-      cb({
-        modelId,
-        fileName: target.filename,
-        downloadedBytes: totalBytes,
-        totalBytes,
-        percent: 100,
-        phase: "complete",
-        message: `Verified SHA-256 and installed ${target.name}.`,
-      })
-    );
-    return structuredClone(target);
+    emit("complete", `SHA-256 verified · ${name} ready to run locally`);
+    return true;
+  }
+
+  stopGgufDownload(modelId: string, stop: "pause" | "cancel"): boolean {
+    if (!this.downloadStops.has(modelId)) return false;
+    this.downloadStops.set(modelId, stop);
+    return true;
   }
 
   deleteGgufModel(modelId: string): boolean {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) return false;
     target.installed = false;
+    target.downloadedBytes = 0;
     target.localPath = null;
     if (this.managedLlama.running && this.managedLlama.modelId === modelId) {
       this.stopManagedLlama();
@@ -2272,6 +2409,11 @@ class BrowserMockBackend {
     if (!target.installed) {
       throw new Error(`Download ${target.name} before starting llama-server.`);
     }
+    if (this.state.unfilteredLocal && target.unfiltered && !target.unfiltered.installed) {
+      throw new Error(
+        `Local model error: Download the Unfiltered adapter to start ${target.name}, or turn Unfiltered off.`
+      );
+    }
     this.managedLlama = {
       running: true,
       modelId: target.id,
@@ -2281,13 +2423,14 @@ class BrowserMockBackend {
       hasVisionMmproj: target.hasVisionMmproj,
       summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
     };
-    this.state.defaultModel = target.name;
-    this.state.defaultRoute = "local";
-    this.recompute();
+    this.setLocalServer("http://127.0.0.1:8080", target.name);
     return structuredClone(this.managedLlama);
   }
 
   stopManagedLlama(): ManagedLlamaStatusDto {
+    if (this.managedLlama.baseUrl && this.credentialsStatus.activeLocalServerUrl === this.managedLlama.baseUrl) {
+      this.setLocalServer(null);
+    }
     this.managedLlama = {
       running: false,
       modelId: null,
@@ -2400,6 +2543,28 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_response_effort", { effort })
       : Promise.resolve(mock.setResponseEffort(effort)),
+
+  /** Makes `shortcut` ("Ctrl+Shift+K") the Quick Bar's shortcut, or clears it with null. */
+  setQuickBarShortcut: (shortcut: string | null): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_quick_bar_shortcut", { shortcut })
+      : Promise.resolve(mock.setQuickBarShortcut(shortcut)),
+
+  /** Turns the daily update check on or off; turned on, it looks at once. */
+  setCheckUpdatesAutomatically: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_check_updates_automatically", { on })
+      : Promise.resolve(mock.setCheckUpdatesAutomatically(on)),
+
+  setUnfilteredLocal: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_unfiltered_local", { on })
+      : Promise.resolve(mock.setUnfilteredLocal(on)),
+
+  setFreeMemory: (freeMemory: FreeMemory): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_free_memory", { freeMemory })
+      : Promise.resolve(mock.setFreeMemory(freeMemory)),
 
   /** Moves the door for connected apps to another port on 127.0.0.1. */
   setDoorPort: (port: number): Promise<AppStateSnapshot> =>
@@ -2649,6 +2814,16 @@ export const cloakIpc = {
       ? invoke("reindex_rag_folder", { folderId })
       : Promise.resolve(mock.reindexRagFolder(folderId)),
 
+  getRagIndexSize: (): Promise<RagIndexSize> =>
+    isTauriRuntime()
+      ? invoke("get_rag_index_size")
+      : Promise.resolve(mock.getRagIndexSize()),
+
+  clearRagIndex: (): Promise<RagIndexSize> =>
+    isTauriRuntime()
+      ? invoke("clear_rag_index")
+      : Promise.resolve(mock.clearRagIndex()),
+
   searchRag: (query: string, limit?: number): Promise<RagHitDto[]> =>
     isTauriRuntime()
       ? invoke("search_rag", { query, limit })
@@ -2764,6 +2939,24 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("download_gguf_model", { modelId })
       : mock.downloadGgufModel(modelId),
+
+  /** Downloads the Unfiltered adapter of `modelId`; Pause takes the adapter's id. */
+  downloadUnfilteredAdapter: (modelId: string): Promise<UnfilteredAdapterDto> =>
+    isTauriRuntime()
+      ? invoke("download_unfiltered_adapter", { modelId })
+      : mock.downloadUnfilteredAdapter(modelId),
+
+  /** Pauses a download under way; Download continues it. Answers whether one was under way. */
+  pauseGgufDownload: (modelId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("pause_gguf_download", { modelId })
+      : Promise.resolve(mock.stopGgufDownload(modelId, "pause")),
+
+  /** Cancels a download under way and deletes what it fetched. Answers whether one was under way. */
+  cancelGgufDownload: (modelId: string): Promise<boolean> =>
+    isTauriRuntime()
+      ? invoke("cancel_gguf_download", { modelId })
+      : Promise.resolve(mock.stopGgufDownload(modelId, "cancel")),
 
   deleteGgufModel: (modelId: string): Promise<boolean> =>
     isTauriRuntime()

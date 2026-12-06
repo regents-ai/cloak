@@ -307,6 +307,16 @@ pub struct RagFolderSummary {
     pub last_indexed_at: String,
 }
 
+/// The whole index: files and passages across every folder, and its size on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RagIndexSize {
+    pub file_count: usize,
+    pub chunk_count: usize,
+    /// The database with its `-wal` and `-shm` files, as the Mac counts it.
+    pub bytes: u64,
+}
+
 /// Line-cited BM25 search hit returned by `LocalFolderRagIndex::search`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -662,6 +672,41 @@ impl LocalFolderRagIndex {
         let deleted = tx.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])?;
         tx.commit()?;
         Ok(deleted > 0)
+    }
+
+    /// Counts every indexed file and passage and measures the database on disk.
+    pub fn index_size(&self) -> Result<RagIndexSize, RagError> {
+        let file_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
+        let chunk_count: i64 = self.conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
+        let bytes = match self.conn.path().filter(|p| !p.is_empty()) {
+            Some(path) => ["", "-wal", "-shm"]
+                .iter()
+                .filter_map(|suffix| fs::metadata(format!("{path}{suffix}")).ok())
+                .map(|meta| meta.len())
+                .sum(),
+            None => 0,
+        };
+        Ok(RagIndexSize {
+            file_count: file_count.max(0) as usize,
+            chunk_count: chunk_count.max(0) as usize,
+            bytes,
+        })
+    }
+
+    /// Deletes every indexed file and passage and gives the space back to the disk, as the
+    /// Mac's Clear Index does. The approved folders stay, marked as not indexed, so each one's
+    /// Reindex fills it again.
+    pub fn clear(&mut self) -> Result<(), RagError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')", [])?;
+        tx.execute("DELETE FROM chunks", [])?;
+        tx.execute("DELETE FROM files", [])?;
+        tx.execute("UPDATE folders SET last_indexed_at = ''", [])?;
+        tx.commit()?;
+        self.conn.execute("VACUUM", [])?;
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
     }
 
     /// Lists all indexed folders with file, chunk, distinct tag, and distinct wikilink counts.

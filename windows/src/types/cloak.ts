@@ -104,6 +104,18 @@ export interface AppStateSnapshot {
   veniceAllTiers: boolean;
   /** How long a passed NEAR hardware check is used again. */
   proofFreshness: ProofFreshness;
+  /** How long the built-in model may go unused before it leaves memory. */
+  freeMemory: FreeMemory;
+  /** The Quick Bar's shortcut, as "Alt+Space", or none. */
+  quickBarShortcut: string | null;
+  /** Why the shortcut last chosen is not the one working, naming what still is. */
+  quickBarRefusal: string | null;
+  /** Cloak looks for a Windows update once a day and offers it. */
+  checkUpdatesAutomatically: boolean;
+  /** The version the last automatic check found, waiting to be installed. */
+  updateAvailable: string | null;
+  /** A built-in model that has an Unfiltered adapter starts with it. */
+  unfilteredLocal: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -342,6 +354,16 @@ export type ResponseEffort = "low" | "medium" | "high";
 /** How long a passed NEAR hardware check is used again before NEAR is checked anew. */
 export type ProofFreshness = "everyMessage" | "tenMinutes" | "oneHour";
 
+/** The Mac's response efforts (`LocalLlama.swift:82`). */
+export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detail: string }> = {
+  low: { title: "Quick", detail: "Brief reasoning for quick everyday replies" },
+  medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing" },
+  high: { title: "Thorough", detail: "Thorough reasoning for hard math, debugging, and architecture" },
+};
+
+/** The Mac's Free memory choices. */
+export type FreeMemory = "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
+
 export interface RagFolderDto {
   id: string;
   path: string;
@@ -352,6 +374,13 @@ export interface RagFolderDto {
   wikilinkCount: number;
   lastIndexedAt: string | null;
   watching: boolean;
+}
+
+/** The whole folder index: files and passages across every folder, and its size on disk. */
+export interface RagIndexSize {
+  fileCount: number;
+  chunkCount: number;
+  bytes: number;
 }
 
 export interface RagHitDto {
@@ -563,13 +592,29 @@ export interface GgufModelStatusDto {
   filename: string;
   downloadGb: number;
   workingMemoryGb: number;
+  /** Memory this PC needs to run the model, in whole GB. */
+  needsMemoryGb: number;
   testedContext: string;
   capabilities: string[];
   hasVisionMmproj: boolean;
   recommended: boolean;
   installed: boolean;
+  /** Bytes already on this PC, a paused download's included; Download continues after them. */
+  downloadedBytes: number;
+  totalBytes: number;
   localPath: string | null;
   sha256Prefix: string | null;
+  /** The model's optional Unfiltered adapter and how much of it is on this PC. */
+  unfiltered: UnfilteredAdapterDto | null;
+}
+
+/** An Unfiltered adapter; its id is the download's id for Pause and progress events. */
+export interface UnfilteredAdapterDto {
+  id: string;
+  repo: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  installed: boolean;
 }
 
 export interface GgufCatalogSnapshotDto {
@@ -577,6 +622,8 @@ export interface GgufCatalogSnapshotDto {
   modelsDir: string;
   llamaServerAvailable: boolean;
   llamaServerPath: string | null;
+  /** This PC's installed memory in whole GB; null when Windows doesn't report it. */
+  memoryGb: number | null;
   models: GgufModelStatusDto[];
 }
 

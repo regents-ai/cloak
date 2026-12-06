@@ -28,8 +28,9 @@ use cloak_core::{
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
-    TorManager, WalletKind, default_models_dir, delete_model_files, download_model_files,
-    find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
+    TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
+    download_files, find_curated_model, generate_app_api_key, inspect_adapter_on_disk,
+    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelFileSpec,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
@@ -47,10 +48,11 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use crate::contract::{
@@ -59,12 +61,13 @@ use crate::contract::{
     ChatAttachment, ChatHistoryMessage, ChatRole, ChatTurnFailure, ChatTurnRequest,
     ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto,
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
-    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
+    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
-    ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
+    ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize,
+    ResponseEffort,
     ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
-    TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
+    TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
     VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
     takes_response_effort,
@@ -175,6 +178,22 @@ pub struct CloakRuntime {
     workspace_runs: recipes::WorkspaceRuns,
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
+    downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
+    /// Why the Quick Bar shortcut last chosen is not the one working, naming what still is
+    /// (the Mac's `QuickPrompt.refusal`).
+    quick_bar_refusal: Mutex<Option<String>>,
+    /// The version the last automatic update check found.
+    update_found: Mutex<Option<String>>,
+}
+
+/// How a model download under way is ended before it finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadStop {
+    /// Keeps what has downloaded so far; Download continues from it.
+    Pause,
+    /// Deletes what has downloaded so far.
+    Cancel,
 }
 
 impl CloakRuntime {
@@ -316,6 +335,9 @@ impl CloakRuntime {
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
             chat_turns: Mutex::new(HashMap::new()),
+            downloads: Mutex::new(HashMap::new()),
+            quick_bar_refusal: Mutex::new(None),
+            update_found: Mutex::new(None),
         }
     }
 
@@ -529,6 +551,12 @@ impl CloakRuntime {
             welcomed: cfg.welcomed,
             venice_all_tiers: cfg.venice_all_tiers,
             proof_freshness: cfg.proof_freshness,
+            free_memory: cfg.free_memory,
+            quick_bar_shortcut: cfg.quick_bar_shortcut.clone(),
+            quick_bar_refusal: self.quick_bar_refusal.lock().ok().and_then(|r| r.clone()),
+            check_updates_automatically: cfg.check_updates_automatically,
+            update_available: self.update_found.lock().ok().and_then(|v| v.clone()),
+            unfiltered_local: cfg.unfiltered_local,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -646,6 +674,8 @@ impl CloakRuntime {
     /// port, which `move_door` changes. Chat's model for each provider but NEAR stays,
     /// as the Mac keeps its Venice and V models, and so does the welcome tour's mark.
     /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
+    /// The Quick Bar's shortcut stays as well: `restore_defaults` chooses the default one
+    /// first, so the shortcut saved is always the one Windows holds.
     fn restore_settings(&self) -> Result<(), AppError> {
         self.local_upstream
             .set_local_server_url(None)
@@ -658,6 +688,7 @@ impl CloakRuntime {
                 welcomed: cfg.welcomed,
                 chat_models,
                 spend_policy: cfg.spend_policy.clone(),
+                quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
                 ..CloakConfig::default()
             };
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
@@ -701,6 +732,18 @@ impl CloakRuntime {
             .and_then(|g| g.as_ref().map(|w| w.is_watching(&summary.id)))
             .unwrap_or(false);
         Ok(RagFolderDto::from_core(summary, watching))
+    }
+
+    pub fn rag_index_size_internal(&self) -> Result<RagIndexSize, AppError> {
+        let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
+    }
+
+    pub fn clear_rag_index_internal(&self) -> Result<RagIndexSize, AppError> {
+        self.workspace_runs.invalidate();
+        let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard.clear().map_err(|e| AppError::Rag(e.to_string()))?;
+        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
     }
 
     pub fn search_rag_internal(
@@ -1456,6 +1499,7 @@ impl CloakRuntime {
             models_dir: models_dir.to_string_lossy().into_owned(),
             llama_server_available: llama_path.is_some(),
             llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
+            memory_gb: detect_system_memory_gib(),
             models: installed.iter().map(GgufModelStatusDto::from).collect(),
         })
     }
@@ -1482,6 +1526,16 @@ impl CloakRuntime {
 
         let models_dir = default_models_dir(&self.data_dir);
         delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))
+    }
+
+    /// Ends the download of `model_id` under way with `stop`; false when none is under way.
+    fn stop_download(&self, model_id: &str, stop: DownloadStop) -> Result<bool, AppError> {
+        let sender = self
+            .downloads
+            .lock()
+            .map_err(|_| AppError::StateLock)?
+            .remove(model_id.trim());
+        Ok(sender.is_some_and(|tx| tx.send(stop).is_ok()))
     }
 
     pub fn managed_llama_status_dto(&self) -> ManagedLlamaStatusDto {
@@ -1869,6 +1923,145 @@ async fn set_response_effort(
     Ok(snapshot)
 }
 
+/// Saves how long the built-in model may go unused before it leaves memory; it applies
+/// from the model's next start.
+#[tauri::command]
+async fn set_free_memory(
+    free_memory: FreeMemory,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.free_memory = free_memory;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Saves whether a built-in model that has an Unfiltered adapter starts with it; it applies
+/// from the model's next start.
+#[tauri::command]
+async fn set_unfiltered_local(
+    on: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.unfiltered_local = on;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Makes `shortcut` ("Ctrl+Shift+K") the Quick Bar's shortcut, or clears it with `None`.
+/// Windows takes the new one before the old one goes, so one it refuses leaves the old one
+/// working, with words in `quickBarRefusal` that say so (the Mac's `QuickPrompt.choose`).
+fn choose_quick_bar_shortcut(
+    app: &AppHandle,
+    runtime: &CloakRuntime,
+    shortcut: Option<String>,
+) -> Result<(), AppError> {
+    let keys = app.global_shortcut();
+    let saved = runtime.door_state.config().quick_bar_shortcut;
+    let held = saved
+        .as_deref()
+        .and_then(|text| text.parse::<Shortcut>().ok())
+        .filter(|old| keys.is_registered(*old));
+    let (refusal, chosen) = match shortcut {
+        None => (None, Some(None)),
+        Some(text) => {
+            let new: Shortcut = text
+                .parse()
+                .map_err(|_| AppError::InvalidInput(format!("{text} isn't a shortcut.")))?;
+            if held == Some(new) {
+                (None, None)
+            } else if keys.register(new).is_err() {
+                let words = match (&saved, held) {
+                    (Some(kept), Some(_)) => {
+                        format!("Windows didn't accept {text}. {kept} is still the shortcut.")
+                    }
+                    (Some(kept), None) if *kept != text => {
+                        format!("Windows didn't accept {text} or {kept}. Choose another.")
+                    }
+                    _ => format!("Windows didn't accept {text}. Choose another."),
+                };
+                (Some(words), None)
+            } else {
+                (None, Some(Some(text)))
+            }
+        }
+    };
+    if let Some(value) = chosen {
+        if let Some(old) = held {
+            let _ = keys.unregister(old);
+        }
+        let updated_cfg = runtime.door_state.update_config(|cfg| {
+            cfg.quick_bar_shortcut = value;
+        });
+        runtime.save_config_and_sync(&updated_cfg)?;
+    }
+    *runtime
+        .quick_bar_refusal
+        .lock()
+        .map_err(|_| AppError::StateLock)? = refusal;
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_quick_bar_shortcut(
+    shortcut: Option<String>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    choose_quick_bar_shortcut(&app, &runtime, shortcut)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Turns the daily update check on or off. Turned on, it looks at once, as Sparkle does when
+/// its own setting is turned on (the Mac's `Updates.checksAutomatically`).
+#[tauri::command]
+async fn set_check_updates_automatically(
+    on: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.check_updates_automatically = on;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    if on {
+        tauri::async_runtime::spawn(look_for_update(app.clone()));
+    }
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Asks the update server whether a newer Windows build is out, as Check for updates does, and
+/// keeps the version it names for General and the tray to offer. It installs nothing.
+async fn look_for_update(app: AppHandle) {
+    let found = match app.updater_builder().timeout(Duration::from_secs(15)).build() {
+        Ok(updater) => updater.check().await,
+        Err(err) => Err(err),
+    };
+    let Ok(update) = found else {
+        eprintln!("Regents Cloak: the automatic update check failed.");
+        return;
+    };
+    let runtime = app.state::<Arc<CloakRuntime>>();
+    if let Ok(mut slot) = runtime.update_found.lock() {
+        *slot = update.map(|update| update.version);
+    }
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+}
+
 /// Moves the door for connected apps to another port on 127.0.0.1.
 #[tauri::command]
 async fn set_door_port(
@@ -1975,12 +2168,14 @@ async fn set_proof_freshness(
 /// Puts every setting back to its default and forgets the approved folders, as the
 /// Mac's Restore Defaults; wallets, keys, chats, connected apps, downloaded models and
 /// spending stay. The door moves to its default port last, so a port another app holds
-/// is refused once everything else is back.
+/// is refused once everything else is back. The Quick Bar goes back to its default
+/// shortcut first; when Windows refuses that one, the shortcut in use keeps working.
 #[tauri::command]
 async fn restore_defaults(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
+    choose_quick_bar_shortcut(&app, &runtime, CloakConfig::default().quick_bar_shortcut)?;
     runtime.restore_settings()?;
     let rt = Arc::clone(&runtime);
     let forgotten = tokio::task::spawn_blocking(move || rt.forget_rag_folders())
@@ -3859,6 +4054,26 @@ async fn reindex_rag_folder(
 }
 
 #[tauri::command]
+async fn get_rag_index_size(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagIndexSize, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.rag_index_size_internal())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG size worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn clear_rag_index(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagIndexSize, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.clear_rag_index_internal())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG clear worker failed: {e}")))?
+}
+
+#[tauri::command]
 async fn search_rag(
     query: String,
     limit: Option<usize>,
@@ -4281,33 +4496,82 @@ async fn download_gguf_model(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<GgufModelStatusDto, AppError> {
-    let trimmed = model_id.trim().to_string();
     let spec =
-        find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
     let models_dir = default_models_dir(&runtime.data_dir);
-    let initial_file = spec
-        .files
+    let on_disk = || {
+        GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes
+    };
+    run_download(&app, &runtime, &spec.id, &spec.display_name, &spec.files, on_disk).await?;
+    Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec)))
+}
+
+/// Downloads the Unfiltered adapter of `model_id` as Download does a model, so Pause and Cancel
+/// (commands 86 and 87) take the adapter's id (the Mac's `UnfilteredAdapterSection`).
+#[tauri::command]
+async fn download_unfiltered_adapter(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<UnfilteredAdapterDto, AppError> {
+    let spec =
+        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+    let adapter = spec.unfiltered_lora.ok_or_else(|| {
+        AppError::InvalidInput(format!("{} has no Unfiltered adapter.", spec.display_name))
+    })?;
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let on_disk = || inspect_adapter_on_disk(&models_dir, adapter.clone()).downloaded_bytes;
+    let files = [adapter.file.clone()];
+    run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", &files, on_disk).await?;
+    Ok(UnfilteredAdapterDto::from(&inspect_adapter_on_disk(&models_dir, adapter)))
+}
+
+/// Downloads `files` into the models folder under `id`, telling the window how it goes, until it
+/// ends or Pause or Cancel stops it; Cancel deletes what was downloaded. `on_disk` answers how
+/// much of it is on this PC.
+async fn run_download(
+    app: &AppHandle,
+    runtime: &CloakRuntime,
+    id: &str,
+    name: &str,
+    files: &[ModelFileSpec],
+    on_disk: impl Fn() -> u64,
+) -> Result<(), AppError> {
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let initial_file = files
         .iter()
         .find(|f| f.is_weights_gguf())
-        .or_else(|| spec.files.first())
-        .map(|f| f.path.clone())
-        .unwrap_or_else(|| trimmed.clone());
+        .or_else(|| files.first())
+        .map_or_else(|| id.to_string(), |f| f.path.clone());
 
+    let (stop_tx, stop_rx) = oneshot::channel();
+    {
+        let mut downloads = runtime.downloads.lock().map_err(|_| AppError::StateLock)?;
+        if downloads.contains_key(id) {
+            return Err(AppError::InvalidInput(format!(
+                "{name} is already downloading."
+            )));
+        }
+        downloads.insert(id.to_string(), stop_tx);
+    }
+
+    let already = on_disk();
     let _ = app.emit(
         EVENT_MODEL_DOWNLOAD_PROGRESS,
         ModelDownloadProgressEvent {
-            model_id: spec.id.clone(),
+            model_id: id.to_string(),
             file_name: initial_file.clone(),
-            downloaded_bytes: 0,
-            total_bytes: spec.total_bytes,
-            percent: 0.0,
+            downloaded_bytes: already,
+            total_bytes,
+            percent: already as f64 / total_bytes.max(1) as f64 * 100.0,
             phase: "downloading".to_string(),
-            message: format!("Starting download of {}…", spec.display_name),
+            message: format!("Starting download of {name}…"),
         },
     );
 
     let app_for_progress = app.clone();
-    let model_name_for_progress = spec.display_name.clone();
+    let model_name_for_progress = name.to_string();
     let throttle_state = Arc::new(Mutex::new((
         Instant::now()
             .checked_sub(Duration::from_secs(1))
@@ -4316,7 +4580,7 @@ async fn download_gguf_model(
         usize::MAX,
     )));
 
-    let result = download_model_files(&models_dir, &spec, move |prog| {
+    let download = download_files(&models_dir, id, files, move |prog| {
         let total = prog.overall_total_bytes.max(1);
         let pct = ((prog.overall_bytes_downloaded as f64) / (total as f64) * 100.0).clamp(0.0, 99.9);
         let should_emit = if let Ok(mut st) = throttle_state.lock() {
@@ -4370,35 +4634,75 @@ async fn download_gguf_model(
                 },
             );
         }
-    })
-    .await;
+    });
+    // Pause and Cancel drop the download, which keeps each `.part` file it was writing.
+    let outcome = tokio::select! {
+        result = download => Ok(result),
+        Ok(stop) = stop_rx => Err(stop),
+    };
+    // This download's receiver is gone now, so a closed sender under its id is its own.
+    if let Ok(mut downloads) = runtime.downloads.lock()
+        && downloads.get(id).is_some_and(oneshot::Sender::is_closed)
+    {
+        downloads.remove(id);
+    }
 
-    match result {
-        Ok(installed) => {
-            let dto = GgufModelStatusDto::from(&installed);
+    let result = match outcome {
+        Ok(result) => result,
+        Err(stop) => {
+            if stop == DownloadStop::Cancel {
+                let dir = models_dir.clone();
+                let id = id.to_string();
+                tokio::task::spawn_blocking(move || delete_model_files(&dir, &id))
+                    .await
+                    .map_err(|e| AppError::Model(format!("Cancel download worker failed: {e}")))?
+                    .map_err(|e| AppError::Model(e.to_string()))?;
+            }
+            let (phase, message, kept) = match stop {
+                DownloadStop::Pause => ("paused", format!("Paused {name}"), on_disk()),
+                DownloadStop::Cancel => ("cancelled", format!("Cancelled {name}"), 0),
+            };
             let _ = app.emit(
                 EVENT_MODEL_DOWNLOAD_PROGRESS,
                 ModelDownloadProgressEvent {
-                    model_id: spec.id.clone(),
-                    file_name: dto.filename.clone(),
-                    downloaded_bytes: spec.total_bytes,
-                    total_bytes: spec.total_bytes,
-                    percent: 100.0,
-                    phase: "complete".to_string(),
-                    message: format!("SHA-256 verified · {} ready to run locally", spec.display_name),
+                    model_id: id.to_string(),
+                    file_name: initial_file,
+                    downloaded_bytes: kept,
+                    total_bytes,
+                    percent: kept as f64 / total_bytes.max(1) as f64 * 100.0,
+                    phase: phase.to_string(),
+                    message,
                 },
             );
-            Ok(dto)
+            return Ok(());
+        }
+    };
+
+    match result {
+        Ok(()) => {
+            let _ = app.emit(
+                EVENT_MODEL_DOWNLOAD_PROGRESS,
+                ModelDownloadProgressEvent {
+                    model_id: id.to_string(),
+                    file_name: initial_file,
+                    downloaded_bytes: total_bytes,
+                    total_bytes,
+                    percent: 100.0,
+                    phase: "complete".to_string(),
+                    message: format!("SHA-256 verified · {name} ready to run locally"),
+                },
+            );
+            Ok(())
         }
         Err(err) => {
             let msg = err.to_string();
             let _ = app.emit(
                 EVENT_MODEL_DOWNLOAD_PROGRESS,
                 ModelDownloadProgressEvent {
-                    model_id: spec.id.clone(),
+                    model_id: id.to_string(),
                     file_name: initial_file,
                     downloaded_bytes: 0,
-                    total_bytes: spec.total_bytes,
+                    total_bytes,
                     percent: 0.0,
                     phase: "failed".to_string(),
                     message: msg.clone(),
@@ -4407,6 +4711,26 @@ async fn download_gguf_model(
             Err(AppError::Model(msg))
         }
     }
+}
+
+/// Pauses a model download under way; what has downloaded so far stays for Download to continue
+/// (`ModelDownload.pause()` on the Mac). Answers whether a download was under way.
+#[tauri::command]
+async fn pause_gguf_download(
+    model_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    runtime.stop_download(&model_id, DownloadStop::Pause)
+}
+
+/// Cancels a model download under way and deletes what has downloaded so far
+/// (`ModelDownload.cancel()` on the Mac). Answers whether a download was under way.
+#[tauri::command]
+async fn cancel_gguf_download(
+    model_id: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<bool, AppError> {
+    runtime.stop_download(&model_id, DownloadStop::Cancel)
 }
 
 #[tauri::command]
@@ -4454,14 +4778,30 @@ async fn start_managed_llama(
         }
     };
 
+    // With Unfiltered on, a model that has the adapter starts with it, as the Mac answers with it.
+    let adapter = inspected
+        .unfiltered
+        .filter(|_| runtime.door_state.config().unfiltered_local);
+    if adapter.as_ref().is_some_and(|a| !a.installed) {
+        return Err(AppError::Model(format!(
+            "Download the Unfiltered adapter to start {}, or turn Unfiltered off.",
+            spec.display_name
+        )));
+    }
+
     let verify_spec = spec.clone();
-    tokio::task::spawn_blocking(move || cloak_core::models::verify_installed_model(&models_dir, &verify_spec))
-        .await
-        .map_err(|e| AppError::Model(e.to_string()))?
-        .map_err(|e| AppError::Model(e.to_string()))?;
+    let lora_path = tokio::task::spawn_blocking(move || {
+        cloak_core::models::verify_installed_model(&models_dir, &verify_spec)?;
+        adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose()
+    })
+    .await
+    .map_err(|e| AppError::Model(e.to_string()))?
+    .map_err(|e| AppError::Model(e.to_string()))?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
+    cfg.lora_path = lora_path;
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
+    cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
     let status = runtime
         .managed_llama
@@ -4858,6 +5198,9 @@ struct TrayContents {
     allows_cloud: bool,
     /// Tor is starting or running, so the menu offers Stop Tor.
     tor_on: bool,
+    quick_bar_shortcut: Option<String>,
+    /// The daily check found an update, so Check for Updates… reads Update Available….
+    update_available: bool,
 }
 
 #[derive(PartialEq)]
@@ -4890,6 +5233,8 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
             snapshot.security_profile.short_title()
         ),
         door_paused: snapshot.door_paused,
+        quick_bar_shortcut: snapshot.quick_bar_shortcut.clone(),
+        update_available: snapshot.update_available.is_some(),
         allows_cloud: cfg.security_profile().allows_any_cloud(),
         tor_on: matches!(
             runtime.tor_manager.status().state,
@@ -4955,9 +5300,13 @@ fn tray_menu<M: Manager<tauri::Wry>>(
     } else {
         "Pause Connected Apps"
     };
+    let quick_bar = match &contents.quick_bar_shortcut {
+        Some(keys) => format!("Quick Bar ({keys})"),
+        None => "Quick Bar".to_string(),
+    };
     menu.append_items(&[
         &item("chat", "Open Chat")?,
-        &item("quickbar", "Quick Bar (Alt+Space)")?,
+        &item("quickbar", &quick_bar)?,
         &item("apps", "Connected Apps")?,
         &item("toggle_pause", pause)?,
     ])?;
@@ -4973,11 +5322,16 @@ fn tray_menu<M: Manager<tauri::Wry>>(
         };
         menu.append_items(&[&separator()?, &tor])?;
     }
+    let updates = if contents.update_available {
+        "Update Available…"
+    } else {
+        "Check for Updates…"
+    };
     menu.append_items(&[
         &separator()?,
         &item("improve_skill", "Improve a Skill")?,
         &item("tour", "Take a Tour…")?,
-        &item("updates", "Check for Updates…")?,
+        &item("updates", updates)?,
         &item("quit", "Quit")?,
         &MenuItem::new(
             manager,
@@ -5100,7 +5454,6 @@ fn setup_tray(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
-    let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
 
     tauri::Builder::default()
         // A second launch brings this copy forward instead of starting another.
@@ -5115,8 +5468,9 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    if shortcut == &alt_space && event.state() == ShortcutState::Pressed {
+                // The Quick Bar's shortcut is the only one Cloak registers.
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
                         let _ = toggle_quickbar_window(app);
                     }
                 })
@@ -5142,9 +5496,28 @@ pub fn run() {
             let initial_snapshot = runtime.snapshot();
             setup_tray(app, &runtime, &initial_snapshot)?;
 
-            if let Err(err) = app.global_shortcut().register(alt_space) {
-                eprintln!("Regents Cloak: could not register Alt+Space shortcut: {err}");
+            if let Some(text) = runtime.door_state.config().quick_bar_shortcut {
+                let taken = text
+                    .parse::<Shortcut>()
+                    .is_ok_and(|keys| app.global_shortcut().register(keys).is_ok());
+                if !taken && let Ok(mut refusal) = runtime.quick_bar_refusal.lock() {
+                    *refusal = Some(format!("Windows didn't accept {text}. Choose another."));
+                }
             }
+
+            // Looks for an update at launch and once a day after, while Check automatically is on.
+            let daily_runtime = Arc::clone(&runtime);
+            let daily_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut daily = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+                daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    daily.tick().await;
+                    if daily_runtime.door_state.config().check_updates_automatically {
+                        look_for_update(daily_app.clone()).await;
+                    }
+                }
+            });
 
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
             let rt_bg = Arc::clone(&runtime);
@@ -5258,6 +5631,15 @@ pub fn run() {
             refresh_bridge_transfer_status,
             list_gguf_catalog,
             download_gguf_model,
+            pause_gguf_download,
+            cancel_gguf_download,
+            set_free_memory,
+            set_quick_bar_shortcut,
+            set_check_updates_automatically,
+            set_unfiltered_local,
+            download_unfiltered_adapter,
+            get_rag_index_size,
+            clear_rag_index,
             delete_gguf_model,
             get_managed_llama_status,
             start_managed_llama,

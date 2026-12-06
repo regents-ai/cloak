@@ -100,6 +100,11 @@ pub struct ManagedLlamaConfig {
     pub n_gpu_layers: Option<i32>,
     pub startup_timeout: Duration,
     pub binary_override: Option<PathBuf>,
+    /// Unused this long, llama-server lets the model go from memory and loads it again for the
+    /// next request (`--sleep-idle-seconds`); `None` keeps it loaded.
+    pub sleep_idle: Option<Duration>,
+    /// A LoRA adapter loaded over the model (`--lora`), such as the Unfiltered one.
+    pub lora_path: Option<PathBuf>,
 }
 
 impl ManagedLlamaConfig {
@@ -117,6 +122,8 @@ impl ManagedLlamaConfig {
             n_gpu_layers: None,
             startup_timeout: DEFAULT_LLAMA_STARTUP_TIMEOUT,
             binary_override: None,
+            sleep_idle: None,
+            lora_path: None,
         }
     }
 }
@@ -143,6 +150,10 @@ pub fn build_llama_server_args(
         args.push("--mmproj".to_string());
         args.push(mmproj.to_string_lossy().into_owned());
     }
+    if let Some(lora) = &cfg.lora_path {
+        args.push("--lora".to_string());
+        args.push(lora.to_string_lossy().into_owned());
+    }
     let ngl = cfg
         .n_gpu_layers
         .unwrap_or(if gpu_backend.is_gpu_accelerated() {
@@ -153,6 +164,10 @@ pub fn build_llama_server_args(
     if ngl > 0 {
         args.push("--n-gpu-layers".to_string());
         args.push(ngl.to_string());
+    }
+    if let Some(idle) = cfg.sleep_idle {
+        args.push("--sleep-idle-seconds".to_string());
+        args.push(idle.as_secs().max(1).to_string());
     }
     args
 }

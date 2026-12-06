@@ -315,6 +315,20 @@ pub struct CloakConfig {
     /// How long a passed NEAR hardware check is used again (the Mac's `proofFreshness`).
     #[serde(default)]
     pub proof_freshness: ProofFreshness,
+    /// How long the built-in model may go unused before it leaves memory (the Mac's `freeMemory`).
+    #[serde(default)]
+    pub free_memory: FreeMemory,
+    /// The Quick Bar's shortcut, as "Alt+Space", or none (the Mac's `shortcut`).
+    #[serde(default = "default_quick_bar_shortcut")]
+    pub quick_bar_shortcut: Option<String>,
+    /// Cloak looks for a Windows update once a day and offers it, off until turned on
+    /// (the Mac's `checksAutomatically`).
+    #[serde(default)]
+    pub check_updates_automatically: bool,
+    /// The built-in model loads its Unfiltered adapter when it has one (the Mac's
+    /// `unfilteredLocal`); off until turned on.
+    #[serde(default)]
+    pub unfiltered_local: bool,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -335,6 +349,33 @@ impl ProofFreshness {
             Self::EveryMessage => 0,
             Self::TenMinutes => 600,
             Self::OneHour => 3600,
+        }
+    }
+}
+
+fn default_quick_bar_shortcut() -> Option<String> {
+    Some("Alt+Space".to_string())
+}
+
+/// When the built-in model leaves memory after going unused; the Mac's Free memory choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FreeMemory {
+    FiveMinutes,
+    #[default]
+    FifteenMinutes,
+    OneHour,
+    Never,
+}
+
+impl FreeMemory {
+    /// `None`: the model stays in memory while it runs.
+    pub fn after(self) -> Option<std::time::Duration> {
+        match self {
+            Self::FiveMinutes => Some(std::time::Duration::from_secs(5 * 60)),
+            Self::FifteenMinutes => Some(std::time::Duration::from_secs(15 * 60)),
+            Self::OneHour => Some(std::time::Duration::from_secs(60 * 60)),
+            Self::Never => None,
         }
     }
 }
@@ -368,6 +409,10 @@ impl Default for CloakConfig {
             door_model: String::new(),
             venice_all_tiers: false,
             proof_freshness: ProofFreshness::TenMinutes,
+            free_memory: FreeMemory::FifteenMinutes,
+            quick_bar_shortcut: default_quick_bar_shortcut(),
+            check_updates_automatically: false,
+            unfiltered_local: false,
         }
     }
 }
