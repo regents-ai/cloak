@@ -8,7 +8,7 @@ import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import WindowsMediaSearch from "./WindowsMediaSearch";
 
 const languages = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
-const NO_LOCAL_MODEL = "Download or start a local model in Local Models to summarize offline.";
+const NO_LOCAL_MODEL = "Download a local model in Local Models to summarize offline.";
 
 /** The Mac's `VoiceNote.formattedDuration`. */
 function formatDuration(seconds: number): string {
@@ -68,11 +68,19 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     setError("");
     setStatus("");
   };
-  // Summaries come from the model Chat's Local AI would answer with.
+  // Summaries come from the model Chat's Local AI would answer with, or from a downloaded
+  // model that Summarize starts.
   const checkReady = () =>
-    cloakIpc.getProviderCredentialsStatus().then((s) => {
-      if (alive.current) setReady(s.activeLocalServerUrl !== null);
-    }, fail);
+    Promise.all([cloakIpc.getProviderCredentialsStatus(), cloakIpc.listGgufCatalog()]).then(
+      ([credentials, catalog]) => {
+        if (alive.current) {
+          setReady(
+            credentials.activeLocalServerUrl !== null || catalog.models.some((m) => m.installed)
+          );
+        }
+      },
+      fail
+    );
 
   useEffect(() => {
     alive.current = true;
@@ -178,10 +186,20 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     }
   }
 
+  /** The Mac's `summarizeNote`: when the built-in model isn't running, the chosen answer
+   *  model starts first, or else the first downloaded one, as Start in Local Models does. */
   async function summarize(id: string) {
     begin();
     setSummarizing((previous) => new Set(previous).add(id));
     try {
+      const [managed, catalog, state] = await Promise.all([
+        cloakIpc.getManagedLlamaStatus(),
+        cloakIpc.listGgufCatalog(),
+        cloakIpc.getAppState(),
+      ]);
+      const installed = catalog.models.filter((m) => m.installed);
+      const model = installed.find((m) => m.name === state.defaultModel) ?? installed[0];
+      if (!managed.running && model) await cloakIpc.startManagedLlama(model.id);
       const note = await cloakIpc.summarizeVoiceNote(id);
       if (!alive.current) return;
       setNotes((previous) => previous.map((n) => (n.id === note.id ? note : n)));

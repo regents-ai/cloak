@@ -3317,7 +3317,7 @@ class BrowserMockBackend {
         ? this.state.defaultModel
         : null;
     if (!model) {
-      throw new Error("Download or start a local model in Local Models to summarize offline.");
+      throw new Error("Download a local model in Local Models to summarize offline.");
     }
     await new Promise((r) => setTimeout(r, 900));
     const note = this.voiceNotes.find((n) => n.id === id);
