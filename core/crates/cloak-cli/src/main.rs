@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
@@ -40,7 +40,7 @@ struct Cli {
 enum Commands {
     /// Show the state and what to do next.
     Status(ControlArgs),
-    /// Start, and wait until it runs.
+    /// Start, opening Cloak if it isn't open, and wait until it runs.
     Start(ControlArgs),
     /// Stop everything and stay paused until started again.
     Pause(ControlArgs),
@@ -375,16 +375,62 @@ fn main() -> ExitCode {
     }
 }
 
-/// Sends `command` to the running app and prints its answer. Exits 1 when
-/// the command was refused, the app cannot be reached, or Cloak needs
-/// attention.
+/// Sends `command` to the running app and prints its answer; `start` opens
+/// Cloak first when it isn't open. Exits 1 when the command was refused, the
+/// app cannot be reached, or Cloak needs attention.
 fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
-    let (text, failed) = control_output(control::send(command), args.json);
+    let answer = match control::send(command) {
+        Err(control::ControlError::NotRunning) if command == control::Command::Start => {
+            open_and_send(command)
+        }
+        answer => answer,
+    };
+    let (text, failed) = control_output(answer, args.json);
     println!("{text}");
     if failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+/// How long `cloak start` waits for the Cloak it opens to answer, as on the Mac.
+const OPEN_LIMIT: Duration = Duration::from_secs(30);
+
+/// Opens the Cloak this `cloak` was installed with, in the tray, and sends
+/// `command` once it answers. Windows gives no notice when the app makes its
+/// channel, so the channel is tried every 200 milliseconds until then.
+fn open_and_send(command: control::Command) -> Result<control::Response, control::ControlError> {
+    // `cloak.exe` sits in `binaries`, beside the app.
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("regents-cloak.exe")))
+        .filter(|app| app.is_file())
+        .ok_or(control::ControlError::NotRunning)?;
+    // The app's own word for opening in the tray without its window.
+    Command::new(&app)
+        .arg("--background")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            control::ControlError::Failed(format!("cannot open {}: {error}", app.display()))
+        })?;
+    let deadline = Instant::now() + OPEN_LIMIT;
+    loop {
+        match control::send(command) {
+            Err(control::ControlError::NotRunning) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(200));
+            }
+            Err(control::ControlError::NotRunning) => {
+                let limit = OPEN_LIMIT.as_secs();
+                return Err(control::ControlError::Failed(format!(
+                    "Cloak did not open within {limit} seconds"
+                )));
+            }
+            answer => return answer,
+        }
     }
 }
 
@@ -408,7 +454,7 @@ fn control_output(
             let text = if json {
                 serde_json::to_string(&ControlErrorDocument::new(&error)).unwrap_or_default()
             } else if error == control::ControlError::NotRunning {
-                format!("{error}\nOpen Regents Cloak, then try again.")
+                format!("{error}\nRun cloak start to open it.")
             } else {
                 error.to_string()
             };
@@ -458,14 +504,14 @@ struct ControlErrorDocument {
 
 impl ControlErrorDocument {
     fn new(error: &control::ControlError) -> Self {
-        let error = match error {
-            control::ControlError::NotRunning => "not_running",
-            control::ControlError::Refused => "refused",
-            control::ControlError::Failed(_) => "failed",
+        let (error, next_action) = match error {
+            control::ControlError::NotRunning => ("not_running", control::NextAction::Start),
+            control::ControlError::Refused => ("refused", control::NextAction::None),
+            control::ControlError::Failed(_) => ("failed", control::NextAction::None),
         };
         Self {
             error,
-            next_action: control::NextAction::None,
+            next_action,
             version: control::VERSION,
         }
     }
