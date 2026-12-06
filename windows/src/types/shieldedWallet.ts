@@ -294,6 +294,152 @@ export interface PrivateSwapExecuteResponseDto {
   txHash: string;
   status: string;
   submittedAtUnix: number;
+  destinationDepositAddress?: string | null;
+  activationTxHash?: string | null;
+  activationStatus?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4C: USB-Only Hardware-Derived Custody, Ephemeral Sweep & Privacy Audit
+// ---------------------------------------------------------------------------
+
+export interface HardwareMinimumVersionsDto {
+  ledgerEthereumApp: string;
+  ledgerNanoSPlus: string;
+  ledgerNanoX: string;
+  ledgerStax: string;
+  ledgerFlex: string;
+  trezorOne: string;
+  trezorModelT: string;
+  trezorSafe3: string;
+  trezorSafe5: string;
+}
+
+export interface HardwareDeviceDto {
+  deviceId: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string | null;
+  appVersion: string | null;
+  versionAllowed: boolean;
+  blockReason: string | null;
+}
+
+export interface HardwareCustodyMetadataDto {
+  custodyModel: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string;
+  appVersion: string | null;
+  accountIndex: number;
+  derivationPath: string;
+  deviceAddress: string;
+  derivedAtUnix: number;
+  disclosureSummary: string;
+}
+
+export interface HardwareDevicesResponseDto {
+  status: string;
+  reason: string | null;
+  engineSupported: boolean;
+  usbOnly: boolean;
+  bluetoothBlocked: boolean;
+  custodyModel: string;
+  challengeMessage: string;
+  derivationPath: string;
+  minimumVersions: HardwareMinimumVersionsDto;
+  devices: HardwareDeviceDto[];
+  disclosureSummary: string;
+  activeCustody: HardwareCustodyMetadataDto | null;
+}
+
+export interface HardwareDeriveRequestDto {
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string;
+  appVersion: string | null;
+  accountIndex: number;
+  deviceAddress: string;
+  signatureHex: string;
+  disclosureAcknowledged: boolean;
+}
+
+export interface HardwareDeriveResultDto {
+  walletId: string;
+  privateAddress: string;
+  publicAddress: string;
+  custody: HardwareCustodyMetadataDto;
+}
+
+export interface EphemeralVaultStatusDto {
+  addressIndex: number;
+  ephemeralAddress: string;
+  target: string;
+  destinationChainId: number;
+  tokenSymbol: string;
+  fundedAmountDecimal: string;
+  liveUsdcDecimal: string;
+  liveEthDecimal: string;
+  fundingTxHash: string;
+  destinationDepositAddress: string | null;
+  activationTxHash: string | null;
+  activationStatus: string | null;
+  createdAtUnix: number;
+  status: "funded" | "activated" | "swept" | string;
+  sweepTxHash: string | null;
+}
+
+export interface EphemeralVaultsResponseDto {
+  status: string;
+  reason: string | null;
+  vaults: EphemeralVaultStatusDto[];
+}
+
+export interface SweepEphemeralRequestDto {
+  addressIndex: number;
+  destinationPrivateAddress?: string | null;
+}
+
+export interface SweepEphemeralResponseDto {
+  addressIndex: number;
+  ephemeralAddress: string;
+  sweptTokenSymbol: string;
+  sweptAmountDecimal: string;
+  destinationPrivateAddress: string;
+  txHash: string;
+  status: string;
+}
+
+export interface PrivacyAuditReportDto {
+  chainId: number;
+  auditedAtUnix: number;
+  stateFileEncryptedV2: boolean;
+  statePermissionsOctal: string;
+  opaqueStateFilename: boolean;
+  artifactsVerifiedCount: number;
+  artifactsTotalPinned: number;
+  tamperedArtifactPaths: string[];
+  rpcQuorumCount: number;
+  rpcQuorumAgreed: boolean;
+  chainlinkLive: boolean;
+  ethUsdPrice: string | null;
+  usdcUsdPrice: string | null;
+  oracleAgeSeconds: number | null;
+  poiPosture: string;
+  tlsResumptionDisabled: boolean;
+  ephemeralVaultCount: number;
+  ephemeralReuseCount: number;
+  mainEoaCollisionCount: number;
+  consumedQuoteCount: number;
+}
+
+export interface PrivacyAuditResponseDto {
+  status: string;
+  reason: string | null;
+  report: PrivacyAuditReportDto | null;
 }
 
 export type PrivateAiFundingTarget =
@@ -309,6 +455,7 @@ export interface PrivateAiFundQuoteRequestDto {
   sourceAmountDecimal: string;
   maxSlippageBps: number;
   requireIsolatedTorCircuit: boolean;
+  destinationDepositAddress?: string | null;
 }
 
 export interface PrivateAiFundQuoteDto {
@@ -333,6 +480,7 @@ export interface PrivateAiFundQuoteDto {
   exactQuoteSha256: string;
   privacyGuarantees: string[];
   residualRisks: string[];
+  destinationDepositAddress?: string | null;
 }
 
 export interface PrivateAiFundVerificationDto {
@@ -363,4 +511,150 @@ export interface PrivateAiFundExecuteResponseDto {
   txHash: string;
   status: string;
   submittedAtUnix: number;
+  destinationDepositAddress?: string | null;
+  activationTxHash?: string | null;
+  activationStatus?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4C: USB-Only Hardware-Derived Custody, Ephemeral Sweep & Privacy Audit
+// ---------------------------------------------------------------------------
+
+export interface HardwareMinimumVersionsDto {
+  ledgerEthereumApp: string;
+  ledgerNanoSPlus: string;
+  ledgerNanoX: string;
+  ledgerStax: string;
+  ledgerFlex: string;
+  trezorOne: string;
+  trezorModelT: string;
+  trezorSafe3: string;
+  trezorSafe5: string;
+}
+
+export interface HardwareDeviceDto {
+  deviceId: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string | null;
+  appVersion: string | null;
+  versionAllowed: boolean;
+  blockReason: string | null;
+}
+
+export interface HardwareCustodyMetadataDto {
+  custodyModel: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string;
+  appVersion: string | null;
+  accountIndex: number;
+  derivationPath: string;
+  deviceAddress: string;
+  derivedAtUnix: number;
+  disclosureSummary: string;
+}
+
+export interface HardwareDevicesResponseDto {
+  status: string;
+  reason: string | null;
+  engineSupported: boolean;
+  usbOnly: boolean;
+  bluetoothBlocked: boolean;
+  custodyModel: string;
+  challengeMessage: string;
+  derivationPath: string;
+  minimumVersions: HardwareMinimumVersionsDto;
+  devices: HardwareDeviceDto[];
+  disclosureSummary: string;
+  activeCustody: HardwareCustodyMetadataDto | null;
+}
+
+export interface HardwareDeriveRequestDto {
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string;
+  appVersion: string | null;
+  accountIndex: number;
+  deviceAddress: string;
+  signatureHex: string;
+  disclosureAcknowledged: boolean;
+}
+
+export interface HardwareDeriveResultDto {
+  walletId: string;
+  privateAddress: string;
+  publicAddress: string;
+  custody: HardwareCustodyMetadataDto;
+}
+
+export interface EphemeralVaultStatusDto {
+  addressIndex: number;
+  ephemeralAddress: string;
+  target: string;
+  destinationChainId: number;
+  tokenSymbol: string;
+  fundedAmountDecimal: string;
+  liveUsdcDecimal: string;
+  liveEthDecimal: string;
+  fundingTxHash: string;
+  destinationDepositAddress: string | null;
+  activationTxHash: string | null;
+  activationStatus: string | null;
+  createdAtUnix: number;
+  status: "funded" | "activated" | "swept" | string;
+  sweepTxHash: string | null;
+}
+
+export interface EphemeralVaultsResponseDto {
+  status: string;
+  reason: string | null;
+  vaults: EphemeralVaultStatusDto[];
+}
+
+export interface SweepEphemeralRequestDto {
+  addressIndex: number;
+  destinationPrivateAddress?: string | null;
+}
+
+export interface SweepEphemeralResponseDto {
+  addressIndex: number;
+  ephemeralAddress: string;
+  sweptTokenSymbol: string;
+  sweptAmountDecimal: string;
+  destinationPrivateAddress: string;
+  txHash: string;
+  status: string;
+}
+
+export interface PrivacyAuditReportDto {
+  chainId: number;
+  auditedAtUnix: number;
+  stateFileEncryptedV2: boolean;
+  statePermissionsOctal: string;
+  opaqueStateFilename: boolean;
+  artifactsVerifiedCount: number;
+  artifactsTotalPinned: number;
+  tamperedArtifactPaths: string[];
+  rpcQuorumCount: number;
+  rpcQuorumAgreed: boolean;
+  chainlinkLive: boolean;
+  ethUsdPrice: string | null;
+  usdcUsdPrice: string | null;
+  oracleAgeSeconds: number | null;
+  poiPosture: string;
+  tlsResumptionDisabled: boolean;
+  ephemeralVaultCount: number;
+  ephemeralReuseCount: number;
+  mainEoaCollisionCount: number;
+  consumedQuoteCount: number;
+}
+
+export interface PrivacyAuditResponseDto {
+  status: string;
+  reason: string | null;
+  report: PrivacyAuditReportDto | null;
 }

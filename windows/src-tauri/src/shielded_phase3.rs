@@ -817,6 +817,24 @@ pub struct PrivateSwapExecuteResponseDto {
     pub status: String,
     #[serde(alias = "submitted_at_unix")]
     pub submitted_at_unix: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "destination_deposit_address"
+    )]
+    pub destination_deposit_address: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "activation_tx_hash"
+    )]
+    pub activation_tx_hash: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "activation_status"
+    )]
+    pub activation_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1288,6 +1306,14 @@ pub struct PrivateAiFundQuoteRequestDto {
     pub max_slippage_bps: i32,
     #[serde(default = "default_true", alias = "require_isolated_tor_circuit")]
     pub require_isolated_tor_circuit: bool,
+    /// Optional Phase 4 destination deposit address (EIP-55, distinct from main EOA)
+    /// for automatic provider activation after ephemeral vault funding.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "destination_deposit_address"
+    )]
+    pub destination_deposit_address: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1334,12 +1360,21 @@ pub struct PrivateAiFundQuoteDto {
     pub privacy_guarantees: Vec<String>,
     #[serde(default, alias = "residual_risks")]
     pub residual_risks: Vec<String>,
+    /// Optional Phase 4 provider deposit address bound as field #25 when non-empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "destination_deposit_address"
+    )]
+    pub destination_deposit_address: Option<String>,
 }
 
 impl PrivateAiFundQuoteDto {
-    /// Canonical SHA-256 hex digest matching macOS Phase 3A (`cloak.private_ai_fund_quote.v1`).
+    /// Canonical SHA-256 hex digest matching macOS Phase 3A & Phase 4B (`cloak.private_ai_fund_quote.v1`).
+    /// Keeps the exact 24-field vector when `destination_deposit_address` is absent/empty, and
+    /// appends `destination_deposit_address.to_ascii_lowercase()` as field #25 when present.
     pub fn compute_canonical_sha256(&self) -> String {
-        let fields = [
+        let mut fields = vec![
             "cloak.private_ai_fund_quote.v1".to_string(),
             self.quote_id.clone(),
             self.target.as_str().to_string(),
@@ -1371,6 +1406,14 @@ impl PrivateAiFundQuoteDto {
             self.chainlink_oracle.round_id.clone().unwrap_or_default(),
             self.expires_at_unix.to_string(),
         ];
+        if let Some(dest) = self
+            .destination_deposit_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            fields.push(dest.to_ascii_lowercase());
+        }
         let payload = fields.join(CANONICAL_FIELD_SEPARATOR);
         hex::encode(Sha256::digest(payload.as_bytes()))
     }
@@ -1421,6 +1464,24 @@ pub struct PrivateAiFundExecuteResponseDto {
     pub status: String,
     #[serde(alias = "submitted_at_unix")]
     pub submitted_at_unix: i64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "destination_deposit_address"
+    )]
+    pub destination_deposit_address: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "activation_tx_hash"
+    )]
+    pub activation_tx_hash: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "activation_status"
+    )]
+    pub activation_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1565,6 +1626,54 @@ pub fn verify_private_ai_fund_quote(
             &mut reasons,
             "invalid_eip55_address",
             format!("Invalid or bad EIP-55 checksum for sourceTokenAddress ({addr})."),
+        );
+    }
+
+    // 4b. Optional Phase 4 destinationDepositAddress validation (strict EIP-55, != main EOA, matches request).
+    if let Some(dest) = quote
+        .destination_deposit_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(norm_dest) = normalize_eip55_address(dest, false) {
+            if known_public_eoas.contains(&norm_dest) {
+                push_reason(
+                    &mut reasons,
+                    "destination_deposit_matches_public_eoa",
+                    "Refused: destination deposit address matches one of your public wallet addresses.",
+                );
+            }
+            if let Some(req_dest) = request
+                .destination_deposit_address
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !dest.eq_ignore_ascii_case(req_dest)
+            {
+                push_reason(
+                    &mut reasons,
+                    "destination_deposit_mismatch",
+                    "Quote destination deposit address does not match the requested provider deposit address.",
+                );
+            }
+        } else {
+            push_reason(
+                &mut reasons,
+                "invalid_eip55_address",
+                format!("Invalid or bad EIP-55 checksum for destinationDepositAddress ({dest})."),
+            );
+        }
+    } else if let Some(req_dest) = request
+        .destination_deposit_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        push_reason(
+            &mut reasons,
+            "destination_deposit_mismatch",
+            format!("Quote omitted requested destinationDepositAddress ({req_dest})."),
         );
     }
 
@@ -1979,6 +2088,7 @@ mod tests {
             source_amount_decimal: "25".to_string(),
             max_slippage_bps: 50,
             require_isolated_tor_circuit: true,
+            destination_deposit_address: None,
         }
     }
 
@@ -2017,6 +2127,7 @@ mod tests {
                 "Exact deposit timing and amount remain visible on the public Base destination."
                     .to_string(),
             ],
+            destination_deposit_address: None,
         };
         q.exact_quote_sha256 = q.compute_canonical_sha256();
         q
@@ -2325,6 +2436,58 @@ mod tests {
             reopened
                 .used_ephemeral_addresses()
                 .contains(&FRESH_EPHEMERAL.to_ascii_lowercase())
+        );
+
+        // Phase 4: destinationDepositAddress appends field #25 to canonical hash and refuses main EOA.
+        let provider_deposit = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
+        let hash_24 = good.compute_canonical_sha256();
+        let mut req_p4 = sample_ai_request();
+        req_p4.destination_deposit_address = Some(provider_deposit.to_string());
+        let mut quote_p4 = good.clone();
+        quote_p4.destination_deposit_address = Some(provider_deposit.to_string());
+        let hash_25 = quote_p4.compute_canonical_sha256();
+        assert_ne!(hash_24, hash_25);
+        quote_p4.exact_quote_sha256 = hash_25;
+        let ok_p4 = verify_private_ai_fund_quote(
+            &quote_p4,
+            &req_p4,
+            CoreSecurityProfile::PrivateCloud,
+            true,
+            &empty,
+            &public_eoas,
+            &empty,
+            now,
+            AiFundVerificationPolicy::default(),
+        );
+        assert!(
+            ok_p4.approved,
+            "unexpected Phase 4 rejection: {:?}",
+            ok_p4.reasons
+        );
+
+        // Colliding destinationDepositAddress with user's public EOA is refused fail-closed.
+        let mut req_eoa = sample_ai_request();
+        req_eoa.destination_deposit_address = Some(USER_PUBLIC_EOA.to_string());
+        let mut quote_eoa = good.clone();
+        quote_eoa.destination_deposit_address = Some(USER_PUBLIC_EOA.to_string());
+        quote_eoa.exact_quote_sha256 = quote_eoa.compute_canonical_sha256();
+        let bad_p4 = verify_private_ai_fund_quote(
+            &quote_eoa,
+            &req_eoa,
+            CoreSecurityProfile::PrivateCloud,
+            true,
+            &empty,
+            &public_eoas,
+            &empty,
+            now,
+            AiFundVerificationPolicy::default(),
+        );
+        assert!(!bad_p4.approved);
+        assert!(
+            bad_p4
+                .reasons
+                .iter()
+                .any(|r| r.code == "destination_deposit_matches_public_eoa")
         );
     }
 }

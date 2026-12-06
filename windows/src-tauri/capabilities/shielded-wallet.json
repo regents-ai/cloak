@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "shielded-wallet",
-  "description": "Least-privilege permissions for the dev-gated Shielded Wallet workspace (multi-chain, Private Swaps, and 1-click Fund Private AI) in the main window. Sidecar execution, fail-closed quote verification, DPAPI vault I/O, and redacted export writing stay strictly inside Rust.",
+  "description": "Least-privilege permissions for the dev-gated Shielded Wallet workspace (multi-chain, Private Swaps, 1-click Fund Private AI, USB-only hardware custody, ephemeral vault sweep, and live privacy self-audit) in the main window. Sidecar execution, USB HID enumeration, fail-closed quote verification, DPAPI vault I/O, and redacted export writing stay strictly inside Rust.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",
