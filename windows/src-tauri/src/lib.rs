@@ -366,9 +366,20 @@ impl CloakRuntime {
         self.data_dir.join("wallet").join("tempo-deposit.json")
     }
 
+    /// The Boundless deposit as the sender last reported it; its `null` means
+    /// there is none.
     fn load_tempo_deposit(&self) -> Option<Value> {
         let bytes = fs::read(self.tempo_deposit_path()).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        serde_json::from_slice(&bytes).ok().filter(|deposit: &Value| !deposit.is_null())
+    }
+
+    /// Forgets the Boundless deposit once the network shows it closed, only
+    /// if it is still `previous`, so a deposit a chat has just opened stays
+    /// (`DepositStore.forgetIfUnchanged`).
+    fn forget_tempo_deposit_if_unchanged(&self, previous: &Value) {
+        if self.load_tempo_deposit().as_ref() == Some(previous) {
+            let _ = storage::write_owner_only_atomically(&self.tempo_deposit_path(), b"null");
+        }
     }
 
     fn active_tor_socks(&self) -> Option<SocketAddr> {
@@ -1086,9 +1097,14 @@ impl CloakRuntime {
         {
             if let Some(ref tempo_addr) = addresses.tempo {
                 let deposit = self.load_tempo_deposit();
-                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit).await {
+                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit.clone()).await {
                     inputs.boundless_wallet_micro_usd = snap.balance_micro_usd;
                     inputs.boundless_deposit_micro_usd = snap.deposit_remaining_micro_usd;
+                    if snap.deposit_gone
+                        && let Some(previous) = &deposit
+                    {
+                        self.forget_tempo_deposit_if_unchanged(previous);
+                    }
                 }
             }
             if let Some(ref base_addr) = addresses.base

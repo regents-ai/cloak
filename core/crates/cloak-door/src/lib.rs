@@ -37,7 +37,8 @@ pub use sender::{
     CircleGatewayTransferReceipt, SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP,
     SENDER_FRAME_KEPT, SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN,
     SENDER_MAX_FRAME_BYTES, SenderSidecarClient, TempoWalletSnapshot, ValidatedBridgeExecution,
-    VeniceTopUpReceipt, VeniceWalletBalance, exchange_sender_frames, read_wire_frame,
+    VeniceStop, VeniceStopKind, VeniceTopUp, VeniceWalletBalance, exchange_sender_frames,
+    fresh_64_hex_identity, is_nonzero_evm_address, read_wire_frame, recommended_gateway_max_fee,
     write_wire_frame,
 };
 pub use server::{
