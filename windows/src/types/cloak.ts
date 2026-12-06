@@ -128,6 +128,8 @@ export interface AppStateSnapshot {
   welcomed: boolean;
   /** Venice's Anonymous models are listed beside its Private and TEE ones. */
   veniceAllTiers: boolean;
+  /** How a new Venice chat is paid. */
+  venicePays: VenicePays;
   /** How long a passed NEAR hardware check is used again. */
   proofFreshness: ProofFreshness;
   /** How long the built-in model may go unused before it leaves memory. */
@@ -304,6 +306,8 @@ export interface ChatTurnRequest {
   continued?: boolean;
   /** The fingerprint `reviewChatTurn` gave; a cloud request that no longer matches it is not sent. */
   reviewed?: string;
+  /** How this chat's Venice turns are paid, kept from its first Venice turn; none takes the setting. */
+  pays?: VenicePays;
 }
 
 /** One earlier message of a reviewed request, as the provider receives it. */
@@ -413,6 +417,9 @@ export interface DiscoveredLocalServerDto {
 
 /** The Mac's Quick, Standard and Thorough. */
 export type ResponseEffort = "low" | "medium" | "high";
+
+/** What pays for a Venice chat: the Venice wallet's USDC on Base, or a saved Venice API key (the Mac's `VeniceChat.Pays`). */
+export type VenicePays = "wallet" | "key";
 
 /** How long a passed NEAR hardware check is used again before NEAR is checked anew. */
 export type ProofFreshness = "everyMessage" | "tenMinutes" | "oneHour";

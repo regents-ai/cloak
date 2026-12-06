@@ -64,6 +64,7 @@ import {
   type StopPart,
   type Stop,
   type TokenCounts,
+  type VenicePays,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
@@ -229,11 +230,16 @@ const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: 
 ];
 
 /** A suggested provider and what it gives, as the Mac's suggestions name it (`SmartPrivateRouter.swift:62`). */
-const SUGGESTED_PROVIDER: Record<CloudRoute, string> = {
+const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   near: "NEAR TEE · Hardware-attested TEE",
-  venice: "Venice · Zero-retention · Venice API key",
   tempo: "Boundless · Tempo USDC.e",
   zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
+};
+
+/** Venice as a suggestion, by how a new Venice chat is paid (`ChatView.swift:3615`). */
+const SUGGESTED_VENICE: Record<VenicePays, string> = {
+  wallet: "Venice · Zero-retention · Base USDC",
+  key: "Venice · Zero-retention · Venice API key",
 };
 
 /** A turn ready to send: the question shown in the chat and its request. */
@@ -572,6 +578,8 @@ export function ChatView({
     (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? pickedRoute;
   // A cloud chat also keeps its model on each provider. Local AI can change model mid-chat.
   const chatModel = route === "local" ? undefined : messages.filter((m) => m.route === route).at(-1)?.model;
+  // A Venice chat is paid as its first Venice turn was; until then, as the setting says (`VeniceMode.swift:205`).
+  const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays;
   /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. */
   const [switching, setSwitching] = useState<{
     draft: DraftTurn;
@@ -1522,6 +1530,7 @@ export function ChatView({
         text: resp.reply,
         route: resp.route,
         model: resp.model,
+        pays: resend.pays,
         blocked: resp.blocked,
         secretKinds: resp.secretKinds,
         entitiesMasked: resp.entitiesMasked,
@@ -1597,6 +1606,7 @@ export function ChatView({
       setError({ chat: chat.id, text: model.stop });
       return null;
     }
+    const pays = route === "venice" ? venicePays : undefined;
     return {
       question: {
         id: crypto.randomUUID(),
@@ -1604,9 +1614,10 @@ export function ChatView({
         text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
         route,
         model,
+        pays,
         attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
       },
-      resend: { route, model, prompt: trimmed, allowScrubAndSend, attachments: files },
+      resend: { route, model, prompt: trimmed, allowScrubAndSend, attachments: files, pays },
     };
   };
 
@@ -1641,7 +1652,9 @@ export function ChatView({
     if (opened === null) return;
     setPickedRoute(held.draft.resend.route);
     emptyComposer();
-    void ask(opened, held.draft.resend, held.draft.question, [], true, false);
+    // The new chat is paid as a new Venice chat is, not as the one it left.
+    const pays = held.draft.resend.route === "venice" ? state.venicePays : undefined;
+    void ask(opened, { ...held.draft.resend, pays }, { ...held.draft.question, pays }, [], true, false);
   };
 
   /** Send All Thread Context: the whole chat goes to the new provider, through the Privacy Shield like every turn (`Chat.swift:1067`). */
@@ -2797,7 +2810,9 @@ export function ChatView({
               suggestion === undefined
                 ? "Checking…"
                 : suggestion.ready
-                  ? SUGGESTED_PROVIDER[suggestion.route]
+                  ? suggestion.route === "venice"
+                    ? SUGGESTED_VENICE[state.venicePays]
+                    : SUGGESTED_PROVIDER[suggestion.route]
                   : `Add funds or a NEAR API key to use ${label.toLowerCase()} cloud routing.`;
             return (
               <button

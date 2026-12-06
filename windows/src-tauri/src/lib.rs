@@ -51,9 +51,9 @@ use cloak_core::{
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
     LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
-    NearSidecarClient, SenderSidecarClient, Tokens, ValidatedBridgeExecution, VeniceClient,
-    ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
-    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
+    NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens, ValidatedBridgeExecution,
+    VeniceClient, ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server,
+    locate_near_sidecar, locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -83,7 +83,7 @@ use crate::contract::{
     SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
     SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
     VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto, VaultWalletDto,
-    VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
+    VaultWalletKind, VeniceConnectionCheckDto, VenicePays, WireOutcome, normalize_bridge_status,
     parse_network_id, takes_response_effort,
 };
 use crate::control::{Control, Part};
@@ -582,6 +582,7 @@ impl CloakRuntime {
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
             venice_all_tiers: cfg.venice_all_tiers,
+            venice_pays: cfg.venice_pays,
             proof_freshness: cfg.proof_freshness,
             free_memory: cfg.free_memory,
             quick_bar_shortcut: cfg.quick_bar_shortcut.clone(),
@@ -682,18 +683,20 @@ impl CloakRuntime {
     }
 
     /// The cloud providers that can answer now, as the Mac's
-    /// `privateCloudAvailability` (`Chat.swift:920`): NEAR and Venice with
-    /// their keys saved, Boundless once a read of its wallet shows a deposit
+    /// `privateCloudAvailability` (`Chat.swift:920`): NEAR with its key saved,
+    /// Venice with its key saved or its wallet held and allowed to pay, as
+    /// Pay with says, Boundless once a read of its wallet shows a deposit
     /// to pay from or enough for a new one, zkAPI once a read of its payer
     /// shows a deposit ready or settling. The wallets are read only where
     /// Wallet Balances reads them.
     async fn ready_cloud_providers(&self) -> Result<Vec<cloak_core::DoorRoute>, AppError> {
         let cfg = self.door_state.config();
-        let (has_near_key, has_venice_key, tempo_address) = {
+        let (has_near_key, has_venice_key, venice_wallet_held, tempo_address) = {
             let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
             (
                 guard.has_near_key(),
                 guard.has_venice_key(),
+                guard.wallet_address_for_kind(WalletKind::Venice).is_some(),
                 guard
                     .wallet_address_for_kind(WalletKind::Tempo)
                     .map(str::to_string),
@@ -703,7 +706,14 @@ impl CloakRuntime {
         if has_near_key {
             ready.push(cloak_core::DoorRoute::Near);
         }
-        if has_venice_key {
+        let venice_ready = match cfg.venice_pays {
+            VenicePays::Key => has_venice_key,
+            VenicePays::Wallet => {
+                venice_wallet_held
+                    && funds::ensure_token_wallet(&cfg, self.active_tor_socks().is_some()).is_ok()
+            }
+        };
+        if venice_ready {
             ready.push(cloak_core::DoorRoute::Venice);
         }
         if let Some(address) = tempo_address
@@ -816,6 +826,7 @@ impl CloakRuntime {
     /// (`AppSettings.restore`, `RegentsCloak/AppSettings.swift:1553`), but the door's
     /// port, which `move_door` changes. Chat's model for each provider but NEAR stays,
     /// as the Mac keeps its Venice and V models, and so does the welcome tour's mark.
+    /// How Venice chats are paid stays, as on the Mac.
     /// Saved projects stay, as on the Mac; which one is active does not. The wallet
     /// terms someone accepted stay accepted, as on the Mac.
     /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
@@ -838,6 +849,7 @@ impl CloakRuntime {
                 quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
                 offline_data_levels: std::mem::take(&mut cfg.offline_data_levels),
                 deposit_expires: cfg.deposit_expires,
+                venice_pays: cfg.venice_pays,
                 ..CloakConfig::default()
             };
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
@@ -1195,7 +1207,7 @@ impl CloakRuntime {
         let mut inputs = ChainBalanceInputs {
             profile,
             venice_key_saved: has_venice_key,
-            venice_uses_key: has_venice_key,
+            venice_uses_key: cfg.venice_pays == VenicePays::Key,
             near_key_saved: has_near_key,
             ..Default::default()
         };
@@ -2440,6 +2452,23 @@ async fn set_venice_all_tiers(
     Ok(snapshot)
 }
 
+/// Sets how new Venice chats are paid: the Venice wallet or the saved key. A chat
+/// already begun keeps its own choice (the Mac's `venicePays`).
+#[tauri::command]
+async fn set_venice_pays(
+    pays: VenicePays,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.venice_pays = pays;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
 /// Sets how long a passed NEAR hardware check is used again before NEAR is
 /// checked anew, for Chat, Verify, briefs and connected apps (the Mac's
 /// `proofFreshness`).
@@ -3020,6 +3049,8 @@ struct CloudRequest {
     restores: bool,
     sent: SentRequestDto,
     fingerprint: String,
+    /// How a Venice turn is paid: the chat's own choice, else the setting.
+    pays: VenicePays,
 }
 
 /// Builds the cloud request for a prepared turn: its messages, then the body
@@ -3061,7 +3092,8 @@ fn prepare_cloud_request(
                 other => AppError::InvalidInput(other.to_string()),
             })?;
 
-    let (spending_method, spending_detail) = request.route.spending();
+    let pays = request.pays.unwrap_or(cfg.venice_pays);
+    let (spending_method, spending_detail) = request.route.spending(pays);
     let mut note_files: Vec<String> = Vec::new();
     for hit in &turn.rag_hits {
         if !note_files.contains(&hit.relative_path) {
@@ -3102,13 +3134,15 @@ fn prepare_cloud_request(
         restores: shield_policy.mask_entities,
         sent,
         fingerprint,
+        pays,
     })
 }
 
 /// What a reviewed request is held to at sending: its route, whether it goes
-/// over Tor, and every byte of the body the provider receives.
+/// over Tor, what pays for it, and every byte of the body the provider receives.
 fn request_fingerprint(sent: &SentRequestDto, body: &[u8]) -> String {
-    let mut bytes = format!("{:?} {}\n", sent.route, sent.via_tor).into_bytes();
+    let mut bytes =
+        format!("{:?} {} {}\n", sent.route, sent.via_tor, sent.spending_method).into_bytes();
     bytes.extend_from_slice(body);
     sha256_hex(&bytes)
 }
@@ -3331,6 +3365,7 @@ async fn answer_chat_turn(
         redaction_map,
         restores,
         sent: sent_request,
+        pays,
         ..
     } = prepared;
     let requested_model = request.model.clone();
@@ -3475,18 +3510,14 @@ async fn answer_chat_turn(
             }
         }
         DoorRoute::Venice => {
-            let venice_key = runtime
-                .credentials
-                .lock()
-                .map_err(|_| AppError::StateLock)?
-                .venice_api_key()
-                .map(str::to_string);
-
             let mut g = vec![if fw.token_tor {
                 "Tor SOCKS5 routing enforced".to_string()
             } else {
                 "Direct HTTPS zero-retention rail".to_string()
             }];
+            if pays == VenicePays::Wallet {
+                g.push("Pays per prompt in USDC on Base".to_string());
+            }
             if masked_count > 0 {
                 g.push(format!("{masked_count} detail(s) alias-masked"));
             }
@@ -3494,73 +3525,156 @@ async fn answer_chat_turn(
                 g.push(format!("{} local citation(s)", cites.len()));
             }
 
-            match venice_key {
-                Some(key) => {
-                    let client = VeniceClient::new(fw.token_tor)
-                        .with_tor_socks_override(managed_tor_socks);
-                    // Pieces are shown restored; one that ends inside a masked
-                    // name waits until the name is whole.
-                    let mut shown = StreamingUnscrubber::new(redaction_map.clone());
-                    let asked = unless_stopped(&stopped, async {
-                        announce_sending();
-                        client
-                            .stream_chat_completions(&key, &requested_model, &body, |piece| {
-                                let safe = if restores {
-                                    shown.push(piece)
-                                } else {
-                                    piece.to_string()
-                                };
-                                if !safe.is_empty() {
-                                    let _ = on_reply.send(safe);
-                                }
-                            })
-                            .await
-                    });
-                    match asked.await {
-                        None => stopped_reply("Direct Venice", g),
-                        Some(Ok(raw)) => {
-                            let (answer, restored_count) = if restores {
-                                redaction_map.restore_counting(&raw.text)
-                            } else {
-                                (raw.text, 0)
-                            };
-                            CloudReply {
-                                tokens: raw.tokens,
-                                restored_count: restored_count as u32,
-                                ..CloudReply::completed(
-                                    "Direct Venice",
-                                    &requested_model,
-                                    Some(answer).filter(|text| !text.trim().is_empty()),
-                                    None,
-                                    None,
+            let client =
+                VeniceClient::new(fw.token_tor).with_tor_socks_override(managed_tor_socks);
+            // Pieces are shown restored; one that ends inside a masked
+            // name waits until the name is whole.
+            let mut shown = StreamingUnscrubber::new(redaction_map.clone());
+            let mut show = |piece: &str| {
+                let safe = if restores {
+                    shown.push(piece)
+                } else {
+                    piece.to_string()
+                };
+                if !safe.is_empty() {
+                    let _ = on_reply.send(safe);
+                }
+            };
+            let answered = |raw: StreamedReply, g: Vec<String>| {
+                let (answer, restored_count) = if restores {
+                    redaction_map.restore_counting(&raw.text)
+                } else {
+                    (raw.text, 0)
+                };
+                CloudReply {
+                    tokens: raw.tokens,
+                    restored_count: restored_count as u32,
+                    ..CloudReply::completed(
+                        "Direct Venice",
+                        &requested_model,
+                        Some(answer).filter(|text| !text.trim().is_empty()),
+                        None,
+                        None,
+                        g,
+                    )
+                }
+            };
+
+            match pays {
+                VenicePays::Key => {
+                    let venice_key = runtime
+                        .credentials
+                        .lock()
+                        .map_err(|_| AppError::StateLock)?
+                        .venice_api_key()
+                        .map(str::to_string);
+                    match venice_key {
+                        Some(key) => {
+                            let asked = unless_stopped(&stopped, async {
+                                announce_sending();
+                                client
+                                    .stream_chat_completions(
+                                        &key,
+                                        &requested_model,
+                                        &body,
+                                        &mut show,
+                                    )
+                                    .await
+                            });
+                            match asked.await {
+                                None => stopped_reply("Direct Venice", g),
+                                Some(Ok(raw)) => answered(raw, g),
+                                Some(Err(err)) => CloudReply::failed(
+                                    ChatTurnFailure::MayHaveSent,
+                                    if err.code == "venice_other_model" {
+                                        err.message
+                                    } else {
+                                        format!(
+                                            "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+                                            err.message
+                                        )
+                                    },
                                     g,
-                                )
+                                    format!("Venice error ({})", err.code),
+                                ),
                             }
                         }
-                        Some(Err(err)) => CloudReply::failed(
-                            ChatTurnFailure::MayHaveSent,
-                            if err.code == "venice_other_model" {
-                                err.message
-                            } else {
-                                format!(
-                                    "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
-                                    err.message
-                                )
-                            },
+                        None => CloudReply::failed(
+                            ChatTurnFailure::NotSent,
+                            format!(
+                                "Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: \"{}\"",
+                                truncate_preview(&scrub.scrubbed, 160)
+                            ),
                             g,
-                            format!("Venice error ({})", err.code),
+                            "Venice API key required".to_string(),
                         ),
                     }
                 }
-                None => CloudReply::failed(
-                    ChatTurnFailure::NotSent,
-                    format!(
-                        "Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: \"{}\"",
-                        truncate_preview(&scrub.scrubbed, 160)
-                    ),
-                    g,
-                    "Venice API key required".to_string(),
-                ),
+                // The Mac's wallet send (`VeniceMode.send`, `Venice.ask`): the
+                // wallet terms, a profile that allows Venice and Tor when it is
+                // on, then the wallet, then a sign-in for this one request,
+                // signed by Cloak's payment helper. The key never leaves it.
+                VenicePays::Wallet => {
+                    funds::ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+                    let wallet = {
+                        let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
+                        guard
+                            .wallet_address_for_kind(WalletKind::Venice)
+                            .zip(guard.wallet_private_key_for_kind(WalletKind::Venice))
+                            .map(|(a, k)| (a.to_string(), k.to_string()))
+                    };
+                    match wallet {
+                        None => CloudReply::failed(
+                            ChatTurnFailure::NotSent,
+                            "Create a Venice wallet in Private Cloud.".to_string(),
+                            g,
+                            "Venice wallet required".to_string(),
+                        ),
+                        Some((address, mut key)) => {
+                            let out = match runtime.ensure_sender_client().await {
+                                Ok(sender) => {
+                                    let asked = unless_stopped(&stopped, async {
+                                        let sign_in = sender
+                                            .venice_sign_in(&key, &address, &client.chat_url())
+                                            .await?;
+                                        announce_sending();
+                                        client
+                                            .stream_wallet_chat_completions(
+                                                &sign_in,
+                                                &requested_model,
+                                                &body,
+                                                &mut show,
+                                            )
+                                            .await
+                                    });
+                                    match asked.await {
+                                        None => stopped_reply("Direct Venice", g),
+                                        Some(Ok(raw)) => answered(raw, g),
+                                        Some(Err(stop)) => CloudReply::failed(
+                                            if stop.sent {
+                                                ChatTurnFailure::MayHaveSent
+                                            } else {
+                                                ChatTurnFailure::NotSent
+                                            },
+                                            format!("{}: {}", stop.kind.title(), stop.kind.words()),
+                                            g,
+                                            format!("Venice wallet stopped ({})", stop.detail),
+                                        ),
+                                    }
+                                }
+                                Err(_) => CloudReply::failed(
+                                    ChatTurnFailure::NotSent,
+                                    "Cloak's payment helper did not start. Restart Cloak, then try again."
+                                        .to_string(),
+                                    g,
+                                    "Payment helper did not start".to_string(),
+                                ),
+                            };
+                            wipe_secret_string(&mut key);
+                            out
+                        }
+                    }
+                }
             }
         }
         DoorRoute::Tempo => {
@@ -6179,6 +6293,7 @@ pub fn run() {
             reset_spend_ledger,
             set_door_model,
             set_venice_all_tiers,
+            set_venice_pays,
             set_proof_freshness,
             restore_defaults,
             mark_welcomed,
@@ -6688,6 +6803,7 @@ mod tests {
             use_rag: false,
             continued: false,
             reviewed: None,
+            pays: None,
         }
     }
 
@@ -6971,6 +7087,41 @@ mod tests {
                 && !message.content.contains("dev@acme.example")
         }));
         assert!(!matches_review(&carried, &to_boundless));
+
+        // A Venice chat is paid as it chose, else as the setting says, and a
+        // review made for one payment never sends by the other.
+        let by_key = ChatTurnRequest {
+            route: DoorRoute::Venice,
+            pays: Some(VenicePays::Key),
+            ..request.clone()
+        };
+        let key_review = prepare(&by_key, &cfg).await;
+        assert_eq!(key_review.pays, VenicePays::Key);
+        let by_wallet = ChatTurnRequest {
+            pays: Some(VenicePays::Wallet),
+            reviewed: Some(key_review.fingerprint.clone()),
+            ..by_key.clone()
+        };
+        let wallet_sending = prepare(&by_wallet, &cfg).await;
+        assert_eq!(wallet_sending.pays, VenicePays::Wallet);
+        assert_eq!(wallet_sending.body, key_review.body);
+        assert!(!matches_review(&by_wallet, &wallet_sending));
+        let unchosen = ChatTurnRequest {
+            pays: None,
+            ..by_key.clone()
+        };
+        assert_eq!(prepare(&unchosen, &cfg).await.pays, VenicePays::Wallet);
+        let mut keyed = cfg.clone();
+        keyed.venice_pays = VenicePays::Key;
+        assert_eq!(prepare(&unchosen, &keyed).await.pays, VenicePays::Key);
+
+        // Under Local PC only, a wallet-paid Venice turn stops before anything is built.
+        let mut local_only = cfg.clone();
+        local_only.set_security_profile(cloak_core::SecurityProfile::LocalOnly);
+        assert!(matches!(
+            prepare_turn(&by_wallet, &local_only, &rt).await,
+            Err(AppError::SecurityProfileBlocked(_))
+        ));
     }
 
     #[tokio::test]

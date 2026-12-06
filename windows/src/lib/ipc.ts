@@ -84,6 +84,7 @@ import type {
   VerifyReceiptBundleResultDto,
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
+  VenicePays,
   VeniceTopUpOutcome,
   VoiceNoteDto,
   VoiceNoteInputDto,
@@ -414,12 +415,17 @@ const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
 };
 
 /** How each route pays for a turn, as the back end words it. */
-const PREVIEW_SPENDING: Record<DoorRoute, [string, string]> = {
+const PREVIEW_SPENDING: Record<Exclude<DoorRoute, "venice">, [string, string]> = {
   local: ["None", "Answered on this PC."],
   near: ["NEAR API key", "Billed to your configured NEAR AI account."],
-  venice: ["Venice API key", "Billed to your configured Venice key."],
   tempo: ["Tempo USDC.e wallet (Boundless)", "Paid per request from your local Tempo deposit."],
   zkapi: ["Ethereum ETH deposit (zkAPI)", "Fresh one-time ZK ticket per turn from your zkAPI deposit."],
+};
+
+/** How a Venice turn pays, by the chat's choice, as the back end words it. */
+const PREVIEW_VENICE_SPENDING: Record<VenicePays, [string, string]> = {
+  key: ["Venice API key", "Billed to your configured Venice key."],
+  wallet: ["Base USDC wallet (Venice)", "Paid per request from your local Base USDC balance."],
 };
 
 /** Each provider's model list as the provider answers it, with entries Chat leaves out. */
@@ -727,6 +733,7 @@ class BrowserMockBackend {
       responseEffort: "medium",
       welcomed: false,
       veniceAllTiers: false,
+      venicePays: "wallet",
       proofFreshness: "tenMinutes",
       freeMemory: "fifteenMinutes",
       quickBarShortcut: "Alt+Space",
@@ -1442,6 +1449,11 @@ class BrowserMockBackend {
     return this.recompute();
   }
 
+  setVenicePays(pays: VenicePays): AppStateSnapshot {
+    this.state.venicePays = pays;
+    return this.recompute();
+  }
+
   setProofFreshness(freshness: ProofFreshness): AppStateSnapshot {
     this.state.proofFreshness = freshness;
     return this.recompute();
@@ -1456,6 +1468,7 @@ class BrowserMockBackend {
       ...new BrowserMockBackend().state,
       welcomed: this.state.welcomed,
       chatModels,
+      venicePays: this.state.venicePays,
       spendPolicy: this.state.spendPolicy,
       spendSnapshot: this.state.spendSnapshot,
     };
@@ -1863,12 +1876,18 @@ class BrowserMockBackend {
       }
     }
 
-    // Preview failures: Direct Venice without a saved key stops before sending; with a
-    // key while Tor routing is on and Tor is stopped, the request fails after it goes out.
+    // Preview failures: Direct Venice without what pays for it (the Venice wallet, or a saved
+    // key) stops before sending; with it while Tor routing is on and Tor is stopped, the
+    // request fails after it goes out.
+    const venicePays = request.pays ?? this.state.venicePays;
+    const veniceUnpaid =
+      venicePays === "key"
+        ? !this.credentialsStatus.hasVeniceKey
+        : !this.vaultWallets.some((w) => w.kind === "venice");
     const veniceFailure: ChatTurnFailure | null =
       request.route !== "venice"
         ? null
-        : !this.credentialsStatus.hasVeniceKey
+        : veniceUnpaid
           ? "notSent"
           : fw.tokenTor && this.phase3Status.torState !== "running"
             ? "mayHaveSent"
@@ -1879,7 +1898,10 @@ class BrowserMockBackend {
         id,
         route: request.route,
         model: request.model,
-        reply: `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`,
+        reply:
+          venicePays === "key"
+            ? `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`
+            : "Create a Venice wallet in Private Cloud.",
         blocked: false,
         blockReason: null,
         secretsDetected: scrub.secretCount,
@@ -2133,7 +2155,10 @@ class BrowserMockBackend {
   private sentRequestFor(request: ChatTurnRequest, scrub: ScrubPreviewResult): SentRequest {
     const fw = this.state.firewallSnapshot;
     const scrubSecrets = Boolean(request.allowScrubAndSend) && scrub.secretCount > 0;
-    const [spendingMethod, spendingDetail] = PREVIEW_SPENDING[request.route];
+    const [spendingMethod, spendingDetail] =
+      request.route === "venice"
+        ? PREVIEW_VENICE_SPENDING[request.pays ?? this.state.venicePays]
+        : PREVIEW_SPENDING[request.route];
     return {
       turnId: request.turnId,
       sentAt: new Date().toISOString(),
@@ -3525,6 +3550,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_venice_all_tiers", { on })
       : Promise.resolve(mock.setVeniceAllTiers(on)),
+
+  /** Sets how new Venice chats are paid; a chat already begun keeps its own choice. */
+  setVenicePays: (pays: VenicePays): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_venice_pays", { pays })
+      : Promise.resolve(mock.setVenicePays(pays)),
 
   /** Sets how long a passed NEAR hardware check is used again. */
   setProofFreshness: (freshness: ProofFreshness): Promise<AppStateSnapshot> =>

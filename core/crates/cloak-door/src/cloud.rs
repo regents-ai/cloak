@@ -18,7 +18,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
-use crate::sender::SenderSidecarClient;
+use crate::sender::{SenderSidecarClient, VENICE_WHOLE_LIMIT, VeniceStop, VeniceStopKind};
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
 use crate::zkapi::ZkApiClient;
 
@@ -887,6 +887,80 @@ impl VeniceClient {
             })
     }
 
+    /// Where a chat request goes; a wallet's sign-in is signed for this
+    /// address alone.
+    pub fn chat_url(&self) -> String {
+        format!("{}/chat/completions", self.base_url)
+    }
+
+    /// Asks `model` for a streamed reply paid from the Venice wallet, as
+    /// `stream_chat_completions` does with a key: the request carries
+    /// `sign_in`, the `SIGN-IN-WITH-X` header signed for [`Self::chat_url`],
+    /// and no key. A status other than 200 is read whole for Venice's stop
+    /// (`Venice.ask`). A stop is `sent: false` only when no connection opened.
+    pub async fn stream_wallet_chat_completions(
+        &self,
+        sign_in: &str,
+        model: &str,
+        openai_body: &[u8],
+        on_text: impl FnMut(&str),
+    ) -> Result<StreamedReply, VeniceStop> {
+        let (http, _) = self.build_http_client().map_err(|_| {
+            VeniceStop::new(VeniceStopKind::Unreachable, false, "no way to reach Venice")
+        })?;
+        let mut resp = http
+            .post(self.chat_url())
+            .header("sign-in-with-x", sign_in)
+            .header("Content-Type", "application/json")
+            .body(openai_body.to_vec())
+            .send()
+            .await
+            .map_err(|err| {
+                VeniceStop::new(
+                    VeniceStopKind::Unreachable,
+                    !err.is_connect(),
+                    "the transport did not carry the request",
+                )
+            })?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            let broke_off =
+                || VeniceStop::new(VeniceStopKind::Unreachable, true, "the answer broke off");
+            let mut body = Vec::new();
+            while let Some(piece) = resp.chunk().await.map_err(|_| broke_off())? {
+                body.extend_from_slice(&piece);
+                if body.len() > VENICE_WHOLE_LIMIT {
+                    return Err(VeniceStop::new(
+                        VeniceStopKind::Failed,
+                        true,
+                        "the answer is over a megabyte",
+                    ));
+                }
+            }
+            return Err(VeniceStop::answered(status, &body, true));
+        }
+        read_chat_stream(resp, Some(model), on_text)
+            .await
+            .map_err(|err| match err {
+                ChatStreamError::OtherModel => VeniceStop::new(
+                    VeniceStopKind::OtherModel,
+                    true,
+                    "a chunk named another model",
+                ),
+                ChatStreamError::Unreadable => {
+                    VeniceStop::new(VeniceStopKind::Failed, true, "a chunk did not read")
+                }
+                ChatStreamError::Failed(_) => {
+                    VeniceStop::new(VeniceStopKind::Failed, true, "error in the stream")
+                }
+                ChatStreamError::Unfinished => VeniceStop::new(
+                    VeniceStopKind::Failed,
+                    true,
+                    "the answer ended before [DONE]",
+                ),
+            })
+    }
+
     async fn post_chat(
         &self,
         api_key: &str,
@@ -901,9 +975,8 @@ impl VeniceClient {
             ));
         }
         let (http, _) = self.build_http_client()?;
-        let endpoint = format!("{}/chat/completions", self.base_url);
         let resp = http
-            .post(&endpoint)
+            .post(self.chat_url())
             .header("Authorization", format!("Bearer {key}"))
             .header("Content-Type", "application/json")
             .body(openai_body.to_vec())
@@ -1659,6 +1732,88 @@ mod tests {
             venice_door_list(b"<html>", false).unwrap_err().code,
             "invalid_upstream_response"
         );
+    }
+
+    #[tokio::test]
+    async fn each_venice_payment_carries_only_its_own_credential() {
+        // A fake Venice that records what each chat request carried. A sign-in
+        // it is told to find unfunded gets a bare 402, and one it is told to
+        // turn down gets its challenge for credentials.
+        type Carried = (Option<String>, Option<String>);
+        let seen = Arc::new(Mutex::new(Vec::<Carried>::new()));
+        let record = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/api/v1/chat/completions",
+            post(move |headers: HeaderMap| {
+                let record = Arc::clone(&record);
+                async move {
+                    let header = |name: &str| {
+                        headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+                    };
+                    let carried = (header("authorization"), header("sign-in-with-x"));
+                    record.lock().unwrap().push(carried.clone());
+                    match carried.1.as_deref() {
+                        Some("unfunded") => (StatusCode::PAYMENT_REQUIRED, "{}"),
+                        Some("turned-down") => {
+                            (StatusCode::PAYMENT_REQUIRED, r#"{"authOptions":["x402"]}"#)
+                        }
+                        _ => (
+                            StatusCode::OK,
+                            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        ),
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let venice = VeniceClient::with_base_url(format!("http://{addr}/api/v1"), false);
+        assert_eq!(venice.chat_url(), format!("http://{addr}/api/v1/chat/completions"));
+        let body = br#"{"model":"m","messages":[],"stream":true}"#;
+
+        let by_key = venice
+            .stream_chat_completions("venice-key", "m", body, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(by_key.text, "hi");
+        let by_wallet = venice
+            .stream_wallet_chat_completions("signed", "m", body, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(by_wallet.text, "hi");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (Some("Bearer venice-key".to_string()), None),
+                (None, Some("signed".to_string())),
+            ]
+        );
+
+        // A 402 is "no funds", or "sign-in refused" when it asks for credentials;
+        // either way the request reached Venice.
+        for (sign_in, kind) in [
+            ("unfunded", VeniceStopKind::NoBalance),
+            ("turned-down", VeniceStopKind::SignIn),
+        ] {
+            let stop = venice
+                .stream_wallet_chat_completions(sign_in, "m", body, |_| {})
+                .await
+                .unwrap_err();
+            assert_eq!((stop.kind, stop.sent), (kind, true));
+        }
+
+        // Nothing listening: the wallet's request cannot have left.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let stop = VeniceClient::with_base_url(format!("http://{closed_addr}"), false)
+            .stream_wallet_chat_completions("signed", "m", body, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!((stop.kind, stop.sent), (VeniceStopKind::Unreachable, false));
     }
 
     #[tokio::test]
