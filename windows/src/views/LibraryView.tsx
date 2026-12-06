@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
 import type { RagFolderDto, RagHitDto } from "../types/cloak";
+import OfflineData from "../components/OfflineData";
 
 import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
 
@@ -181,6 +182,7 @@ export default function LibraryView({folders, refresh}: {
     {native && <RecipeDraftView onSaved={async recipe=>{
       setRecipes(await invoke<Recipe[]>("recipe_list")); setRecipeName(recipe.title); setReport([]); setJobResults([]);
     }}/>}
+    <OfflineData folders={folders} refresh={refresh} />
     {failure && <p role="alert">{failure}</p>}
     <p role="status" aria-live="polite">{busy ? "Working…" : status}</p>
   </div>;

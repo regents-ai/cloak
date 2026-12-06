@@ -777,6 +777,46 @@ export interface CoverEntry {
   error?: string;
 }
 
+/** One step on an offline dataset's scale (`offline_data::OfflineTierDto`). */
+export interface OfflineTierDto {
+  level: number;
+  label: string;
+  summary: string;
+  /** Every file up to this scale. */
+  totalBytes: number;
+  /** The files up to this scale not yet on this PC. */
+  missingBytes: number;
+}
+
+/** A dataset download under way (`offline_data::OfflineProgressDto`, the Mac's `ProgressState`). */
+export interface OfflineProgressDto {
+  fileName: string;
+  completedBytes: number;
+  totalBytes: number;
+  completedFiles: number;
+  totalFiles: number;
+}
+
+/** A public dataset and how much of it is on this PC (`offline_data::OfflineDatasetDto`). */
+export interface OfflineDatasetDto {
+  id: string;
+  name: string;
+  subtitle: string;
+  websiteUrl: string;
+  sourceLabel: string;
+  /** Plain text a Library collection can search. */
+  searchable: boolean;
+  /** The dataset's folder, written as the Library writes the folders it searches. */
+  folder: string;
+  tiers: OfflineTierDto[];
+  selectedLevel: number;
+  /** The highest scale fully on this PC; 0 for none. */
+  downloadedLevel: number;
+  hasFiles: boolean;
+  progress: OfflineProgressDto | null;
+  error: string | null;
+}
+
 export interface ClipboardSecretAlertDto {
   kinds: string[];
 }

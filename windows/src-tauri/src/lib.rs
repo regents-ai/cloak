@@ -7,6 +7,7 @@ mod library;
 mod local_memory;
 mod login_item;
 mod near_traces;
+mod offline_data;
 mod recipes;
 mod session_log;
 mod library_agent;
@@ -704,7 +705,8 @@ impl CloakRuntime {
     /// terms someone accepted stay accepted, as on the Mac.
     /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
     /// The Quick Bar's shortcut stays as well: `restore_defaults` chooses the default one
-    /// first, so the shortcut saved is always the one Windows holds.
+    /// first, so the shortcut saved is always the one Windows holds. Each offline dataset's
+    /// scale stays, as the Mac keeps them.
     fn restore_settings(&self) -> Result<(), AppError> {
         self.local_upstream
             .set_local_server_url(None)
@@ -721,6 +723,7 @@ impl CloakRuntime {
                 wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.take(),
                 spend_policy: cfg.spend_policy.clone(),
                 quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
+                offline_data_levels: std::mem::take(&mut cfg.offline_data_levels),
                 ..CloakConfig::default()
             };
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
@@ -5891,6 +5894,7 @@ pub fn run() {
         .manage(runtime.clone())
         .manage(clipboard_guard.clone())
         .manage(websites::ActiveImport::default())
+        .manage(offline_data::OfflineData::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -6053,6 +6057,12 @@ pub fn run() {
             session_log::read_session_log,
             login_item::get_launch_at_login,
             login_item::set_launch_at_login,
+            offline_data::get_offline_data,
+            offline_data::set_offline_data_level,
+            offline_data::download_offline_data,
+            offline_data::cancel_offline_data,
+            offline_data::remove_offline_data,
+            offline_data::open_offline_data_folder,
             local_memory::read_local_memory,
             local_memory::save_local_memory,
             local_memory::import_hermes_memory,

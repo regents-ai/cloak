@@ -108,6 +108,7 @@ All notable changes to Cloak are documented in this file.
 - The Windows diagnostic report hides keys, sign-in headers, signatures, wallet addresses, emails, network addresses and user folder names the way the Mac's does, and never reads a crash file.
 - Windows dictation drops words still on their way when you cancel, send or switch chat.
 - Windows Restore Defaults keeps saved projects and accepted wallet terms, as the Mac does.
+- Windows Library has **Offline Data**: download Tinfoil Kit, Kiwix, DevDocs and CourtListener to this PC at the size you pick, cancel and continue later, link DevDocs to Library search, or delete the files.
 - Windows has a working **Launch at login** switch in General: Cloak opens in the tray when you sign in, and the switch follows what Windows' own Startup apps list says. Restore Defaults turns it off.
 - The Windows clipboard guard no longer looks at a password copied from a password manager that marks it hidden.
 - With **PC info** on, a local model on Windows is told this PC's model, chip, memory, Windows version, free disk space and time zone, never names, serials or network addresses.
