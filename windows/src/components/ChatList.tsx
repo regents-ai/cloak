@@ -53,6 +53,7 @@ export function ChatList({
           return (
             <li
               key={chat.id}
+              data-chat-id={chat.id}
               className="flex items-center gap-1 rounded-[7px] transition-colors duration-150 hover:bg-[var(--bg-hover)]"
               style={open ? { background: "var(--bg-active)" } : undefined}
             >

@@ -201,16 +201,22 @@ export function Disclosure({
 }
 
 /**
- * Monospace copyable code snippet with visual checkmark feedback.
+ * Monospace copyable code snippet with visual checkmark feedback. A `multiline`
+ * snippet wraps its lines instead of cutting one line off, and shows up to
+ * eight lines, scrolling for more.
  */
 export function CopySnippet({
   value,
   label,
   onCopied,
+  multiline = false,
+  autoFocus = false,
 }: {
   value: string;
   label?: string;
   onCopied?: (msg: string) => void;
+  multiline?: boolean;
+  autoFocus?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -227,17 +233,24 @@ export function CopySnippet({
 
   return (
     <div
-      className="flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5"
+      className={`flex justify-between gap-2 rounded-[6px] px-2.5 py-1.5 ${multiline ? "items-start" : "items-center"}`}
       style={{
         background: "var(--bg-input)",
         border: "1px solid var(--border-hairline)",
       }}
     >
-      <code className="font-mono-cloak min-w-0 flex-1 truncate text-[12px] select-all">
+      <code
+        className={`font-mono-cloak min-w-0 flex-1 text-[12px] select-all ${
+          multiline
+            ? "max-h-[8lh] overflow-y-auto whitespace-pre-wrap leading-[1.5] [overflow-wrap:anywhere]"
+            : "truncate"
+        }`}
+      >
         {value}
       </code>
       <button
         type="button"
+        autoFocus={autoFocus}
         onClick={handleCopy}
         aria-label={label ? `Copy ${label}` : "Copy snippet"}
         className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"

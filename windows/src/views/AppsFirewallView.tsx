@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -44,6 +44,7 @@ import {
   SegmentedControl,
   StatusPill,
   Switch,
+  type SegmentedOption,
 } from "../components/Controls";
 
 interface AppsFirewallViewProps {
@@ -119,11 +120,7 @@ export function AppsFirewallView({
   const [lastWire, setLastWire] = useState<WireOutcome | null>(null);
   const [wireError, setWireError] = useState<string | null>(null);
 
-  // Connected App modal state
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newAppName, setNewAppName] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
-  const [createdApp, setCreatedApp] = useState<CreatedAppResponse | null>(null);
+  const [connecting, setConnecting] = useState(false);
 
   // Receipt inspector modal
   const [inspectingEntry, setInspectingEntry] = useState<ActivityEntryDto | null>(null);
@@ -237,25 +234,6 @@ export function AppsFirewallView({
       onAnnounce(`${tool.name} test: ${result.summary}`);
     } finally {
       setTestingToolId(null);
-    }
-  };
-
-  const handleCreateApp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAddError(null);
-    const trimmed = newAppName.trim();
-    if (!trimmed) {
-      setAddError("Enter a name for this app or script.");
-      return;
-    }
-    try {
-      const res = await cloakIpc.createConnectedApp(trimmed);
-      setCreatedApp(res);
-      setNewAppName("");
-      await onRefreshAll();
-      onAnnounce(`Created a key for ${res.app.name}`);
-    } catch (err) {
-      setAddError(String(err));
     }
   };
 
@@ -388,15 +366,11 @@ export function AppsFirewallView({
           </div>
           <button
             type="button"
-            onClick={() => {
-              setCreatedApp(null);
-              setAddError(null);
-              setShowAddModal(true);
-            }}
+            onClick={() => setConnecting(true)}
             className="cloak-btn-secondary inline-flex items-center gap-1.5"
           >
             <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-            Connect an app…
+            Connect app…
           </button>
         </div>
 
@@ -511,7 +485,7 @@ export function AppsFirewallView({
             {filteredTools.length === 0 ? (
               <div className="px-3.5 py-4 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                 {toolFilter === "all"
-                  ? "No coding agents found on this PC yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect an app… for any other tool."
+                  ? "No coding agents found on this PC yet. Install Claude Code, Codex, OpenCode, Goose, Aider, Cline, Continue or Zed, or use Connect app… for any other tool."
                   : `No ${toolFilter === "wired" ? "wired" : "WSL2"} coding agents detected yet.`}
               </div>
             ) : (
@@ -1425,85 +1399,17 @@ export function AppsFirewallView({
         </div>
       </Disclosure>
 
-      {/* Connect an App Modal */}
-      <Modal
-        open={showAddModal}
-        title="Connect an app"
-        subtitle="Creates an API key this app uses to reach Cloak."
-        onClose={() => setShowAddModal(false)}
-      >
-        {createdApp ? (
-          <div className="space-y-4">
-            <div
-              className="rounded-[8px] p-3 text-[12.5px]"
-              style={{
-                background: "var(--status-green-bg)",
-                border: "1px solid var(--status-green-border)",
-              }}
-            >
-              Copy the API key for <strong>{createdApp.app.name}</strong> now: Cloak shows it only once. Click Rules… next to it later to change its destination or spending limit.
-            </div>
-            <div className="space-y-1">
-              <span className="text-[12px] font-medium block">API Key</span>
-              <CopySnippet
-                value={createdApp.oneTimeApiKey}
-                label="Cloak API key"
-                onCopied={onAnnounce}
-              />
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="cloak-btn-primary"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={(e) => void handleCreateApp(e)} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="connect-app-name" className="text-[13px] font-medium block">
-                Name
-              </label>
-              <input
-                id="connect-app-name"
-                type="text"
-                data-autofocus
-                value={newAppName}
-                onChange={(e) => setNewAppName(e.target.value)}
-                placeholder="e.g. PowerShell Build Agent"
-                aria-invalid={Boolean(addError)}
-                aria-describedby={addError ? "connect-app-error" : undefined}
-                className="cloak-input w-full"
-              />
-              {addError && (
-                <p
-                  id="connect-app-error"
-                  role="alert"
-                  className="text-[12px]"
-                  style={{ color: "var(--status-red)" }}
-                >
-                  {addError}
-                </p>
-              )}
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="cloak-btn-secondary"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="cloak-btn-primary">
-                Create Key
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
+      {connecting && (
+        <ConnectAppDialog
+          port={state.doorPort}
+          onCreated={async (name) => {
+            await onRefreshAll();
+            onAnnounce(`Created a key for ${name}`);
+          }}
+          onAnnounce={onAnnounce}
+          onClose={() => setConnecting(false)}
+        />
+      )}
 
       {rulesApp && (
         <AppRulesDialog
@@ -1581,6 +1487,231 @@ export function AppsFirewallView({
         )}
       </Modal>
     </div>
+  );
+}
+
+/** The Mac's setups (`ClientPreset`, AgentsView.swift:2059). */
+type Setup = "claudeCode" | "openCode" | "goose" | "openAI";
+
+const SETUPS: Array<SegmentedOption<Setup>> = [
+  { value: "claudeCode", label: "Claude Code" },
+  { value: "openCode", label: "OpenCode" },
+  { value: "goose", label: "Goose" },
+  { value: "openAI", label: "OpenAI / Other" },
+];
+
+/** Names that fill the name field (`AddApp.quickNames`, AgentsView.swift:2133). */
+const QUICK_NAMES = ["Claude Code", "Codex", "Grok Build", "OpenCode", "Goose"];
+
+/** The setup an app's name points to (`ClientPreset.inferred`). */
+function setupFor(name: string): Setup {
+  const lower = name.toLowerCase();
+  if (lower.includes("opencode") || lower.includes("open code")) return "openCode";
+  if (lower.includes("goose")) return "goose";
+  if (lower.includes("claude")) return "claudeCode";
+  return "openAI";
+}
+
+/**
+ * One setup's guide (`ClientPreset.snippet`), for Windows: PowerShell where the
+ * Mac gives a shell line, and OpenCode's settings file where Windows keeps it.
+ */
+function setupGuide(setup: Setup, baseUrl: string, key: string): { title: string; text: string; note: string } {
+  switch (setup) {
+    case "claudeCode":
+      return {
+        title: "PowerShell",
+        text: [
+          `$env:ANTHROPIC_BASE_URL = "${baseUrl}"`,
+          `$env:ANTHROPIC_API_KEY = "${key}"`,
+          `$env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`,
+          "claude",
+        ].join("\n"),
+        note: "Starts Claude Code through Cloak, with its usage reports turned off.",
+      };
+    case "openCode":
+      return {
+        title: "opencode.json",
+        text: JSON.stringify(
+          {
+            provider: {
+              cloak: {
+                npm: "@ai-sdk/openai-compatible",
+                name: "Cloak",
+                options: { baseURL: `${baseUrl}/v1`, apiKey: key },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        note: "Add to opencode.json, or to %USERPROFILE%\\.config\\opencode\\opencode.json, then pick the Cloak provider in OpenCode.",
+      };
+    case "goose":
+      return {
+        title: "PowerShell",
+        text: [
+          `$env:GOOSE_PROVIDER = "openai"`,
+          `$env:OPENAI_HOST = "${baseUrl}"`,
+          `$env:OPENAI_BASE_PATH = "v1/chat/completions"`,
+          `$env:OPENAI_API_KEY = "${key}"`,
+          "goose session",
+        ].join("\n"),
+        note: "Starts Goose through Cloak. You can also enter these values in goose configure.",
+      };
+    case "openAI":
+      return {
+        title: "PowerShell",
+        text: [`$env:OPENAI_BASE_URL = "${baseUrl}/v1"`, `$env:OPENAI_API_KEY = "${key}"`].join("\n"),
+        note: "Start the app from this window, or enter the same values in its settings. Works with Grok Build, Codex, Hermes, Cline, Continue, Aider, Zed agents and OpenAI's libraries.",
+      };
+  }
+}
+
+/**
+ * Connect an app (`AddApp`, AgentsView.swift:2119): a name, with quick names;
+ * then, once, the app's API key and the base URL to copy, and a guide for the
+ * setup its name points to. Every guide sits in the same space, so changing
+ * the setup never changes the dialog's height. A key made after the dialog
+ * closed is not shown.
+ */
+function ConnectAppDialog({
+  port,
+  onCreated,
+  onAnnounce,
+  onClose,
+}: {
+  port: number;
+  onCreated: (name: string) => Promise<void>;
+  onAnnounce: (msg: string) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreatedAppResponse | null>(null);
+  const [setup, setSetup] = useState<Setup>("claudeCode");
+  const nameRef = useRef<HTMLInputElement | null>(null);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const trimmed = name.trim();
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetup(setupFor(trimmed));
+    setProblem(null);
+    setCreating(true);
+    try {
+      const res = await cloakIpc.createConnectedApp(trimmed);
+      setCreated(res);
+      await onCreated(res.app.name);
+    } catch (err) {
+      setProblem(String(err));
+      nameRef.current?.focus();
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <Modal open title={created ? created.app.name : "Connect app"} onClose={onClose} maxWidth="max-w-2xl">
+      {created ? (
+        <div className="space-y-4">
+          <div className="space-y-1">
+            <span className="text-[12px] font-medium block">API Key</span>
+            <CopySnippet value={created.oneTimeApiKey} label="API key" onCopied={onAnnounce} autoFocus />
+          </div>
+          <div className="space-y-1">
+            <span className="text-[12px] font-medium block">OpenAI Base URL</span>
+            <CopySnippet value={`${baseUrl}/v1`} label="OpenAI Base URL" onCopied={onAnnounce} />
+          </div>
+          <div className="space-y-2.5">
+            <SegmentedControl ariaLabel="Setup" options={SETUPS} value={setup} onChange={setSetup} />
+            <div className="grid">
+              {SETUPS.map((option) => {
+                const guide = setupGuide(option.value, baseUrl, created.oneTimeApiKey);
+                return (
+                  <div
+                    key={option.value}
+                    className={`space-y-1.5 [grid-area:1/1] ${option.value === setup ? "" : "invisible"}`}
+                  >
+                    <span className="text-[12px] font-semibold block">{guide.title}</span>
+                    <CopySnippet
+                      value={guide.text}
+                      label={`${option.label} setup`}
+                      onCopied={onAnnounce}
+                      multiline
+                    />
+                    <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                      {guide.note}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+            Copy the API key now: Cloak shows it only once. Later, press Rules… next to {created.app.name} to
+            change where it runs or its spending limit.
+          </p>
+          <div className="flex justify-end">
+            <button type="button" onClick={onClose} className="cloak-btn-primary">
+              Done
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={(e) => void create(e)} className="space-y-4">
+          <div className="space-y-2">
+            <label htmlFor="connect-app-name" className="text-[13px] font-medium block">
+              Name
+            </label>
+            <input
+              id="connect-app-name"
+              ref={nameRef}
+              type="text"
+              data-autofocus
+              value={name}
+              readOnly={creating}
+              onChange={(e) => setName(e.target.value)}
+              aria-invalid={problem !== null}
+              aria-describedby={problem !== null ? "connect-app-problem" : undefined}
+              className="cloak-input w-full"
+            />
+            <div role="group" aria-label="Quick names" className="flex flex-wrap gap-1.5">
+              {QUICK_NAMES.map((label) => (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={creating}
+                  onClick={() => setName(label)}
+                  className="rounded-[6px] border border-[var(--border-hairline)] bg-[var(--bg-hover)] px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)] disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {problem !== null && (
+              <p
+                id="connect-app-problem"
+                role="alert"
+                className="text-[12px]"
+                style={{ color: "var(--status-red)" }}
+              >
+                {problem}
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={onClose} className="cloak-btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={trimmed === "" || creating} className="cloak-btn-primary">
+              {creating ? "Creating…" : "Create Key"}
+            </button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 

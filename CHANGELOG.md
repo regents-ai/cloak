@@ -55,6 +55,9 @@ All notable changes to Cloak are documented in this file.
 - In a Windows Local AI chat, press **Try a cloud model…** on an answer to ask a cloud provider your security profile allows. Edit the question, include the local answer if you want, and a new chat linked to the local one opens with the request ready to review. Nothing is sent until you press **Send**. Local files, notes and earlier messages stay on the PC, and the new chat says so at the top with a way back to the local chat.
 - The Windows tray menu now matches the Mac's: **Open Chat**, **Connected Apps**, **Funds**, **Models & Settings…**, **Start Tor** or **Stop Tor**, **Take a Tour…**, **Check for Updates…** and **Quit**, with the version at the bottom. Closing the Cloak window keeps Cloak running in the tray, and opening Cloak again brings its window back instead of starting a second copy.
 - Windows no longer marks Inkling 2 Mini and Inkling 2 Mini Cyber as using tools (**Tools** in Chat, **Coding tools** in Local Models), matching the Mac, where only Qwen 3.5 4B and Qwen 3.8 27B are.
+- In Windows **Apps & Firewall**, press **Connect app…**, type a name or pick Claude Code, Codex, Grok Build, OpenCode or Goose, and press **Create Key**. Cloak shows the app's key and address with setup steps for Claude Code, OpenCode, Goose or any OpenAI-style app, ready to paste into PowerShell or OpenCode's settings.
+- The Windows **Cloud model** window describes each provider in plain words: what it promises about your messages and how it is paid for.
+- After you delete a Windows chat, the keyboard moves to the next chat in the list, or to the message box when no chat is left.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

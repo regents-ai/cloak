@@ -499,6 +499,8 @@ export function ChatView({
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [prompt, setPrompt] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
+  /** Where the keyboard goes once a chat is deleted: a chat in the list, or the message box when none is left. */
+  const [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
   /** The turn whose sent request is open. */
   const [sentFor, setSentFor] = useState<string | null>(null);
   /** The open review of the message box; `stale` once it changed after the review was shown. */
@@ -1032,12 +1034,29 @@ export function ChatView({
   const sentShown =
     sentReply?.sentRequest ?? (chat.pending?.turnId === sentFor ? chat.pending.sentRequest : undefined);
 
+  /** The chats in the list beside the transcript. */
+  const listedChats = history.chats.filter((c) => !isEmptyChat(c));
+
   const deleteChat = async () => {
     if (deleting === null) return;
     const id = deleting;
+    // Focus goes where the Mac's selection goes after a delete (`Chat.swift:1342`): to the chat that
+    // takes its place in the list, else the one above it, else the message box.
+    const at = listedChats.findIndex((c) => c.id === id);
+    setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
     if (await history.remove(id)) onAnnounce("Chat deleted");
   };
+
+  useEffect(() => {
+    if (focusAfterDelete === null) return;
+    const next = focusAfterDelete.chat;
+    const target =
+      next === null
+        ? composerRef.current
+        : document.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(next)}"] button`);
+    target?.focus();
+  }, [focusAfterDelete]);
 
   useEffect(() => {
     const trimmed = prompt.trim();
@@ -1423,7 +1442,7 @@ export function ChatView({
   return (
     <div className="flex h-full min-h-0 gap-4">
       <ChatList
-        chats={history.chats.filter((c) => !isEmptyChat(c))}
+        chats={listedChats}
         openId={chat.id}
         newChatOpen={isEmptyChat(chat)}
         busy={history.busy}
