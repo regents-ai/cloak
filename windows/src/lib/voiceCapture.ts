@@ -44,7 +44,7 @@ export async function decodeAudioFileToWav(file: File): Promise<Uint8Array> {
     if (header.startsWith("RIFF") && header.includes("WAVE")) {
       return new Uint8Array(buffer);
     }
-    throw new Error("Could not decode that audio or video file on this PC. Try WAV, MP3, M4A, or WebM.");
+    throw new Error("Cloak couldn't read that audio or video file. Try WAV, MP3, M4A, or WebM.");
   }
 }
 
@@ -83,7 +83,7 @@ export async function recordVoice(onAudio: (wav: Uint8Array) => void, onEnd: (er
       const wav = await encodeAudioBytesToWav(await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer());
       if (!discard) onAudio(wav);
     } catch {
-      onEnd("The recording could not be decoded. Try again or import a PCM WAV.");
+      onEnd("Cloak couldn't read the recording. Try again or import a WAV file.");
     }
   };
   recorder.start();

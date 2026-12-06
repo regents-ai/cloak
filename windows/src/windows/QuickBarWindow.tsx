@@ -28,7 +28,7 @@ import {
   type DoorRoute,
   type ScrubPreviewResult,
 } from "../types/cloak";
-import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
 import { mergeDictation } from "../lib/voiceText";
@@ -577,11 +577,11 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
                 tone="red"
                 icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}
               >
-                {preview.secretCount} secret(s): {preview.secretKinds.join(", ")}
+                {plural(preview.secretCount, "secret", "secrets")}: {preview.secretKinds.join(", ")}
               </StatusPill>
             ) : preview && preview.entityCount > 0 ? (
               <StatusPill tone="amber">
-                {preview.entityCount} personal detail(s)
+                {plural(preview.entityCount, "personal detail", "personal details")}
               </StatusPill>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>

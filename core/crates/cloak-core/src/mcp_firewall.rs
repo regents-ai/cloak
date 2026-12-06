@@ -360,8 +360,12 @@ impl MCPFirewallEngine {
                     .as_deref()
                     .map(|t| format!("tool '{t}'"))
                     .unwrap_or_else(|| format!("MCP request '{method}'"));
+                let secrets = match kinds.len() {
+                    1 => "1 secret".to_string(),
+                    n => format!("{n} secrets"),
+                };
                 let err_msg = format!(
-                    "Cloak MCP Firewall blocked {label}: detected secret(s): {}. Remove credentials before calling MCP tools.",
+                    "Cloak MCP Firewall blocked {label}: detected {secrets}: {}. Remove credentials before calling MCP tools.",
                     kinds.join(", ")
                 );
                 let entry = self.make_audit(
@@ -536,8 +540,12 @@ impl MCPFirewallEngine {
             .as_deref()
             .map(|t| format!("tool '{t}'"))
             .unwrap_or_else(|| format!("MCP server '{}'", self.server_name));
+        let secrets = match kinds.len() {
+            1 => "1 unredactable secret".to_string(),
+            n => format!("{n} unredactable secrets"),
+        };
         let err_msg = format!(
-            "Cloak MCP Firewall blocked response from {label}: detected unredactable secret(s): {}.",
+            "Cloak MCP Firewall blocked response from {label}: detected {secrets}: {}.",
             kinds.join(", ")
         );
         let entry = self.make_audit(

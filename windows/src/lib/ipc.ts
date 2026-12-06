@@ -126,6 +126,11 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && typeof window.__TAURI_INTERNALS__ !== "undefined";
 }
 
+/** A count with its word: `plural(1, "wallet", "wallets")` is "1 wallet", and 3 is "3 wallets". */
+export function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 /**
  * Opens a native OS folder picker dialog when inside Tauri.
  * Returns `null` in browser preview so callers fall back to manual path input cleanly.
@@ -837,7 +842,7 @@ class BrowserMockBackend {
         entitiesMasked: 2,
         secretKinds: ["AWS Access Key"],
         costMicroUsd: 0,
-        summary: "Blocked 1 secret(s) before Direct Venice",
+        summary: "Blocked 1 secret before Direct Venice",
         destinationHost: "api.venice.ai",
         privacyMode: "Blocked before sending",
         signatureStatus: null,
@@ -1109,7 +1114,7 @@ class BrowserMockBackend {
       baseUrl: null,
       gpuBackend: "CUDA (NVIDIA RTX)",
       hasVisionMmproj: false,
-      summary: "Managed llama-server stopped (loads on demand on 127.0.0.1).",
+      summary: "Local engine ready. Start a downloaded model to chat offline.",
       stop: null,
     };
 
@@ -1847,7 +1852,7 @@ class BrowserMockBackend {
         entitiesMasked: scrub.entityCount,
         secretKinds: scrub.secretKinds,
         costMicroUsd: 0,
-        summary: `Blocked ${scrub.secretCount} secret(s) before ${DOOR_ROUTE_META[request.route].label}`,
+        summary: `Blocked ${plural(scrub.secretCount, "secret", "secrets")} before ${DOOR_ROUTE_META[request.route].label}`,
         destinationHost: request.route === "near" ? "cloud-api.near.ai" : "api.venice.ai",
         privacyMode: "Blocked before sending",
         signatureStatus: null,
@@ -2083,7 +2088,7 @@ class BrowserMockBackend {
 
     const attestationSummary =
       request.route === "near"
-        ? "NEAR TEE verified (4 server(s), 8 GPU(s) · PQ-TLS)"
+        ? "NEAR TEE verified (4 servers, 8 GPUs · PQ-TLS)"
         : null;
 
     return {
@@ -2435,7 +2440,7 @@ class BrowserMockBackend {
       path: destinationPath.trim(),
       entryCount: entries.length,
       sha256Prefix: "e4a91f0c82b3",
-      summary: `Exported ${entries.length} wallet(s) using PBKDF2-HMAC-SHA512 (600k) + ChaCha20-Poly1305.`,
+      summary: `Exported ${plural(entries.length, "encrypted wallet", "encrypted wallets")} to ${destinationPath.trim()}`,
     };
   }
 
@@ -2444,7 +2449,7 @@ class BrowserMockBackend {
     const saved = this.exportedVaults.get(trimmed);
     if (saved) {
       if (saved.passphrase !== passphrase) {
-        throw new Error("Invalid passphrase or corrupted .cloakvault ciphertext.");
+        throw new Error("Wrong passphrase or backup file was tampered with.");
       }
       return {
         version: saved.version,
@@ -2453,7 +2458,7 @@ class BrowserMockBackend {
       };
     }
     if (passphrase.length < 12) {
-      throw new Error("Invalid passphrase (must match the 12+ character export passphrase).");
+      throw new Error("Wrong passphrase or backup file was tampered with.");
     }
     return {
       version: 1,
@@ -2827,7 +2832,7 @@ class BrowserMockBackend {
       baseUrl: "http://127.0.0.1:8080",
       gpuBackend: this.ggufCatalog.gpuBackend,
       hasVisionMmproj: target.hasVisionMmproj,
-      summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
+      summary: `Running ${target.name} on http://127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " + Vision" : ""})`,
       stop: null,
     };
     this.setLocalServer(null, target.name);
@@ -2851,7 +2856,7 @@ class BrowserMockBackend {
       baseUrl: null,
       gpuBackend: this.ggufCatalog.gpuBackend,
       hasVisionMmproj: false,
-      summary: "Managed llama-server stopped.",
+      summary: "Local engine ready. Start a downloaded model to chat offline.",
       stop: this.managedLlama.stop,
     };
     this.credentialsStatus.activeLocalServerUrl = this.state.localServerUrl;

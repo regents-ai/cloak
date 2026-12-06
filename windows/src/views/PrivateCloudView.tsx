@@ -46,7 +46,7 @@ import {
   type VenicePays,
 } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
-import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
+import { cloakIpc, openVaultDialog, plural, saveVaultDialog } from "../lib/ipc";
 import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import {
   CopySnippet,
@@ -559,7 +559,7 @@ export function PrivateCloudView({
       setImportPass("");
       await refreshBalances();
       onAnnounce(
-        `Imported ${res.importedCount} wallet(s) (${res.skippedDuplicates} duplicate(s) skipped)`
+        `Imported ${plural(res.importedCount, "wallet", "wallets")} (${plural(res.skippedDuplicates, "duplicate", "duplicates")} skipped)`
       );
     } catch (err) {
       setImportError(String(err));
@@ -1868,7 +1868,7 @@ export function PrivateCloudView({
                 Path: {exportResult.path}
               </p>
               <p className="font-mono-cloak text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                Fingerprint: {exportResult.sha256Prefix} · {exportResult.entryCount} wallet(s)
+                Fingerprint: {exportResult.sha256Prefix} · {plural(exportResult.entryCount, "wallet", "wallets")}
               </p>
             </div>
             <div className="flex justify-end">
@@ -1972,11 +1972,11 @@ export function PrivateCloudView({
               }}
             >
               <p className="font-semibold">
-                Imported {importResult.importedCount} wallet(s) into Cloak.
+                Imported {plural(importResult.importedCount, "wallet", "wallets")} into Cloak.
               </p>
               {importResult.skippedDuplicates > 0 && (
                 <p style={{ color: "var(--text-secondary)" }}>
-                  Skipped {importResult.skippedDuplicates} duplicate wallet(s) already present on this PC.
+                  Skipped {plural(importResult.skippedDuplicates, "duplicate wallet", "duplicate wallets")} already present on this PC.
                 </p>
               )}
             </div>
@@ -2069,7 +2069,7 @@ export function PrivateCloudView({
               >
                 <div className="flex items-center justify-between text-[12px]">
                   <span className="font-semibold">
-                    Backup checked · {inspectResult.entries.length} wallet(s)
+                    Backup checked · {plural(inspectResult.entries.length, "wallet", "wallets")}
                   </span>
                   <span style={{ color: "var(--text-muted)" }}>
                     Exported {formatRelativeTime(inspectResult.exportedAt)}

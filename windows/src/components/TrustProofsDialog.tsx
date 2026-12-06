@@ -14,7 +14,7 @@ import {
   TriangleAlert,
   XCircle,
 } from "lucide-react";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 import {
   SECURITY_PROFILE_META,
   formatRelativeTime,
@@ -97,10 +97,6 @@ const FORMAL_CHECKS: { title: string; covers: string; scope: "Mac app" | "Both a
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-function plural(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
 
 function CardHeader({ icon, title, action }: { icon: ReactNode; title: string; action?: ReactNode }) {

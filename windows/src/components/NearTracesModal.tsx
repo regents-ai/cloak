@@ -3,7 +3,7 @@ import { Check, Copy, Download, FolderOpen, Trash2 } from "lucide-react";
 import type { NearTraceTurnInput, NearTracesSnapshotDto } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { chatTitle } from "../lib/chatHistory";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, plural } from "../lib/ipc";
 import { Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
 
 /**
@@ -288,7 +288,7 @@ export function NearTracesModal({
                 }}
               >
                 <p className="font-medium">
-                  Remove the {snapshot?.exported.length} exported trace file(s) from this PC too?
+                  Remove {plural(snapshot?.exported.length ?? 0, "exported trace file", "exported trace files")} from this PC too?
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button

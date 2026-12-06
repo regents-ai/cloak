@@ -1820,17 +1820,23 @@ impl CloakRuntime {
         if vm.zkapi_ready {
             let supervisor = Arc::clone(&self.hyperv_supervisor);
             let opener: cloak_door::PayStreamOpener = Arc::new(move || {
-                let vsock_error = |e: String| {
+                let vsock_error = |detail: String| {
+                    session_log::note(
+                        "vm",
+                        format!("could not reach zkAPI in the Sealed VM: {detail}"),
+                    );
                     cloak_door::DoorFailure::new(
                         cloak_door::DoorFailure::connected_apps_paused().status,
                         "zkapi_unreachable",
-                        format!("AF_HYPERV connect(port 8021) failed: {e}"),
+                        "Cloak couldn't reach the Sealed VM. Start it again in Private Cloud.",
                     )
                 };
                 let stream = supervisor
                     .connect_vsock_port(cloak_core::VSOCK_PORT_PAY)
-                    .map_err(|e| vsock_error(e.to_string()))?;
-                let peer = stream.try_clone().map_err(|e| vsock_error(e.to_string()))?;
+                    .map_err(|e| vsock_error(format!("{e:?}")))?;
+                let peer = stream
+                    .try_clone()
+                    .map_err(|e| vsock_error(format!("{e:?}")))?;
                 Ok(cloak_door::PayConnection {
                     stream: Box::new(stream),
                     hang_up: Box::new(move || {
@@ -3226,11 +3232,13 @@ async fn answer_chat_turn(
             entities_masked: scrub.entity_count,
             secret_kinds: scrub.secret_kinds.clone(),
             cost_micro_usd: 0,
-            summary: format!(
-                "Blocked {} secret(s) before {}",
-                scrub.secret_count,
-                request.route.display_name()
-            ),
+            summary: match scrub.secret_count {
+                1 => format!("Blocked 1 secret before {}", request.route.display_name()),
+                n => format!(
+                    "Blocked {n} secrets before {}",
+                    request.route.display_name()
+                ),
+            },
             destination_host: request.route.destination_host().to_string(),
             privacy_mode: "Blocked before sending".to_string(),
             signature_status: None,
@@ -4399,19 +4407,25 @@ async fn dispatch_local_loopback(
                 let answer = Some(text).filter(|text| !text.trim().is_empty());
                 LocalReply {
                     failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
-                    reply: answer.unwrap_or_else(|| format!("{kind} sent an empty reply. Try again.")),
+                    reply: answer.unwrap_or_else(|| {
+                        "The model on this PC sent an empty reply. Try again.".to_string()
+                    }),
                     model,
                     guarantees,
                     stopped: false,
                 }
             }
-            Err(err) => LocalReply {
-                reply: format!("{kind} request failed: {err}"),
-                model,
-                guarantees,
-                failure: Some(ChatTurnFailure::MayHaveSent),
-                stopped: false,
-            },
+            Err(err) => {
+                session_log::note("model", format!("{kind} could not answer: {err:?}"));
+                LocalReply {
+                    reply: "The model on this PC couldn't answer. Try again, or check it in Local Models."
+                        .to_string(),
+                    model,
+                    guarantees,
+                    failure: Some(ChatTurnFailure::MayHaveSent),
+                    stopped: false,
+                }
+            }
         };
     }
 
@@ -5557,22 +5571,21 @@ async fn resolve_tripwire_decision(
     };
 
     if let Some(prompt) = active.filter(|p| p.id == prompt_id || prompt_id.is_empty()) {
+        let secrets = match prompt.secret_kinds.len() {
+            1 => "1 secret".to_string(),
+            n => format!("{n} secrets"),
+        };
         let (status, route, summary) = match decision {
             TripwireDecision::Block => (
                 "blocked",
                 DoorRoute::Venice,
-                format!(
-                    "Blocked {} secret(s) from {} before they left this PC",
-                    prompt.secret_kinds.len(),
-                    prompt.app_name
-                ),
+                format!("Blocked {secrets} from {} before sending", prompt.app_name),
             ),
             TripwireDecision::ScrubAndSend => (
                 "scrubbed",
                 DoorRoute::Venice,
                 format!(
-                    "Scrubbed {} secret(s) and forwarded {} safely",
-                    prompt.secret_kinds.len(),
+                    "Scrubbed {secrets} and forwarded {} safely",
                     prompt.app_name
                 ),
             ),
