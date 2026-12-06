@@ -161,8 +161,8 @@ interface ChatViewProps {
   onOpenLocalModels: () => void;
   onOpenPrivateCloud: () => void;
   onStartAgain: (part: StopPart) => Promise<void>;
-  /** Starts Tor, then the Sealed VM, whichever is not running. */
-  onStartCloak: () => Promise<void>;
+  /** Starts Tor, then the Sealed VM, whichever is not running; `stop` ends the start and stops what it started. */
+  onStartCloak: (stop: AbortSignal) => Promise<void>;
   onAnnounce: (msg: string) => void;
   openRequest: ChatOpenRequest | null;
   onOpenRequestHandled: () => void;
@@ -283,6 +283,21 @@ interface DraftTurn {
   question: ChatMessage;
   resend: ChatResend;
 }
+
+/** What the box held at the press, to go back in it if its message is not sent (`Chat.swift:1479` `restoreDraft`). */
+type BoxBack = NonNullable<RewordStop["back"]>;
+
+/** The message box read at the press: the prompt, the text as it goes, its files, and what goes back in the box. */
+interface BoxDraft {
+  prompt: string;
+  text: string;
+  files: ChatAttachment[];
+  allowScrubAndSend: boolean;
+  back: BoxBack;
+}
+
+/** Why a send can't go: Cloak can't start, or its start failed; null once Stop ended the start. */
+type CloakStop = { stop: string | null };
 
 type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
 
@@ -779,20 +794,32 @@ export function ChatView({
   });
   const chat = history.openChat;
   const { messages } = chat;
-  /** A turn or a task waits for Cloak's start, or for Venice's or zkAPI's model list, before it goes out. */
+  /** A turn or a task waits for Venice's or zkAPI's model list before it goes out. */
   const [readingModels, setReadingModels] = useState(false);
   const sending = chat.pending !== null || readingModels;
-  /** What Cloak is starting for a message, by name: the built-in model, or Cloak itself. */
+  /** The built-in model starting for a message, by name. */
   const [starting, setStarting] = useState<string | null>(null);
   // One start serves every message sent while the built-in model is still starting.
   const modelStart = useRef<Promise<ManagedLlamaStatusDto> | null>(null);
   /**
+   * Cloak starting for a send or a run, in all chats: the chat it was pressed in, since when, and its
+   * Stop (`Chat.autoStarting`). Nothing else in Chat sends, runs or rewords meanwhile (`Chat.canSubmit`).
+   */
+  const [cloakStart, setCloakStart] = useState<{ chat: string; started: number; stop: AbortController } | null>(null);
+  /** Chat sends, runs and rewords nothing now: a turn is under way here, chats are loading, or Cloak is starting. */
+  const busy = sending || history.busy || cloakStart !== null;
+  /** What the box held when its send or run stopped before it went, to put back once the box has emptied. */
+  const [putBack, setPutBack] = useState<{ chat: string; back: BoxBack } | null>(null);
+  /**
    * Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo
    * payment runs to its end, and a local turn can be stopped once its model has started.
-   * A task stops on either provider.
+   * A task stops on either provider. A turn waiting for Cloak's start stops with the start.
    */
   const stoppable =
-    chat.pending !== null && (chat.pending.steps !== undefined || chat.pending.route !== "tempo") && starting === null;
+    chat.pending !== null &&
+    (chat.pending.steps !== undefined || chat.pending.route !== "tempo") &&
+    starting === null &&
+    cloakStart?.chat !== chat.id;
   /** Venice or Boundless picked in place for a started chat, as the Mac's Token Inference chats switch (`Chat.swift:1023`). */
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null);
   // A chat keeps the provider it last sent to, also after saved history loads.
@@ -824,10 +851,11 @@ export function ChatView({
   const vmRunning = phase3Status?.vmState === "running";
   /**
    * Why Run is off now: only when running is certain to stop, that is when Cloak isn't running and
-   * Chat can't start it by the rule a message's start follows (`Chat.runBlock`, `Chat.canAutoStart`).
+   * Chat can't start it by the rule a message's start follows, a start being under way already
+   * included (`Chat.runBlock`, `Chat.canAutoStart`).
    */
   const runBlock =
-    cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null)
+    cloakRunning || (routeAllowedInProfile(route, state.securityProfile) && cloudStop === null && cloakStart === null)
       ? null
       : "Start Cloak to run.";
   /** The chats that ran a task since the Sealed VM last started: only their agent has the earlier tasks (`Agent.ran`). */
@@ -1551,11 +1579,12 @@ export function ChatView({
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
     const near = listedChats[at]?.messages[0]?.route === "near";
-    // Its task ends with it, as on the Mac (`Chat.swift:1310`), and so does its rewrite.
+    // Its task ends with it, as on the Mac (`Chat.swift:1310`), and so do its rewrite and Cloak's start for it (`:1305`).
     if (listedChats[at]?.pending?.steps) {
       cloakIpc.stopAgentTask(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
     }
     cancelRewrite(listedChats[at]?.rewording?.id);
+    if (cloakStart?.chat === id) cloakStart.stop.abort();
     const removed = await history.remove(id);
     if (removed) {
       // Deleting a NEAR chat also deletes its exported trace, so no copy stays on this PC (`Chat.swift:1322`).
@@ -1837,13 +1866,13 @@ export function ChatView({
   };
 
   /**
-   * As the Mac's `needsRunning` and `Chat.startThen` (`Chat.swift:2140`, `:2091`, `:1396`): a zkAPI
-   * send, an agent's task on either provider (`task`; `:1489`, `:1589`), and a Venice or Boundless
-   * send over Tor, go through the Sealed VM, and NEAR over Tor needs Tor, so Cloak starts first
-   * when it isn't running. A provider Allowed connections turns off, and a part that stopped
-   * for a reason, never start it (`Chat.canAutoStart`). Gives why the send can't go yet.
+   * As the Mac's `needsRunning` (`Chat.swift:2140`, `:2091`): a zkAPI send, an agent's task on either
+   * provider (`task`; `:1489`, `:1589`), and a Venice or Boundless send over Tor, go through the Sealed
+   * VM, and NEAR over Tor needs Tor, so Cloak starts first when it isn't running. A provider Allowed
+   * connections turns off, and a part that stopped for a reason, never start it (`Chat.canAutoStart`):
+   * then why. Read as Cloak is now, for a send that goes after a rewrite.
    */
-  const startCloakFor = async (sendRoute: DoorRoute, task = false): Promise<string | null> => {
+  const cloakNeed = useEffectEvent((sendRoute: DoorRoute, task: boolean): "start" | CloakStop | null => {
     const fw = state.firewallSnapshot;
     const needsRunning =
       routeAllowedInProfile(sendRoute, state.securityProfile) &&
@@ -1856,17 +1885,36 @@ export function ChatView({
             Boolean(credentialsStatus?.hasNearKey) &&
             phase3Status?.torState !== "running");
     if (!needsRunning) return null;
-    if (cloudStop) return waitingWords(cloudStop.part, cloudStop.stop);
-    setStarting("Cloak");
+    if (cloudStop) return { stop: waitingWords(cloudStop.part, cloudStop.stop) };
+    return "start";
+  });
+
+  /**
+   * Starts Cloak first when a send or a run in `chatId` needs it, as the Mac's `Chat.startThen`
+   * (`Chat.swift:1396`): the banner above the box shows the start, and its Stop ends the wait at once.
+   * Gives null once the send can go.
+   */
+  const cloakFirst = async (chatId: string, sendRoute: DoorRoute, task = false): Promise<CloakStop | null> => {
+    const need = cloakNeed(sendRoute, task);
+    if (need !== "start") return need;
+    const stop = new AbortController();
+    const stopped = new Promise<CloakStop>((resolve) => {
+      stop.signal.addEventListener("abort", () => resolve({ stop: null }));
+    });
+    setCloakStart({ chat: chatId, started: Date.now(), stop });
     try {
-      await onStartCloak();
-      return null;
+      return await Promise.race([onStartCloak(stop.signal).then(() => null), stopped]);
     } catch (err) {
-      return String(err);
+      return { stop: String(err) };
     } finally {
-      setStarting(null);
+      setCloakStart(null);
     }
   };
+
+  // A start ends once no cloud is allowed, as on the Mac (`Chat.swift:524`).
+  useEffect(() => {
+    if (state.securityProfile === "localOnly") cloakStart?.stop.abort();
+  }, [state.securityProfile, cloakStart]);
 
   /**
    * One request for `question` in `chatId`. `before` is the transcript the model
@@ -1901,16 +1949,16 @@ export function ChatView({
         });
         return;
       }
-      const cloakStopped = await startCloakFor(resend.route);
+      const cloakStopped = await cloakFirst(chatId, resend.route);
       if (cloakStopped !== null) {
         // Nothing was asked: the question waits with Send again, for once Cloak starts.
         turn.answer({
           id: crypto.randomUUID(),
           role: "assistant",
-          text: cloakStopped,
+          text: cloakStopped.stop ?? "",
           route: resend.route,
           model: resend.model,
-          failure: { kind: "notSent", stopped: false, question, resend },
+          failure: { kind: "notSent", stopped: cloakStopped.stop === null, question, resend },
         });
         return;
       }
@@ -2034,43 +2082,74 @@ export function ChatView({
   };
 
   /**
-   * Runs the task in the message box, unless running it is certain to stop (`Chat.canSubmit`). Cloak
-   * starts first when it isn't running, before zkAPI's list is read through it; a start that fails
-   * leaves the task in the box, not run (`Chat.swift:1489`).
+   * The model a turn from the box goes with: the one chosen, else the first Venice or zkAPI lists. zkAPI's
+   * list, and Venice's with Tor on, come through the Sealed VM, so Cloak runs before they are read, as on the Mac.
+   */
+  const boxModel = async (): Promise<string | { stop: string }> => {
+    // Auto-start an installed built-in local model if it stopped (e.g. after app restart or sleep).
+    if (route === "local" && stoppedBuiltIn && starting === null) {
+      setStarting(stoppedBuiltIn.name);
+      try {
+        const status = await cloakIpc.startManagedLlama(stoppedBuiltIn.id);
+        setManaged(status);
+        await onRefreshState();
+        return status.modelName ?? (activeModel || stoppedBuiltIn.name);
+      } catch (err) {
+        return { stop: String(err) };
+      } finally {
+        setStarting(null);
+      }
+    }
+    if (activeModel !== "" || (route !== "venice" && route !== "zkapi")) return activeModel;
+    setReadingModels(true);
+    try {
+      return await modelForSend(route);
+    } finally {
+      setReadingModels(false);
+    }
+  };
+
+  /**
+   * After the press in `chatId`, the box emptied: Cloak starts first when the send or run needs it
+   * (`Chat.startThen`), then the model is read. A start that is refused, fails or is stopped, or a list
+   * that can't be read, sends nothing and puts `back` in the box again, saying why unless Stop ended it
+   * (`Chat.swift:1479` `restoreDraft`). Gives the model it goes with.
+   */
+  const startFromBox = async (chatId: string, task: boolean, back: BoxBack): Promise<string | null> => {
+    const model = (await cloakFirst(chatId, route, task)) ?? (await boxModel());
+    if (typeof model === "string") return model;
+    setPutBack({ chat: chatId, back });
+    if (model.stop !== null) setError({ chat: chatId, text: model.stop });
+    return null;
+  };
+
+  /**
+   * Runs the task in the message box, unless running it is certain to stop (`Chat.canSubmit`). The box
+   * empties at the press; Cloak starts first when it isn't running, before zkAPI's list is read through
+   * it, and a start that stops puts the task back in the box, not run (`Chat.swift:1489`).
    */
   const submitTask = async () => {
     cancelDictation();
     const startChatId = chat.id;
     const text = prompt.trim();
-    if (!text || sending || history.busy || runBlock !== null || !hasAgent(route)) return;
-    setReadingModels(true);
-    const cloakStopped = await startCloakFor(route, true);
-    let model: string | { stop: string } = cloakStopped === null ? activeModel : { stop: cloakStopped };
-    if (model === "" && route === "zkapi") model = await modelForSend(route);
-    setReadingModels(false);
-    if (currentChatIdRef.current !== startChatId) return;
-    if (typeof model !== "string") {
-      setError({ chat: startChatId, text: model.stop });
-      return;
-    }
+    if (!text || busy || runBlock !== null || !hasAgent(route)) return;
+    const chatId = chat.id;
+    const back = { text, files: draftFiles };
     emptyComposer();
-    await runTask(startChatId, route, model, text);
+    const model = await startFromBox(chatId, true, back);
+    if (model !== null) await runTask(chatId, route, model, text);
   };
 
   /** Runs a task that ended without an answer again, as a new task, once Cloak is running (`Chat.runAgain`). */
   const runAgain = async (taskRoute: "zkapi" | "tempo", model: string, text: string) => {
-    setReadingModels(true);
-    const cloakStopped = await startCloakFor(taskRoute, true);
-    setReadingModels(false);
-    if (cloakStopped !== null) {
-      setError({ chat: chat.id, text: cloakStopped });
-      return;
-    }
-    await runTask(chat.id, taskRoute, model, text);
+    const chatId = chat.id;
+    const cloakStopped = await cloakFirst(chatId, taskRoute, true);
+    if (cloakStopped === null) await runTask(chatId, taskRoute, model, text);
+    else if (cloakStopped.stop !== null) setError({ chat: chatId, text: cloakStopped.stop });
   };
 
-  /** The turn in the message box, or null when there is nothing to send now. */
-  const draftTurn = async (allowScrubAndSend: boolean): Promise<DraftTurn | null> => {
+  /** The message box as it would go now, or null when there is nothing to send now. */
+  const boxDraft = (allowScrubAndSend: boolean): BoxDraft | null => {
     cancelDictation();
     const startChatId = chat.id;
     const files = draftFiles;
@@ -2082,56 +2161,38 @@ export function ChatView({
         : ATTACHMENTS_ONLY_PROMPT;
     const trimmed = prompt.trim() || (files.length > 0 ? defaultPrompt : "");
     // A message waits for its files, as on the Mac (`Chat.swift:628`): sent sooner, it would go without them.
-    if (!trimmed || sending || history.busy || attaching > 0) return null;
+    if (!trimmed || busy || attaching > 0) return null;
+    return {
+      prompt: trimmed,
+      text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
+      files,
+      allowScrubAndSend,
+      back: { text: prompt.trim(), files },
+    };
+  };
 
-    // Auto-start an installed built-in local model if it stopped (e.g. after app restart or sleep).
-    if (route === "local" && stoppedBuiltIn && starting === null) {
-      setStarting(stoppedBuiltIn.name);
-      try {
-        const status = await cloakIpc.startManagedLlama(stoppedBuiltIn.id);
-        setManaged(status);
-        await onRefreshState();
-      } catch (err) {
-        setError({ chat: startChatId, text: String(err) });
-        return null;
-      } finally {
-        setStarting(null);
-      }
-      if (currentChatIdRef.current !== startChatId) return null;
-    }
-
-    let model: string | { stop: string } = activeModel;
-    if (model === "" && (route === "venice" || route === "zkapi")) {
-      setReadingModels(true);
-      // zkAPI's list, and Venice's with Tor on, come through the Sealed VM, so Cloak starts before it is read, as on the Mac.
-      const cloakStopped = await startCloakFor(route);
-      model = cloakStopped === null ? await modelForSend(route) : { stop: cloakStopped };
-      setReadingModels(false);
-      if (currentChatIdRef.current !== startChatId) return null;
-    }
-    if (typeof model !== "string") {
-      setError({ chat: startChatId, text: model.stop });
-      return null;
-    }
-    if (model === "") {
-      setError({
-        chat: startChatId,
-        text: "Select or load a model before sending.",
-      });
-      return null;
-    }
+  /** The turn `box` makes with `model`. */
+  const draftTurn = (box: BoxDraft, model: string): DraftTurn => {
     const pays = route === "venice" ? venicePays : undefined;
     return {
       question: {
         id: crypto.randomUUID(),
         role: "user",
-        text: allowScrubAndSend && preview ? preview.scrubbed : trimmed,
+        text: box.text,
         route,
         model,
         pays,
-        attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
+        attachments: box.files.length > 0 ? box.files.map(holdAttachment) : undefined,
       },
-      resend: { route, model, prompt: trimmed, wording: { kind: "asWritten" }, allowScrubAndSend, attachments: files, pays },
+      resend: {
+        route,
+        model,
+        prompt: box.prompt,
+        wording: { kind: "asWritten" },
+        allowScrubAndSend: box.allowScrubAndSend,
+        attachments: box.files,
+        pays,
+      },
     };
   };
 
@@ -2148,9 +2209,8 @@ export function ChatView({
     return { ...turn, question: { ...turn.question, pays }, resend: { ...turn.resend, pays } };
   };
 
-  /** Sends `draft` as written in the chat it is given, after that chat's whole transcript. */
-  const askDraft = (draft: DraftTurn, reviewed?: string) => (chatId: string, fresh: boolean) => {
-    emptyComposer();
+  /** Sends `draft` as written in `chatId`, after that chat's whole transcript; `fresh` when it is a new thread. */
+  const askDraft = (chatId: string, fresh: boolean, draft: DraftTurn, reviewed?: string) => {
     const turn = fresh ? asNewChat(draft) : draft;
     const now = history.current(chatId);
     if (!now) return;
@@ -2266,22 +2326,22 @@ export function ChatView({
    * Send in the message box. In a chat that rewords, the message is reworded on this PC first and never
    * goes as written: with Review on it then waits for its own Send, else it goes once reworded (`Chat.submit`).
    */
-  const sendTurn = async (allowScrubAndSend: boolean) => {
+  const sendTurn = (allowScrubAndSend: boolean) => {
     if (boxHeld) return;
-    const back = { text: prompt.trim(), files: draftFiles };
-    const draft = await draftTurn(allowScrubAndSend);
-    if (!draft) return;
-    if (!rewordsHere) {
-      send(route, askDraft(draft));
-    } else if (reviewsRewrites) {
+    const box = boxDraft(allowScrubAndSend);
+    if (!box) return;
+    // The box empties at the press; Cloak starts first when the message needs it (`Chat.submit`).
+    const go = async (chatId: string, fresh: boolean) => {
       emptyComposer();
-      void rewordNew(chat.id, draft, back, false);
-    } else {
-      send(route, (chatId, fresh) => {
-        emptyComposer();
-        void rewordNew(chatId, fresh ? asNewChat(draft) : draft, back, true);
-      });
-    }
+      const model = await startFromBox(chatId, false, box.back);
+      if (model === null) return;
+      const draft = draftTurn(box, model);
+      if (!rewordsHere) askDraft(chatId, fresh, draft);
+      else void rewordNew(chatId, fresh ? asNewChat(draft) : draft, box.back, !reviewsRewrites);
+    };
+    // With Review on, the reworded message waits for its own Send, which asks where it goes.
+    if (rewordsHere && reviewsRewrites) void go(chat.id, false);
+    else send(route, (chatId, fresh) => void go(chatId, fresh));
   };
 
   /** What `resend` would send, worked out on this PC with nothing sent; a blocked one shows why. */
@@ -2302,8 +2362,24 @@ export function ChatView({
       const wording: TurnWording = { kind: "reworded", text: unsent.reworded };
       return { resend: { ...unsent.resend, wording }, send: (fingerprint) => sendUnsent(wording, fingerprint) };
     }
-    const draft = await draftTurn(false);
-    return draft && { resend: draft.resend, send: (fingerprint) => send(draft.resend.route, askDraft(draft, fingerprint)) };
+    const box = boxDraft(false);
+    if (!box) return null;
+    // With no model chosen, zkAPI's list, and Venice's with Tor on, are read through the Sealed VM, so Cloak starts first.
+    const listed = activeModel === "" && (route === "venice" || route === "zkapi");
+    const model = (listed ? await cloakFirst(chat.id, route) : null) ?? (await boxModel());
+    if (typeof model !== "string") {
+      if (model.stop !== null) setError({ chat: chat.id, text: model.stop });
+      return null;
+    }
+    const draft = draftTurn(box, model);
+    return {
+      resend: draft.resend,
+      send: (fingerprint) =>
+        send(route, (chatId, fresh) => {
+          emptyComposer();
+          askDraft(chatId, fresh, draft, fingerprint);
+        }),
+    };
   };
 
   /** Opens, or refreshes, the review of the message box or of the waiting message (`Chat.swift:1904`). */
@@ -2382,26 +2458,42 @@ export function ChatView({
     onChatOpened();
   }, [chat.id]);
 
-  /**
-   * A new message whose rewrite stopped goes back to the box as written once its chat shows, after what
-   * the box holds, so nothing in it is lost (`Chat.giveBack`). Its files join the box's as attached files do.
-   */
+  /** Puts `back` in the box after what the box holds, so nothing in it is lost; its files join the box's as attached files do. */
+  const putInBox = (back: BoxBack) => {
+    if (back.text !== "") setPrompt((draft) => (draft.trim() === "" ? back.text : `${draft}\n\n${back.text}`));
+    setDrafts((d) => ({
+      ...d,
+      files: [...d.files.filter((f) => !back.files.some((file) => file.name === f.name)), ...back.files],
+    }));
+  };
+
+  /** A new message whose rewrite stopped goes back to the box as written once its chat shows (`Chat.giveBack`). */
   const giveBack = useEffectEvent(() => {
     // Read as it is now, so a second run of this effect finds the message already given back.
     const stop = history.current(chat.id)?.stop;
     const back = stop?.back;
     if (!stop || !back) return;
     history.reword(chat.id, { stop: { ...stop, back: null } });
-    if (back.text !== "") setPrompt((draft) => (draft.trim() === "" ? back.text : `${draft}\n\n${back.text}`));
-    setDrafts((d) => ({
-      ...d,
-      files: [...d.files.filter((f) => !back.files.some((file) => file.name === f.name)), ...back.files],
-    }));
+    putInBox(back);
   });
 
   useEffect(() => {
     giveBack();
   }, [chat.id, chat.stop]);
+
+  /**
+   * A send or run whose start stopped goes back to the box it emptied, once that has rendered, while its
+   * chat is open and still there (`Chat.swift:1479` `restoreDraft`).
+   */
+  const restoreDraft = useEffectEvent(() => {
+    if (putBack === null) return;
+    setPutBack(null);
+    if (putBack.chat === chat.id && history.current(chat.id)) putInBox(putBack.back);
+  });
+
+  useEffect(() => {
+    restoreDraft();
+  }, [putBack]);
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
@@ -2557,7 +2649,7 @@ export function ChatView({
                 value={activeChoice?.key ?? ""}
                 aria-describedby="chat-model-hint"
                 title={activeChoice?.label}
-                disabled={starting !== null}
+                disabled={starting !== null || cloakStart !== null}
                 onFocus={() => onModelsShown()}
                 onChange={(e) => void handleModelChange(e.target.value)}
                 className="cloak-input w-[260px] min-w-0 truncate py-1 text-[12px]"
@@ -2677,7 +2769,7 @@ export function ChatView({
                         running={newest && reply === null && chat.pending?.steps ? chat.pending : null}
                         newest={newest}
                         block={runBlock}
-                        busy={sending || history.busy}
+                        busy={busy}
                         answerTools={
                           reply && (
                             <ReadAloudButton
@@ -2702,7 +2794,7 @@ export function ChatView({
                       msg={msg}
                       failure={msg.failure}
                       newest={i === messages.length - 1}
-                      busy={sending || history.busy}
+                      busy={busy}
                       onRetry={(failure) => void retry(msg.id, failure)}
                       onDismiss={() => history.dismiss(chat.id, msg.id)}
                       onShowSent={() => setSentFor(msg.sentRequest?.turnId ?? null)}
@@ -2951,6 +3043,7 @@ export function ChatView({
                     <PendingTurnRow
                       key={chat.pending.turnId}
                       pending={chat.pending}
+                      cloakStarted={cloakStart?.chat === chat.id ? cloakStart.started : null}
                       onShowSent={() => setSentFor(chat.pending?.turnId ?? null)}
                     />
                   )}
@@ -3036,7 +3129,7 @@ export function ChatView({
                             type="button"
                             aria-label="Rewrite"
                             title="Rewrite"
-                            disabled={rewordingChat !== undefined || !canReword || sending || history.busy}
+                            disabled={rewordingChat !== undefined || !canReword || busy}
                             onClick={() => {
                               const unsent = chat.unsent;
                               if (unsent) void rewordAgain(chat.id, unsent);
@@ -3049,7 +3142,7 @@ export function ChatView({
                             type="button"
                             aria-label="Review cloud request"
                             title="Review cloud request"
-                            disabled={sending || history.busy || reviewBusy}
+                            disabled={busy || reviewBusy}
                             onClick={() => void openReview("unsent")}
                             className="cloak-btn-secondary inline-flex items-center justify-center px-2"
                           >
@@ -3063,7 +3156,7 @@ export function ChatView({
                           <div className={`flex items-stretch ${rewordLocked || chat.unsent.reworded.trim() === "" ? "" : "ml-auto"}`}>
                             <button
                               type="button"
-                              disabled={chat.unsent.reworded.trim() === "" || sending || history.busy}
+                              disabled={chat.unsent.reworded.trim() === "" || busy}
                               onClick={() => {
                                 const unsent = chat.unsent;
                                 if (unsent) sendUnsent({ kind: "reworded", text: unsent.reworded });
@@ -3076,7 +3169,7 @@ export function ChatView({
                             </button>
                             {!rewordLocked && (
                               <SendOptions
-                                blocked={sending || history.busy}
+                                blocked={busy}
                                 neverReword={neverReword}
                                 onSendOriginal={() => sendUnsent({ kind: "original" })}
                                 onNeverReword={(on) => void onUpdateRule({ rewriteMode: on ? "off" : "automatic" })}
@@ -3185,6 +3278,23 @@ export function ChatView({
             {/* A new message whose rewrite stopped, now back in the box (`ChatView.swift:2223`). */}
             {chat.stop && !chat.stop.again && (
               <RewordNotice stop={chat.stop} onDismiss={() => history.reword(chat.id, { stop: null })} />
+            )}
+
+            {/* Cloak starting for a send or a run, in whichever chat is open, with Stop (`ChatView.swift:2231`). */}
+            {cloakStart && (
+              <div
+                className="flex items-center gap-2 rounded-[8px] px-3 py-2 text-[12.5px]"
+                style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+              >
+                <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--text-secondary)" }} />
+                <span role="status" className="font-medium">
+                  Starting Cloak…
+                </span>
+                <Elapsed since={cloakStart.started} />
+                <button type="button" onClick={() => cloakStart.stop.abort()} className="cloak-btn-secondary ml-auto shrink-0">
+                  Stop
+                </button>
+              </div>
             )}
 
             {/* One model on this PC rewords one message at a time (`RewordingElsewhere`, `ChatView.swift:4477`). */}
@@ -3522,7 +3632,7 @@ export function ChatView({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {agentChat && runBlock !== null && (
+                  {agentChat && runBlock !== null && cloakStart === null && (
                     <span className="whitespace-nowrap text-[12px]" style={{ color: "var(--text-secondary)" }}>
                       {runBlock}
                     </span>
@@ -3538,7 +3648,7 @@ export function ChatView({
                       type="button"
                       aria-label="Review cloud request"
                       title="Review cloud request"
-                      disabled={sending || history.busy || reviewBusy}
+                      disabled={busy || reviewBusy}
                       onClick={() => void openReview("box")}
                       className="cloak-btn-secondary inline-flex items-center justify-center px-2"
                     >
@@ -3548,8 +3658,8 @@ export function ChatView({
                   {!agentChat && hasCloudSecrets && (
                     <button
                       type="button"
-                      disabled={sending || history.busy || boxHeld}
-                      onClick={() => void sendTurn(true)}
+                      disabled={busy || boxHeld}
+                      onClick={() => sendTurn(true)}
                       className="cloak-btn-secondary inline-flex items-center gap-1.5"
                     >
                       <Eraser aria-hidden="true" className="h-3.5 w-3.5" />
@@ -3569,7 +3679,7 @@ export function ChatView({
                   ) : agentChat ? (
                     <button
                       type="submit"
-                      disabled={sending || history.busy || runBlock !== null || !prompt.trim()}
+                      disabled={busy || runBlock !== null || !prompt.trim()}
                       className="cloak-btn-primary inline-flex items-center gap-1.5"
                     >
                       <Send aria-hidden="true" className="h-3.5 w-3.5" />
@@ -3579,8 +3689,7 @@ export function ChatView({
                     <button
                       type="submit"
                       disabled={
-                        sending ||
-                        history.busy ||
+                        busy ||
                         boxHeld ||
                         attaching > 0 ||
                         visionBlocked ||

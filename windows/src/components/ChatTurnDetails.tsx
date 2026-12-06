@@ -190,7 +190,16 @@ export function Elapsed({ since }: { since: number }) {
 const PREPARING_DETAIL = "Cloak is preparing the request. Details appear when it starts sending.";
 
 /** The waiting line under the question, one line tall in every state. */
-export function PendingTurnRow({ pending, onShowSent }: { pending: PendingTurn; onShowSent: () => void }) {
+export function PendingTurnRow({
+  pending,
+  cloakStarted,
+  onShowSent,
+}: {
+  pending: PendingTurn;
+  /** When Cloak began starting for this turn, while it starts (`ChatView.swift:1333`). */
+  cloakStarted: number | null;
+  onShowSent: () => void;
+}) {
   const [explaining, setExplaining] = useState(false);
   const local = pending.route === "local";
   const sending = pending.sentRequest !== undefined;
@@ -199,7 +208,9 @@ export function PendingTurnRow({ pending, onShowSent }: { pending: PendingTurn; 
     <div className="flex h-8 items-center gap-2 px-1 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
       <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
       <span role="status" className="relative">
-        {local ? (
+        {cloakStarted !== null ? (
+          "Starting Cloak"
+        ) : local ? (
           "Answering"
         ) : sending ? (
           "Sending"
@@ -231,7 +242,11 @@ export function PendingTurnRow({ pending, onShowSent }: { pending: PendingTurn; 
           </>
         )}
       </span>
-      {(local || sending) && <Elapsed since={pending.started} />}
+      {cloakStarted !== null ? (
+        <Elapsed since={cloakStarted} />
+      ) : (
+        (local || sending) && <Elapsed since={pending.started} />
+      )}
       {sending && <SentButton onClick={onShowSent} />}
     </div>
   );
