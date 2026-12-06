@@ -26,11 +26,36 @@ async fn spawn_mock_aggregator(mode: &'static str, chain_id: u64) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = vec![0u8; 65536];
-            let Ok(n) = stream.read(&mut buf).await else {
-                continue;
-            };
-            let raw = String::from_utf8_lossy(&buf[..n]);
+            let mut raw_bytes = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let mut expected_total: Option<usize> = None;
+            while let Ok(n) = stream.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                raw_bytes.extend_from_slice(&chunk[..n]);
+                if expected_total.is_none()
+                    && let Some(pos) = raw_bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&raw_bytes[..pos]);
+                    let content_len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    expected_total = Some(pos + 4 + content_len);
+                }
+                if let Some(total) = expected_total
+                    && raw_bytes.len() >= total
+                {
+                    break;
+                }
+            }
+            let raw = String::from_utf8_lossy(&raw_bytes);
             let Some((_, body)) = raw.split_once("\r\n\r\n") else {
                 continue;
             };

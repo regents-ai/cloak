@@ -76,6 +76,8 @@ pub enum Op {
         alias = "lean_pcs_prove_membership"
     )]
     LeanPcsProvePrototypeMembership,
+    #[serde(alias = "lean_pcs_prove_whir_claim")]
+    LeanPcsProveWhirClaim,
     #[serde(alias = "lean_pcs_build_envelope")]
     LeanPcsBuildEnvelope,
     #[serde(alias = "lean_pcs_benchmark")]
@@ -718,6 +720,7 @@ pub enum Reply {
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
     LeanPcsStatus(crate::lean_pcs::LeanPcsStatusResponse),
     LeanPcsProvePrototypeMembership(crate::lean_pcs::LeanPcsProveResponse),
+    LeanPcsProveWhirClaim(crate::lean_pcs::LeanPcsWhirResponse),
     LeanPcsBuildEnvelope(crate::lean_pcs::LeanPcsBuildEnvelopeResponse),
     LeanPcsBenchmark(crate::lean_pcs::LeanPcsBenchmarkResponse),
 }

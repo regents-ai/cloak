@@ -1,7 +1,7 @@
 # `cloak-lean-interop`
 
 > **Experimental research & interoperability crate — unaudited, devnet/testchain only.**
-> Designed to live inside Regents Cloak (`wallet/lean-interop/`) with **zero dependencies on proprietary Cloak or RAILGUN/Kohaku internals** so it can be mirrored cleanly as a standalone `MIT OR Apache-2.0` open-source crate (`regents-sh/cloak-lean-interop`).
+> Designed to live inside Regents Cloak (`wallet/lean-interop/`) with **zero dependencies on proprietary Cloak or RAILGUN/Kohaku internals** so it can be mirrored cleanly as a standalone `MIT OR Apache-2.0` open-source crate (`regents-ai/cloak-lean-interop`).
 
 ## What This Crate Implements
 

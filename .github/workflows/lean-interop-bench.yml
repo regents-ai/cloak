@@ -1,0 +1,67 @@
+name: cloak-lean-interop Cross-Platform Benchmarks & Conformance
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly pin-health & cross-platform benchmark capture (Sundays 04:00 UTC).
+    - cron: "0 4 * * 0"
+  push:
+    branches:
+      - "feat/lean-pcs-interop-phase5"
+    paths:
+      - "wallet/lean-interop/**"
+      - "scripts/export_cloak_lean_interop.sh"
+      - "scripts/lean_conformance.py"
+      - ".github/workflows/lean-interop-bench.yml"
+
+jobs:
+  bench-matrix:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            rustflags: ""
+            artifact: linux-x86_64-bench.json
+          - label: windows-x86_64-avx2
+            os: windows-latest
+            rustflags: "-C target-feature=+avx2"
+            artifact: windows-x86_64-avx2-bench.json
+          - label: macos-apple-silicon
+            os: macos-latest
+            rustflags: ""
+            artifact: macos-aarch64-bench.json
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust 1.97.1 toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+
+      - name: Run cloak-lean-interop conformance & hostile-mutation suite (--release --all-features)
+        working-directory: wallet
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo test -p cloak-lean-interop --release --all-features -- --nocapture
+
+      - name: Run cloak-lean-bench (csp-benchmarks + leanBench JSON)
+        working-directory: wallet
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo run -p cloak-lean-interop --release --features bench-harness --bin cloak-lean-bench -- --runs 5 --out ../${{ matrix.artifact }}
+
+      - name: Verify standalone OSS mirror export (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: ./scripts/export_cloak_lean_interop.sh /tmp/cloak-lean-interop-ci --verify
+
+      - name: Upload csp-benchmarks + leanBench JSON artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloak-lean-bench-${{ matrix.label }}
+          path: ${{ matrix.artifact }}

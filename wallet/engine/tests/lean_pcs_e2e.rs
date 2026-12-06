@@ -270,6 +270,28 @@ fn full_multiprocess_e2e_lifecycle_chaos_aggregator_crash_recovery_and_view_only
     }));
     assert_eq!(real_note_code, "non-zk-prototype-guard");
 
+    // 4B. Real upstream leanEthereum/leanPCS WHIR pcs_claim (n=15 -> 32,768 GF(2^64) words)
+    //     passes locally over NDJSON AND refuses RealWalletNote fail-closed!
+    let whir_ok = w1.ok(json!({
+        "op": "lean_pcs_prove_whir_claim",
+        "numVariables": 15,
+        "syntheticSeedTag": 77,
+        "witnessClassification": "synthetic_test_fixture",
+    }));
+    assert_eq!(whir_ok["verifiedByUpstreamWhir"], true);
+    assert_eq!(whir_ok["isZeroKnowledge"], false);
+    assert_eq!(whir_ok["committedWords"], 32_768);
+    assert_eq!(whir_ok["claimWireBytes"], 442); // 82 + 24 * 15
+    assert_eq!(whir_ok["hidingMode"], "non_zk_prototype_gf192");
+
+    let whir_real_err = w1.err_code(json!({
+        "op": "lean_pcs_prove_whir_claim",
+        "numVariables": 15,
+        "syntheticSeedTag": 77,
+        "witnessClassification": "real_wallet_note",
+    }));
+    assert_eq!(whir_real_err, "non-zk-prototype-guard");
+
     // 5. Real multi-process submission through cloak-wallet-testchain's /aggregate chaos modes.
     let agg_base = chain.aggregator_base();
 
@@ -290,6 +312,10 @@ fn full_multiprocess_e2e_lifecycle_chaos_aggregator_crash_recovery_and_view_only
     }));
     assert_eq!(ack_only["lifecycleStage"], "submitted_to_aggregator");
     assert_eq!(ack_only["signatureBytes"], 7740);
+    let rlp_hex = ack_only["daisugiWrapperRlpHex"]
+        .as_str()
+        .expect("daisugi profile must emit Nethermind RLP wrapper hex");
+    assert!(rlp_hex.starts_with("0xf") || rlp_hex.starts_with("0xc"));
 
     let corrupt_err = w1.err_code(json!({
         "op": "lean_pcs_build_envelope",

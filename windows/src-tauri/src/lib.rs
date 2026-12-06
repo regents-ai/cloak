@@ -7664,6 +7664,7 @@ pub fn run() {
             shielded_wallet::shielded_wallet_ephemeral_vaults,
             shielded_wallet::shielded_wallet_sweep_ephemeral,
             shielded_wallet::shielded_wallet_privacy_audit,
+            shielded_wallet::shielded_wallet_lean_pcs_prove_whir,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,

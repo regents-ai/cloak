@@ -309,6 +309,18 @@ final class ShieldedWalletEngine {
         )
     }
 
+    func leanPcsProveWhirClaim(numVariables: UInt8 = 15, syntheticSeedTag: UInt64 = 42) async throws -> LeanPcsWhirResponse {
+        let fields: [(key: String, value: Data)] = [
+            ("numVariables", try ShieldedWalletJSON.value(numVariables)),
+            ("syntheticSeedTag", try ShieldedWalletJSON.value(syntheticSeedTag)),
+            ("witnessClassification", try ShieldedWalletJSON.value("synthetic_test_fixture")),
+        ]
+        return try decodePhase2Or3(
+            from: await request("leanPcsProveWhirClaim", fields),
+            using: LeanPcsWhirResponse.decodeRPC
+        )
+    }
+
     /// Writes one request and waits for its final answer, passing each
     /// progress line on as it comes.
     private func request(

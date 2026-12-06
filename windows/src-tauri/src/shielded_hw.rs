@@ -482,6 +482,95 @@ pub struct PrivacyAuditReportDto {
     pub main_eoa_collision_count: usize,
     #[serde(alias = "consumed_quote_count")]
     pub consumed_quote_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "crypto_posture")]
+    pub crypto_posture: Option<ShieldedCryptoPostureDto>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "network_privacy_inventory"
+    )]
+    pub network_privacy_inventory: Option<NetworkPrivacyInventoryDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShieldedCryptoPostureDto {
+    #[serde(alias = "account_authorization")]
+    pub account_authorization: String,
+    #[serde(alias = "application_proof_and_wrapper")]
+    pub application_proof_and_wrapper: String,
+    #[serde(alias = "privacy_rail_spend_auth")]
+    pub privacy_rail_spend_auth: String,
+    #[serde(alias = "note_encryption")]
+    pub note_encryption: String,
+    #[serde(alias = "recovery_and_upgrade_authority")]
+    pub recovery_and_upgrade_authority: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkPrivacyInventoryDto {
+    #[serde(alias = "tls_resumption_disabled")]
+    pub tls_resumption_disabled: bool,
+    #[serde(alias = "zero_witness_egress_guard")]
+    pub zero_witness_egress_guard: bool,
+    #[serde(alias = "isolated_tor_request_classes")]
+    pub isolated_tor_request_classes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanPcsWhirRequestDto {
+    #[serde(alias = "num_variables")]
+    pub num_variables: u8,
+    #[serde(default, alias = "synthetic_seed_tag")]
+    pub synthetic_seed_tag: Option<u64>,
+    #[serde(default, alias = "witness_classification")]
+    pub witness_classification: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanPcsWhirTelemetryDto {
+    #[serde(alias = "profile_id")]
+    pub profile_id: String,
+    #[serde(alias = "hiding_mode")]
+    pub hiding_mode: String,
+    #[serde(alias = "is_zero_knowledge")]
+    pub is_zero_knowledge: bool,
+    #[serde(alias = "num_variables")]
+    pub num_variables: u8,
+    #[serde(alias = "committed_words")]
+    pub committed_words: usize,
+    #[serde(alias = "claim_wire_bytes")]
+    pub claim_wire_bytes: usize,
+    #[serde(alias = "claim_hash_hex")]
+    pub claim_hash_hex: String,
+    #[serde(alias = "commit_time_us")]
+    pub commit_time_us: u64,
+    #[serde(alias = "open_time_us")]
+    pub open_time_us: u64,
+    #[serde(alias = "verify_time_us")]
+    pub verify_time_us: u64,
+    #[serde(alias = "stream_elements")]
+    pub stream_elements: usize,
+    #[serde(alias = "merkle_batch_count")]
+    pub merkle_batch_count: usize,
+    #[serde(alias = "verified_by_upstream_whir")]
+    pub verified_by_upstream_whir: bool,
+    #[serde(alias = "peak_rss_bytes")]
+    pub peak_rss_bytes: u64,
+    pub warning: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanPcsWhirResponseDto {
+    pub status: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub result: Option<LeanPcsWhirTelemetryDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

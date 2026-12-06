@@ -10,6 +10,10 @@ struct ShieldedPrivacyAuditSheet: View {
     @State private var report: PrivacyAuditReport?
     @State private var isRunning = false
     @State private var errorMessage: String?
+    @State private var whirNumVariables: UInt8 = 15
+    @State private var whirResult: LeanPcsWhirResponse?
+    @State private var whirRunning = false
+    @State private var whirError: String?
 
     private var torStatusLabel: String {
         switch wallet.torPosture {
@@ -135,6 +139,43 @@ struct ShieldedPrivacyAuditSheet: View {
                             )
                         }
                     }
+
+                    Section("Experimental leanPCS WHIR Lab (Non-ZK Synthetic Only)") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                ShieldedWalletPill(words: "Non-ZK Prototype GF(2^192)", color: .orange)
+                                ShieldedWalletPill(words: "Synthetic Data Only", color: .secondary)
+                                Spacer()
+                                Picker("Variables (n)", selection: $whirNumVariables) {
+                                    ForEach([UInt8(15), 16, 17, 18], id: \.self) { n in
+                                        Text("n=\(n) (2^\(n))").tag(n)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 118)
+                                Button(whirRunning ? "Proving…" : "Run WHIR Proof") {
+                                    Task { await runWhir() }
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(whirRunning)
+                            }
+                            Text("Executes real upstream leanEthereum/leanPCS WHIR commit/open/verify inside the sandbox. Real wallet notes are hard-blocked until ZK-WHIR v1.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            if let whirError {
+                                ShieldedWalletProblemText(message: whirError)
+                            }
+                            if let w = whirResult {
+                                AuditCheckRow(
+                                    title: "Upstream WHIR pcs_claim (n=\(w.numVariables), \(w.committedWords) words)",
+                                    detail: "commit \(String(format: "%.2f", Double(w.commitTimeUs) / 1000.0))ms · open \(String(format: "%.2f", Double(w.openTimeUs) / 1000.0))ms · verify \(String(format: "%.2f", Double(w.verifyTimeUs) / 1000.0))ms · wire \(w.claimWireBytes) B · RSS \(String(format: "%.1f", Double(w.peakRssBytes) / 1_048_576.0)) MB",
+                                    passed: w.verifiedByUpstreamWhir && !w.isZeroKnowledge
+                                )
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
                 } else if isRunning {
                     Section {
                         HStack(spacing: 10) {
@@ -195,6 +236,17 @@ struct ShieldedPrivacyAuditSheet: View {
             report = try await wallet.runPrivacyAudit()
         } catch {
             errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+        }
+    }
+
+    private func runWhir() async {
+        whirRunning = true
+        whirError = nil
+        defer { whirRunning = false }
+        do {
+            whirResult = try await wallet.runLeanPcsWhirClaim(numVariables: whirNumVariables)
+        } catch {
+            whirError = ShieldedWallet.message(for: error) ?? error.localizedDescription
         }
     }
 }

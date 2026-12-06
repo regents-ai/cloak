@@ -134,6 +134,41 @@ pub struct LeanPcsProveResponse {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LeanPcsWhirRequest {
+    #[serde(default = "default_whir_vars")]
+    pub num_variables: u8,
+    #[serde(default = "default_seed_tag")]
+    pub synthetic_seed_tag: u64,
+    #[serde(default = "default_classification")]
+    pub witness_classification: String,
+}
+
+fn default_whir_vars() -> u8 {
+    15
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeanPcsWhirResponse {
+    pub profile_id: String,
+    pub hiding_mode: String,
+    pub is_zero_knowledge: bool,
+    pub num_variables: u8,
+    pub committed_words: usize,
+    pub claim_wire_bytes: usize,
+    pub claim_hash_hex: String,
+    pub commit_time_us: u64,
+    pub open_time_us: u64,
+    pub verify_time_us: u64,
+    pub stream_elements: usize,
+    pub merkle_batch_count: usize,
+    pub verified_by_upstream_whir: bool,
+    pub peak_rss_bytes: u64,
+    pub warning: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LeanPcsBuildEnvelopeRequest {
     #[serde(default)]
     pub profile: Option<String>,
@@ -160,6 +195,8 @@ pub struct LeanPcsBuildEnvelopeResponse {
     pub lifecycle_stage: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daisugi_wrapper_rlp_hex: Option<String>,
     pub crypto_posture: CryptoPostureDto,
 }
 
@@ -209,6 +246,15 @@ pub fn handle_prove_prototype(
 }
 
 #[cfg(not(feature = "lean-pcs-experimental"))]
+pub fn handle_prove_whir(
+    _chain_id: u64,
+    _recovery_complete: bool,
+    _req: &LeanPcsWhirRequest,
+) -> Result<LeanPcsWhirResponse, Failure> {
+    Err(disabled_err())
+}
+
+#[cfg(not(feature = "lean-pcs-experimental"))]
 pub async fn handle_build_envelope(
     _keys: &Keys,
     _chain_id: u64,
@@ -233,12 +279,16 @@ mod enabled {
         aggregator::{AggregationLifecycle, AggregationStage, HttpAggregatorClient},
         auth_pq::LeanSphincsProvider,
         clear_sign::{ClearSigningRecord, HumanReadableIntent},
+        daisugi_rlp::{DaisugiFrame, DaisugiFrameTx, DaisugiMempoolWrapper, DaisugiWrapperContent},
         derivation::{DerivationProfile, Erc8499Root},
         envelope::{
             DependencyEnvelope, DependencyTriple, FrameTransactionPayload, LeanPcsProofFrame,
             WrapperProofMode, compute_canonical_signing_hash, compute_deps_hash,
         },
-        prover::{PROTOTYPE_MERKLE_PIOP_ADDRESS, PrototypeKeccakMerkleProver, current_peak_rss_bytes},
+        prover::{
+            PROTOTYPE_MERKLE_PIOP_ADDRESS, PrototypeKeccakMerkleProver, current_peak_rss_bytes,
+            run_upstream_whir_pcs_roundtrip,
+        },
         spec_profile::SpecFingerprint,
         traits::{AuthorizationProvider, ProofProvider, WitnessClassification},
         verifier::LocalVerifier,
@@ -346,6 +396,44 @@ mod enabled {
             peak_rss_bytes: bundle.peak_rss_bytes,
             verified_locally: true,
             warning: "Prototype GF(2^192) membership proof is NOT zero-knowledge; synthetic test data only."
+                .to_string(),
+        })
+    }
+
+    pub fn handle_prove_whir(
+        chain_id: u64,
+        recovery_complete: bool,
+        req: &LeanPcsWhirRequest,
+    ) -> Result<LeanPcsWhirResponse, Failure> {
+        ensure_recovery_complete(recovery_complete)?;
+        let spec = SpecFingerprint::leanpcs_draft_pr15(chain_id);
+        let classification = match req.witness_classification.as_str() {
+            "synthetic_test_fixture" => WitnessClassification::SyntheticTestFixture,
+            _ => WitnessClassification::RealWalletNote,
+        };
+        let tel = run_upstream_whir_pcs_roundtrip(
+            &spec,
+            classification,
+            req.num_variables,
+            req.synthetic_seed_tag,
+        )
+        .map_err(map_err)?;
+        Ok(LeanPcsWhirResponse {
+            profile_id: spec.profile_id,
+            hiding_mode: "non_zk_prototype_gf192".to_string(),
+            is_zero_knowledge: tel.is_zero_knowledge,
+            num_variables: tel.num_variables,
+            committed_words: tel.committed_words,
+            claim_wire_bytes: tel.claim_wire_bytes,
+            claim_hash_hex: tel.claim_hash_hex,
+            commit_time_us: tel.commit_time_us,
+            open_time_us: tel.open_time_us,
+            verify_time_us: tel.verify_time_us,
+            stream_elements: tel.stream_elements,
+            merkle_batch_count: tel.merkle_batch_count,
+            verified_by_upstream_whir: tel.verified_by_upstream_whir,
+            peak_rss_bytes: tel.peak_rss_bytes,
+            warning: "Real upstream leanPCS WHIR pcs_claim (GF(2^64)/GF(2^192)) is NOT zero-knowledge; synthetic data only until ZK-WHIR v1."
                 .to_string(),
         })
     }
@@ -491,6 +579,48 @@ mod enabled {
             AggregationStage::FinalizedUnderChainPolicy { .. } => "finalized_under_chain_policy",
         };
 
+        let daisugi_wrapper_rlp_hex = if spec.dialect
+            == cloak_lean_interop::spec_profile::ProtocolDialect::DaisugiDevnet0
+        {
+            let pk_arr: [u8; 32] = envelope.authorization_public_key.clone().try_into().unwrap_or([0u8; 32]);
+            let frame_dep = DependencyTriple {
+                scheme: 0x10,
+                data_hash: [0u8; 32],
+                verification_key_hash: pk_arr,
+            };
+            let dtx = DaisugiFrameTx {
+                chain_id: spec.chain_id,
+                nonce_keys: Some(vec![]),
+                nonce: 0,
+                sender: sender_bytes,
+                frames: vec![DaisugiFrame::dep_verify(&[frame_dep])],
+                signatures: vec![],
+                max_fee_per_gas: 2_000_000_000,
+                max_priority_fee_per_gas: 1_000_000_000,
+                blob_versioned_hashes: vec![],
+            };
+            let dsig_hash = dtx.compute_sig_hash();
+            let dauth = signer.authorize_canonical_hash(&dsig_hash).map_err(map_err)?;
+            let mut witness = Vec::with_capacity(32 + dauth.signature_bytes.len());
+            witness.extend_from_slice(&pk_arr);
+            witness.extend_from_slice(&dauth.signature_bytes);
+            let wrapper = DaisugiMempoolWrapper {
+                transactions: vec![dtx],
+                deps: vec![DependencyTriple {
+                    scheme: 0x10,
+                    data_hash: dsig_hash,
+                    verification_key_hash: pk_arr,
+                }],
+                content: DaisugiWrapperContent::DirectWitnesses(vec![witness]),
+            };
+            wrapper
+                .encode_rlp()
+                .ok()
+                .map(|b| format!("0x{}", hex::encode(b)))
+        } else {
+            None
+        };
+
         Ok(LeanPcsBuildEnvelopeResponse {
             profile_id: spec.profile_id.clone(),
             spec_digest_hex: format!("0x{}", hex::encode(spec.canonical_digest())),
@@ -503,6 +633,7 @@ mod enabled {
             signature_bytes: auth.signature_bytes.len(),
             lifecycle_stage: stage_label.to_string(),
             receipt_id,
+            daisugi_wrapper_rlp_hex,
             crypto_posture: map_posture(posture),
         })
     }
@@ -540,4 +671,7 @@ mod enabled {
 }
 
 #[cfg(feature = "lean-pcs-experimental")]
-pub use enabled::{handle_benchmark, handle_build_envelope, handle_prove_prototype, handle_status};
+pub use enabled::{
+    handle_benchmark, handle_build_envelope, handle_prove_prototype, handle_prove_whir,
+    handle_status,
+};

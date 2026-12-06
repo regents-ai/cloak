@@ -12,6 +12,7 @@
 pub mod aggregator;
 pub mod auth_pq;
 pub mod clear_sign;
+pub mod daisugi_rlp;
 pub mod derivation;
 pub mod envelope;
 pub mod prover;

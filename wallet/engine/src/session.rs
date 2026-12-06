@@ -187,6 +187,16 @@ impl Session {
                 )
                 .map(Reply::LeanPcsProvePrototypeMembership)
             }
+            Op::LeanPcsProveWhirClaim => {
+                let request: crate::lean_pcs::LeanPcsWhirRequest = parse(line)?;
+                let wallet = self.wallet()?;
+                crate::lean_pcs::handle_prove_whir(
+                    wallet.network.chain_id(),
+                    wallet.recovery_complete,
+                    &request,
+                )
+                .map(Reply::LeanPcsProveWhirClaim)
+            }
             Op::LeanPcsBuildEnvelope => {
                 let request: crate::lean_pcs::LeanPcsBuildEnvelopeRequest = parse(line)?;
                 let wallet = self.wallet()?;

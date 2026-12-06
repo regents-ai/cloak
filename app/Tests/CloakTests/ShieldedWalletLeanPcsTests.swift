@@ -123,6 +123,32 @@ struct ShieldedWalletLeanPcsTests {
             ])
             let errObj = try #require(realErr["error"] as? [String: Any])
             #expect(errObj["code"] as? String == "non-zk-prototype-guard")
+
+            // 6. Real upstream leanPCS WHIR pcs_claim (n=15) round-trips cleanly into Swift LeanPcsWhirResponse.
+            let whirReply = try sendAndRead([
+                "op": "leanPcsProveWhirClaim",
+                "numVariables": 15,
+                "syntheticSeedTag": 42,
+                "witnessClassification": "synthetic_test_fixture",
+            ])
+            let whirOk = try #require(whirReply["ok"])
+            let whirData = try JSONSerialization.data(withJSONObject: whirOk)
+            let whir = try LeanPcsWhirResponse.decodeRPC(whirData)
+            #expect(whir.verifiedByUpstreamWhir)
+            #expect(!whir.isZeroKnowledge)
+            #expect(whir.committedWords == 32_768)
+            #expect(whir.claimWireBytes == 442)
+            #expect(whir.hidingMode == "non_zk_prototype_gf192")
+
+            // 7. WHIR MUST also fail closed on real_wallet_note.
+            let whirRealErr = try sendAndRead([
+                "op": "leanPcsProveWhirClaim",
+                "numVariables": 15,
+                "syntheticSeedTag": 42,
+                "witnessClassification": "real_wallet_note",
+            ])
+            let whirErrObj = try #require(whirRealErr["error"] as? [String: Any])
+            #expect(whirErrObj["code"] as? String == "non-zk-prototype-guard")
         }
     }
 }

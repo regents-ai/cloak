@@ -1171,6 +1171,30 @@ public struct LeanPcsProveResponse: Codable, Hashable, Sendable {
     }
 }
 
+/// Phase 5 real upstream `leanEthereum/leanPCS` WHIR `pcs_claim` (`n = 15..28`) telemetry
+/// (`leanPcsProveWhirClaim`). Explicitly non-ZK (`NonZkPrototypeGf192`, synthetic data only).
+public struct LeanPcsWhirResponse: Codable, Hashable, Sendable {
+    public let profileId: String
+    public let hidingMode: String
+    public let isZeroKnowledge: Bool
+    public let numVariables: UInt8
+    public let committedWords: Int
+    public let claimWireBytes: Int
+    public let claimHashHex: String
+    public let commitTimeUs: UInt64
+    public let openTimeUs: UInt64
+    public let verifyTimeUs: UInt64
+    public let streamElements: Int
+    public let merkleBatchCount: Int
+    public let verifiedByUpstreamWhir: Bool
+    public let peakRssBytes: UInt64
+    public let warning: String
+
+    public static func decodeRPC(_ data: Data) throws -> LeanPcsWhirResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(LeanPcsWhirResponse.self, from: data)
+    }
+}
+
 /// Real live cryptographic, storage, artifact, oracle, and ephemeral-hygiene self-audit
 /// returned by `cloak-wallet` JSON-RPC `privacy_audit`.
 public struct PrivacyAuditReport: Codable, Hashable, Sendable {

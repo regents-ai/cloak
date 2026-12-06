@@ -760,6 +760,10 @@ final class ShieldedWallet {
         return report
     }
 
+    func runLeanPcsWhirClaim(numVariables: UInt8 = 15) async throws -> LeanPcsWhirResponse {
+        try await engine().leanPcsProveWhirClaim(numVariables: numVariables)
+    }
+
     /// Queries the sandboxed engine for the canonical hardware-custody policy & challenge
     /// without requiring an already-open wallet.
     func queryHardwareDevices(accountIndex: UInt32 = 0) async throws -> HardwareDevicesResponse {

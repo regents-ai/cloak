@@ -113,6 +113,36 @@ export interface NetworkPrivacyInventoryDto {
   isolatedTorRequestClasses: string[];
 }
 
+export interface LeanPcsWhirRequestDto {
+  numVariables: number;
+  syntheticSeedTag?: number;
+  witnessClassification?: "synthetic_test_fixture" | "real_wallet_note";
+}
+
+export interface LeanPcsWhirTelemetryDto {
+  profileId: string;
+  hidingMode: string;
+  isZeroKnowledge: boolean;
+  numVariables: number;
+  committedWords: number;
+  claimWireBytes: number;
+  claimHashHex: string;
+  commitTimeUs: number;
+  openTimeUs: number;
+  verifyTimeUs: number;
+  streamElements: number;
+  merkleBatchCount: number;
+  verifiedByUpstreamWhir: boolean;
+  peakRssBytes: number;
+  warning: string;
+}
+
+export interface LeanPcsWhirResponseDto {
+  status: string;
+  reason: string | null;
+  result: LeanPcsWhirTelemetryDto | null;
+}
+
 export interface ShieldedQuoteDto {
   action: ShieldedAction;
   protocolFee: string;

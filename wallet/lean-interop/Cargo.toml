@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Standalone experimental Ethereum EIP-8141/EIP-8288, Daisugi devnet-0, ERC-8499, and leanPCS wallet interoperability library and benchmark harness."
-repository = "https://github.com/regents-sh/cloak-lean-interop"
+repository = "https://github.com/regents-ai/cloak-lean-interop"
 publish = false
 
 [features]
