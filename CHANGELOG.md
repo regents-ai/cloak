@@ -4,7 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
-- Windows **General → About → Trust & Proofs** adds the five-part verification screen: live NEAR hardware attestation with one-click Tor startup, running binary SHA-256 and Windows Authenticode checks with updater key fingerprint and PowerShell verification commands, repo-checked formal verification specs separated from live PC safeguards, zkAPI deposit expiry milestone inspection with a Windows Notification Center test alert, and cross-platform SHA-256 receipt bundle export and verification.
+- Windows **General → About → Trust & Proofs** shows only what Cloak checked on this PC: the last NEAR hardware check, this copy's fingerprint and Windows signature, what the formal checks cover, the zkAPI deposit date with a **Test Alert**, and receipts for sent cloud messages. Saved receipts match the Mac app's files exactly, and **Verify** refuses a file that changed.
+- Windows chat says in plain words when the NEAR helper is missing and how to put it back.
 
 - NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply.
 

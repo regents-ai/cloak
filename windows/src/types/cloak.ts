@@ -1091,130 +1091,98 @@ export function formatRelativeTime(iso: string): string {
 // Trust & Proofs (`windows/src-tauri/src/trust_proofs.rs`)
 // ---------------------------------------------------------------------------
 
-export interface NearAttestationRecordDto {
-  model: string;
+/** How NEAR signed one reply, as a receipt records it. */
+export interface ReceiptSignature {
+  kind: "provider_tee" | "gateway" | "unverified";
+  verified: boolean;
+  signingAlgo?: string;
+  signingAddress?: string;
+  requestHash?: string;
+  responseHash?: string;
+  chatId?: string;
+}
+
+/** One cloud turn's receipt, with the keys the Mac app writes. */
+export interface CloudReceipt {
+  receiptID: string;
+  sentAt: string;
+  providerName: string;
+  modelName: string;
+  destination: string;
+  transport: string;
+  rewrittenLocally: boolean;
+  replacementCount: number;
+  replacedKinds: string[];
+  restoredPlaceholderCount: number;
+  outgoingTextSHA256: string;
+  priorTurnCount: number;
+  spendingMethod: string;
+  spendingDetail: string;
+  degradedNotice?: string;
+  nearSignature?: ReceiptSignature;
+}
+
+/** The NEAR hardware check that passed in this session. */
+export interface HardwareCheck {
   checkedAt: string;
   modelServers: number;
   gpus: number;
-  modelKeyFingerprint: string;
-  gatewayTlsSha256: string;
   tlsProtocol: string | null;
+  tlsCipherSuite: string | null;
   tlsKeyExchange: string | null;
-  hybridPqc: boolean;
-  routeLabel: string;
-  summary: string;
+  postQuantum: boolean;
+  viaTor: boolean;
 }
 
-export interface HardwareTrustDto {
+export interface HardwareTrust {
   allowsNear: boolean;
-  profileTitle: string;
-  selectedModel: string;
+  model: string;
   nearTor: boolean;
   torRunning: boolean;
-  nearRequireSignature: boolean;
-  nearSidecarAvailable: boolean;
-  proofAgeSecs: number;
-  lastProof: NearAttestationRecordDto | null;
+  helperInstalled: boolean;
+  requireSignature: boolean;
+  freshness: ProofFreshness;
+  check: HardwareCheck | null;
+  /** Why the last check stopped, until one passes. */
+  checkStop: string | null;
 }
 
-export interface CodeSignaturePostureDto {
-  status: "signed_valid" | "unsigned" | "invalid" | "dev_unverified" | string;
-  pillLabel: string;
+export type SignatureStatus = "signed" | "unsigned" | "altered" | "untrusted" | "unverified";
+
+export interface CodeSignature {
+  status: SignatureStatus;
+  detail: string;
   signer: string | null;
   thumbprint: string | null;
-  detail: string;
 }
 
-export interface BundledBinaryCheckDto {
-  name: string;
-  present: boolean;
-  path: string | null;
-  sha256: string | null;
-  detail: string;
-}
-
-export interface VerificationCommandDto {
+export interface VerificationCommand {
   label: string;
   command: string;
 }
 
-export interface ReleaseTrustDto {
+export interface ReleaseTrust {
   version: string;
-  platform: string;
-  executablePath: string;
   binarySha256: string | null;
-  codeSignature: CodeSignaturePostureDto;
-  updaterKeyFingerprint: string | null;
-  pqKeyFingerprint: string | null;
-  bundledBinaries: BundledBinaryCheckDto[];
-  verificationCommands: VerificationCommandDto[];
-  githubReleasesUrl: string;
-  websiteInstallUrl: string;
+  signature: CodeSignature;
+  updateKeyId: string | null;
+  commands: VerificationCommand[];
 }
 
-export interface FormalSpecDto {
-  id: string;
-  name: string;
-  engine: string;
-  mappedCode: string;
-  invariants: string[];
-}
-
-export interface LiveSafeguardsDto {
-  firewallLevel: string;
-  blockSecrets: boolean;
-  maskEntities: boolean;
-  neuralPii: boolean;
-  vmState: string;
-  vmSummary: string;
-  torState: string;
-  torBootstrapPercent: number;
-}
-
-export interface FormalTrustDto {
-  tlaModelCount: number;
-  tlaConfigCount: number;
-  conformanceCheckCount: number;
-  z3EvaluatedCount: number;
-  z3UnsupportedCount: number;
-  z3SummaryNote: string;
-  scopeDisclaimer: string;
-  stateMachines: FormalSpecDto[];
-  containmentPolicies: FormalSpecDto[];
-  liveSafeguards: LiveSafeguardsDto;
-}
-
-export interface ExpiryReminderDto {
-  id: string;
-  label: string;
-  fireAt: string;
-  status: "upcoming" | "passed" | "expired" | string;
-}
-
-export interface ExpiryTrustDto {
-  allowsZkapi: boolean;
-  vmRunning: boolean;
-  depositExpiresAt: string | null;
-  reminders: ExpiryReminderDto[];
-  backgroundAlertsSupported: boolean;
-  autoWithdrawSupported: boolean;
-  summary: string;
-}
-
-export interface SessionCloudReceiptDto {
-  request: SentRequest;
-  nearSignature: NearSignature | null;
-  restoredCount: number;
-}
+export type ExpiryTrust =
+  | { state: "off" }
+  | { state: "notRunning" }
+  | { state: "noDeposit" }
+  | { state: "deposit"; expiresAt: string }
+  | { state: "unreadable"; reason: string };
 
 export interface TrustProofsSnapshotDto {
-  profileTitle: string;
-  securityProfile: string;
-  hardware: HardwareTrustDto;
-  release: ReleaseTrustDto;
-  formal: FormalTrustDto;
-  expiry: ExpiryTrustDto;
-  receipts: SessionCloudReceiptDto[];
+  profile: SecurityProfile;
+  hardware: HardwareTrust;
+  release: ReleaseTrust;
+  expiry: ExpiryTrust;
+  /** Newest first. */
+  receipts: CloudReceipt[];
 }
 
 export interface ExportTrustBundleResultDto {
@@ -1223,18 +1191,10 @@ export interface ExportTrustBundleResultDto {
   entryCount: number;
 }
 
-export interface VerifyReceiptBundleResultDto {
-  fileName: string;
-  valid: boolean;
-  digestMatches: boolean;
-  unsupportedSchemaVersion: boolean;
-  schemaVersion: number | null;
-  release: string | null;
-  entryCount: number;
-  verifiedSignatureCount: number;
-  bundleSha256: string | null;
-  error: string | null;
-}
+export type VerifyReceiptBundleResultDto = { fileName: string } & (
+  | { outcome: "intact"; entryCount: number; release: string; bundleSha256: string }
+  | { outcome: "altered" | "unsupported" | "unreadable" | "tooLarge" }
+);
 
 export interface ExpiryTestAlertResultDto {
   ok: boolean;
