@@ -609,7 +609,7 @@ fn receipt_bundle(
     tee_attestation: Option<AttestationSummary>,
     exported_at: DateTime<Utc>,
 ) -> serde_json::Result<SavedReceipts> {
-    entries.sort_by(|a, b| b.sent_at.cmp(&a.sent_at));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.sent_at));
     let exported_at = ReceiptTime::new(exported_at);
     let digest = CanonicalPayload {
         build: &build,
@@ -1318,7 +1318,7 @@ pub async fn get_trust_proofs_snapshot(
     let profile = cfg.security_profile();
     let model = selected_near_model(&cfg);
     let (check, check_stop, mut receipts) = runtime.trust_state.view(&model);
-    receipts.sort_by(|a, b| b.sent_at.cmp(&a.sent_at));
+    receipts.sort_by_key(|a| std::cmp::Reverse(a.sent_at));
     let hardware = HardwareDto {
         allows_near: profile.allows_near(),
         model,

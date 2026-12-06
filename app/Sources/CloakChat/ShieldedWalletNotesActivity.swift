@@ -1,3 +1,4 @@
+#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import Foundation
 
 // MARK: - UTXOs / Locked Notes (`cloak-wallet` JSON-RPC: `notes_and_utxos`)
@@ -863,3 +864,4 @@ public struct ShieldedWalletPhase2PreviewSource: ShieldedWalletPhase2DataSource 
         )
     }
 }
+#endif

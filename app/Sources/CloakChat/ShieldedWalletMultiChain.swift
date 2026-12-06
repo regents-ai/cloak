@@ -1,3 +1,4 @@
+#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CryptoKit
 import Foundation
 
@@ -1172,3 +1173,4 @@ public actor ConsumedSwapQuoteLedger {
         return result
     }
 }
+#endif

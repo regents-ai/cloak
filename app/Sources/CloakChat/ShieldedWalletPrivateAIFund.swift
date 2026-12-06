@@ -1,3 +1,4 @@
+#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import CryptoKit
 import Foundation
 
@@ -1110,3 +1111,4 @@ public struct PrivacyAuditReport: Codable, Hashable, Sendable {
         ].joined(separator: "\n")
     }
 }
+#endif

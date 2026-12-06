@@ -1,3 +1,4 @@
+#if CLOAK_SHIELDED_WALLET_DEV || DEBUG
 import Foundation
 
 // MARK: - Pool Anonymity Snapshot (`cloak-wallet` JSON-RPC: `pool_stats`)
@@ -740,3 +741,4 @@ public enum ShieldedWalletPhase2Codec {
         return encoder
     }
 }
+#endif
