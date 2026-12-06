@@ -30,6 +30,7 @@ import {
   type AppStateSnapshot,
   type ChainBalanceSummaryDto,
   type FirewallRulePatch,
+  type MemoryDto,
   type NearAttestationResultDto,
   type Phase3RuntimeStatusDto,
   type ProofFreshness,
@@ -77,6 +78,23 @@ function lastCheckText(check: StartupCheck | null): string {
   if (!check) return "Not yet";
   const time = new Date(check.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return check.passed ? `Passed at ${time}` : `Failed at ${time}`;
+}
+
+/** A memory figure in 1024s, as the Mac writes it (`Memory.text`, `.byteCount(style: .memory)`). */
+function memoryText(bytes: number): string {
+  const unit = bytes < 1024 ** 2 ? 0 : bytes < 1024 ** 3 ? 1 : 2;
+  const value = bytes / 1024 ** (unit + 1);
+  return `${value.toLocaleString(undefined, { maximumFractionDigits: unit })} ${["KB", "MB", "GB"][unit]}`;
+}
+
+/** Each part's figure and the total, for the technical details (the Mac's `Memory.detail`). */
+function memoryDetail(memory: MemoryDto): string {
+  const each = memory.parts.map(
+    (part) => `${part.name} ${part.bytes === null ? "cannot be read" : memoryText(part.bytes)}`
+  );
+  const total =
+    memory.total === null ? "no total, as a part cannot be read" : `${memoryText(memory.total)} in all`;
+  return `${each.join(", ")}; ${total}`;
 }
 
 interface PrivateCloudViewProps {
@@ -127,6 +145,7 @@ export function PrivateCloudView({
   const [torBusy, setTorBusy] = useState(false);
   const [vmBusy, setVmBusy] = useState(false);
   const [phase3Error, setPhase3Error] = useState<string | null>(null);
+  const [memory, setMemory] = useState<MemoryDto | null>(null);
 
   // NEAR API Key & TEE Verification
   const [nearKeyDraft, setNearKeyDraft] = useState("");
@@ -215,6 +234,32 @@ export function PrivateCloudView({
   useEffect(() => {
     void refreshCloudState();
   }, [refreshCloudState, profile, termsAccepted]);
+
+  // Memory is read again 3 seconds after each reading, as on the Mac's status screen.
+  useEffect(() => {
+    let live = true;
+    let timer: number | undefined;
+    const read = () => {
+      cloakIpc
+        .readMemory()
+        .then(
+          (next) => {
+            if (live) setMemory(next);
+          },
+          (err) => {
+            if (live) setPhase3Error(String(err));
+          }
+        )
+        .finally(() => {
+          if (live) timer = window.setTimeout(read, 3000);
+        });
+    };
+    read();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   const toggleAdv = (id: string) =>
     setOpenAdvanced((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -1223,6 +1268,11 @@ export function PrivateCloudView({
                 <p className="font-mono-cloak text-[11.5px] break-words select-text" style={{ color: "var(--text-muted)" }}>
                   Sealed VM: {phase3Status.vmSummary}
                 </p>
+                {memory && (
+                  <p className="font-mono-cloak text-[11.5px] break-words select-text" style={{ color: "var(--text-muted)" }}>
+                    Memory: {memoryDetail(memory)}
+                  </p>
+                )}
               </div>
             )}
           </div>
@@ -1353,6 +1403,12 @@ export function PrivateCloudView({
                 ) : (
                   vmWords
                 )}
+              </p>
+              <p className="flex items-center gap-2 text-[11.5px] leading-4">
+                <span style={{ color: "var(--text-secondary)" }}>Memory</span>
+                <span className="font-medium">
+                  {memory ? (memory.total === null ? "Can't be measured" : memoryText(memory.total)) : "Measuring…"}
+                </span>
               </p>
               <p className="flex items-center gap-2 text-[11.5px] leading-4">
                 <span style={{ color: "var(--text-secondary)" }}>Last check</span>

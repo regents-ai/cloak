@@ -23,6 +23,7 @@ import {
   DOOR_ROUTE_META,
   firstStop,
   formatMicroUsd,
+  modelFixTitle,
   type ActivityEntryDto,
   type AppStateSnapshot,
   type ConnectedAppDto,
@@ -47,11 +48,12 @@ const CARD = "rounded-[10px] border border-[var(--border-hairline)] bg-[var(--bg
 function panelStatus(
   state: AppStateSnapshot,
   phase3: Phase3RuntimeStatusDto | null,
+  modelStopped: boolean,
   downloading: boolean,
 ): { title: string; tone: "green" | "amber" | "red" | "neutral" } {
   if (phase3?.torState === "bootstrapping") return { title: "Connecting", tone: "neutral" };
   if (state.doorPaused) return { title: "Apps paused", tone: "amber" };
-  if (phase3 && firstStop(phase3)) return { title: "Needs attention", tone: "red" };
+  if ((phase3 && firstStop(phase3)) || modelStopped) return { title: "Needs attention", tone: "red" };
   if (downloading) return { title: "Downloading", tone: "neutral" };
   return { title: "Ready", tone: "green" };
 }
@@ -245,6 +247,16 @@ export function TrayPanelWindow() {
     }
   };
 
+  /** Download Model or Repair Model beside a model's stop; its download shows below and the panel stays open. */
+  const fixModel = (modelId: string) => {
+    setProblem(null);
+    cloakIpc
+      .downloadGgufModel(modelId)
+      .then(() => cloakIpc.getManagedLlamaStatus())
+      .then(setLlama)
+      .catch((err) => setProblem(String(err)));
+  };
+
   const cancelDownload = (modelId: string) => {
     setProblem(null);
     cloakIpc.cancelGgufDownload(modelId).catch((err) => setProblem(String(err)));
@@ -286,9 +298,11 @@ export function TrayPanelWindow() {
   );
   const runningModel = llama?.running ? (models.find((m) => m.id === llama.modelId) ?? null) : null;
   const attention = phase3 ? firstStop(phase3) : null;
+  const modelStop = llama?.stop ?? null;
+  const modelDownloading = modelStop !== null && active.some((d) => d.modelId === modelStop.modelId);
   const cloudAllowed = state !== null && state.securityProfile !== "localOnly";
   const spent = state ? spendLine(state) : null;
-  const status = state ? panelStatus(state, phase3, active.length > 0) : null;
+  const status = state ? panelStatus(state, phase3, modelStop !== null, active.length > 0) : null;
 
   return (
     <div
@@ -414,6 +428,34 @@ export function TrayPanelWindow() {
                 </button>
               </div>
             )}
+          </section>
+        )}
+
+        {modelStop && (
+          <section
+            className="space-y-2 rounded-[10px] border px-3 py-2.5"
+            style={{ background: "var(--status-amber-bg)", borderColor: "var(--status-amber-border)" }}
+          >
+            <div className="flex items-start gap-2">
+              <TriangleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-amber)]" />
+              <p
+                className="h-12 min-w-0 flex-1 text-[12px] leading-4 line-clamp-3 text-[var(--text-secondary)]"
+                title={`${modelStop.title} ${modelStop.remedy}`}
+              >
+                <span className="font-medium text-[var(--text-primary)]">{modelStop.title}</span>{" "}
+                {modelStop.remedy}
+              </p>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={modelDownloading}
+                onClick={() => fixModel(modelStop.modelId)}
+                className="cloak-btn-secondary"
+              >
+                {modelFixTitle(modelStop.fix, modelDownloading)}
+              </button>
+            </div>
           </section>
         )}
 

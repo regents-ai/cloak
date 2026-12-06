@@ -29,6 +29,10 @@ pub const ALLOWLISTED_VSOCK_PORTS: [u32; 6] = [
     VSOCK_PORT_TOR,
 ];
 
+/// The Sealed VM's memory in MiB, all of it held from the start, as the compute system asks for
+/// no overcommit. /init temporarily holds both the expanded initramfs and its tmpfs copy.
+pub const GUEST_MEMORY_MIB: u64 = 2048;
+
 /// Win32 address family constant for Hyper-V sockets (`AF_HYPERV`).
 pub const AF_HYPERV: i32 = 34;
 /// Win32 protocol constant for raw Hyper-V stream sockets (`HV_PROTOCOL_RAW`).
@@ -158,8 +162,7 @@ impl HyperVGuestConfig {
         Self {
             vm_id: Uuid::new_v4().to_string(),
             cpu_count: 2,
-            // /init temporarily holds both the expanded initramfs and its tmpfs copy.
-            memory_mib: 2048,
+            memory_mib: GUEST_MEMORY_MIB,
             kernel_path: guest_dir.join("Image"),
             initrd_path: guest_dir.join("initrd.gz"),
             kernel_cmdline: "panic=-1 quiet".to_string(),

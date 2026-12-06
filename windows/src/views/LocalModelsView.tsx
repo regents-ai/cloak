@@ -235,6 +235,13 @@ export function LocalModelsView({
   const builtInToStart =
     allModels.find((m) => m.recommended && m.installed) ?? allModels.find((m) => m.installed) ?? null;
   const canUseBuiltIn = Boolean(managedLlama?.running) || builtInToStart !== null;
+  // Why the last start stopped; Repair Model and Show in File Explorer sit beside a changed model,
+  // as on the Mac's status screen, and a missing one's Download is on its card below.
+  const llamaStop = managedLlama?.stop ?? null;
+  const repairModel =
+    llamaStop?.fix === "repair" && downloadingId !== llamaStop.modelId
+      ? (allModels.find((m) => m.id === llamaStop.modelId) ?? null)
+      : null;
 
   const handleUseBuiltIn = async () => {
     setSelectingKey("builtin");
@@ -251,7 +258,10 @@ export function LocalModelsView({
       }
       await onRefreshServers();
     } catch (err) {
-      setServerError(String(err));
+      // A stop with a fix shows in the model bar in plain words.
+      const status = await cloakIpc.getManagedLlamaStatus();
+      setManagedLlama(status);
+      if (!status.stop) setServerError(String(err));
     } finally {
       setSelectingKey(null);
     }
@@ -442,9 +452,21 @@ export function LocalModelsView({
       await onRefreshServers();
       onAnnounce(status.summary);
     } catch (err) {
-      setCatalogError(String(err));
+      // A stop with a fix shows in the model bar in plain words.
+      const status = await cloakIpc.getManagedLlamaStatus();
+      setManagedLlama(status);
+      if (!status.stop) setCatalogError(String(err));
     } finally {
       setLlamaBusy(false);
+    }
+  };
+
+  /** Show in File Explorer, beside Repair Model: the model's folder; nothing in it is changed. */
+  const handleShowModel = async (modelId: string) => {
+    try {
+      await cloakIpc.showGgufModel(modelId);
+    } catch (err) {
+      setCatalogError(String(err));
     }
   };
 
@@ -834,10 +856,10 @@ export function LocalModelsView({
           </div>
         </div>
 
-        {/* Managed llama-server Live Bar */}
+        {/* Managed llama-server Live Bar; its height holds two lines, so a stop moves nothing below. */}
         {managedLlama && (
           <div
-            className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] px-3.5 py-2.5 text-[12.5px]"
+            className="flex min-h-[54px] items-center justify-between gap-3 rounded-[8px] px-3.5 py-2.5 text-[12.5px]"
             style={{
               background: "var(--bg-card-subtle)",
               border: "1px solid var(--border-hairline)",
@@ -848,24 +870,54 @@ export function LocalModelsView({
                 aria-hidden="true"
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{
-                  background: managedLlama.running
-                    ? "var(--status-green)"
-                    : "var(--text-muted)",
+                  background: llamaStop
+                    ? "var(--status-amber)"
+                    : managedLlama.running
+                      ? "var(--status-green)"
+                      : "var(--text-muted)",
                 }}
               />
-              <span className="truncate">{managedLlama.summary}</span>
+              {llamaStop ? (
+                <p className="min-w-0 leading-4 line-clamp-2" title={`${llamaStop.title} ${llamaStop.remedy}`}>
+                  <span className="font-medium">{llamaStop.title}</span>{" "}
+                  <span style={{ color: "var(--text-secondary)" }}>{llamaStop.remedy}</span>
+                </p>
+              ) : (
+                <span className="truncate">{managedLlama.summary}</span>
+              )}
             </div>
-            {managedLlama.running && (
-              <button
-                type="button"
-                disabled={llamaBusy}
-                onClick={() => void handleStopLlama()}
-                className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"
-              >
-                <Square aria-hidden="true" className="h-3 w-3" />
-                Stop Model
-              </button>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {repairModel && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleShowModel(repairModel.id)}
+                    className="cloak-btn-secondary shrink-0"
+                  >
+                    Show in File Explorer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingId !== null}
+                    onClick={() => void handleDownloadModel(repairModel)}
+                    className="cloak-btn-primary shrink-0"
+                  >
+                    Repair Model
+                  </button>
+                </>
+              )}
+              {managedLlama.running && (
+                <button
+                  type="button"
+                  disabled={llamaBusy}
+                  onClick={() => void handleStopLlama()}
+                  className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1"
+                >
+                  <Square aria-hidden="true" className="h-3 w-3" />
+                  Stop Model
+                </button>
+              )}
+            </div>
           </div>
         )}
 

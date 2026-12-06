@@ -39,6 +39,7 @@ import {
   RESPONSE_EFFORT_META,
   firstStop,
   formatMicroUsd,
+  modelFixTitle,
   routeAllowedInProfile,
   type AppStateSnapshot,
   type ChatAttachment,
@@ -52,6 +53,7 @@ import {
   type FirewallRulePatch,
   type GgufModelStatusDto,
   type ManagedLlamaStatusDto,
+  type ModelStop,
   type Phase3RuntimeStatusDto,
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
@@ -150,6 +152,11 @@ const CLOUD_DROP_NOTICE =
 /** A stop in Chat's words, as the Mac's waiting row says it for "send" (`ChatView.swift:4446`). */
 function waitingWords(part: StopPart, { title, remedy, startAgain }: Stop): string {
   return startAgain && part === "vm" ? `${title} Start Cloak again to send.` : `${title} ${remedy}`;
+}
+
+/** A local model's stop in Chat's words, as the Mac's waiting row says one with a fix (`ChatView.swift:4494`). */
+function modelStopWords({ title, fix }: ModelStop): string {
+  return fix === "repair" ? `${title} Repair it to ask.` : `${title} Download it to ask.`;
 }
 
 /** A message sent with files and no words asks for this, as on the Mac. */
@@ -818,6 +825,11 @@ export function ChatView({
             .listGgufCatalog()
             .then((catalog) => setBuiltIns(catalog.models))
             .catch(() => undefined);
+          // A checked download puts right the model's stop, which leaves the row above the box.
+          cloakIpc
+            .getManagedLlamaStatus()
+            .then(setManaged)
+            .catch(() => undefined);
         }
       })
       .then((fn) => {
@@ -963,6 +975,8 @@ export function ChatView({
           model: activeModel,
         });
   const unlistedChoice = activeChoice && !shownChoices.includes(activeChoice) ? activeChoice : null;
+  /** Why the last start of a local model stopped, shown above the box with its fix. */
+  const modelStop = route === "local" ? (managed?.stop ?? null) : null;
 
   /** Opens the empty chat on `nextRoute`. The open chat keeps its history. */
   const openNewChat = (nextRoute: DoorRoute) => {
@@ -1171,7 +1185,10 @@ export function ChatView({
         }
         await onRefreshState();
       } catch (err) {
-        setError({ chat: chat.id, text: String(err) });
+        // A start that stopped for the model's files shows its fix above the box instead.
+        const status = await cloakIpc.getManagedLlamaStatus();
+        setManaged(status);
+        if (status.stop?.modelId !== builtIn?.id) setError({ chat: chat.id, text: String(err) });
       } finally {
         setStarting(null);
       }
@@ -2272,6 +2289,35 @@ export function ChatView({
                 >
                   {preview.scrubbed}
                 </p>
+              </div>
+            )}
+
+            {/* A local model that could not start, with its one fix (the Mac's waiting row). */}
+            {modelStop && (
+              <div
+                className="flex items-center gap-2 rounded-[8px] px-3 py-2 text-[12.5px]"
+                style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+              >
+                <TriangleAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
+                <p className="min-w-0 flex-1 truncate" title={modelStopWords(modelStop)}>
+                  {modelStopWords(modelStop)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    // Download Model, and a download under way, open Local Models, where it runs.
+                    if (modelStop.fix === "download" || downloading.has(modelStop.modelId)) {
+                      onOpenLocalModels();
+                      return;
+                    }
+                    void cloakIpc
+                      .downloadGgufModel(modelStop.modelId)
+                      .catch((err) => setError({ chat: chat.id, text: String(err) }));
+                  }}
+                  className="cloak-btn-primary shrink-0"
+                >
+                  {modelFixTitle(modelStop.fix, downloading.has(modelStop.modelId))}
+                </button>
               </div>
             )}
 

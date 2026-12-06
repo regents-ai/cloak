@@ -7,6 +7,7 @@ mod funds;
 mod library;
 mod local_memory;
 mod login_item;
+mod memory;
 mod near_traces;
 mod offline_data;
 mod recipes;
@@ -43,7 +44,7 @@ use cloak_core::{
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
     TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
     download_files, find_curated_model, generate_app_api_key, inspect_adapter_on_disk,
-    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelFileSpec,
+    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelError, ModelFileSpec,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
@@ -74,7 +75,7 @@ use crate::contract::{
     ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto, CreatedAppResponse,
     DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
-    GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
+    GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto,
     NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto, ProjectProfileDto,
     ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
@@ -199,6 +200,8 @@ pub struct CloakRuntime {
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
     downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
+    /// Why the last start of a downloaded model stopped before it ran, with its fix.
+    model_stop: Mutex<Option<ModelStopDto>>,
     /// Why the Quick Bar shortcut last chosen is not the one working, naming what still is
     /// (the Mac's `QuickPrompt.refusal`).
     quick_bar_refusal: Mutex<Option<String>>,
@@ -358,6 +361,7 @@ impl CloakRuntime {
             workspace_runs: recipes::WorkspaceRuns::default(),
             chat_turns: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
+            model_stop: Mutex::new(None),
             quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None),
             trust_state: trust_proofs::TrustState::default(),
@@ -1696,7 +1700,24 @@ impl CloakRuntime {
         }
 
         let models_dir = default_models_dir(&self.data_dir);
-        delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))
+        let deleted =
+            delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))?;
+        self.clear_model_stop(trimmed);
+        Ok(deleted)
+    }
+
+    /// Records why the last start of a downloaded model stopped, or that the last one did not
+    /// stop for its files.
+    fn set_model_stop(&self, stop: Option<ModelStopDto>) {
+        *self.model_stop.lock().unwrap_or_else(|e| e.into_inner()) = stop;
+    }
+
+    /// Forgets the stop of `model_id`, once its files are downloaded again or deleted.
+    fn clear_model_stop(&self, model_id: &str) {
+        let mut stop = self.model_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if stop.as_ref().is_some_and(|s| s.model_id == model_id) {
+            *stop = None;
+        }
     }
 
     /// Ends the download of `model_id` under way with `stop`; false when none is under way.
@@ -1709,8 +1730,13 @@ impl CloakRuntime {
         Ok(sender.is_some_and(|tx| tx.send(stop).is_ok()))
     }
 
-    pub fn managed_llama_status_dto(&self) -> ManagedLlamaStatusDto {
-        ManagedLlamaStatusDto::from(self.managed_llama.status())
+    /// `status` with why the last start of a downloaded model stopped.
+    pub fn managed_llama_status_dto(
+        &self,
+        status: cloak_door::ManagedLlamaStatus,
+    ) -> ManagedLlamaStatusDto {
+        let stop = self.model_stop.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        ManagedLlamaStatusDto::new(status, stop)
     }
 
     pub fn phase3_runtime_status(&self) -> Phase3RuntimeStatusDto {
@@ -4865,7 +4891,11 @@ async fn download_gguf_model(
         GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes
     };
     run_download(&app, &runtime, &spec.id, &spec.display_name, &spec.files, on_disk).await?;
-    Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec)))
+    let status = GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec));
+    if status.installed {
+        runtime.clear_model_stop(&status.id);
+    }
+    Ok(status)
 }
 
 /// Downloads the Unfiltered adapter of `model_id` as Download does a model, so Pause and Cancel
@@ -5123,6 +5153,23 @@ async fn delete_gguf_model(
     Ok(deleted)
 }
 
+/// Shows the model's folder in File Explorer, beside Repair Model (the Mac's Show in Finder,
+/// `Fix.showModel`; command 231).
+#[tauri::command]
+async fn show_gguf_model(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let spec =
+        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let dir = cloak_core::models::installed_model_dir(&models_dir, &spec);
+    app.opener()
+        .reveal_item_in_dir(&dir)
+        .map_err(|e| AppError::Window(format!("Could not show the model: {e}")))
+}
+
 /// The programs Cloak started, each with its arguments, as last started since Cloak
 /// opened: Tor, then the local model server (the Mac's Commands list,
 /// `RegentsCloak/SettingsView.swift:3626`).
@@ -5140,7 +5187,7 @@ async fn started_commands(
 async fn get_managed_llama_status(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ManagedLlamaStatusDto, AppError> {
-    Ok(runtime.managed_llama_status_dto())
+    Ok(runtime.managed_llama_status_dto(runtime.managed_llama.status()))
 }
 
 #[tauri::command]
@@ -5150,6 +5197,7 @@ async fn start_managed_llama(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ManagedLlamaStatusDto, AppError> {
     runtime.workspace_runs.invalidate();
+    runtime.set_model_stop(None);
     let trimmed = model_id.trim().to_string();
     let spec =
         find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
@@ -5159,6 +5207,7 @@ async fn start_managed_llama(
     let weights_path = match (inspected.installed, inspected.weights_path) {
         (true, Some(path)) => path,
         _ => {
+            runtime.set_model_stop(Some(ModelStopDto::missing(&spec.id, &spec.display_name)));
             return Err(AppError::Model(format!(
                 "{} is not downloaded yet. Click Download first to fetch and verify its SHA-256 weights.",
                 spec.display_name
@@ -5178,13 +5227,21 @@ async fn start_managed_llama(
     }
 
     let verify_spec = spec.clone();
-    let lora_path = tokio::task::spawn_blocking(move || {
-        cloak_core::models::verify_installed_model(&models_dir, &verify_spec)?;
-        adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose()
+    let checked = tokio::task::spawn_blocking(move || {
+        cloak_core::models::verify_installed_model(&models_dir, &verify_spec)
+            .map(|()| adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose())
     })
     .await
-    .map_err(|e| AppError::Model(e.to_string()))?
     .map_err(|e| AppError::Model(e.to_string()))?;
+    // A model file that no longer matches has Repair as its fix; the adapter's is said as it came.
+    let lora_path = checked
+        .inspect_err(|err| {
+            if matches!(err, ModelError::ModifiedModel(_)) {
+                runtime.set_model_stop(Some(ModelStopDto::changed(&spec.id, &spec.display_name)));
+            }
+        })
+        .and_then(|adapter| adapter)
+        .map_err(|e| AppError::Model(e.to_string()))?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.lora_path = lora_path;
@@ -5203,7 +5260,7 @@ async fn start_managed_llama(
         sync_tray_and_emit(&app, &snap);
     }
 
-    Ok(ManagedLlamaStatusDto::from(status))
+    Ok(runtime.managed_llama_status_dto(status))
 }
 
 #[tauri::command]
@@ -5226,7 +5283,7 @@ async fn stop_managed_llama(
         sync_tray_and_emit(&app, &snap);
     }
 
-    Ok(ManagedLlamaStatusDto::from(status))
+    Ok(runtime.managed_llama_status_dto(status))
 }
 
 #[tauri::command]
@@ -6293,6 +6350,8 @@ pub fn run() {
             trust_proofs::send_expiry_test_alert,
             smart_private_suggestions,
             set_smart_private_preset,
+            memory::read_memory,
+            show_gguf_model,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Regents Cloak");
@@ -7265,7 +7324,7 @@ mod tests {
         assert_eq!(cat_json["models"][0]["hasVisionMmproj"], true);
         assert!(cat_json["models"][0]["sha256Prefix"].is_string());
 
-        let llama_st = rt.managed_llama_status_dto();
+        let llama_st = rt.managed_llama_status_dto(rt.managed_llama.status());
         assert!(!llama_st.running);
         let llama_json = serde_json::to_value(&llama_st).expect("serialize ManagedLlamaStatusDto");
         assert_eq!(llama_json["running"], false);
