@@ -176,4 +176,24 @@ mod tests {
         assert!(!state.is_new(&token));
         assert!(state.is_new("different text value"));
     }
+
+    #[test]
+    fn secret_alert_names_only_the_kinds_never_the_text() {
+        let secrets = [
+            format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"),
+            "AKIAIOSFODNN7EXAMPLE".to_string(),
+            format!("sk-{}", "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe"),
+        ];
+        for secret in &secrets {
+            let copied = format!("deploy with {secret} tonight");
+            let kinds = detect_clipboard_secret_kinds(&copied);
+            assert!(!kinds.is_empty(), "{secret} was not detected");
+            let sent = serde_json::to_value(ClipboardSecretAlertDto { kinds }).unwrap();
+            let fields: Vec<&String> = sent.as_object().unwrap().keys().collect();
+            assert_eq!(fields, ["kinds"]);
+            let text = sent.to_string();
+            assert!(!text.contains(secret.as_str()), "{secret} reached the alert: {text}");
+            assert!(!text.contains(&secret[secret.len() - 8..]));
+        }
+    }
 }
