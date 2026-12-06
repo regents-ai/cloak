@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, with **Tor for Boundless & Venice** on, Boundless chats, paying Venice from your wallet, and your Boundless and Venice wallets now go out through the Sealed VM, as on the Mac, and Chat starts Cloak first when it isn't running; with it off they go straight from this PC and never use Tor. The Arc wallet and bridges between chains now always go straight from this PC, as on the Mac.
 - On Windows, Chat now reads the words in scanned PDF pages and in attached photos on your PC, as the Mac does, so a local model can use them; a model that can't see photos gets the words in a photo instead of being blocked, and nothing is sent anywhere.
 - On Windows, the installer now carries Tor (the same release as the Mac app) and the helper that pays for Boundless and Venice chats, and NEAR chats find their helper. Before, an installed Cloak had no Tor, so nothing could be sent over it.
 - On Windows, the Sealed VM can now reach zkAPI and the web through Tor on this PC, as on the Mac, which zkAPI chats, deposits and agent tasks need.

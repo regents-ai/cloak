@@ -174,6 +174,9 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
             "tor_unavailable"
                 | "venice_client_error"
                 | "venice_unavailable"
+                // Boundless and Venice: Cloak stopped, so the Sealed VM's
+                // sender was not there or not reached.
+                | "cloak_stopped"
                 // Boundless: cloak-sender not running, not reached, or no turn given.
                 | "sender_sidecar_unavailable"
                 | "sender_unreachable"

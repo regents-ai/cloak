@@ -5,7 +5,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::DoorFailure;
+use crate::zkapi::PayStream;
 
 /// Exact binary frame tags matching `guest/sender/src/lib.rs` and `CloakHost/Sender.swift`.
 pub const SENDER_FRAME_TURN: u8 = b'Y';
@@ -38,7 +39,8 @@ pub const SENDER_FRAME_ANSWER: u8 = b'A';
 /// Maximum frame payload size (`16 MiB`) enforced by both ends.
 pub const SENDER_MAX_FRAME_BYTES: usize = 16 << 20;
 
-const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a connection to `cloak-sender` waits on each read and write.
+pub const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180);
 /// Said when the payment helper cannot start.
 const HELPER_START_WORDS: &str =
     "Cloak's payment helper did not start. Restart Cloak, then try again.";
@@ -940,11 +942,32 @@ fn read_venice_wallet_balance_answer(
     }
 }
 
-#[derive(Debug, Clone)]
-enum SenderEndpoint {
-    Tcp(SocketAddr),
-    #[cfg(unix)]
-    Unix(PathBuf),
+/// Opens one connection to `cloak-sender`, for one request: the helper on
+/// this device (`spawn`, `connect_tcp`) or the Sealed VM's sender on port
+/// 8020 (`HyperVGuestSupervisor::connect_vsock_port`). Each connection reads
+/// and writes within `SENDER_IO_TIMEOUT`.
+pub type SenderStreamOpener =
+    Arc<dyn Fn() -> Result<Box<dyn PayStream>, DoorFailure> + Send + Sync>;
+
+/// Said when a connection to the helper does not open, so nothing was sent.
+fn helper_unreachable(detail: String) -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "sender_unreachable",
+        HELPER_UNREACHABLE_WORDS,
+    )
+    .with_detail(detail)
+}
+
+/// Opens loopback TCP connections to a `cloak-sender` listening on `addr`.
+fn tcp_opener(addr: SocketAddr) -> SenderStreamOpener {
+    Arc::new(move || {
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+            .map_err(|e| helper_unreachable(format!("connecting to cloak-sender on {addr}: {e}")))?;
+        let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
+        Ok(Box::new(stream) as Box<dyn PayStream>)
+    })
 }
 
 struct ManagedSenderProcess {
@@ -971,14 +994,25 @@ impl Drop for ManagedSenderProcess {
 
 /// Framed binary client for `guest/sender` (`cloak-sender` / `cloak-sender.exe`).
 ///
-/// Speaks the exact `Y`/`R`/`S`/`K`/`L`/`P`/`A` protocol over loopback TCP (`--tcp 127.0.0.1:0`
-/// on Windows) or an owner-only Unix domain socket (`--unix <path>` on Unix).
+/// Speaks the exact `Y`/`R`/`S`/`K`/`L`/`P`/`A` protocol over each connection its opener
+/// makes: loopback TCP to the helper on this device (`--tcp 127.0.0.1:0` on Windows), the
+/// helper's owner-only Unix domain socket (`--unix <path>` on Unix), or the Sealed VM's
+/// sender on port 8020.
 pub struct SenderSidecarClient {
-    endpoint: SenderEndpoint,
+    opener: SenderStreamOpener,
     _managed: Mutex<Option<ManagedSenderProcess>>,
 }
 
 impl SenderSidecarClient {
+    /// Sends each request over a connection `opener` makes, such as the Sealed
+    /// VM's port 8020 on Windows.
+    pub fn with_opener(opener: SenderStreamOpener) -> Self {
+        Self {
+            opener,
+            _managed: Mutex::new(None),
+        }
+    }
+
     /// Connects to an already-running loopback TCP `cloak-sender` listener.
     /// Rejects non-loopback addresses fail-closed.
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> {
@@ -989,36 +1023,18 @@ impl SenderSidecarClient {
                 )),
             );
         }
-        Ok(Self {
-            endpoint: SenderEndpoint::Tcp(addr),
-            _managed: Mutex::new(None),
-        })
+        Ok(Self::with_opener(tcp_opener(addr)))
     }
 
-    /// Spawns a supervised `cloak-sender` child process (`--tcp 127.0.0.1:0 [--socks ...]` on
-    /// Windows, `--unix <socket>` on Unix) and waits for its `ready` line before returning.
-    pub fn spawn(
-        sidecar_path: &Path,
-        tor_socks: Option<SocketAddr>,
-        data_dir: &Path,
-    ) -> Result<Self, DoorFailure> {
-        if let Some(addr) = tor_socks
-            && !addr.ip().is_loopback()
-        {
-            return Err(DoorFailure::invalid(
-                "Cloak sends only through Tor on this PC. Restart Tor in Private Cloud, then try again.",
-            )
-            .with_detail(format!("refused a Tor address off this device: {addr}")));
-        }
-
+    /// Spawns a supervised `cloak-sender` child process (`--tcp 127.0.0.1:0` on Windows,
+    /// `--unix <socket>` on Unix), which goes direct, and waits for its `ready` line before
+    /// returning.
+    pub fn spawn(sidecar_path: &Path, data_dir: &Path) -> Result<Self, DoorFailure> {
         #[cfg(windows)]
         {
             let _ = data_dir;
             let mut cmd = Command::new(sidecar_path);
             cmd.args(["--tcp", "127.0.0.1:0"]);
-            if let Some(socks) = tor_socks {
-                cmd.args(["--socks", &socks.to_string()]);
-            }
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
@@ -1085,7 +1101,7 @@ impl SenderSidecarClient {
             }
 
             Ok(Self {
-                endpoint: SenderEndpoint::Tcp(addr),
+                opener: tcp_opener(addr),
                 _managed: Mutex::new(Some(ManagedSenderProcess {
                     child,
                     _stdin_keepalive: stdin_keepalive,
@@ -1096,7 +1112,6 @@ impl SenderSidecarClient {
 
         #[cfg(unix)]
         {
-            let _ = tor_socks;
             let run_dir = data_dir.join("run");
             make_owner_only_dir(&run_dir).map_err(|e| {
                 DoorFailure::new(
@@ -1167,8 +1182,17 @@ impl SenderSidecarClient {
                 .with_detail("cloak-sender exited before its ready line"));
             }
 
+            let path = sock_path.clone();
+            let opener: SenderStreamOpener = Arc::new(move || {
+                let stream = std::os::unix::net::UnixStream::connect(&path).map_err(|e| {
+                    helper_unreachable(format!("connecting to the cloak-sender socket: {e}"))
+                })?;
+                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
+                Ok(Box::new(stream) as Box<dyn PayStream>)
+            });
             Ok(Self {
-                endpoint: SenderEndpoint::Unix(sock_path.clone()),
+                opener,
                 _managed: Mutex::new(Some(ManagedSenderProcess {
                     child,
                     _stdin_keepalive: stdin_keepalive,
@@ -1183,41 +1207,14 @@ impl SenderSidecarClient {
     where
         F: FnMut(&[u8]) -> Result<(), String> + Send + 'static,
     {
-        let endpoint = self.endpoint.clone();
+        let opener = Arc::clone(&self.opener);
         let req_bytes = serde_json::to_vec(&request).map_err(|_| {
             DoorFailure::unreadable_request("the cloak-sender request did not serialize")
         })?;
 
-        let raw_answer = tokio::task::spawn_blocking(move || match endpoint {
-            SenderEndpoint::Tcp(addr) => {
-                let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
-                    .map_err(|e| {
-                        DoorFailure::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "sender_unreachable",
-                            HELPER_UNREACHABLE_WORDS,
-                        )
-                        .with_detail(format!("connecting to cloak-sender on {addr}: {e}"))
-                    })?;
-                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                exchange_sender_frames(&mut stream, &req_bytes, on_keep)
-            }
-            #[cfg(unix)]
-            SenderEndpoint::Unix(path) => {
-                use std::os::unix::net::UnixStream;
-                let mut stream = UnixStream::connect(&path).map_err(|e| {
-                    DoorFailure::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "sender_unreachable",
-                        HELPER_UNREACHABLE_WORDS,
-                    )
-                    .with_detail(format!("connecting to the cloak-sender socket: {e}"))
-                })?;
-                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                exchange_sender_frames(&mut stream, &req_bytes, on_keep)
-            }
+        let raw_answer = tokio::task::spawn_blocking(move || {
+            let mut stream = opener()?;
+            exchange_sender_frames(&mut stream, &req_bytes, on_keep)
         })
         .await
         .map_err(|_| {
@@ -1866,8 +1863,9 @@ impl SenderSidecarClient {
         serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
     }
 
-    /// Carries one Venice request through `cloak-sender` (`op: "venice"`), through
-    /// Tor as `identity`, and reads the answer whole (`Remote.veniceTransport`).
+    /// Carries one Venice request through `cloak-sender` (`op: "venice"`) as
+    /// `identity`, through Tor in the Sealed VM or direct from the helper, and
+    /// reads the answer whole (`Remote.veniceTransport`).
     async fn venice_whole(
         &self,
         identity: &str,
@@ -1875,7 +1873,7 @@ impl SenderSidecarClient {
         url: &str,
         headers: BTreeMap<&'static str, String>,
     ) -> Result<(u16, Vec<u8>), VeniceStop> {
-        let endpoint = self.endpoint.clone();
+        let opener = Arc::clone(&self.opener);
         let request = serde_json::to_vec(&json!({
             "op": "venice",
             "identity": identity,
@@ -1892,22 +1890,9 @@ impl SenderSidecarClient {
                 "the sender could not be reached",
             )
         };
-        tokio::task::spawn_blocking(move || match endpoint {
-            SenderEndpoint::Tcp(addr) => {
-                let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
-                    .map_err(|_| unsent())?;
-                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                exchange_venice_whole(&mut stream, &request)
-            }
-            #[cfg(unix)]
-            SenderEndpoint::Unix(path) => {
-                use std::os::unix::net::UnixStream;
-                let mut stream = UnixStream::connect(&path).map_err(|_| unsent())?;
-                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                exchange_venice_whole(&mut stream, &request)
-            }
+        tokio::task::spawn_blocking(move || {
+            let mut stream = opener().map_err(|_| unsent())?;
+            exchange_venice_whole(&mut stream, &request)
         })
         .await
         .map_err(|_| {
@@ -2203,6 +2188,32 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// The helper starts with its socket alone, so it goes direct: there is
+    /// no Tor address to give it.
+    #[cfg(unix)]
+    #[test]
+    fn the_helper_starts_with_its_socket_and_no_tor_address() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let args_path = dir.path().join("args");
+        let helper = dir.path().join("fake-cloak-sender");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho ready\nexec cat > /dev/null\n",
+            args_path.display()
+        );
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let client = SenderSidecarClient::spawn(&helper, dir.path()).unwrap();
+        let args = std::fs::read_to_string(&args_path).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "--unix");
+        assert!(Path::new(args[1]).starts_with(dir.path().join("run")));
+        drop(client);
     }
 
     #[test]

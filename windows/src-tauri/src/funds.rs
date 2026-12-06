@@ -14,10 +14,10 @@ use cloak_core::{
 use cloak_door::{
     ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation, CircleCctpBurnReceipt,
     CircleCctpMintReceipt, CircleGatewayDepositReceipt, CircleGatewayEstimate, CircleGatewayStatus,
-    CircleGatewayTransferReceipt, DoorFailure, PayPress, PayQuote, PayRoute, SenderSidecarClient,
-    VeniceClient, VeniceStop, VeniceStopKind, VeniceTopUp, WithdrawalFeeEstimate, ZkApiClient,
-    ZkApiState, ZkApiWallet, fresh_64_hex_identity, is_tx_hash, press_stop_words,
-    quote_went_stale, read_stop_words, recommended_gateway_max_fee,
+    CircleGatewayTransferReceipt, DoorFailure, PayPress, PayQuote, PayRoute, VeniceClient,
+    VeniceStop, VeniceStopKind, VeniceTopUp, WithdrawalFeeEstimate, ZkApiClient, ZkApiState,
+    ZkApiWallet, fresh_64_hex_identity, is_tx_hash, press_stop_words, quote_went_stale,
+    read_stop_words, recommended_gateway_max_fee,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,13 +124,12 @@ fn ensure_cloud_wallet(cfg: &CloakConfig) -> Result<(), AppError> {
 }
 
 /// What the Mac asks of the Venice and Boundless wallets (`VeniceMode.running`,
-/// `Wallet.canConnect`): a cloud wallet, and Tor running when Tor routing is on.
-pub(crate) fn ensure_token_wallet(cfg: &CloakConfig, tor_running: bool) -> Result<(), AppError> {
+/// `Wallet.canConnect`): a cloud wallet, and Cloak running when Tor routing
+/// is on, since their requests then go through the Sealed VM.
+pub(crate) fn ensure_token_wallet(cfg: &CloakConfig, cloak_running: bool) -> Result<(), AppError> {
     ensure_cloud_wallet(cfg)?;
-    if cfg.firewall_snapshot.token_tor && !tor_running {
-        return Err(AppError::Runtime(
-            "Tor is not running. Start Tor in Private Cloud, then try again.".to_string(),
-        ));
+    if cfg.firewall_snapshot.token_tor && !cloak_running {
+        return Err(AppError::Runtime(crate::START_CLOAK_WORDS.to_string()));
     }
     Ok(())
 }
@@ -395,7 +394,7 @@ pub async fn get_venice_credit_balance(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<VeniceCreditBalanceDto, AppError> {
     let cfg = runtime.door_state.config();
-    ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+    ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
     let (api_key, venice_wallet) = {
         let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
         let key = guard.venice_api_key().map(str::to_string);
@@ -432,7 +431,7 @@ pub async fn get_venice_credit_balance(
     }
 
     if let Some((addr, priv_key)) = venice_wallet {
-        let sender = payment_helper(&runtime).await?;
+        let sender = runtime.ensure_sender_client().await?;
         let identity = fresh_64_hex_identity();
         if let Ok(usdc) = sender.read_venice_base_balance(&addr).await {
             out.wallet_base_usdc_micro = Some(usdc);
@@ -457,7 +456,7 @@ pub async fn top_up_venice_credit(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<VeniceTopUpOutcome, AppError> {
     let cfg = runtime.door_state.config();
-    ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+    ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
     let (addr, key) = {
         let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
         guard
@@ -466,21 +465,11 @@ pub async fn top_up_venice_credit(
             .map(|(a, k)| (a.to_string(), k.to_string()))
             .ok_or_else(|| AppError::NotFound("Create a Venice wallet first.".to_string()))?
     };
-    let sender = payment_helper(&runtime).await?;
+    let sender = runtime.ensure_sender_client().await?;
     let result = sender
         .add_venice_credit(&key, &addr, amount_micro_usd, &fresh_64_hex_identity())
         .await;
     Ok(VeniceTopUpOutcome::new(result, cfg.firewall_snapshot.token_tor))
-}
-
-/// Cloak's payment helper, which holds no keys and signs only what it is
-/// sent (`Supervisor.exchange`).
-async fn payment_helper(runtime: &CloakRuntime) -> Result<Arc<SenderSidecarClient>, AppError> {
-    runtime.ensure_sender_client().await.map_err(|_| {
-        AppError::Runtime(
-            "Cloak's payment helper did not start. Restart Cloak, then try again.".to_string(),
-        )
-    })
 }
 
 /// The private key of the wallet of `kind`, or what to do when there is none.
@@ -529,11 +518,12 @@ pub async fn close_boundless_channel(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let cfg = runtime.door_state.config();
-    ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+    ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
     let deposit = saved_boundless_deposit(&runtime)?;
     let key = wallet_key(&runtime, WalletKind::Tempo, "Create a Boundless wallet first.")?;
     let deposit_path = runtime.tempo_deposit_path();
-    payment_helper(&runtime)
+    runtime
+        .ensure_sender_client()
         .await?
         .close_boundless_channel(&key, deposit, &model, move |kept| {
             storage::write_owner_only_atomically(&deposit_path, kept).map_err(|e| e.to_string())
@@ -548,10 +538,11 @@ pub async fn withdraw_boundless_channel(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<BoundlessWithdrawReceipt, AppError> {
     let cfg = runtime.door_state.config();
-    ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+    ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
     let deposit = saved_boundless_deposit(&runtime)?;
     let key = wallet_key(&runtime, WalletKind::Tempo, "Create a Boundless wallet first.")?;
-    payment_helper(&runtime)
+    runtime
+        .ensure_sender_client()
         .await?
         .withdraw_boundless_channel(&key, deposit)
         .await
@@ -569,11 +560,12 @@ pub async fn send_arc_usdc(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc])?;
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    payment_helper(&runtime)
+    runtime
+        .helper_sender()
         .await?
         .send_arc_usdc(&key, &to, amount_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, true))
 }
 
 /// Deposits Arc USDC into Circle Gateway on Arc (`ArcMode.depositToGateway`).
@@ -586,11 +578,12 @@ pub async fn circle_gateway_deposit(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc])?;
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    payment_helper(&runtime)
+    runtime
+        .helper_sender()
         .await?
         .circle_gateway_deposit(&key, amount_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, true))
 }
 
 /// Circle Gateway's quote for a bridge from Arc to Base, with the fee cap
@@ -620,11 +613,12 @@ pub async fn circle_gateway_estimate(
             .ok_or_else(|| AppError::NotFound("Create an Arc wallet first.".to_string()))?
             .to_string()
     };
-    let estimate = payment_helper(&runtime)
+    let estimate = runtime
+        .helper_sender()
         .await?
         .circle_gateway_estimate(&depositor, &recipient, amount_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, false))?;
     Ok(GatewayBridgeQuote {
         max_fee_micros: recommended_gateway_max_fee(estimate.total_fee_micros),
         estimate,
@@ -644,11 +638,12 @@ pub async fn circle_gateway_transfer(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])?;
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    let receipt = payment_helper(&runtime)
+    let receipt = runtime
+        .helper_sender()
         .await?
         .circle_gateway_transfer(&key, &recipient, amount_micro_usd, max_fee_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, true))?;
     keep_gateway_bridge(&runtime, &recipient, amount_micro_usd, &receipt)?;
     Ok(receipt)
 }
@@ -662,11 +657,12 @@ pub async fn circle_gateway_status(
 ) -> Result<CircleGatewayStatus, AppError> {
     let cfg = runtime.door_state.config();
     ensure_cloud_wallet(&cfg)?;
-    let status = payment_helper(&runtime)
+    let status = runtime
+        .helper_sender()
         .await?
         .circle_gateway_status(&transfer_id)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, false))?;
     keep_gateway_status(&runtime, &transfer_id, &status)?;
     Ok(status)
 }
@@ -805,11 +801,12 @@ pub async fn circle_cctp_burn(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])?;
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    let receipt = payment_helper(&runtime)
+    let receipt = runtime
+        .helper_sender()
         .await?
         .circle_cctp_burn(&key, &recipient, amount_micro_usd)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, true))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, true))?;
     runtime
         .arc_bridge_journal
         .lock()
@@ -867,11 +864,12 @@ pub async fn check_cctp_burn(
                 })?;
         }
     }
-    let attestation = payment_helper(&runtime)
+    let attestation = runtime
+        .helper_sender()
         .await?
         .circle_cctp_attestation(hash)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, false))?;
     let check = CctpBurnCheckDto {
         status: attestation.status.clone(),
         ready: attestation.is_ready(),
@@ -898,11 +896,11 @@ pub async fn circle_cctp_mint(
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Base])?;
     let hash = burn_tx_hash.trim();
     let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    let helper = payment_helper(&runtime).await?;
+    let helper = runtime.helper_sender().await?;
     let attestation = helper
         .circle_cctp_attestation(hash)
         .await
-        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+        .map_err(|f| wallet_stop(f, "USDC on Arc", false, false))?;
     runtime
         .cctp_attestations
         .lock()
@@ -911,7 +909,7 @@ pub async fn circle_cctp_mint(
     let receipt = helper
         .circle_cctp_mint(&key, &attestation)
         .await
-        .map_err(|f| wallet_stop(f, "ETH on Base", cfg.firewall_snapshot.token_tor, true))?;
+        .map_err(|f| wallet_stop(f, "ETH on Base", false, true))?;
     forget_cctp_burn(
         &runtime,
         hash,
@@ -962,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn venice_and_boundless_wallets_need_tor_running_only_when_tor_routing_is_on() {
+    fn venice_and_boundless_wallets_need_cloak_running_only_when_tor_routing_is_on() {
         let mut cfg = signed_cloud();
         cfg.firewall_snapshot.token_tor = true;
         assert!(matches!(ensure_token_wallet(&cfg, false), Err(AppError::Runtime(_))));

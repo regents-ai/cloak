@@ -1310,6 +1310,16 @@ fn venice_wallet_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
     DoorFailure::new(status, code, stop.kind.words(via_tor))
 }
 
+/// Cloak is stopped, so the Sealed VM's sender is not there or not reached and
+/// nothing was sent (`Failure.stopped`, `Failure.swift:48`).
+pub fn cloak_stopped() -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "cloak_stopped",
+        "Cloak was paused or stopped. Start it, then try again.",
+    )
+}
+
 /// A Venice reply that names a model other than the one asked, in the Mac's
 /// words (`VeniceStop.Kind.otherModel`, `Venice.swift:280`).
 pub(crate) fn venice_other_model() -> DoorFailure {
@@ -1414,6 +1424,7 @@ pub struct CompositeUpstreamAdapter {
     venice_base_url_override: Option<String>,
     tor_socks_override: Option<SocketAddr>,
     sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
+    vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
 }
@@ -1432,6 +1443,7 @@ impl CompositeUpstreamAdapter {
             venice_base_url_override: None,
             tor_socks_override: None,
             sender_client: Mutex::new(None),
+            vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
             zkapi_client: Mutex::new(None),
         }
@@ -1452,13 +1464,6 @@ impl CompositeUpstreamAdapter {
         self
     }
 
-    pub fn with_sender_client(self, client: Option<Arc<SenderSidecarClient>>) -> Self {
-        if let Ok(mut guard) = self.sender_client.lock() {
-            *guard = client;
-        }
-        self
-    }
-
     pub fn with_tempo_deposit_path(mut self, path: Option<PathBuf>) -> Self {
         self.tempo_deposit_path = path;
         self
@@ -1471,10 +1476,24 @@ impl CompositeUpstreamAdapter {
         self
     }
 
+    /// The payment helper on this device, which goes direct: it carries
+    /// Venice and Boundless requests while "Route through Tor" is off.
     pub fn set_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
         if let Ok(mut guard) = self.sender_client.lock() {
             *guard = client;
         }
+    }
+
+    /// The Sealed VM's sender on port 8020, there while Cloak runs: it
+    /// carries Venice and Boundless requests while "Route through Tor" is on.
+    pub fn set_vm_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
+        if let Ok(mut guard) = self.vm_sender_client.lock() {
+            *guard = client;
+        }
+    }
+
+    pub fn vm_sender_client(&self) -> Option<Arc<SenderSidecarClient>> {
+        self.vm_sender_client.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn set_zkapi_client(&self, client: Option<Arc<ZkApiClient>>) {
@@ -1484,15 +1503,8 @@ impl CompositeUpstreamAdapter {
     }
 
     pub fn sync_from_config(&self, cfg: &CloakConfig) {
-        let next = CloudRouteSettings::from_config(cfg);
         if let Ok(mut guard) = self.settings.lock() {
-            // The payment helper is told whether to go through Tor when it
-            // starts, so one started under the other choice is let go here.
-            // The app starts another on its next Boundless or Venice request.
-            if guard.token_tor != next.token_tor {
-                self.set_sender_client(None);
-            }
-            *guard = next;
+            *guard = CloudRouteSettings::from_config(cfg);
         }
     }
 
@@ -1540,7 +1552,7 @@ impl CompositeUpstreamAdapter {
     /// `RegentsCloakApp.swift:703`): the saved key, or the Venice wallet and
     /// the payment helper that signs for it. The wallet's way never reads
     /// the saved key.
-    fn venice_payer(&self, pays: VenicePays) -> Result<VenicePayer, DoorFailure> {
+    fn venice_payer(&self, pays: VenicePays, token_tor: bool) -> Result<VenicePayer, DoorFailure> {
         match pays {
             VenicePays::Key => self.venice_api_key().map(VenicePayer::Key).ok_or_else(|| {
                 DoorFailure::new(
@@ -1562,13 +1574,13 @@ impl CompositeUpstreamAdapter {
                         VENICE_WALLET_WORDS,
                     ));
                 };
-                let Some(sender) = self.current_sender_client() else {
-                    return Err(DoorFailure::new(
+                let sender = self.sender(token_tor, || {
+                    DoorFailure::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "sender_sidecar_unavailable",
                         "Venice isn't ready yet. Send one message in a Venice chat in Cloak to start it, then try again.",
-                    ));
-                };
+                    )
+                })?;
                 Ok(VenicePayer::Wallet {
                     address,
                     key,
@@ -1585,8 +1597,24 @@ impl CompositeUpstreamAdapter {
             .and_then(|c| c.wallet_signing_key_for_kind(WalletKind::Tempo))
     }
 
-    fn current_sender_client(&self) -> Option<Arc<SenderSidecarClient>> {
-        self.sender_client.lock().ok().and_then(|g| g.clone())
+    /// The sender a Venice or Boundless request goes through, as "Route
+    /// through Tor" says: with it on, the Sealed VM's, so nothing is sent
+    /// while Cloak is stopped (`Failure.stopped`); with it off, the helper on
+    /// this device.
+    fn sender(
+        &self,
+        token_tor: bool,
+        no_helper: impl FnOnce() -> DoorFailure,
+    ) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
+        if token_tor {
+            self.vm_sender_client().ok_or_else(cloak_stopped)
+        } else {
+            self.sender_client
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .ok_or_else(no_helper)
+        }
     }
 
     fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
@@ -1615,19 +1643,20 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     // Venice lists its models to anyone; the door lists them only
                     // with what Pay with sends with.
                     let s = self.current_settings();
-                    self.venice_payer(s.venice_pays)?;
+                    self.venice_payer(s.venice_pays, s.token_tor)?;
                     let client = self.build_venice_client(s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
                 }
                 DoorRoute::Tempo => {
-                    if let Some(sender) = self.current_sender_client() {
-                        return sender.list_boundless_models().await;
-                    }
-                    Err(DoorFailure::new(
-                        StatusCode::PAYMENT_REQUIRED,
-                        "tempo_wallet_required",
-                        "Boundless isn't ready. Set up a Tempo wallet with USDC.e in Private Cloud, then send one message in a Boundless chat in Cloak.",
-                    ))
+                    let s = self.current_settings();
+                    let sender = self.sender(s.token_tor, || {
+                        DoorFailure::new(
+                            StatusCode::PAYMENT_REQUIRED,
+                            "tempo_wallet_required",
+                            "Boundless isn't ready. Set up a Tempo wallet with USDC.e in Private Cloud, then send one message in a Boundless chat in Cloak.",
+                        )
+                    })?;
+                    sender.list_boundless_models().await
                 }
                 DoorRoute::Zkapi => {
                     if let Some(zkapi) = self.current_zkapi_client() {
@@ -1683,7 +1712,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let s = self.current_settings();
                     let client = self.build_venice_client(s.token_tor);
                     let openai_body = venice_door_body(&openai_body)?;
-                    match self.venice_payer(s.venice_pays)? {
+                    match self.venice_payer(s.venice_pays, s.token_tor)? {
                         VenicePayer::Key(key) => client.chat_completions(&key, &openai_body).await,
                         // A sign-in for this one request, signed by the payment
                         // helper, which keeps the wallet's key on this PC.
@@ -1711,13 +1740,13 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
                         ));
                     };
-                    let Some(sender) = self.current_sender_client() else {
-                        return Err(DoorFailure::new(
+                    let sender = self.sender(self.current_settings().token_tor, || {
+                        DoorFailure::new(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "sender_sidecar_unavailable",
                             "Boundless isn't running yet. Send one message in a Boundless chat in Cloak to start it, then try again.",
-                        ));
-                    };
+                        )
+                    })?;
                     let deposit = self.load_tempo_deposit();
                     let deposit_path = self.tempo_deposit_path.clone();
                     sender
@@ -2228,33 +2257,88 @@ mod tests {
         assert_ne!(seen[0], seen[1]);
     }
 
-    /// The payment helper is told whether to use Tor once, when it starts,
-    /// so the door must not keep one across a change of the Tor switch.
+    /// With "Route through Tor" on, Boundless goes through the Sealed VM's
+    /// sender, and nothing is sent while Cloak is stopped; with it off, it
+    /// goes through the helper on this device. Neither stands in for the other.
     #[tokio::test]
-    async fn a_changed_tor_switch_lets_go_of_the_payment_helper() {
+    async fn boundless_goes_through_the_sealed_vm_with_tor_on_and_the_helper_with_it_off() {
+        use crate::sender::{
+            SENDER_FRAME_ANSWER, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, read_wire_frame,
+            write_wire_frame,
+        };
+        use crate::zkapi::PayStream;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // A sender that lists one model, named after the sender.
+        fn fake_sender(name: &'static str) -> SocketAddr {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
+                    let Some((SENDER_FRAME_REQUEST, _)) = read_wire_frame(&mut stream).unwrap()
+                    else {
+                        continue;
+                    };
+                    let reply = json!({"ok": {"models": {"object": "list", "data": [{"id": name}]}}});
+                    write_wire_frame(
+                        &mut stream,
+                        SENDER_FRAME_ANSWER,
+                        &serde_json::to_vec(&reply).unwrap(),
+                    )
+                    .unwrap();
+                }
+            });
+            addr
+        }
+        // A client whose opener counts each connection it opens.
+        fn counted(addr: SocketAddr, opened: &Arc<AtomicUsize>) -> Arc<SenderSidecarClient> {
+            let opened = Arc::clone(opened);
+            Arc::new(SenderSidecarClient::with_opener(Arc::new(move || {
+                opened.fetch_add(1, Ordering::SeqCst);
+                let stream = std::net::TcpStream::connect(addr).map_err(|_| cloak_stopped())?;
+                Ok(Box::new(stream) as Box<dyn PayStream>)
+            })))
+        }
+
         let dir = tempfile::tempdir().unwrap();
-        let creds = EncryptedCredentialStore::open(
+        let mut creds = EncryptedCredentialStore::open(
             dir.path().join("creds.sealed"),
             SecretStore::new(dir.path()),
         )
         .unwrap();
+        creds.create_wallet(WalletKind::Tempo, "Tempo").unwrap();
+        let settings = Arc::new(Mutex::new(CloudRouteSettings::default()));
+        assert!(settings.lock().unwrap().token_tor);
         let adapter = CompositeUpstreamAdapter::new(
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
             Arc::new(Mutex::new(creds)),
-            Arc::new(Mutex::new(CloudRouteSettings::default())),
+            Arc::clone(&settings),
         );
-        let mut cfg = CloakConfig::default();
-        adapter.sync_from_config(&cfg);
-        let helper = SenderSidecarClient::connect_tcp("127.0.0.1:9".parse().unwrap()).unwrap();
-        adapter.set_sender_client(Some(Arc::new(helper)));
+        let (vm_opened, helper_opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        adapter.set_sender_client(Some(counted(fake_sender("helper"), &helper_opened)));
+        let opened = || (vm_opened.load(Ordering::SeqCst), helper_opened.load(Ordering::SeqCst));
 
-        // Saving the same choice again keeps the helper.
-        adapter.sync_from_config(&cfg);
-        assert!(adapter.current_sender_client().is_some());
+        // Tor on and Cloak stopped: nothing is sent, and the helper is not used.
+        let err = adapter.list_models(DoorRoute::Tempo).await.unwrap_err();
+        assert_eq!(err.code, "cloak_stopped");
+        let ask = br#"{"model":"m","messages":[]}"#.to_vec();
+        let err = adapter.complete(DoorRoute::Tempo, ask).await.unwrap_err();
+        assert_eq!(err.code, "cloak_stopped");
+        assert!(crate::hold::nothing_charged(&err));
+        assert_eq!(opened(), (0, 0));
 
-        cfg.firewall_snapshot.token_tor = !cfg.firewall_snapshot.token_tor;
-        adapter.sync_from_config(&cfg);
-        assert!(adapter.current_sender_client().is_none());
+        // Tor on and Cloak running: the Sealed VM's sender answers.
+        adapter.set_vm_sender_client(Some(counted(fake_sender("vm"), &vm_opened)));
+        let models = adapter.list_models(DoorRoute::Tempo).await.unwrap();
+        assert!(String::from_utf8_lossy(&models).contains(r#""vm""#));
+        assert_eq!(opened(), (1, 0));
+
+        // Tor off: the helper answers, never the Sealed VM.
+        settings.lock().unwrap().token_tor = false;
+        let models = adapter.list_models(DoorRoute::Tempo).await.unwrap();
+        assert!(String::from_utf8_lossy(&models).contains(r#""helper""#));
+        assert_eq!(opened(), (1, 1));
     }
 
     #[tokio::test]
@@ -2515,17 +2599,18 @@ done
             }
         });
 
+        // Route through Tor is on, so Boundless goes through the Sealed VM's sender.
         let adapter = CompositeUpstreamAdapter::new(
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
             Arc::new(Mutex::new(creds)),
             Arc::new(Mutex::new(CloudRouteSettings::default())),
         )
-        .with_sender_client(Some(Arc::new(
-            SenderSidecarClient::connect_tcp(sender_addr).unwrap(),
-        )))
         .with_tempo_deposit_path(Some(dir.path().join("tempo-deposit.json")))
         .with_zkapi_client(Some(Arc::new(
             ZkApiClient::connect_tcp(pay_addr).unwrap(),
+        )));
+        adapter.set_vm_sender_client(Some(Arc::new(
+            SenderSidecarClient::connect_tcp(sender_addr).unwrap(),
         )));
 
         let tempo_models = adapter.list_models(DoorRoute::Tempo).await.unwrap();

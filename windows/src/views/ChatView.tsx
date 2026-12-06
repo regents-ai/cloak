@@ -141,6 +141,8 @@ interface ChatViewProps {
   onOpenLocalModels: () => void;
   onOpenPrivateCloud: () => void;
   onStartAgain: (part: StopPart) => Promise<void>;
+  /** Starts Tor, then the Sealed VM, whichever is not running. */
+  onStartCloak: () => Promise<void>;
   onAnnounce: (msg: string) => void;
   openRequest: ChatOpenRequest | null;
   onOpenRequestHandled: () => void;
@@ -590,11 +592,14 @@ export function ChatView({
   onOpenLocalModels,
   onOpenPrivateCloud,
   onStartAgain,
+  onStartCloak,
   onAnnounce,
   openRequest,
   onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
+  /** Cloak runs: Tor and the Sealed VM are both up, as the Mac's `.running`. */
+  const cloakRunning = phase3Status?.torState === "running" && phase3Status?.vmState === "running";
   const cloudStop = phase3Status ? firstStop(phase3Status) : null;
   const [startingAgain, setStartingAgain] = useState(false);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
@@ -611,7 +616,7 @@ export function ChatView({
   /** A turn waits for Venice's or zkAPI's model list before it goes out. */
   const [readingModels, setReadingModels] = useState(false);
   const sending = chat.pending !== null || readingModels;
-  /** The built-in model Cloak is starting for a message, by name. */
+  /** What Cloak is starting for a message, by name: the built-in model, or Cloak itself. */
   const [starting, setStarting] = useState<string | null>(null);
   // One start serves every message sent while the built-in model is still starting.
   const modelStart = useRef<Promise<ManagedLlamaStatusDto> | null>(null);
@@ -1550,6 +1555,24 @@ export function ChatView({
   };
 
   /**
+   * As the Mac's `needsRunning` and `Chat.startThen`: a Venice or Boundless send over Tor goes
+   * through the Sealed VM, so Cloak starts first when it isn't running. Gives why it couldn't.
+   */
+  const startCloakFor = async (sendRoute: DoorRoute): Promise<string | null> => {
+    const needsRunning = (sendRoute === "venice" || sendRoute === "tempo") && state.firewallSnapshot.tokenTor;
+    if (!needsRunning || cloakRunning) return null;
+    setStarting("Cloak");
+    try {
+      await onStartCloak();
+      return null;
+    } catch (err) {
+      return String(err);
+    } finally {
+      setStarting(null);
+    }
+  };
+
+  /**
    * One request for `question` in `chatId`. `before` is the transcript the model
    * may see again; `reviewed` is the fingerprint of the request the person reviewed.
    */
@@ -1576,6 +1599,19 @@ export function ChatView({
           id: crypto.randomUUID(),
           role: "assistant",
           text: modelStopWords(modelStopped),
+          route: resend.route,
+          model: resend.model,
+          failure: { kind: "notSent", stopped: false, question, resend },
+        });
+        return;
+      }
+      const cloakStopped = await startCloakFor(resend.route);
+      if (cloakStopped !== null) {
+        // Nothing was asked: the question waits with Send again, for once Cloak starts.
+        turn.answer({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: cloakStopped,
           route: resend.route,
           model: resend.model,
           failure: { kind: "notSent", stopped: false, question, resend },
@@ -1726,7 +1762,9 @@ export function ChatView({
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
-      model = await modelForSend(route);
+      // Venice's list comes over Tor too, so Cloak starts before it is read, as on the Mac.
+      const cloakStopped = await startCloakFor(route);
+      model = cloakStopped === null ? await modelForSend(route) : { stop: cloakStopped };
       setReadingModels(false);
     }
     if (typeof model !== "string") {
@@ -1917,9 +1955,9 @@ export function ChatView({
           : "Tor is on for NEAR. Start Tor in Private Cloud to send. Click to go direct."
         : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor."
       : torOn
-        ? torReady
+        ? cloakRunning
           ? `Tor is on, so ${route === "venice" ? "Venice" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.`
-          : "Tor is on. Start Tor in Private Cloud to send. Click to go direct."
+          : "Tor is on. Cloak starts when you send and connects through Tor. Click to go direct."
         : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.";
 
   return (
