@@ -38,7 +38,7 @@ pub struct ScrubTextResult {
 pub enum ScrubError {
     #[error("No .git directory found at {0}. Run inside a Git repository root.")]
     NotAGitRepository(String),
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't read the files to check. Try again.")]
     Io(#[from] std::io::Error),
 }
 

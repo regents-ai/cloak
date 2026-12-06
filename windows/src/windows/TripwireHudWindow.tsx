@@ -110,7 +110,7 @@ export function TripwireHudWindow({
           />
           <div className="min-w-0">
             <p className="truncate text-[13px] font-semibold leading-tight">
-              Secret Detected — {prompt.appName}
+              Secret Detected · {prompt.appName}
             </p>
             <p
               className="truncate text-[11.5px]"

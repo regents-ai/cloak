@@ -437,7 +437,7 @@ export function GeneralView({
         <p className="text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
           {presetMeta
             ? presetMeta.summary
-            : "Custom mix of firewall rules — pick a preset above or review individual toggles in Apps & Firewall."}
+            : "Your own mix of rules. Pick a preset, or change single rules in Apps & Firewall."}
         </p>
 
         {presetMeta ? (
@@ -577,7 +577,7 @@ export function GeneralView({
               Local Context
             </h2>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Shared only with Local AI on this PC — never sent to cloud providers.
+              Shared only with Local AI on this PC. Never sent to cloud providers.
             </p>
           </div>
           <div className="flex items-center gap-2">

@@ -53,7 +53,7 @@ pub use attachments::{
     inspect_image_attachment,
 };
 pub use bridge::{
-    BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
+    BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
     ChainBalanceInputs, ChainBalanceRow, ChainBalanceSummary, ChainId, CrossRailBridgePolicy,
     CrossRailBridgeViolation, RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt,
     RelayIntentStatus, RelayPermitReceipt, is_valid_relay_request_id,

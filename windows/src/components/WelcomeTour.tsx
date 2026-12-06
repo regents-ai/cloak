@@ -241,7 +241,7 @@ export function WelcomeTour({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                  Cloak is beta software — keep cloud wallet balances small ($5–$20) and back up keys with .cloakvault.
+                  Cloak is beta software. Keep cloud wallet balances small ($5–$20) and back up your keys.
                 </p>
                 <OutsideLink href={WALLET_GUIDE_URL} label="Wallet guide" />
               </div>

@@ -42,40 +42,6 @@ impl FirewallPreset {
             Self::Paranoid => "lock.shield.fill",
         }
     }
-
-    pub const fn summary(self) -> &'static str {
-        match self {
-            Self::Standard => {
-                "Blocks secrets, replaces personal details, and caps daily spend — stays fast on Local and NEAR."
-            }
-            Self::Strict => {
-                "Also routes every cloud rail (including NEAR) through Tor, requires NEAR response signatures, and auto-rewrites wording."
-            }
-            Self::Paranoid => {
-                "Maximum anonymity: locks cloud access to zkAPI only (or Local only), turns on Tor, cover traffic, clipboard guard, and read-only MCP defaults."
-            }
-        }
-    }
-
-    pub fn bullets(self) -> Vec<&'static str> {
-        match self {
-            Self::Standard => vec![
-                "Secret blocking + interactive alert banner ON",
-                "Personal details & private words masked; daily spend cap ON",
-                "Local & NEAR stay fast (direct); Boundless & Venice use Tor",
-            ],
-            Self::Strict => vec![
-                "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
-                "NEAR Ed25519 response signatures required (fail-closed)",
-                "Automatic local prompt rewriting ON (plus Neural PII if downloaded)",
-            ],
-            Self::Paranoid => vec![
-                "Everything in Strict + Cover Traffic & Clipboard Secret Guard ON",
-                "Locks cloud access to zkAPI only (keeps Local only untouched)",
-                "Defaults MCP Privacy Firewall snippets to --read-only",
-            ],
-        }
-    }
 }
 
 /// Active protection posture shown in Cloak Settings (`Standard`, `Strict`, `Paranoid`, or `Custom`).
@@ -115,17 +81,6 @@ impl FirewallLevel {
             Self::Strict => "shield.checkered",
             Self::Paranoid => "lock.shield.fill",
             Self::Custom => "slider.horizontal.3",
-        }
-    }
-
-    pub const fn summary(self) -> &'static str {
-        match self {
-            Self::Standard => FirewallPreset::Standard.summary(),
-            Self::Strict => FirewallPreset::Strict.summary(),
-            Self::Paranoid => FirewallPreset::Paranoid.summary(),
-            Self::Custom => {
-                "Custom mix of firewall rules — pick a preset above or review individual toggles below."
-            }
         }
     }
 
@@ -256,7 +211,7 @@ impl FirewallLevel {
             notes.push("Personal detail masking off".to_string());
         }
         if !snapshot.neural_pii_failure_policy_is_block {
-            notes.push("Degraded regex-only fallback".to_string());
+            notes.push("Personal detail check relaxed".to_string());
         }
         if !snapshot.spend_guard_enabled {
             notes.push("Spend cap off".to_string());

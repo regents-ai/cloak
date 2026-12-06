@@ -215,11 +215,11 @@ impl DoorRoute {
 
     pub fn destination_host(self) -> &'static str {
         match self {
-            Self::Local => "127.0.0.1 (Local loopback AI)",
-            Self::Near => "cloud-api.near.ai (Intel TDX + GPU TEE)",
-            Self::Venice => "api.venice.ai (Zero-retention)",
-            Self::Tempo => "api.boundless.computer (Tempo MPP)",
-            Self::Zkapi => "zkapi.regents.sh (Tor + 1-time ZK key)",
+            Self::Local => "This PC",
+            Self::Near => "cloud-api.near.ai",
+            Self::Venice => "api.venice.ai",
+            Self::Tempo => "api.boundless.computer",
+            Self::Zkapi => "zkapi.regents.sh",
         }
     }
 
@@ -227,15 +227,12 @@ impl DoorRoute {
     pub fn spending(self) -> (&'static str, &'static str) {
         match self {
             Self::Local => ("None", "Answered on this PC."),
-            Self::Near => ("NEAR API key", "Billed to your configured NEAR AI account."),
-            Self::Venice => ("Venice API key", "Billed to your configured Venice key."),
-            Self::Tempo => (
-                "Tempo USDC.e wallet (Boundless)",
-                "Paid per request from your local Tempo deposit.",
-            ),
+            Self::Near => ("NEAR key", "Billed to your NEAR AI account."),
+            Self::Venice => ("Venice key", "Billed to your Venice key."),
+            Self::Tempo => ("Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."),
             Self::Zkapi => (
-                "Ethereum ETH deposit (zkAPI)",
-                "Fresh one-time ZK ticket per turn from your zkAPI deposit.",
+                "zkAPI deposit",
+                "Each message uses a fresh one-time key from your zkAPI deposit.",
             ),
         }
     }
@@ -842,27 +839,19 @@ impl From<cloak_core::ActivityEntryDto> for ActivityEntryDto {
         };
         let wire_preview = if !entry.blocked_secret_kinds.is_empty() {
             format!(
-                "[BLOCKED BEFORE SEND] {} on {} — detected [{}]; 0 bytes transmitted.",
-                entry.endpoint,
+                "Blocked before sending to {}. Found {}. Nothing was sent.",
                 route.display_name(),
                 entry.blocked_secret_kinds.join(", ")
             )
-        } else if let Some(code) = entry.error_code.as_deref() {
-            format!(
-                "[HTTP {} · {code}] {} via {} ({} ms)",
-                entry.status_code,
-                entry.endpoint,
-                route.display_name(),
-                entry.duration_ms
-            )
+        } else if entry.error_code.is_some() {
+            format!("{} didn't answer ({} ms).", route.display_name(), entry.duration_ms)
         } else {
             format!(
-                "{} via {} · {} detail(s) masked, {} restored ({} ms) — raw prompts are never logged.",
-                entry.endpoint,
+                "Answered by {} in {} ms. Cloak replaced {} personal details and restored {}. Prompts are never saved.",
                 route.display_name(),
+                entry.duration_ms,
                 entry.shielded_count,
-                entry.restored_count,
-                entry.duration_ms
+                entry.restored_count
             )
         };
         Self {
@@ -878,7 +867,7 @@ impl From<cloak_core::ActivityEntryDto> for ActivityEntryDto {
             cost_micro_usd: 0,
             summary: entry.summary,
             destination_host: route.destination_host().to_string(),
-            privacy_mode: format!("CloakDoor 127.0.0.1 · {}", route.display_name()),
+            privacy_mode: format!("Through Cloak · {}", route.display_name()),
             signature_status: None,
             redacted_wire_preview: wire_preview,
         }
@@ -1834,7 +1823,7 @@ impl From<cloak_door::ManagedLlamaStatus> for ManagedLlamaStatusDto {
     }
 }
 
-/// Single Hyper-V / HCS preflight check row displayed in `PrivateCloudView`.
+/// One row of the Sealed VM checklist in Private Cloud.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HyperVPreflightCheckItemDto {
@@ -1860,8 +1849,7 @@ pub struct HyperVPreflightDto {
     pub nicless_guaranteed: bool,
     pub remediation_powershell: Option<String>,
     pub summary: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checks: Option<Vec<HyperVPreflightCheckItemDto>>,
+    pub checks: Vec<HyperVPreflightCheckItemDto>,
 }
 
 impl From<HyperVPreflightReport> for HyperVPreflightDto {
@@ -1872,58 +1860,44 @@ impl From<HyperVPreflightReport> for HyperVPreflightDto {
             Some(r.remediation_commands.join("; "))
         };
 
+        let found = |present: bool| if present { "Installed" } else { "Missing" }.to_string();
+        let vm_platform_on = r.vm_platform_enabled && r.computecore_available;
         let checks = vec![
             HyperVPreflightCheckItemDto {
                 id: "os".to_string(),
-                label: "Windows 11 / 10 (19041+) OS".to_string(),
+                label: "Windows version".to_string(),
                 ok: r.supported_os,
                 detail: r.os_version.clone(),
             },
             HyperVPreflightCheckItemDto {
                 id: "vmcompute".to_string(),
-                label: "Virtual Machine Platform (HCS)".to_string(),
-                ok: r.vm_platform_enabled && r.computecore_available,
-                detail: if r.vm_platform_enabled && r.computecore_available {
-                    "computecore.dll & vmcompute ready".to_string()
-                } else {
-                    "Enable VirtualMachinePlatform / Hyper-V".to_string()
-                },
+                label: "Virtual Machine Platform".to_string(),
+                ok: vm_platform_on,
+                detail: if vm_platform_on { "On" } else { "Off" }.to_string(),
             },
             HyperVPreflightCheckItemDto {
                 id: "guest".to_string(),
-                label: "Sealed Linux Image + initrd.gz".to_string(),
+                label: "VM files".to_string(),
                 ok: r.kernel_image_present && r.initrd_present,
-                detail: if r.kernel_image_present && r.initrd_present {
-                    "Kernel & initramfs present".to_string()
-                } else {
-                    "Stage x86_64 guest Image & initrd.gz".to_string()
-                },
+                detail: found(r.kernel_image_present && r.initrd_present),
             },
             HyperVPreflightCheckItemDto {
                 id: "tor".to_string(),
-                label: "Bundled Tor Expert Binary".to_string(),
+                label: "Tor".to_string(),
                 ok: r.tor_binary_present,
-                detail: if r.tor_binary_present {
-                    "tor binary located on host".to_string()
-                } else {
-                    "Install or stage tor.exe / tor".to_string()
-                },
+                detail: found(r.tor_binary_present),
             },
             HyperVPreflightCheckItemDto {
                 id: "disk".to_string(),
-                label: "LUKS2 payment-disk.vhdx".to_string(),
+                label: "Payment disk".to_string(),
                 ok: r.payment_disk_present,
-                detail: if r.payment_disk_present {
-                    "Encrypted SCSI payment disk present".to_string()
-                } else {
-                    "Optional for boot; needed by the payment service".to_string()
-                },
+                detail: if r.payment_disk_present { "Ready" } else { "Not created yet" }.to_string(),
             },
             HyperVPreflightCheckItemDto {
                 id: "nicless".to_string(),
-                label: "Zero Virtual NICs (AF_HYPERV only)".to_string(),
+                label: "Network card".to_string(),
                 ok: true,
-                detail: "Zero NetworkAdapters · all egress proxied over Tor vsock".to_string(),
+                detail: "None. All traffic goes over Tor.".to_string(),
             },
         ];
 
@@ -1940,7 +1914,7 @@ impl From<HyperVPreflightReport> for HyperVPreflightDto {
             nicless_guaranteed: true,
             remediation_powershell,
             summary: r.summary,
-            checks: Some(checks),
+            checks,
         }
     }
 }

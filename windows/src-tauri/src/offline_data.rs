@@ -489,12 +489,11 @@ pub async fn remove_offline_data(
     let name = dataset.name;
     tokio::task::spawn_blocking(move || match fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(AppError::Storage(format!(
-            "Couldn't delete the {name} files: {e}"
+            "Couldn't delete the {name} files. Close any app using them, then try again."
         ))),
         _ => Ok(()),
     })
-    .await
-    .map_err(|e| AppError::Runtime(e.to_string()))??;
+    .await??;
     save_level(&runtime, dataset, None)?;
     datasets(&runtime, &data)
 }

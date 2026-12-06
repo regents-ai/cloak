@@ -1091,12 +1091,9 @@ function NoteLine({ note, lines }: { note: Note | null; lines: 2 | 3 }) {
   );
 }
 
-/** What a failed wallet action says, without the kind of error in front. */
+/** What a failed wallet action says. */
 export function fundsErrorText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).replace(
-    /^(Invalid input|Not found|Blocked by security profile|Runtime error|Vault \/ credential error): /,
-    ""
-  );
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** A top-up that may still settle on Base, with the balances it left (`VeniceTopUpGuard`). */

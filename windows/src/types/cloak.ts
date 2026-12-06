@@ -737,7 +737,7 @@ export interface HyperVPreflightDto {
   niclessGuaranteed: boolean;
   remediationPowershell: string | null;
   summary: string;
-  checks?: HyperVPreflightCheckItemDto[];
+  checks: HyperVPreflightCheckItemDto[];
 }
 
 export interface Phase3RuntimeStatusDto {
@@ -1158,65 +1158,40 @@ export const FIREWALL_PRESET_META: Record<
   standard: {
     title: "Standard",
     summary:
-      "Blocks secrets, replaces personal details, and caps daily spend — stays fast on Local and NEAR.",
+      "Blocks secrets, replaces personal details, and caps daily spend. Local AI and NEAR stay fast.",
     bullets: [
-      "Secret blocking + interactive alert banner ON",
-      "Personal details & private words masked; daily spend cap ON",
-      "Local & NEAR stay fast (direct); Boundless & Venice use Tor",
+      "Secrets blocked, with an alert banner",
+      "Personal details and private words replaced, daily spend cap on",
+      "Local AI and NEAR go direct, Boundless and Venice over Tor",
     ],
   },
   strict: {
     title: "Strict",
-    summary:
-      "Routes cloud requests through Tor, requires signed NEAR replies, and rewrites prompts on this PC.",
+    summary: "Sends every cloud request over Tor and blocks NEAR replies that aren't signed.",
     bullets: [
-      "Everything in Standard + Tor forced on NEAR, Boundless & Venice",
-      "Blocks NEAR replies without a valid signature",
-      "Automatic local prompt rewriting ON",
+      "Everything in Standard",
+      "NEAR, Boundless and Venice over Tor",
+      "NEAR replies without a valid signature blocked",
     ],
   },
   paranoid: {
     title: "Paranoid",
     summary:
-      "Maximum anonymity: locks cloud access to zkAPI only (or Local PC only), turns on Tor, cover traffic, clipboard guard, and read-only MCP defaults.",
+      "Limits cloud access to zkAPI only, with Tor, Cover traffic and Clipboard Secret Guard on.",
     bullets: [
-      "Everything in Strict + Cover Traffic & Clipboard Secret Guard ON",
-      "Locks cloud access to zkAPI only (keeps Local PC only untouched)",
-      "Defaults MCP Privacy Firewall snippets to --read-only",
+      "Everything in Strict",
+      "Cloud access limited to zkAPI only",
+      "Cover traffic and Clipboard Secret Guard on",
     ],
   },
 };
 
-export const DOOR_ROUTE_META: Record<
-  DoorRoute,
-  { label: string; shortLabel: string; note: string; phase3?: boolean }
-> = {
-  local: {
-    label: "Local AI",
-    shortLabel: "On this PC",
-    note: "100% on-device llama.cpp / 127.0.0.1 · $0",
-  },
-  near: {
-    label: "NEAR TEE",
-    shortLabel: "NEAR",
-    note: "Intel TDX + GPU enclave · E2EE v4 · Ed25519 signatures",
-  },
-  venice: {
-    label: "Direct Venice",
-    shortLabel: "Venice",
-    note: "Zero-retention inference · Base USDC / API key",
-  },
-  tempo: {
-    label: "Boundless Tempo",
-    shortLabel: "Boundless",
-    note: "Tempo USDC.e · MPP pay-per-prompt",
-  },
-  zkapi: {
-    label: "zkAPI",
-    shortLabel: "zkAPI",
-    note: "Phase 3 · Hyper-V sealed NIC-less microVM",
-    phase3: true,
-  },
+export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: string }> = {
+  local: { label: "Local AI", shortLabel: "On this PC" },
+  near: { label: "NEAR TEE", shortLabel: "NEAR" },
+  venice: { label: "Direct Venice", shortLabel: "Venice" },
+  tempo: { label: "Boundless Tempo", shortLabel: "Boundless" },
+  zkapi: { label: "zkAPI", shortLabel: "zkAPI" },
 };
 
 export function routeAllowedInProfile(
