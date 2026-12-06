@@ -1064,44 +1064,44 @@ export const SECURITY_PROFILE_META: Record<
   localOnly: {
     title: "Local PC only",
     summary:
-      "Permission policy: blocks all cloud AI traffic and cloud wallets. Only models on this PC (built-in or 127.0.0.1 local servers), local Connected Apps, and explicit model downloads are allowed.",
+      "Blocks all cloud AI and cloud wallets. Only models on this PC, Connected Apps that use them, and downloads you start are allowed.",
     allowed: [
-      "Chat on this PC (built-in models + 127.0.0.1 local servers)",
-      "Connected Apps routed to this PC ($0) with Privacy Shield",
-      "Local folders, Obsidian notes, and explicit model downloads",
+      "Chat with built-in models and local servers on this PC",
+      "Connected Apps sent to this PC for free, with Privacy Shield",
+      "Local folders, Obsidian notes, and model downloads you start",
     ],
     blocked: [
-      "NEAR, Venice, Boundless, and zkAPI cloud requests",
-      "Cloud wallet RPC reads and cloud Connected Apps billing",
-      "App-attribution headers and cloud integrations",
+      "NEAR, Venice, Boundless, and zkAPI",
+      "Cloud wallet balances and paid Connected Apps",
+      "Cloud integrations, and telling providers you use Cloak",
     ],
   },
   anonCloud: {
     title: "zkAPI only",
     summary:
-      "Advanced restriction: allows models on this PC plus zkAPI only. Locks Tor, Cover Traffic, and local prompt rewriting ON; blocks account-linked and single-wallet cloud providers.",
+      "Allows models on this PC plus zkAPI only. Tor, Cover Traffic, and prompt rewriting on this PC stay on. Providers tied to an account or a single wallet are blocked.",
     allowed: [
       "Everything in Local PC only",
-      "zkAPI (fresh one-time ZK keys over Tor + Cover Traffic + local rewriting locked ON)",
-      "Connected Apps routed to this PC ($0) or zkAPI",
+      "zkAPI, paying with a fresh one-time key over Tor",
+      "Connected Apps sent to this PC for free, or to zkAPI",
     ],
     blocked: [
-      "Account-linked NEAR and single-wallet Venice / Boundless routes",
-      "Direct non-Tor cloud traffic, turning off Cover Traffic, or turning off local rewriting",
-      "App-attribution headers (e.g. Boundless User-Agent) and non-anonymous integrations",
+      "NEAR, which needs an account, and Venice and Boundless, which pay from one wallet",
+      "Cloud traffic without Tor, and turning off Cover Traffic or prompt rewriting",
+      "Telling providers you use Cloak, and integrations that can identify you",
     ],
   },
   privateCloud: {
     title: "Cloud allowed",
     summary:
-      "Permission policy: allows models on this PC plus cloud providers (NEAR, Venice, Boundless, zkAPI) and Connected Apps on any route. Each provider has its own distinct privacy protections and payment method.",
+      "Allows models on this PC plus NEAR, Venice, Boundless, and zkAPI, and Connected Apps on any route. Each provider has its own privacy protections and way to pay.",
     allowed: [
-      "On this PC and Cloud providers (NEAR, Venice, Boundless, zkAPI) — each keeps its own distinct protections",
-      "Connected Apps on every route (local or cloud) with Cloak Firewall",
-      "Optional Tor routing for each provider and NEAR reply signature checks",
+      "This PC plus NEAR, Venice, Boundless, and zkAPI, each with its own protections",
+      "Connected Apps on every route, local or cloud, with Cloak Firewall",
+      "Tor for any provider, and checks that NEAR replies are signed",
     ],
     blocked: [
-      "No routes blocked — each cloud provider still enforces its own privacy, attestation, and spending rules",
+      "Nothing is blocked. Each provider still keeps its own privacy, proof, and spending rules.",
     ],
   },
 };

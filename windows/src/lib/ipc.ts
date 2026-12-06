@@ -1103,7 +1103,7 @@ class BrowserMockBackend {
     this.phase3Status = {
       torState: "stopped",
       torBootstrapPercent: 0,
-      torSummary: "Tor Expert Bundle (tor.exe) stopped — starts on demand for Tor & zkAPI routes.",
+      torSummary: "Tor is stopped.",
       torSocksAddr: null,
       torBinaryPath: "C:\\Program Files\\Regents Cloak\\binaries\\tor.exe",
       coverTrafficLockedOn: true,
@@ -1121,10 +1121,10 @@ class BrowserMockBackend {
         niclessGuaranteed: true,
         remediationPowershell:
           "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform,Microsoft-Hyper-V -All -NoRestart",
-        summary: "Windows HCS / Hyper-V sealed NIC-less microVM ready (AF_HYPERV + LUKS2).",
+        summary: "This PC is ready to start the Sealed VM.",
       },
       vmState: "stopped",
-      vmSummary: "Sealed NIC-less Linux microVM stopped (zero virtual NICs).",
+      vmSummary: "The Sealed VM is stopped.",
       zkapiReady: false,
     };
   }
@@ -1858,12 +1858,12 @@ class BrowserMockBackend {
         ? ["NEAR E2EE v4 whole-request encryption"]
         : request.route === "zkapi"
           ? [
-              "Sealed NIC-less Hyper-V microVM (AF_HYPERV)",
+              "Runs in the Sealed VM, which has no network card",
               "Fresh 1-time ZK key over Tor + Cover Traffic",
             ]
           : request.route === "tempo"
             ? [
-                "Boundless Tempo USDC.e (MPP pay-per-prompt)",
+                "Pays per prompt in USDC.e on Tempo",
                 fw.tokenTor ? "Routed over Tor" : "Direct HTTPS",
               ]
             : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
@@ -2308,7 +2308,7 @@ class BrowserMockBackend {
       }
     }
     if (route === "zkapi" && !this.phase3Status.zkapiReady) {
-      throw new Error("zkAPI lists its models once Tor and the zkAPI VM are running.");
+      throw new Error("zkAPI lists its models once Tor and the Sealed VM are running.");
     }
     return structuredClone(PREVIEW_PROVIDER_MODELS[route]);
   }
@@ -2918,8 +2918,7 @@ class BrowserMockBackend {
     this.phase3Status.torState = "running";
     this.phase3Status.torBootstrapPercent = 100;
     this.phase3Status.torSocksAddr = "127.0.0.1:9050";
-    this.phase3Status.torSummary =
-      "Bootstrapped 100% · IsolateSOCKSAuth active on 127.0.0.1:9050 (Job Object managed).";
+    this.phase3Status.torSummary = "Connected to Tor.";
     this.phase3Status.zkapiReady =
       this.phase3Status.torState === "running" &&
       this.phase3Status.vmState === "running";
@@ -2931,7 +2930,7 @@ class BrowserMockBackend {
     this.phase3Status.torState = "stopped";
     this.phase3Status.torBootstrapPercent = 0;
     this.phase3Status.torSocksAddr = null;
-    this.phase3Status.torSummary = "Tor Expert Bundle (tor.exe) stopped.";
+    this.phase3Status.torSummary = "Tor is stopped.";
     this.phase3Status.zkapiReady = false;
     return structuredClone(this.phase3Status);
   }
@@ -2942,8 +2941,7 @@ class BrowserMockBackend {
     }
     this.note("vm", "started the Sealed VM");
     this.phase3Status.vmState = "running";
-    this.phase3Status.vmSummary =
-      "Sealed NIC-less x86_64 Linux microVM running over AF_HYPERV (vsock 8012/8020/8021/9050, LUKS2 mounted).";
+    this.phase3Status.vmSummary = "The Sealed VM is running.";
     this.phase3Status.zkapiReady = true;
     return structuredClone(this.phase3Status);
   }
@@ -2951,7 +2949,7 @@ class BrowserMockBackend {
   stopZkapiVm(): Phase3RuntimeStatusDto {
     this.note("vm", "stopped the Sealed VM");
     this.phase3Status.vmState = "stopped";
-    this.phase3Status.vmSummary = "Sealed NIC-less Linux microVM stopped.";
+    this.phase3Status.vmSummary = "The Sealed VM is stopped.";
     this.phase3Status.zkapiReady = false;
     return structuredClone(this.phase3Status);
   }
