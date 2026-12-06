@@ -1,5 +1,5 @@
-Cloak 0.7.1 Beta for Mac
+Cloak 0.7.2 Beta for Mac
 
-- Save Quick Bar drafts to Private Inbox, toggle AI Profile, or answer with Apple Intelligence.
-- Connect apps in one click with Context MCP, scoped draft writes, and temporary spend budgets.
-- Route Built-in Agent through Venice with live Cloud picker badges and paired iPhone screenshot search.
+- Added a direct View Changelog on GitHub link inside the You're up to date! window.
+- Tightened Portable AI Profile imports to verify quotes strictly within a single user message.
+- Updated Trust & Proofs to reflect all 15 verified formal models (66 configs) and 6 Z3 checks.
