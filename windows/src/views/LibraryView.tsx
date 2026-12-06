@@ -25,6 +25,10 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
   const [selected, select] = useState("");
   const [question, setQuestion] = useState("");
   const [passphrase, setPassphrase] = useState("");
+  const [v2Passphrase, setV2Passphrase] = useState("");
+  const [v2IncludeInbox, setV2IncludeInbox] = useState(true);
+  const [v2MergeProfile, setV2MergeProfile] = useState(true);
+  const [v2Summary, setV2Summary] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState("");
@@ -181,6 +185,40 @@ export default function LibraryView({folders, refresh, onAnnounce}: {
           if (restored) {await refresh(); select(restored.id); setPassphrase(""); setStatus(`Restored ${restored.name}.`);}
         })}>Restore collection…</button>
       </div>
+    </section>
+    <section className="cloak-card space-y-3 p-5">
+      <h2 className="font-semibold">Encrypted Intelligence Backup (v2)</h2>
+      <p className="text-sm">
+        Seal your Portable AI Profile, local Memory (USER.md &amp; MEMORY.md), Projects, Recipes, and optional Private Inbox into a password-encrypted v2 <code>.cloaklibrary</code> archive wire-compatible with macOS.
+      </p>
+      <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Intelligence archive passphrase</span>
+        <input className="cloak-input" type="password" autoComplete="off" value={v2Passphrase} onChange={e=>setV2Passphrase(e.target.value)} placeholder="At least 12 characters" />
+      </label>
+      <div className="flex flex-wrap gap-4 text-sm">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={v2IncludeInbox} onChange={e=>setV2IncludeInbox(e.target.checked)} disabled={busy}/>Include Private Inbox on export</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={v2MergeProfile} onChange={e=>setV2MergeProfile(e.target.checked)} disabled={busy}/>Merge profile entries on restore</label>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="cloak-btn-primary" disabled={!native || busy || v2Passphrase.length < 12} onClick={()=>run(async()=>{
+          const res = await invoke<{saved:boolean; profileItems:number; projects:number; recipes:number; inboxItems:number}>("export_intelligence_backup_v2",{password:v2Passphrase, includeInbox:v2IncludeInbox});
+          if (res.saved) {
+            setV2Passphrase("");
+            const msg = `Saved v2 intelligence backup (${res.profileItems} profile, ${res.projects} projects, ${res.recipes} recipes, ${res.inboxItems} inbox).`;
+            setV2Summary(msg);
+            notify(msg);
+          }
+        })}>Export intelligence backup…</button>
+        <button type="button" className="cloak-btn-secondary" disabled={!native || busy || !v2Passphrase} onClick={()=>run(async()=>{
+          const res = await invoke<{restored:boolean; archiveVersion:number; profileItemsRestored:number; memoryRestored:boolean; projectsRestored:number; recipesRestored:number; inboxItemsRestored:number}>("restore_intelligence_backup_v2",{password:v2Passphrase, mergeProfile:v2MergeProfile});
+          if (res.restored) {
+            setV2Passphrase("");
+            const msg = `Restored v${res.archiveVersion} backup (${res.profileItemsRestored} profile, ${res.memoryRestored ? "memory, " : ""}${res.projectsRestored} projects, ${res.recipesRestored} recipes, ${res.inboxItemsRestored} inbox).`;
+            setV2Summary(msg);
+            notify(msg);
+          }
+        })}>Restore intelligence backup…</button>
+      </div>
+      {v2Summary && <p className="text-sm">{v2Summary}</p>}
     </section>
     <section className="cloak-card space-y-3 p-5">
       <h2 className="font-semibold">Offline readiness</h2>

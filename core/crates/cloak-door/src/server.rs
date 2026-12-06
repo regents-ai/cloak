@@ -974,6 +974,7 @@ fn router(state: DoorState, side: Side) -> Router {
             .route("/v1/context/memory", get(handle_context_memory))
             .route("/v1/context/projects", get(handle_context_projects))
             .route("/v1/context/search", post(handle_context_search))
+            .route("/v1/context/drafts", post(handle_context_drafts))
             .route("/v1/context/financial", any(handle_context_financial))
             .route("/v1/context/publish", any(handle_context_publish))
             .route("/v1/context/mcp", post(handle_context_mcp)),
@@ -1442,6 +1443,60 @@ async fn handle_context_search(
     }
 }
 
+async fn handle_context_drafts(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    let Ok(bytes) = to_bytes(body, 512 * 1024).await else {
+        return DoorFailure::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Draft request body too large or unreadable.",
+        )
+        .into_http_response(false);
+    };
+    let Ok(req) = serde_json::from_slice::<context_api::ContextDraftRequest>(&bytes) else {
+        return DoorFailure::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected JSON with title and content.",
+        )
+        .into_http_response(false);
+    };
+    match context_api::authorize_scope_grant(
+        &backend,
+        app.id,
+        &app.name,
+        ContextPermissionScope::WriteDrafts,
+        &format!("POST /v1/context/drafts ({})", req.title.trim()),
+    )
+    .await
+    {
+        Ok(grant) => match context_api::validate_and_write_draft(
+            &backend,
+            app.id,
+            &app.name,
+            &req,
+            grant.allowed_output_folder.as_deref(),
+        ) {
+            Ok(result) => context_api::json_ok(
+                serde_json::to_value(result).unwrap_or_else(|_| json!({})),
+            ),
+            Err(err) => err.into_http_response(false),
+        },
+        Err(err) => err.into_http_response(false),
+    }
+}
+
 async fn handle_context_financial(State(state): State<DoorState>, headers: HeaderMap) -> Response {
     let app = match admit_request(&state, &headers, Side::Host) {
         Ok(a) => a,
@@ -1732,6 +1787,38 @@ async fn process_completion_request(
     let mut reservation_id: Option<Uuid> = None;
     let _open_hold;
     if route.uses_spend_ledger() {
+        // Execution-boundary temporary inference spend budget from Permission Center (fail-closed).
+        if let (Some(app_id), Some(backend)) =
+            (admitted.app_id(), state.context_backend.get())
+            && let Some(remaining_budget) =
+                backend.active_inference_budget_remaining_micro_usd(app_id)
+            && remaining_budget == 0
+        {
+            let err = DoorFailure::new(
+                StatusCode::FORBIDDEN,
+                "permission_budget_exhausted",
+                "This app's temporary permission inference budget has been exhausted.",
+            );
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: admitted.app_id(),
+                app_name: admitted.name,
+                route,
+                model: Some(model_label),
+                endpoint: endpoint.to_string(),
+                stage: "blocked".to_string(),
+                status_code: err.status.as_u16(),
+                shielded_count: masked_count,
+                restored_count: 0,
+                blocked_secret_kinds: Vec::new(),
+                error_code: Some(err.code.to_string()),
+                summary: err.message.clone(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            return err.into_http_response(anthropic);
+        }
+
         let quote_id = Uuid::new_v4().to_string();
         let decision = {
             let mut guard = state.inner.lock().unwrap();
@@ -1774,8 +1861,50 @@ async fn process_completion_request(
                 ),
             };
             let policy = guard.config.spend_policy.clone();
-            let cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+            let base_cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+            let perm_budget_remaining = admitted
+                .app_id()
+                .and_then(|id| {
+                    state
+                        .context_backend
+                        .get()
+                        .and_then(|b| b.active_inference_budget_remaining_micro_usd(id))
+                });
+            let cap = match (base_cap, perm_budget_remaining) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
             let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
+            if let Some(remaining) = perm_budget_remaining
+                && hold > remaining
+            {
+                drop(guard);
+                let err = DoorFailure::new(
+                    StatusCode::FORBIDDEN,
+                    "permission_budget_exhausted",
+                    "This request exceeds the remaining temporary permission inference budget.",
+                );
+                state.record_activity(ActivityEntryDto {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    app_id: admitted.app_id(),
+                    app_name: admitted.name,
+                    route,
+                    model: Some(model_label),
+                    endpoint: endpoint.to_string(),
+                    stage: "blocked".to_string(),
+                    status_code: err.status.as_u16(),
+                    shielded_count: masked_count,
+                    restored_count: 0,
+                    blocked_secret_kinds: Vec::new(),
+                    error_code: Some(err.code.to_string()),
+                    summary: err.message.clone(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return err.into_http_response(anthropic);
+            }
             outbound_bytes = capped;
             let quote = SpendQuote {
                 idempotency_key: quote_id,
@@ -1957,39 +2086,50 @@ async fn process_completion_request(
     match answered {
         Ok((content_type, response_body, restored_count)) => {
             if let Some((res_id, outcome)) = settlement {
-                let mut guard = state.inner.lock().unwrap();
-                match outcome {
-                    hold::ChargeOutcome::Reported {
-                        compute_micro_usd,
-                        diem_micro_usd,
-                        usd_micro_usd,
-                    } => {
-                        guard.spend_ledger.settle_detailed(
-                            res_id,
+                let mut settled_for_perm_budget: u64 = 0;
+                {
+                    let mut guard = state.inner.lock().unwrap();
+                    match outcome {
+                        hold::ChargeOutcome::Reported {
                             compute_micro_usd,
-                            None,
-                            None,
-                            Some(SpendCostSource::Reported),
                             diem_micro_usd,
                             usd_micro_usd,
-                        );
+                        } => {
+                            settled_for_perm_budget = compute_micro_usd;
+                            guard.spend_ledger.settle_detailed(
+                                res_id,
+                                compute_micro_usd,
+                                None,
+                                None,
+                                Some(SpendCostSource::Reported),
+                                diem_micro_usd,
+                                usd_micro_usd,
+                            );
+                        }
+                        hold::ChargeOutcome::Estimated { compute_micro_usd } => {
+                            settled_for_perm_budget = compute_micro_usd;
+                            guard.spend_ledger.settle_detailed(
+                                res_id,
+                                compute_micro_usd,
+                                None,
+                                None,
+                                Some(SpendCostSource::Estimated),
+                                None,
+                                None,
+                            );
+                        }
+                        hold::ChargeOutcome::Unknown => {
+                            guard
+                                .spend_ledger
+                                .mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
+                        }
                     }
-                    hold::ChargeOutcome::Estimated { compute_micro_usd } => {
-                        guard.spend_ledger.settle_detailed(
-                            res_id,
-                            compute_micro_usd,
-                            None,
-                            None,
-                            Some(SpendCostSource::Estimated),
-                            None,
-                            None,
-                        );
-                    }
-                    hold::ChargeOutcome::Unknown => {
-                        guard
-                            .spend_ledger
-                            .mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
-                    }
+                }
+                if settled_for_perm_budget > 0
+                    && let (Some(app_id), Some(backend)) =
+                        (admitted.app_id(), state.context_backend.get())
+                {
+                    backend.record_inference_spend(app_id, settled_for_perm_budget);
                 }
             }
             state.record_outcome(route, None);
@@ -3391,6 +3531,9 @@ mod tests {
                             expires_at: None,
                             remaining_uses: None,
                             allowed_profile_categories: Vec::new(),
+                            allowed_output_folder: None,
+                            inference_budget_micro_usd: None,
+                            inference_spent_micro_usd: 0,
                         },
                     };
                 }
@@ -3572,6 +3715,33 @@ mod tests {
         assert_eq!(mcp_call.status(), 200);
         let mcp_body = mcp_call.text().await.unwrap();
         assert!(mcp_body.contains("Matched surplus"), "{mcp_body}");
+
+        // 6. MCP advertises cloak_write_draft and rejects secret-bearing drafts with secret_detected
+        let caps_with_drafts = client
+            .get(format!("{}/v1/context/capabilities", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(caps_with_drafts.contains("cloak_write_draft"));
+        assert!(caps_with_drafts.contains("write_drafts"));
+
+        let synthetic_key = format!("{}_{}_{}", "sk", "live", "51AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let secret_draft = client
+            .post(format!("{}/v1/context/drafts", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .json(&serde_json::json!({
+                "title": "Leak test",
+                "content": format!("Never persist {synthetic_key}")
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(secret_draft.status(), 400);
+        assert!(secret_draft.text().await.unwrap().contains("secret_detected"));
 
         server.shutdown().await;
     }

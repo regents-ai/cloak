@@ -7786,6 +7786,8 @@ pub fn run() {
             parity_070::get_active_permission_prompt,
             parity_070::respond_permission_prompt,
             parity_070::preview_permission_hud,
+            parity_070::export_intelligence_backup_v2,
+            parity_070::restore_intelligence_backup_v2,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Regents Cloak")

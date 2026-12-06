@@ -28,8 +28,8 @@ pub use cloud::{
     parse_near_models_answer, shutdown_near_helper,
 };
 pub use context_api::{
-    ContextBackend, ContextMemorySnapshot, ContextPermissionDecision, ContextPermissionPrompt,
-    ContextSearchHit,
+    ContextBackend, ContextDraftRequest, ContextDraftResult, ContextMemorySnapshot,
+    ContextPermissionDecision, ContextPermissionPrompt, ContextSearchHit,
 };
 pub use cover::{
     CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,

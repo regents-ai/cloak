@@ -24,16 +24,18 @@ pub enum ContextPermissionScope {
     ReadAiProfile,
     ReadMemory,
     ReadProjects,
+    WriteDrafts,
     ReadFinancialInfo,
     ExternalPublication,
 }
 
 impl ContextPermissionScope {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ReadLibraryFiles,
         Self::ReadAiProfile,
         Self::ReadMemory,
         Self::ReadProjects,
+        Self::WriteDrafts,
         Self::ReadFinancialInfo,
         Self::ExternalPublication,
     ];
@@ -48,6 +50,7 @@ impl ContextPermissionScope {
             Self::ReadAiProfile => "Read Portable AI Profile",
             Self::ReadMemory => "Read local memory",
             Self::ReadProjects => "Read saved projects",
+            Self::WriteDrafts => "Write drafts to approved output",
             Self::ReadFinancialInfo => "Read financial & wallet info",
             Self::ExternalPublication => "Publish or post externally",
         }
@@ -59,8 +62,22 @@ impl ContextPermissionScope {
             Self::ReadAiProfile => "read_ai_profile",
             Self::ReadMemory => "read_memory",
             Self::ReadProjects => "read_projects",
+            Self::WriteDrafts => "write_drafts",
             Self::ReadFinancialInfo => "read_financial_info",
             Self::ExternalPublication => "external_publication",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "read_library_files" | "library" => Some(Self::ReadLibraryFiles),
+            "read_ai_profile" | "profile" => Some(Self::ReadAiProfile),
+            "read_memory" | "memory" => Some(Self::ReadMemory),
+            "read_projects" | "projects" => Some(Self::ReadProjects),
+            "write_drafts" | "drafts" => Some(Self::WriteDrafts),
+            "read_financial_info" | "financial" => Some(Self::ReadFinancialInfo),
+            "external_publication" | "publish" => Some(Self::ExternalPublication),
+            _ => None,
         }
     }
 }
@@ -86,9 +103,22 @@ pub struct PermissionGrant {
     pub remaining_uses: Option<u32>,
     #[serde(default)]
     pub allowed_profile_categories: Vec<AiProfileCategory>,
+    /// Optional approved output folder for `write_drafts` (None defaults to Private Inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_output_folder: Option<String>,
+    /// Optional temporary inference spend cap (micro-USD) enforced at `Door`'s execution boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_budget_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub inference_spent_micro_usd: u64,
 }
 
 impl PermissionGrant {
+    pub fn remaining_inference_budget_micro_usd(&self) -> Option<u64> {
+        self.inference_budget_micro_usd
+            .map(|cap| cap.saturating_sub(self.inference_spent_micro_usd))
+    }
+
     pub fn is_active(&self, now: DateTime<Utc>) -> bool {
         if self.scope.is_hard_blocked() {
             return false;
@@ -225,6 +255,30 @@ impl PermissionCenter {
         allowed_profile_categories: Vec<AiProfileCategory>,
         now: DateTime<Utc>,
     ) -> Result<PermissionGrant, String> {
+        self.grant_with_options(
+            app_id,
+            app_name,
+            scope,
+            duration,
+            allowed_profile_categories,
+            None,
+            None,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_with_options(
+        &mut self,
+        app_id: Uuid,
+        app_name: impl Into<String>,
+        scope: ContextPermissionScope,
+        duration: PermissionDuration,
+        allowed_profile_categories: Vec<AiProfileCategory>,
+        allowed_output_folder: Option<String>,
+        inference_budget_micro_usd: Option<u64>,
+        now: DateTime<Utc>,
+    ) -> Result<PermissionGrant, String> {
         if scope.is_hard_blocked() {
             return Err(format!(
                 "{} is hard-blocked and can never be granted.",
@@ -244,6 +298,9 @@ impl PermissionCenter {
         } else {
             allowed_profile_categories
         };
+        let clean_output_folder = allowed_output_folder
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
         // Replace any existing grant for same (app, scope)
         self.grants
             .retain(|g| !(g.app_id == app_id && g.scope == scope));
@@ -257,6 +314,9 @@ impl PermissionCenter {
             expires_at,
             remaining_uses,
             allowed_profile_categories: cats,
+            allowed_output_folder: clean_output_folder,
+            inference_budget_micro_usd: inference_budget_micro_usd.filter(|&v| v > 0),
+            inference_spent_micro_usd: 0,
         };
         self.grants.push(grant.clone());
         self.persist_grants();
@@ -268,6 +328,37 @@ impl PermissionCenter {
             &format!("Granted ({duration:?})"),
         );
         Ok(grant)
+    }
+
+    /// Returns the tightest remaining temporary inference budget (in micro-USD) across all
+    /// active grants for `app_id`, or `None` if no temporary grant budget is active.
+    pub fn active_inference_budget_remaining_micro_usd(
+        &self,
+        app_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Option<u64> {
+        self.grants
+            .iter()
+            .filter(|g| g.app_id == app_id && g.is_active(now))
+            .filter_map(PermissionGrant::remaining_inference_budget_micro_usd)
+            .min()
+    }
+
+    /// Records settled cloud spend against any active temporary-budget grants for `app_id`.
+    pub fn record_inference_spend(&mut self, app_id: Uuid, micro_usd: u64, now: DateTime<Utc>) {
+        if micro_usd == 0 {
+            return;
+        }
+        let mut changed = false;
+        for g in &mut self.grants {
+            if g.app_id == app_id && g.is_active(now) && g.inference_budget_micro_usd.is_some() {
+                g.inference_spent_micro_usd = g.inference_spent_micro_usd.saturating_add(micro_usd);
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_grants();
+        }
     }
 
     pub fn revoke(&mut self, grant_id: Uuid) -> bool {

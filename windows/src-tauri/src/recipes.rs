@@ -285,7 +285,11 @@ fn shelf(dir: &Path) -> Result<Connection, String> {
 }
 #[tauri::command]
 pub fn recipe_list(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<Recipe>, String> {
-    let db = shelf(&runtime.data_dir)?;
+    list_all(&runtime.data_dir)
+}
+
+pub fn list_all(dir: &Path) -> Result<Vec<Recipe>, String> {
+    let db = shelf(dir)?;
     let mut rows = db
         .prepare("SELECT document FROM recipes ORDER BY name")
         .map_err(noted("recipes", SHELF_UNREADABLE))?;
@@ -296,6 +300,23 @@ pub fn recipe_list(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<Recipe>,
                 .map_err(noted("recipes", SHELF_UNREADABLE))
         })
         .collect()
+}
+
+pub fn merge_if_absent(dir: &Path, recipe: Recipe) -> Result<bool, String> {
+    let recipe = recipe.validated()?;
+    let name = recipe.title.to_lowercase();
+    if name == "renewal review" {
+        return Ok(false);
+    }
+    let doc = serde_json::to_string(&recipe).map_err(noted("recipes", UNSAVED))?;
+    let db = shelf(dir)?;
+    let inserted = db
+        .execute(
+            "INSERT INTO recipes(name,document) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING",
+            params![name, doc],
+        )
+        .map_err(noted("recipes", UNSAVED))?;
+    Ok(inserted > 0)
 }
 #[tauri::command]
 pub fn recipe_save(runtime: State<'_, Arc<CloakRuntime>>, recipe: Recipe) -> Result<(), String> {

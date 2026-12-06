@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
+use cloak_core::library_archive::{
+    IntelligenceBundle, open_archive_bytes, save_archive, seal_intelligence_archive,
+};
 use cloak_core::{
     ActivityRangeFilter, AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileStore,
     CloudActivityEvent, CloudCostEstimate, CloudCreditGlance, CloudSpendAnalytics,
@@ -25,11 +28,13 @@ use cloak_core::{
     safe_library_slug, storage,
 };
 use cloak_door::{
-    BoxFuture, ContextBackend, ContextMemorySnapshot, ContextPermissionDecision,
-    ContextPermissionPrompt, ContextSearchHit, SurplusClient, VeniceClient, fresh_64_hex_identity,
+    BoxFuture, ContextBackend, ContextDraftRequest, ContextDraftResult, ContextMemorySnapshot,
+    ContextPermissionDecision, ContextPermissionPrompt, ContextSearchHit, DoorFailure,
+    SurplusClient, VeniceClient, fresh_64_hex_identity,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -552,6 +557,146 @@ impl ContextBackend for TauriContextBackend {
                 snippet: h.snippet,
             })
             .collect()
+    }
+
+    fn write_draft(
+        &self,
+        _app_id: Uuid,
+        app_name: &str,
+        request: &ContextDraftRequest,
+        allowed_output_folder: Option<&str>,
+    ) -> Result<ContextDraftResult, DoorFailure> {
+        let destination = request
+            .destination
+            .as_deref()
+            .unwrap_or("inbox")
+            .trim()
+            .to_ascii_lowercase();
+        if destination == "folder" || request.folder_path.is_some() || allowed_output_folder.is_some() {
+            let requested_folder = request
+                .folder_path
+                .as_deref()
+                .or(allowed_output_folder)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(target_raw) = requested_folder {
+                let target_canon = fs::canonicalize(target_raw).map_err(|_| {
+                    DoorFailure::new(
+                        reqwest::StatusCode::FORBIDDEN,
+                        "folder_not_approved",
+                        "Target folder does not exist or is not approved.",
+                    )
+                })?;
+                if let Some(grant_raw) = allowed_output_folder {
+                    let grant_canon = fs::canonicalize(grant_raw)
+                        .unwrap_or_else(|_| PathBuf::from(grant_raw));
+                    if target_canon != grant_canon {
+                        return Err(DoorFailure::new(
+                            reqwest::StatusCode::FORBIDDEN,
+                            "folder_not_approved",
+                            "This grant only allows writing drafts to its approved output folder.",
+                        ));
+                    }
+                }
+                let approved_folder_id = {
+                    let idx = self.rag_index.lock().map_err(|_| {
+                        DoorFailure::new(
+                            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                            "library_unavailable",
+                            "Library index unavailable.",
+                        )
+                    })?;
+                    idx.list_folders()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|f| {
+                            fs::canonicalize(&f.path)
+                                .map(|c| c == target_canon)
+                                .unwrap_or(false)
+                        })
+                        .map(|f| f.id)
+                };
+                let Some(folder_id) = approved_folder_id else {
+                    return Err(DoorFailure::new(
+                        reqwest::StatusCode::FORBIDDEN,
+                        "folder_not_approved",
+                        "Target folder is not an approved Cloak Library folder.",
+                    ));
+                };
+                let base_slug = safe_library_slug(&request.title);
+                let stem = base_slug.strip_suffix(".md").unwrap_or(&base_slug);
+                let mut dest = target_canon.join(&base_slug);
+                let mut suffix = 2usize;
+                while dest.exists() {
+                    dest = target_canon.join(format!("{stem}-{suffix}.md"));
+                    suffix += 1;
+                }
+                let md = format!(
+                    "# {}\n\n- Drafted by: {app_name}\n- Created: {}\n\n{}\n",
+                    request.title.trim(),
+                    Utc::now().to_rfc3339(),
+                    request.content.trim()
+                );
+                fs::write(&dest, md.as_bytes()).map_err(|e| {
+                    DoorFailure::new(
+                        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                        "write_failed",
+                        e.to_string(),
+                    )
+                })?;
+                if let Ok(mut idx) = self.rag_index.lock() {
+                    let _ = idx.reindex_folder(&folder_id);
+                }
+                return Ok(ContextDraftResult {
+                    destination: "folder".to_string(),
+                    title: request.title.trim().to_string(),
+                    path: Some(dest.to_string_lossy().to_string()),
+                    inbox_item_id: None,
+                });
+            }
+        }
+
+        let mut inbox = self.parity.private_inbox.lock().map_err(|_| {
+            DoorFailure::new(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                "inbox_unavailable",
+                "Private Inbox is unavailable.",
+            )
+        })?;
+        let item = inbox
+            .add_item(
+                Some(request.title.trim().to_string()),
+                request.content.trim().to_string(),
+                PrivateInboxSource::Note,
+                Some(format!("Agent draft ({app_name})")),
+            )
+            .map_err(|e| {
+                DoorFailure::new(
+                    reqwest::StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    e.to_string(),
+                )
+            })?;
+        Ok(ContextDraftResult {
+            destination: "inbox".to_string(),
+            title: item.title,
+            path: None,
+            inbox_item_id: Some(item.id),
+        })
+    }
+
+    fn active_inference_budget_remaining_micro_usd(&self, app_id: Uuid) -> Option<u64> {
+        self.parity
+            .permissions
+            .lock()
+            .ok()
+            .and_then(|p| p.active_inference_budget_remaining_micro_usd(app_id, Utc::now()))
+    }
+
+    fn record_inference_spend(&self, app_id: Uuid, micro_usd: u64) {
+        if let Ok(mut p) = self.parity.permissions.lock() {
+            p.record_inference_spend(app_id, micro_usd, Utc::now());
+        }
     }
 }
 
@@ -1717,6 +1862,295 @@ pub async fn preview_permission_hud(
     Ok(prompt)
 }
 
+// ---------------------------------------------------------------------------
+// Encrypted v2 `.cloaklibrary` Intelligence Backup & Restore
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntelligenceBackupExportResultDto {
+    pub saved: bool,
+    pub path: Option<String>,
+    pub profile_items: usize,
+    pub projects: usize,
+    pub recipes: usize,
+    pub inbox_items: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntelligenceBackupRestoreResultDto {
+    pub restored: bool,
+    pub archive_version: u8,
+    pub profile_items_restored: usize,
+    pub memory_restored: bool,
+    pub projects_restored: usize,
+    pub recipes_restored: usize,
+    pub inbox_items_restored: usize,
+}
+
+pub fn export_intelligence_backup_to_path(
+    runtime: &CloakRuntime,
+    dest: &Path,
+    password: &str,
+    include_inbox: bool,
+) -> Result<IntelligenceBackupExportResultDto, AppError> {
+    let cfg = runtime.door_state.config();
+    let profile = runtime
+        .parity
+        .ai_profile
+        .lock()
+        .map_err(|_| AppError::StateLock)?
+        .snapshot();
+    let (user_memory, notes_memory) = local_memory::read_memory_pair(&runtime.data_dir, &cfg);
+    let saved_recipes = crate::recipes::list_all(&runtime.data_dir).unwrap_or_default();
+    let recipe_values: Vec<serde_json::Value> = saved_recipes
+        .iter()
+        .filter_map(|r| serde_json::to_value(r).ok())
+        .collect();
+    let inbox_items = if include_inbox {
+        Some(
+            runtime
+                .parity
+                .private_inbox
+                .lock()
+                .map_err(|_| AppError::StateLock)?
+                .list(),
+        )
+    } else {
+        None
+    };
+
+    let inbox_count = inbox_items.as_ref().map_or(0, Vec::len);
+    let profile_count = profile.entries.len();
+    let bundle = IntelligenceBundle {
+        profile,
+        user_memory,
+        notes_memory,
+        projects: cfg.project_profiles.clone(),
+        recipes: recipe_values,
+        inbox_items,
+        exported_at: Utc::now(),
+    };
+
+    let bytes = seal_intelligence_archive(&bundle, None, password)
+        .map_err(AppError::InvalidInput)?;
+    save_archive(dest, &bytes).map_err(AppError::InvalidInput)?;
+
+    Ok(IntelligenceBackupExportResultDto {
+        saved: true,
+        path: Some(dest.to_string_lossy().to_string()),
+        profile_items: profile_count,
+        projects: bundle.projects.len(),
+        recipes: bundle.recipes.len(),
+        inbox_items: inbox_count,
+    })
+}
+
+pub fn restore_intelligence_backup_from_path(
+    runtime: &CloakRuntime,
+    src: &Path,
+    password: &str,
+    merge_profile: bool,
+) -> Result<IntelligenceBackupRestoreResultDto, AppError> {
+    let bytes = fs::read(src).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+    let opened = open_archive_bytes(&bytes, password).map_err(AppError::InvalidInput)?;
+    let Some(bundle) = opened.intelligence else {
+        return Err(AppError::InvalidInput(
+            "This is a v1 folder-only archive. Use Restore collection to unpack it.".into(),
+        ));
+    };
+
+    let _ = runtime
+        .parity
+        .capture_profile_snapshot("Auto-backup before v2 intelligence restore");
+    let profile_items_restored = {
+        let mut guard = runtime
+            .parity
+            .ai_profile
+            .lock()
+            .map_err(|_| AppError::StateLock)?;
+        if merge_profile {
+            let mut merged = guard.snapshot();
+            let existing_ids: std::collections::HashSet<Uuid> =
+                merged.entries.iter().map(|e| e.id).collect();
+            let mut added = 0usize;
+            for entry in bundle.profile.entries {
+                if !existing_ids.contains(&entry.id) {
+                    merged.entries.push(entry);
+                    added += 1;
+                }
+            }
+            for cat in bundle.profile.enabled_categories {
+                merged.enabled_categories.insert(cat);
+            }
+            let encoded =
+                serde_json::to_vec(&merged).map_err(|e| AppError::Storage(e.to_string()))?;
+            guard
+                .restore_state(&encoded)
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            added
+        } else {
+            let count = bundle.profile.entries.len();
+            let encoded = serde_json::to_vec(&bundle.profile)
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            guard
+                .restore_state(&encoded)
+                .map_err(|e| AppError::Storage(e.to_string()))?;
+            count
+        }
+    };
+
+    let memory_restored =
+        !bundle.user_memory.trim().is_empty() || !bundle.notes_memory.trim().is_empty();
+    if memory_restored {
+        let cfg = runtime.door_state.config();
+        let _ = runtime
+            .parity
+            .capture_memory_snapshot(&cfg, "Auto-backup before v2 intelligence restore");
+        local_memory::write_memory_pair(
+            &runtime.data_dir,
+            &cfg,
+            &bundle.user_memory,
+            &bundle.notes_memory,
+        )?;
+    }
+
+    let mut projects_restored = 0usize;
+    if !bundle.projects.is_empty() {
+        let updated = runtime.door_state.update_config(|cfg| {
+            let existing: std::collections::HashSet<Uuid> =
+                cfg.project_profiles.iter().map(|p| p.id).collect();
+            for proj in &bundle.projects {
+                if !existing.contains(&proj.id) {
+                    cfg.project_profiles.push(proj.clone());
+                    projects_restored += 1;
+                }
+            }
+        });
+        runtime.save_config_and_sync(&updated)?;
+    }
+
+    let mut recipes_restored = 0usize;
+    for raw in &bundle.recipes {
+        if let Ok(recipe) = serde_json::from_value::<crate::recipes::Recipe>(raw.clone())
+            && crate::recipes::merge_if_absent(&runtime.data_dir, recipe).unwrap_or(false)
+        {
+            recipes_restored += 1;
+        }
+    }
+
+    let mut inbox_items_restored = 0usize;
+    if let Some(incoming_inbox) = bundle.inbox_items {
+        let _ = runtime
+            .parity
+            .capture_inbox_snapshot("Auto-backup before v2 intelligence restore");
+        let mut guard = runtime
+            .parity
+            .private_inbox
+            .lock()
+            .map_err(|_| AppError::StateLock)?;
+        let mut merged = guard.list();
+        let existing_ids: std::collections::HashSet<Uuid> =
+            merged.iter().map(|i| i.id).collect();
+        for item in incoming_inbox {
+            if !existing_ids.contains(&item.id) {
+                merged.push(item);
+                inbox_items_restored += 1;
+            }
+        }
+        let encoded =
+            serde_json::to_vec(&merged).map_err(|e| AppError::Storage(e.to_string()))?;
+        guard
+            .restore_state(&encoded)
+            .map_err(|e| AppError::Storage(e.to_string()))?;
+    }
+
+    Ok(IntelligenceBackupRestoreResultDto {
+        restored: true,
+        archive_version: opened.version,
+        profile_items_restored,
+        memory_restored,
+        projects_restored,
+        recipes_restored,
+        inbox_items_restored,
+    })
+}
+
+#[tauri::command]
+pub async fn export_intelligence_backup_v2(
+    app: AppHandle,
+    password: String,
+    include_inbox: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<IntelligenceBackupExportResultDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || {
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Export encrypted intelligence backup (v2)")
+            .set_file_name("Cloak-Intelligence.cloaklibrary")
+            .add_filter("Cloak Intelligence Archive", &["cloaklibrary"]);
+        let Some(dest) = dialog.blocking_save_file() else {
+            return Ok(IntelligenceBackupExportResultDto {
+                saved: false,
+                path: None,
+                profile_items: 0,
+                projects: 0,
+                recipes: 0,
+                inbox_items: 0,
+            });
+        };
+        let path = dest
+            .into_path()
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        export_intelligence_backup_to_path(&rt, &path, &password, include_inbox)
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("Background export interrupted.".into()))?
+}
+
+#[tauri::command]
+pub async fn restore_intelligence_backup_v2(
+    app: AppHandle,
+    password: String,
+    merge_profile: bool,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<IntelligenceBackupRestoreResultDto, AppError> {
+    let rt = Arc::clone(&runtime);
+    let app_for_emit = app.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Restore encrypted intelligence backup (.cloaklibrary)")
+            .add_filter("Cloak Intelligence Archive", &["cloaklibrary"]);
+        let Some(src) = dialog.blocking_pick_file() else {
+            return Ok(IntelligenceBackupRestoreResultDto {
+                restored: false,
+                archive_version: 0,
+                profile_items_restored: 0,
+                memory_restored: false,
+                projects_restored: 0,
+                recipes_restored: 0,
+                inbox_items_restored: 0,
+            });
+        };
+        let path = src
+            .into_path()
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        restore_intelligence_backup_from_path(&rt, &path, &password, merge_profile)
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("Background restore interrupted.".into()))??;
+    if res.restored {
+        let snapshot = runtime.snapshot();
+        sync_tray_and_emit(&app_for_emit, &snapshot);
+    }
+    Ok(res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1814,5 +2248,140 @@ mod tests {
         );
         assert!(est.is_capacity_warning);
         assert!(est.approx_input_tokens >= 5);
+    }
+
+    #[tokio::test]
+    async fn live_context_write_drafts_budget_and_v2_intelligence_backup_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("cloak-data");
+        let home_dir = dir.path().join("home");
+        let docs_dir = dir.path().join("docs");
+        fs::create_dir_all(&home_dir).unwrap();
+        fs::create_dir_all(&docs_dir).unwrap();
+        fs::write(docs_dir.join("notes.md"), "# Notes\nLocal-first.\n").unwrap();
+
+        let runtime = CloakRuntime::open_in_dir(data_dir.clone(), home_dir.clone());
+        let added = runtime
+            .add_rag_folder_internal(docs_dir.to_str().unwrap())
+            .unwrap();
+        assert!(!added.id.is_empty());
+
+        let created = runtime.door_state.create_app("Claude Code");
+        let app_id = created.app.id;
+        let api_key = created.one_time_api_key;
+
+        // Grant write_drafts + $0.05 temporary inference budget.
+        {
+            let mut perms = runtime.parity.permissions.lock().unwrap();
+            perms
+                .grant_with_options(
+                    app_id,
+                    "Claude Code",
+                    ContextPermissionScope::WriteDrafts,
+                    PermissionDuration::OneHour,
+                    Vec::new(),
+                    None,
+                    Some(50_000),
+                    Utc::now(),
+                )
+                .unwrap();
+            assert_eq!(
+                perms.active_inference_budget_remaining_micro_usd(app_id, Utc::now()),
+                Some(50_000)
+            );
+            perms.record_inference_spend(app_id, 50_000, Utc::now());
+            assert_eq!(
+                perms.active_inference_budget_remaining_micro_usd(app_id, Utc::now()),
+                Some(0)
+            );
+        }
+
+        let server = cloak_door::DoorServer::bind(runtime.door_state.clone(), 0)
+            .await
+            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Write a clean draft into Private Inbox via POST /v1/context/drafts.
+        let draft_resp = client
+            .post(format!("{}/v1/context/drafts", server.base_url()))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .json(&serde_json::json!({
+                "title": "Weekly Update",
+                "content": "Shipped v2 intelligence archives and CLI commands.",
+                "destination": "inbox"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(draft_resp.status(), 200);
+        let draft_json: serde_json::Value = draft_resp.json().await.unwrap();
+        assert_eq!(draft_json["destination"], "inbox");
+        assert!(draft_json["inboxItemId"].is_string());
+
+        // 2. Write a non-overwriting draft into an approved Library folder via MCP cloak_write_draft.
+        let mcp_resp = client
+            .post(format!("{}/v1/context/mcp", server.base_url()))
+            .header("Authorization", format!("Bearer {api_key}"))
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {
+                    "name": "cloak_write_draft",
+                    "arguments": {
+                        "title": "Notes",
+                        "content": "Collision-safe second markdown draft.",
+                        "destination": "folder",
+                        "folderPath": docs_dir.to_string_lossy()
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_resp.status(), 200);
+        let mcp_json: serde_json::Value = mcp_resp.json().await.unwrap();
+        let written_path = mcp_json["result"]["structuredContent"]["path"]
+            .as_str()
+            .unwrap();
+        assert!(written_path.ends_with("notes-2.md"), "{written_path}");
+        assert!(Path::new(written_path).is_file());
+
+        server.shutdown().await;
+
+        // 3. Export + Restore encrypted v2 `.cloaklibrary` intelligence archive into a fresh runtime.
+        {
+            let mut prof = runtime.parity.ai_profile.lock().unwrap();
+            prof.add_manual_entry(
+                AiProfileCategory::HowIWork,
+                "Always verify wire compatibility.".into(),
+            )
+            .unwrap();
+        }
+        let archive_path = dir.path().join("homebase-v2.cloaklibrary");
+        let exported = export_intelligence_backup_to_path(
+            &runtime,
+            &archive_path,
+            "correct-horse-battery-staple",
+            true,
+        )
+        .unwrap();
+        assert!(exported.saved);
+        assert_eq!(exported.profile_items, 1);
+        assert_eq!(exported.inbox_items, 1);
+
+        let restored_rt =
+            CloakRuntime::open_in_dir(dir.path().join("restored-data"), home_dir);
+        let restored = restore_intelligence_backup_from_path(
+            &restored_rt,
+            &archive_path,
+            "correct-horse-battery-staple",
+            false,
+        )
+        .unwrap();
+        assert!(restored.restored);
+        assert_eq!(restored.archive_version, 2);
+        assert_eq!(restored.profile_items_restored, 1);
+        assert_eq!(restored.inbox_items_restored, 1);
     }
 }
