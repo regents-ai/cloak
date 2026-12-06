@@ -202,13 +202,24 @@ impl LinuxSandboxPolicy {
     }
 }
 
+fn is_linux_absolute_path(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        path.is_absolute()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_str().is_some_and(|s| s.starts_with('/'))
+    }
+}
+
 fn validate_policy_path(path: &Path, is_read_write: bool) -> Result<(), LinuxSandboxError> {
     if path.as_os_str().is_empty() {
         return Err(LinuxSandboxError::InvalidPolicy(
             "policy path must not be empty".to_string(),
         ));
     }
-    if !path.is_absolute() {
+    if !is_linux_absolute_path(path) {
         return Err(LinuxSandboxError::InvalidPolicy(format!(
             "policy path '{}' must be absolute",
             path.display()
