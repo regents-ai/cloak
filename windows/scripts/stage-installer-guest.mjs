@@ -34,6 +34,19 @@ const binaries = new URL("../src-tauri/target/cloud-binaries/", import.meta.url)
 await mkdir(binaries, { recursive: true });
 await copyFile(new URL("release/cloak-near.exe", nearTarget), new URL("cloak-near.exe", binaries));
 
+// The sender for Boundless and Venice chats paid from this PC's wallet.
+const sender = new URL("../../guest/sender/", import.meta.url);
+const senderTarget = new URL("../src-tauri/target/sender-build/", import.meta.url);
+execFileSync("cargo", ["build", "--release", "--locked", "--target-dir", fileURLToPath(senderTarget)],
+  { cwd: fileURLToPath(sender), stdio: "inherit" });
+await copyFile(new URL("release/cloak-sender.exe", senderTarget), new URL("cloak-sender.exe", binaries));
+
+// Tor, which the Sealed VM, zkAPI and every chat sent over Tor go through.
+execFileSync("uv", ["run", "--python", "3.13",
+  fileURLToPath(new URL("./stage-tor.py", import.meta.url)),
+  fileURLToPath(binaries),
+], { stdio: "inherit" });
+
 // The `cloak` command, which reaches the running app over its control channel.
 const core = new URL("../../core/", import.meta.url);
 const cliTarget = new URL("../src-tauri/target/cli-build/", import.meta.url);

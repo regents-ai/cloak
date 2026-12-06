@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, the installer now carries Tor (the same release as the Mac app) and the helper that pays for Boundless and Venice chats, and NEAR chats find their helper. Before, an installed Cloak had no Tor, so nothing could be sent over it.
 - On Windows, the Sealed VM can now reach zkAPI and the web through Tor on this PC, as on the Mac, which zkAPI chats, deposits and agent tasks need.
 - On Windows, when a connected app gives up on a paid request while the provider still has it, the amount held for it now stays counted against your limits as possibly charged, with a receipt that says so. Before, the hold stayed open until Cloak restarted.
 - On Windows, the Arc wallet can now bridge USDC to Base through Circle's **CCTP V2** as well as Gateway, and your bridges stay listed with **Check Status** after Cloak closes, as on the Mac. A burn you sent earlier can be picked up again with **Resume**.

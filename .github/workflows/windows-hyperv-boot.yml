@@ -233,6 +233,7 @@ jobs:
           sparse-checkout: |
             /windows/scripts/verify-clean-install.ps1
             /windows/scripts/verify-installed-guest.py
+            /windows/scripts/verify-installed-run.ps1
             /windows/scripts/verify-installed-websites.py
       - uses: actions/download-artifact@v4
         with:
@@ -259,6 +260,11 @@ jobs:
         run: |
           $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
           uv run windows/scripts/verify-installed-websites.py --exe $install.installedExecutable --proof proof/websites
+      - name: Start Tor and the Sealed VM together with the cloak command
+        shell: pwsh
+        run: |
+          $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
+          ./windows/scripts/verify-installed-run.ps1 -InstalledExecutable $install.installedExecutable -ProofDirectory proof/run
       - name: Show Hyper-V errors from this runner
         if: failure() && steps.verify.outcome == 'failure'
         shell: pwsh

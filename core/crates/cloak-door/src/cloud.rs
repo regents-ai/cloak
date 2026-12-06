@@ -64,13 +64,14 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
 
     let bin_name = sidecar_filename(stem);
 
-    // Sibling of current executable (packaged desktop app or CLI alongside sidecars).
+    // The installed app keeps its helpers in `binaries`; the `cloak` command sits among them.
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        let sibling = parent.join(&bin_name);
-        if sibling.is_file() {
-            return Some(sibling);
+        for candidate in [parent.join("binaries").join(&bin_name), parent.join(&bin_name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
