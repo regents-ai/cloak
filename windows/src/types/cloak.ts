@@ -826,49 +826,65 @@ export interface VeniceCreditBalanceDto {
   apiKeyCanSpend: boolean | null;
   walletCreditUsd: number | null;
   walletCanConsume: boolean | null;
+  /** One or two words for why the wallet's credit did not read. */
+  walletCreditStop: string | null;
   walletBaseUsdcMicro: number | null;
+  /** The least Venice takes for a top-up, in USDC millionths, when its terms read. */
+  topUpLeastMicroUsd: number | null;
   viaTor: boolean;
 }
 
-export interface VeniceTopUpReceipt {
-  amountMicroUsd: number;
-  newBalanceUsd: number | null;
-}
+/** How one press of Top Up ended. `uncertain` when the payment may still settle on Base. */
+export type VeniceTopUpOutcome =
+  | { outcome: "added"; credited: number; balance: number }
+  | { outcome: "stopped"; message: string; uncertain: boolean };
 
+/** One press of Boundless's Withdraw: `requested` asks the network to close the deposit, `withdrawn` takes it back. */
 export interface BoundlessWithdrawReceipt {
-  txHash: string | null;
-  amountMicroUsd: number | null;
+  step: "requested" | "withdrawn";
+  transaction: string;
 }
 
 export interface ArcTransferReceipt {
   txHash: string;
+  blockNumber: number | null;
+  from: string;
   to: string;
-  amountMicroUsd: number;
+  amount: string;
 }
 
 export interface CircleGatewayDepositReceipt {
-  txHash: string;
+  depositTxHash: string;
   sourceDomain: number;
-  amountMicroUsd: number;
+  amount: string;
 }
 
-export interface CircleGatewayEstimate {
-  feeMicroUsd: number | null;
-  totalMicroUsd: number | null;
-  raw: Record<string, unknown>;
+/** Circle Gateway's quote for a bridge from Arc to Base, with the fee cap the bridge will sign. */
+export interface GatewayBridgeQuote {
+  baseFeeUSDC: string;
+  forwardingFeeUSDC: string | null;
+  totalFeeUSDC: string;
+  totalFeeMicros: number;
+  maxBlockHeight: string;
+  maxFeeMicros: number;
 }
 
 export interface CircleGatewayTransferReceipt {
   transferId: string | null;
+  attestation: string | null;
+  operatorSignature: string | null;
+  totalFeeUSDC: string | null;
   mintTxHash: string | null;
-  status: string;
-  raw: Record<string, unknown>;
+  sourceDomain: number;
+  destinationDomain: number;
+  amount: string;
 }
 
 export interface CircleGatewayStatus {
   transferId: string;
   status: string;
-  raw: Record<string, unknown>;
+  mintTxHash: string | null;
+  hasAttestation: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1013,13 +1029,47 @@ export function formatMicroUsd(microUsd: number): string {
   return `$${dollars.toFixed(2)}`;
 }
 
+/** Whole dollars and up to six decimals as USDC millionths, in whole-number math. */
+function microsFromDigits(whole: string, fraction: string): number | null {
+  if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction)) return null;
+  const micros = BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+  return micros <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(micros) : null;
+}
+
 export function parseUsdToMicro(raw: string): number | null {
-  const cleaned = raw.trim().replace(/^\$/, "");
-  if (!cleaned) return null;
-  if (!/^\d+(\.\d{1,6})?$/.test(cleaned)) return null;
-  const val = Number(cleaned);
-  if (!Number.isFinite(val) || val < 0) return null;
-  return Math.round(val * 1_000_000);
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw.trim().replace(/^\$/, ""));
+  return match ? microsFromDigits(match[1], match[2] ?? "") : null;
+}
+
+/** An Arc or Circle Gateway amount as the Mac reads one (`ArcUSDC.parseUSD`): "$1,250.5" and ".5" read; zero reads too. */
+export function parseArcUsd(raw: string): number | null {
+  let text = raw.trim();
+  if (text.startsWith("$")) text = text.slice(1);
+  text = text.replaceAll(",", "");
+  const parts = text.split(".");
+  if (!text || parts.length > 2) return null;
+  return microsFromDigits(parts[0] || "0", parts[1] ?? "");
+}
+
+/** A Venice top-up as the Mac reads one (`Amount(dollars:)`): whole dollars first, above zero. */
+export function parseTopUpUsd(raw: string): number | null {
+  let text = raw.trim();
+  if (text.startsWith("$")) text = text.slice(1);
+  const parts = text.split(".");
+  if (parts.length > 2) return null;
+  const micros = microsFromDigits(parts[0], parts[1] ?? "");
+  return micros !== null && micros > 0 ? micros : null;
+}
+
+/** USDC millionths as the Mac writes Arc amounts (`ArcUSDC.formattedUSD`): every digit, at least two decimals. */
+export function exactUsd(micros: number): string {
+  const fraction = String(micros % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
+  return `$${Math.floor(micros / 1_000_000)}.${fraction}`;
+}
+
+/** Dollars to the cent, as the Mac writes Venice amounts (`.currency(code: "USD")`). */
+export function dollarsToCents(dollars: number): string {
+  return dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 
 export function formatMicroUsdInput(microUsd: number): string {

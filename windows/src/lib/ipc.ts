@@ -18,7 +18,6 @@ import type {
   ChatTurnResponse,
   ChatTurnReview,
   CircleGatewayDepositReceipt,
-  CircleGatewayEstimate,
   CircleGatewayStatus,
   CircleGatewayTransferReceipt,
   ClipboardScrubResultDto,
@@ -38,6 +37,7 @@ import type {
   FirewallRulePatch,
   FirewallSettingsSnapshot,
   FreeMemory,
+  GatewayBridgeQuote,
   GgufCatalogSnapshotDto,
   GgufModelStatusDto,
   LocalMemorySnapshotDto,
@@ -75,7 +75,7 @@ import type {
   VerifyReceiptBundleResultDto,
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
-  VeniceTopUpReceipt,
+  VeniceTopUpOutcome,
   WireOutcome,
   ZkApiWalletStatusDto,
 } from "../types/cloak";
@@ -2811,43 +2811,68 @@ class BrowserMockBackend {
       apiKeyCanSpend: this.credentialsStatus.hasVeniceKey ? true : null,
       walletCreditUsd: this.veniceCreditUsd,
       walletCanConsume: true,
+      walletCreditStop: null,
       walletBaseUsdcMicro: 12_500_000,
+      topUpLeastMicroUsd: 5_000_000,
       viaTor: this.state.firewallSnapshot.tokenTor,
     };
   }
 
-  topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    this.veniceCreditUsd = Number((this.veniceCreditUsd + amountMicroUsd / 1_000_000).toFixed(2));
-    return { amountMicroUsd, newBalanceUsd: this.veniceCreditUsd };
+  topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpOutcome {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    const credited = amountMicroUsd / 1_000_000;
+    this.veniceCreditUsd = Number((this.veniceCreditUsd + credited).toFixed(2));
+    return { outcome: "added", credited, balance: this.veniceCreditUsd };
   }
 
   withdrawBoundlessChannel(): BoundlessWithdrawReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockboundlesswithdraw0001", amountMicroUsd: 3_400_000 };
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return { step: "requested", transaction: `0x${"b".repeat(64)}` };
   }
 
   sendArcUsdc(to: string, amountMicroUsd: number): ArcTransferReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockarctransfer0001", to, amountMicroUsd };
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return {
+      txHash: `0x${"a".repeat(64)}`,
+      blockNumber: 1_234_567,
+      from: `0x${"1".repeat(40)}`,
+      to: to.trim(),
+      amount: String(amountMicroUsd),
+    };
   }
 
-  circleGatewayDeposit(sourceDomain: number, amountMicroUsd: number): CircleGatewayDepositReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockgwdeposit0001", sourceDomain, amountMicroUsd };
+  circleGatewayDeposit(amountMicroUsd: number): CircleGatewayDepositReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return { depositTxHash: `0x${"c".repeat(64)}`, sourceDomain: 26, amount: String(amountMicroUsd) };
   }
 
-  circleGatewayEstimate(amountMicroUsd: number): CircleGatewayEstimate {
-    return { feeMicroUsd: 50_000, totalMicroUsd: amountMicroUsd + 50_000, raw: {} };
+  circleGatewayEstimate(): GatewayBridgeQuote {
+    return {
+      baseFeeUSDC: "0.01",
+      forwardingFeeUSDC: "0.02",
+      totalFeeUSDC: "0.03",
+      totalFeeMicros: 30_000,
+      maxBlockHeight: "99999999",
+      maxFeeMicros: 250_000,
+    };
   }
 
-  circleGatewayTransfer(): CircleGatewayTransferReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { transferId: "gw-preview-001", mintTxHash: "0xmockgwmint0001", status: "complete", raw: {} };
+  circleGatewayTransfer(amountMicroUsd: number): CircleGatewayTransferReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return {
+      transferId: "4f6a2c1e-preview",
+      attestation: null,
+      operatorSignature: null,
+      totalFeeUSDC: "0.03",
+      mintTxHash: null,
+      sourceDomain: 26,
+      destinationDomain: 6,
+      amount: String(amountMicroUsd),
+    };
   }
 
   circleGatewayStatus(transferId: string): CircleGatewayStatus {
-    return { transferId, status: "complete", raw: {} };
+    return { transferId: transferId.trim(), status: "complete", mintTxHash: `0x${"d".repeat(64)}`, hasAttestation: true };
   }
 
   async transcribeVoiceWav(): Promise<string> {
@@ -3625,19 +3650,17 @@ export const cloakIpc = {
       ? invoke("get_venice_credit_balance")
       : Promise.resolve(mock.getVeniceCreditBalance()),
 
-  topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpReceipt> =>
+  topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpOutcome> =>
     isTauriRuntime()
       ? invoke("top_up_venice_credit", { amountMicroUsd })
       : Promise.resolve(mock.topUpVeniceCredit(amountMicroUsd)),
 
-  closeBoundlessChannel: (deposit: Record<string, unknown>, model: string): Promise<void> =>
-    isTauriRuntime()
-      ? invoke("close_boundless_channel", { deposit, model })
-      : Promise.resolve(),
+  closeBoundlessChannel: (model: string): Promise<void> =>
+    isTauriRuntime() ? invoke("close_boundless_channel", { model }) : Promise.resolve(),
 
-  withdrawBoundlessChannel: (deposit: Record<string, unknown>): Promise<BoundlessWithdrawReceipt> =>
+  withdrawBoundlessChannel: (): Promise<BoundlessWithdrawReceipt> =>
     isTauriRuntime()
-      ? invoke("withdraw_boundless_channel", { deposit })
+      ? invoke("withdraw_boundless_channel")
       : Promise.resolve(mock.withdrawBoundlessChannel()),
 
   sendArcUsdc: (to: string, amountMicroUsd: number): Promise<ArcTransferReceipt> =>
@@ -3645,38 +3668,24 @@ export const cloakIpc = {
       ? invoke("send_arc_usdc", { to, amountMicroUsd })
       : Promise.resolve(mock.sendArcUsdc(to, amountMicroUsd)),
 
-  circleGatewayDeposit: (
-    sourceDomain: number,
-    amountMicroUsd: number
-  ): Promise<CircleGatewayDepositReceipt> =>
+  circleGatewayDeposit: (amountMicroUsd: number): Promise<CircleGatewayDepositReceipt> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_deposit", { sourceDomain, amountMicroUsd })
-      : Promise.resolve(mock.circleGatewayDeposit(sourceDomain, amountMicroUsd)),
+      ? invoke("circle_gateway_deposit", { amountMicroUsd })
+      : Promise.resolve(mock.circleGatewayDeposit(amountMicroUsd)),
 
-  circleGatewayEstimate: (params: {
-    sourceDomain: number;
-    destinationDomain: number;
-    recipient: string;
-    amountMicroUsd: number;
-    maxFeeMicroUsd: number;
-    enableForwarder: boolean;
-  }): Promise<CircleGatewayEstimate> =>
+  circleGatewayEstimate: (recipient: string, amountMicroUsd: number): Promise<GatewayBridgeQuote> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_estimate", params)
-      : Promise.resolve(mock.circleGatewayEstimate(params.amountMicroUsd)),
+      ? invoke("circle_gateway_estimate", { recipient, amountMicroUsd })
+      : Promise.resolve(mock.circleGatewayEstimate()),
 
-  circleGatewayTransfer: (params: {
-    sourceDomain: number;
-    destinationDomain: number;
-    recipient: string;
-    amountMicroUsd: number;
-    maxFeeMicroUsd: number;
-    enableForwarder: boolean;
-    executeMint: boolean;
-  }): Promise<CircleGatewayTransferReceipt> =>
+  circleGatewayTransfer: (
+    recipient: string,
+    amountMicroUsd: number,
+    maxFeeMicroUsd: number
+  ): Promise<CircleGatewayTransferReceipt> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_transfer", params)
-      : Promise.resolve(mock.circleGatewayTransfer()),
+      ? invoke("circle_gateway_transfer", { recipient, amountMicroUsd, maxFeeMicroUsd })
+      : Promise.resolve(mock.circleGatewayTransfer(amountMicroUsd)),
 
   circleGatewayStatus: (transferId: string): Promise<CircleGatewayStatus> =>
     isTauriRuntime()

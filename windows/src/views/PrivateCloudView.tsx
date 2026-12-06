@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META,
+  dollarsToCents,
   formatMicroUsd,
   formatRelativeTime,
   type AppStateSnapshot,
@@ -42,7 +43,7 @@ import {
 } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
-import { NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
+import { BOUNDLESS_DEFAULT_MODEL, NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import {
   CopySnippet,
   Disclosure,
@@ -56,6 +57,7 @@ import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTerms
 import {
   ArcTransfersModal,
   PrivateKeyRevealModal,
+  fundsErrorText,
   VeniceTopUpModal,
   WalletQrModal,
   ZkApiFundsSection,
@@ -110,8 +112,7 @@ export function PrivateCloudView({
   const [revealKeyWallet, setRevealKeyWallet] = useState<VaultWalletDto | null>(null);
   const [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
   const [showVeniceTopUp, setShowVeniceTopUp] = useState(false);
-  const [boundlessBusy, setBoundlessBusy] = useState(false);
-  const [boundlessNote, setBoundlessNote] = useState<string | null>(null);
+  const [boundlessNote, setBoundlessNote] = useState<{ text: string; error: boolean } | null>(null);
 
   // Phase 3 Tor + Hyper-V controls
   const [torBusy, setTorBusy] = useState(false);
@@ -163,8 +164,9 @@ export function PrivateCloudView({
   const profile = state.securityProfile;
   const termsAccepted = state.walletTermsAccepted;
 
-  const refreshBalances = useCallback(async () => {
-    if (!termsAccepted) return;
+  /** Reads every balance again; gives back Venice's figures for a top-up that may still settle. */
+  const refreshBalances = useCallback(async (): Promise<VeniceCreditBalanceDto | null> => {
+    if (!termsAccepted) return null;
     setRefreshingBalances(true);
     try {
       const [next, vCredit] = await Promise.all([
@@ -175,8 +177,9 @@ export function PrivateCloudView({
       ]);
       setBalances(next);
       if (vCredit) setVeniceCredit(vCredit);
+      return vCredit;
     } catch {
-      // Fail gracefully if backend isn't ready yet
+      return null;
     } finally {
       setRefreshingBalances(false);
     }
@@ -206,6 +209,36 @@ export function PrivateCloudView({
 
   const toggleAdv = (id: string) =>
     setOpenAdvanced((prev) => ({ ...prev, [id]: !prev[id] }));
+
+  // Boundless: end the saved deposit with the provider, or without it.
+  const handleCloseBoundless = async () => {
+    setBoundlessNote({ text: "Closing…", error: false });
+    try {
+      await cloakIpc.closeBoundlessChannel(state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL);
+      const text = "Deposit closed. What was unspent went back to the wallet.";
+      setBoundlessNote({ text, error: false });
+      onAnnounce(text);
+      await refreshBalances();
+    } catch (err) {
+      setBoundlessNote({ text: fundsErrorText(err), error: true });
+    }
+  };
+
+  const handleWithdrawBoundless = async () => {
+    setBoundlessNote({ text: "Submitting…", error: false });
+    try {
+      const receipt = await cloakIpc.withdrawBoundlessChannel();
+      const text =
+        receipt.step === "requested"
+          ? "Close requested. Press Withdraw again in 15 minutes to take the deposit back."
+          : "Deposit returned to the wallet.";
+      setBoundlessNote({ text, error: false });
+      onAnnounce(text);
+      await refreshBalances();
+    } catch (err) {
+      setBoundlessNote({ text: fundsErrorText(err), error: true });
+    }
+  };
 
   // Phase-3 Tor & Sealed VM actions
   const handleToggleTor = async () => {
@@ -1051,11 +1084,10 @@ export function PrivateCloudView({
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
               <span style={{ color: "var(--text-secondary)" }}>Venice credit:</span>
               <span className="font-semibold">
-                {veniceCredit?.walletCreditUsd !== null && veniceCredit?.walletCreditUsd !== undefined
-                  ? `$${veniceCredit.walletCreditUsd.toFixed(2)}`
-                  : veniceCredit?.apiKeyUsd !== null && veniceCredit?.apiKeyUsd !== undefined
-                    ? `$${veniceCredit.apiKeyUsd.toFixed(2)}`
-                    : "—"}
+                {veniceCredit?.walletCreditUsd != null
+                  ? dollarsToCents(veniceCredit.walletCreditUsd)
+                  : (veniceCredit?.walletCreditStop ??
+                    (veniceCredit?.apiKeyUsd != null ? dollarsToCents(veniceCredit.apiKeyUsd) : "Not read"))}
               </span>
               {veniceCredit?.walletBaseUsdcMicro !== null && veniceCredit?.walletBaseUsdcMicro !== undefined && (
                 <span style={{ color: "var(--text-muted)" }}>
@@ -1406,62 +1438,35 @@ export function PrivateCloudView({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                Close an open Tempo deposit channel to return unspent USDC.e to your Tempo wallet.
+                Close refunds what is unspent. Withdraw works without Boundless: it asks the network to close the deposit, then returns it 15 minutes later.
               </p>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={boundlessBusy}
-                  onClick={async () => {
-                    setBoundlessBusy(true);
-                    setBoundlessNote(null);
-                    try {
-                      await cloakIpc.closeBoundlessChannel({}, "");
-                      await refreshBalances();
-                      setBoundlessNote("Channel close submitted.");
-                      onAnnounce("Boundless channel close submitted");
-                    } catch (err) {
-                      setBoundlessNote(String(err));
-                    } finally {
-                      setBoundlessBusy(false);
-                    }
-                  }}
+                  title="Refunds what's unspent."
+                  onClick={() => void handleCloseBoundless()}
                   className="cloak-btn-secondary"
                 >
-                  Close Channel
+                  Close Deposit
                 </button>
                 <button
                   type="button"
-                  disabled={boundlessBusy}
-                  onClick={async () => {
-                    setBoundlessBusy(true);
-                    setBoundlessNote(null);
-                    try {
-                      const receipt = await cloakIpc.withdrawBoundlessChannel({});
-                      await refreshBalances();
-                      setBoundlessNote(
-                        receipt.txHash
-                          ? `Withdrawal submitted (${receipt.txHash.slice(0, 12)}…).`
-                          : "Withdrawal submitted."
-                      );
-                      onAnnounce("Boundless withdrawal submitted");
-                    } catch (err) {
-                      setBoundlessNote(String(err));
-                    } finally {
-                      setBoundlessBusy(false);
-                    }
-                  }}
+                  title="Asks the network to close the deposit, then returns it 15 minutes later."
+                  onClick={() => void handleWithdrawBoundless()}
                   className="cloak-btn-secondary"
                 >
                   Withdraw
                 </button>
               </div>
             </div>
-            {boundlessNote && (
-              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-                {boundlessNote}
-              </p>
-            )}
+            <p
+              role="status"
+              aria-live="polite"
+              className="min-h-8 text-[12px] leading-4"
+              style={{ color: boundlessNote?.error ? "var(--status-red)" : "var(--text-secondary)" }}
+            >
+              {boundlessNote?.text}
+            </p>
           </div>
         )}
       </ProviderCard>
@@ -1630,12 +1635,15 @@ export function PrivateCloudView({
         securityProfile={profile}
         balances={balances}
         onClose={() => setShowBridgeModal(false)}
-        onBalancesChanged={refreshBalances}
+        onBalancesChanged={async () => {
+          await refreshBalances();
+        }}
         onAnnounce={onAnnounce}
       />
 
       <ArcTransfersModal
         open={showArcModal}
+        veniceAddress={wallets.find((w) => w.kind === "venice")?.address ?? null}
         onBalancesChanged={refreshBalances}
         onAnnounce={onAnnounce}
         onClose={() => setShowArcModal(false)}

@@ -93,7 +93,7 @@ impl From<Result<VeniceTopUp, VeniceStop>> for VeniceTopUpOutcome {
         match result {
             Ok(VeniceTopUp { credited, balance }) => Self::Added { credited, balance },
             Err(stop) if stop.sent && stop.kind != VeniceStopKind::PaymentRefused => Self::Stopped {
-                message: "Top-up was submitted over Tor and may still settle on Base. Verify live balances before trying again."
+                message: "The top-up was sent and may still settle on Base. Check balances before trying again."
                     .to_string(),
                 uncertain: true,
             },
