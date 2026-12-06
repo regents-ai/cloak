@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
   type ChatTurnResponse,
@@ -31,7 +32,7 @@ import {
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
-import { NEAR_DEFAULT_MODEL } from "../lib/models";
+import { NEAR_DEFAULT_MODEL, SURPLUS_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
 import { AnswerText } from "../components/AnswerText";
 import { StatusPill } from "../components/Controls";
@@ -345,7 +346,12 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     const question = composedPrompt(draft, clipboard);
     if (!question || turn !== null || !state) return;
     const id = crypto.randomUUID();
-    const model = route === "local" ? state.defaultModel : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
+    const model =
+      route === "local"
+        ? state.defaultModel
+        : route === "surplus"
+          ? (state.chatModels.surplus ?? SURPLUS_DEFAULT_MODEL)
+          : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
     const current = () => currentTurn.current === id;
     currentTurn.current = id;
     setTurn({ id, model });
@@ -515,6 +521,26 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
             >
               <Cloud aria-hidden="true" className="h-3 w-3" />
               Cloud
+            </button>
+            <button
+              type="button"
+              disabled={!cloudAllowed}
+              aria-pressed={route === "surplus"}
+              onClick={() => cloudAllowed && setRoute("surplus")}
+              title={
+                cloudAllowed
+                  ? "Send scrubbed prompt to Surplus Intelligence (discounted ZDR)"
+                  : "Blocked by current Security Profile"
+              }
+              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              style={
+                route === "surplus"
+                  ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                  : { color: "var(--text-secondary)" }
+              }
+            >
+              <Sparkles aria-hidden="true" className="h-3 w-3" />
+              Surplus
             </button>
           </div>
 
@@ -768,7 +794,24 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           </p>
         ) : null}
         {answerText.trim() !== "" && (
-          <div className="mt-2.5 flex justify-end">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+              {reply?.tokens && (
+                <span>
+                  {reply.tokens.input.toLocaleString()} in · {reply.tokens.output.toLocaleString()} out
+                </span>
+              )}
+              {reply && reply.costMicroUsd > 0 && (
+                <span style={{ color: "var(--text-secondary)" }}>
+                  · {formatMicroUsd(reply.costMicroUsd)}
+                </span>
+              )}
+              {reply?.surplusReceipt?.discountPct != null && reply.surplusReceipt.discountPct > 0 && (
+                <span style={{ color: "var(--status-green)" }}>
+                  · {Math.round(reply.surplusReceipt.discountPct)}% saved
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void copyAnswer()}

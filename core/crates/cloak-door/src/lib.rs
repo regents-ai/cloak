@@ -4,6 +4,7 @@ pub mod anthropic;
 mod asked;
 pub mod chat_stream;
 pub mod cloud;
+pub mod context_api;
 pub mod cover;
 pub mod error;
 mod failover;
@@ -20,10 +21,15 @@ pub use chat_stream::{ChatStreamError, StreamedReply, Tokens, VeniceCost};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
     NearAttestationProof, NearCompletionResult, NearResponseSignature, NearSidecarClient,
-    NearSignatureBlock, NearSigner, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, VeniceClient,
-    VeniceKeyCreditBalance, VeniceModelRateLimit, VeniceModelsResult, cloak_stopped,
-    locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
+    NearSignatureBlock, NearSigner, SURPLUS_WALLET_WORDS, SurplusClient, SurplusCompletionResult,
+    VENICE_KEY_WORDS, VENICE_WALLET_WORDS, VeniceClient, VeniceKeyCreditBalance,
+    VeniceModelRateLimit, VeniceModelsResult, cloak_stopped, locate_near_sidecar,
+    locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
     parse_near_models_answer, probe_local_tor_socks, shutdown_near_helper,
+};
+pub use context_api::{
+    ContextBackend, ContextMemorySnapshot, ContextPermissionDecision, ContextPermissionPrompt,
+    ContextSearchHit,
 };
 pub use cover::{
     CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,

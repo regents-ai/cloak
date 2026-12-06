@@ -44,15 +44,17 @@ pub enum DoorRoute {
     Near,
     Venice,
     Tempo,
+    Surplus,
     Zkapi,
 }
 
 impl DoorRoute {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Local,
         Self::Near,
         Self::Venice,
         Self::Tempo,
+        Self::Surplus,
         Self::Zkapi,
     ];
 
@@ -70,6 +72,7 @@ impl DoorRoute {
             Self::Near => "NEAR",
             Self::Venice => "Venice",
             Self::Tempo => "Boundless",
+            Self::Surplus => "Surplus",
             Self::Zkapi => "zkAPI",
         }
     }
@@ -80,6 +83,7 @@ impl DoorRoute {
             Self::Near => "NEAR (E2EE v3)",
             Self::Venice => "Venice",
             Self::Tempo => "Boundless",
+            Self::Surplus => "Surplus",
             Self::Zkapi => "zkAPI",
         }
     }
@@ -94,20 +98,24 @@ impl DoorRoute {
             Self::Near => "NEAR · Hardware TEE (E2EE v3)",
             Self::Venice => "Venice · Base USDC / Key",
             Self::Tempo => "Boundless · Tempo USDC.e",
+            Self::Surplus => "Surplus · x402 Base USDC",
             Self::Zkapi => "zkAPI · Unlinkable ETH",
         }
     }
 
     /// Whether a message to this route is reworded on this device before it leaves: zkAPI,
-    /// Boundless and Venice. Local AI and NEAR take it as written (`Door.swift:1729`).
+    /// Boundless, Surplus, and Venice. Local AI and NEAR take it as written (`Door.swift:1729`).
     pub const fn rewords(self) -> bool {
-        matches!(self, Self::Venice | Self::Tempo | Self::Zkapi)
+        matches!(self, Self::Venice | Self::Tempo | Self::Surplus | Self::Zkapi)
     }
 
     /// True for cloud routes governed by Cloak's local `SpendLedger` (wallet rails
     /// plus API-key account-credit routes like Venice key and NEAR AI).
     pub const fn uses_spend_ledger(self) -> bool {
-        matches!(self, Self::Zkapi | Self::Tempo | Self::Venice | Self::Near)
+        matches!(
+            self,
+            Self::Zkapi | Self::Tempo | Self::Venice | Self::Surplus | Self::Near
+        )
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -116,6 +124,7 @@ impl DoorRoute {
             Self::Near => "near",
             Self::Venice => "venice",
             Self::Tempo => "tempo",
+            Self::Surplus => "surplus",
             Self::Zkapi => "zkapi",
         }
     }
@@ -285,7 +294,9 @@ impl SecurityProfile {
         match route {
             DoorRoute::Local => true,
             DoorRoute::Near => self.allows_near(),
-            DoorRoute::Venice | DoorRoute::Tempo => self.allows_token_inference(),
+            DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus => {
+                self.allows_token_inference()
+            }
             DoorRoute::Zkapi => self.allows_zkapi(),
         }
     }

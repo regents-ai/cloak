@@ -7,7 +7,15 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use cloak_core::{
-    CloakConfig, DoorRoute, EncryptedCredentialStore, VenicePays, WalletKind, WalletSigningKey,
+    CloakConfig, DoorRoute, EncryptedCredentialStore, SURPLUS_API_ORIGIN,
+    SURPLUS_BASE_USDC, SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
+    SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY, SurplusCatalogModel,
+    SurplusEip3009Transfer, SurplusPaymentScheme, SurplusPermit2Transfer, SurplusPrivacyLevel,
+    SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult, SurplusTurnReceipt,
+    SurplusUpstreamProvider, SurplusX402Terms, VeniceAccountStatus, VenicePays, WalletKind,
+    WalletSigningKey, build_surplus_chat_headers, decimal_uint256_from_bytes,
+    encode_exact_payment_signature_header, encode_permit2_payment_signature_header,
+    is_allowed_surplus_url, sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
     write_owner_only_atomically,
 };
 use rand::RngCore;
@@ -1023,6 +1031,18 @@ impl VeniceClient {
         })
     }
 
+    /// Full Venice API key status (`GET /api_keys/rate_limits`): DIEM, USD, bundled credits,
+    /// epoch refresh, key expiration, and per-model RPM/RPD/TPM/TPD limits.
+    pub async fn fetch_account_status(
+        &self,
+        api_key: &str,
+    ) -> Result<VeniceAccountStatus, DoorFailure> {
+        let answer = self.ask("GET", "api_keys/rate_limits", Some(api_key), None).await?;
+        let bytes = self.whole(answer).await?;
+        VeniceAccountStatus::parse_rate_limits_body(&bytes, self.via_tor)
+            .ok_or_else(DoorFailure::invalid_upstream)
+    }
+
     /// Venice's text models now (`GET /models?type=text`). The list is public, so it
     /// goes without the key.
     pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
@@ -1145,6 +1165,543 @@ impl VeniceClient {
         self.sender
             .venice_stream(&self.identity, "POST", &self.chat_url(), headers, Some(openai_body))
             .await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Surplus Intelligence Client (`https://api.surplusintelligence.ai`, x402 Base USDC)
+// ---------------------------------------------------------------------------
+
+pub const SURPLUS_WALLET_WORDS: &str =
+    "Create or fund a Surplus Base wallet (or add a Surplus API key) in Private Cloud.";
+
+#[derive(Debug, Clone)]
+pub struct SurplusCompletionResult {
+    pub body: Vec<u8>,
+    pub receipt: SurplusTurnReceipt,
+    pub payment_scheme: Option<SurplusPaymentScheme>,
+}
+
+/// Surplus Intelligence client speaking `guest/sender` (`op: "surplus"`) with
+/// x402 v2 EIP-3009 `exact` and Uniswap Permit2 `upto` signing over Base USDC.
+#[derive(Clone)]
+pub struct SurplusClient {
+    sender: Arc<SenderSidecarClient>,
+    identity: String,
+    via_tor: bool,
+}
+
+impl SurplusClient {
+    pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self {
+        Self {
+            sender,
+            identity: identity.into(),
+            via_tor,
+        }
+    }
+
+    fn map_send_err(&self, stop: VeniceStop) -> DoorFailure {
+        DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            if stop.kind == VeniceStopKind::Unreachable {
+                "surplus_unreachable"
+            } else {
+                "surplus_failed"
+            },
+            stop.kind.words(self.via_tor),
+        )
+        .with_detail(stop.detail)
+    }
+
+    /// Fetches Surplus models (`GET /v1/models`) and optional market pricing (`GET /api/markets`),
+    /// returning both raw OpenAI `/v1/models` bytes and rich `SurplusCatalogModel` records.
+    pub async fn fetch_catalog(
+        &self,
+        api_key: Option<&str>,
+    ) -> Result<(Vec<u8>, Vec<SurplusCatalogModel>), DoorFailure> {
+        let models_url = format!("{SURPLUS_API_ORIGIN}/v1/models");
+        is_allowed_surplus_url(&models_url)
+            .map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
+        let mut headers = BTreeMap::new();
+        headers.insert("accept".to_string(), "application/json".to_string());
+        if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            headers.insert("authorization".to_string(), format!("Bearer {k}"));
+        }
+        let (status, _, body) = self
+            .sender
+            .surplus_whole(&self.identity, "GET", &models_url, headers.clone(), None)
+            .await
+            .map_err(|s| self.map_send_err(s))?;
+        if !(200..300).contains(&status) {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "surplus_models_failed",
+                format!("Surplus returned HTTP {status} while listing models."),
+            ));
+        }
+
+        // Best-effort live markets overlay for discount / pricing badges.
+        let markets_url = format!("{SURPLUS_API_ORIGIN}/api/markets");
+        let markets_val: Option<Value> = self
+            .sender
+            .surplus_whole(&self.identity, "GET", &markets_url, headers, None)
+            .await
+            .ok()
+            .filter(|(st, _, _)| (200..300).contains(st))
+            .and_then(|(_, _, b)| serde_json::from_slice::<Value>(&b).ok());
+
+        let models = parse_surplus_catalog(&body, markets_val.as_ref());
+        Ok((body, models))
+    }
+
+    /// Fetches Surplus upstream providers (`GET /api/providers`) for ZDR & privacy capability checks.
+    pub async fn fetch_providers(&self) -> Result<SurplusProviderCatalog, DoorFailure> {
+        let url = format!("{SURPLUS_API_ORIGIN}/api/providers");
+        let mut headers = BTreeMap::new();
+        headers.insert("accept".to_string(), "application/json".to_string());
+        let (status, _, body) = self
+            .sender
+            .surplus_whole(&self.identity, "GET", &url, headers, None)
+            .await
+            .map_err(|s| self.map_send_err(s))?;
+        if !(200..300).contains(&status) {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "surplus_providers_failed",
+                format!("Surplus returned HTTP {status} while listing providers."),
+            ));
+        }
+        Ok(parse_surplus_providers(&body))
+    }
+
+    /// Sends one chat completion to Surplus Intelligence, automatically completing one x402 v2
+    /// Base USDC challenge (`exact` EIP-3009 or `upto` Permit2) when a Surplus wallet is present
+    /// and within `max_turn_micro_usd`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_completions(
+        &self,
+        openai_body: &[u8],
+        requested_model: Option<&str>,
+        require_zdr: bool,
+        privacy_level: SurplusPrivacyLevel,
+        route_objective: SurplusRouteObjective,
+        min_discount_pct: Option<u8>,
+        provider_pin: Option<&str>,
+        api_key: Option<&str>,
+        wallet: Option<(&str, &WalletSigningKey)>,
+        max_turn_micro_usd: u64,
+        prefer_permit2_upto: bool,
+    ) -> Result<SurplusCompletionResult, DoorFailure> {
+        let path = surplus_chat_completions_path(require_zdr, min_discount_pct)
+            .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "surplus_invalid_route", e.to_string()))?;
+        let url = format!("{SURPLUS_API_ORIGIN}{path}");
+        is_allowed_surplus_url(&url)
+            .map_err(|e| DoorFailure::new(StatusCode::FORBIDDEN, "surplus_url_blocked", e.to_string()))?;
+
+        let enriched_body = inject_surplus_body_policy(openai_body, privacy_level, provider_pin)?;
+        let initial_headers = build_surplus_chat_headers(
+            require_zdr,
+            route_objective,
+            min_discount_pct,
+            api_key,
+            None,
+        );
+
+        let (status, resp_headers, body) = self
+            .sender
+            .surplus_whole(
+                &self.identity,
+                "POST",
+                &url,
+                initial_headers,
+                Some(&enriched_body),
+            )
+            .await
+            .map_err(|s| self.map_send_err(s))?;
+
+        if (200..300).contains(&status) {
+            let mut receipt = SurplusTurnReceipt::from_headers(requested_model, &resp_headers, None);
+            merge_json_receipt_fields(&body, &mut receipt);
+            return Ok(SurplusCompletionResult {
+                body,
+                receipt,
+                payment_scheme: None,
+            });
+        }
+
+        if status != 402 {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                if status == 401 || status == 403 {
+                    "surplus_unauthorized"
+                } else {
+                    "surplus_failed"
+                },
+                format!("Surplus returned HTTP {status}."),
+            ));
+        }
+
+        let Some((wallet_address, wallet_key)) = wallet else {
+            return Err(DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "surplus_wallet_required",
+                SURPLUS_WALLET_WORDS,
+            ));
+        };
+
+        let terms = SurplusX402Terms::parse_challenge(&resp_headers, &body, prefer_permit2_upto)
+            .map_err(|e| {
+                DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "surplus_invalid_402",
+                    e.to_string(),
+                )
+            })?;
+        terms.enforce_budget(max_turn_micro_usd, None).map_err(|e| {
+            DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "surplus_cap_exceeded",
+                e.to_string(),
+            )
+        })?;
+
+        let now_unix = chrono::Utc::now().timestamp().max(0) as u64;
+        let payment_header = match terms.scheme {
+            SurplusPaymentScheme::Exact => {
+                let mut nonce = [0u8; 32];
+                OsRng.fill_bytes(&mut nonce);
+                let transfer = SurplusEip3009Transfer {
+                    from: wallet_address.to_string(),
+                    to: terms.pay_to.clone(),
+                    value_micro_usd: terms.amount_micro_usd,
+                    valid_after: now_unix.saturating_sub(60),
+                    valid_before: now_unix.saturating_add(terms.max_timeout_seconds),
+                    nonce_hex: format!("0x{}", hex::encode(nonce)),
+                };
+                let sig = sign_eip3009_exact(
+                    wallet_key,
+                    &transfer,
+                    &terms.token_name,
+                    &terms.token_version,
+                )
+                .map_err(|e| {
+                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_sign_failed", e.to_string())
+                })?;
+                encode_exact_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
+                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
+                })?
+            }
+            SurplusPaymentScheme::Upto => {
+                let mut nonce = [0u8; 32];
+                OsRng.fill_bytes(&mut nonce);
+                let transfer = SurplusPermit2Transfer {
+                    from: wallet_address.to_string(),
+                    token: SURPLUS_BASE_USDC.to_string(),
+                    amount_micro_usd: terms.amount_micro_usd,
+                    spender: SURPLUS_UPTO_PERMIT2_PROXY.to_string(),
+                    nonce_decimal: decimal_uint256_from_bytes(&nonce),
+                    deadline: now_unix.saturating_add(terms.max_timeout_seconds),
+                    to: terms.pay_to.clone(),
+                    facilitator: terms.facilitator_address.clone().unwrap_or_default(),
+                    valid_after: now_unix.saturating_sub(60),
+                };
+                let sig = sign_permit2_upto(wallet_key, &transfer).map_err(|e| {
+                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_sign_failed", e.to_string())
+                })?;
+                encode_permit2_payment_signature_header(&transfer, &sig, &terms).map_err(|e| {
+                    DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
+                })?
+            }
+        };
+
+        let paid_headers = build_surplus_chat_headers(
+            require_zdr,
+            route_objective,
+            min_discount_pct,
+            api_key,
+            Some(&payment_header),
+        );
+        let (paid_status, paid_resp_headers, paid_body) = self
+            .sender
+            .surplus_whole(
+                &self.identity,
+                "POST",
+                &url,
+                paid_headers,
+                Some(&enriched_body),
+            )
+            .await
+            .map_err(|s| self.map_send_err(s))?;
+
+        if !(200..300).contains(&paid_status) {
+            return Err(DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED,
+                if paid_status == 402 {
+                    "insufficient_funds"
+                } else {
+                    "surplus_payment_rejected"
+                },
+                format!("Surplus rejected x402 payment with HTTP {paid_status}."),
+            ));
+        }
+
+        let mut receipt = SurplusTurnReceipt::from_headers(
+            requested_model,
+            &paid_resp_headers,
+            Some(terms.scheme),
+        );
+        merge_json_receipt_fields(&paid_body, &mut receipt);
+        Ok(SurplusCompletionResult {
+            body: paid_body,
+            receipt,
+            payment_scheme: Some(terms.scheme),
+        })
+    }
+
+    /// Runs a strictly capped ($0.05 max, 24 max_tokens) live Surplus route verification probe.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn probe_route(
+        &self,
+        model: &str,
+        require_zdr: bool,
+        privacy_level: SurplusPrivacyLevel,
+        route_objective: SurplusRouteObjective,
+        min_discount_pct: Option<u8>,
+        provider_pin: Option<&str>,
+        api_key: Option<&str>,
+        wallet: Option<(&str, &WalletSigningKey)>,
+        prefer_permit2_upto: bool,
+    ) -> Result<SurplusRouteProbeResult, DoorFailure> {
+        let started = Instant::now();
+        let probe_body = serde_json::to_vec(&json!({
+            "model": model,
+            "max_tokens": SURPLUS_ROUTE_PROBE_MAX_TOKENS,
+            "stream": false,
+            "messages": [{ "role": "user", "content": "Reply with the single word OK." }]
+        }))
+        .map_err(|e| DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "probe_encode_failed", e.to_string()))?;
+
+        let result = self
+            .chat_completions(
+                &probe_body,
+                Some(model),
+                require_zdr,
+                privacy_level,
+                route_objective,
+                min_discount_pct,
+                provider_pin,
+                api_key,
+                wallet,
+                SURPLUS_ROUTE_PROBE_MAX_MICRO_USD,
+                prefer_permit2_upto,
+            )
+            .await?;
+        let latency_ms = started.elapsed().as_millis().max(1) as u64;
+        let served_by = result
+            .receipt
+            .provider
+            .as_deref()
+            .unwrap_or("Surplus marketplace");
+        let summary = format!(
+            "Route verified via {served_by} in {latency_ms} ms{}",
+            result
+                .receipt
+                .cost_usd
+                .as_deref()
+                .map(|c| format!(" ({c})"))
+                .unwrap_or_default()
+        );
+        Ok(SurplusRouteProbeResult {
+            ok: true,
+            model: model.to_string(),
+            latency_ms,
+            receipt: Some(result.receipt),
+            summary,
+        })
+    }
+}
+
+fn inject_surplus_body_policy(
+    openai_body: &[u8],
+    privacy_level: SurplusPrivacyLevel,
+    provider_pin: Option<&str>,
+) -> Result<Vec<u8>, DoorFailure> {
+    let mut val: Value = serde_json::from_slice(openai_body)
+        .map_err(|_| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_request", "Body must be JSON."))?;
+    if let Some(obj) = val.as_object_mut() {
+        if privacy_level != SurplusPrivacyLevel::Default && !obj.contains_key("min_privacy") {
+            obj.insert(
+                "min_privacy".to_string(),
+                Value::String(privacy_level.wire_value().to_string()),
+            );
+        }
+        if let Some(pin) = provider_pin.map(str::trim).filter(|p| !p.is_empty())
+            && !obj.contains_key("provider")
+        {
+            obj.insert("provider".to_string(), Value::String(pin.to_string()));
+        }
+    }
+    serde_json::to_vec(&val).map_err(|e| {
+        DoorFailure::new(StatusCode::INTERNAL_SERVER_ERROR, "surplus_encode_failed", e.to_string())
+    })
+}
+
+fn merge_json_receipt_fields(body: &[u8], receipt: &mut SurplusTurnReceipt) {
+    let Ok(val) = serde_json::from_slice::<Value>(body) else {
+        return;
+    };
+    let actual_model = val.get("model").and_then(Value::as_str);
+    let usage = val.get("usage");
+    let buyer = usage
+        .and_then(|u| u.get("buyer_cost_micro"))
+        .or_else(|| val.get("buyer_cost_micro"))
+        .and_then(Value::as_u64);
+    let list = usage
+        .and_then(|u| u.get("list_cost_micro"))
+        .or_else(|| val.get("list_cost_micro"))
+        .and_then(Value::as_u64);
+    receipt.merge_inline_costs(actual_model, buyer, list);
+}
+
+fn parse_surplus_catalog(models_body: &[u8], markets: Option<&Value>) -> Vec<SurplusCatalogModel> {
+    let mut market_map: BTreeMap<String, &Value> = BTreeMap::new();
+    if let Some(arr) = markets
+        .and_then(|v| v.get("markets").or_else(|| v.get("data")).or(Some(v)))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(id) = item
+                .get("model")
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+            {
+                market_map.insert(id.to_ascii_lowercase(), item);
+            }
+        }
+    }
+
+    let Ok(root) = serde_json::from_slice::<Value>(models_body) else {
+        return Vec::new();
+    };
+    let Some(items) = root.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let parse_f64 = |v: Option<&Value>| -> Option<f64> {
+        match v {
+            Some(Value::Number(n)) => n.as_f64().filter(|x| x.is_finite()),
+            Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|x| x.is_finite()),
+            _ => None,
+        }
+    };
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let mkt = market_map.get(&id.to_ascii_lowercase()).copied();
+            let family = item
+                .get("owned_by")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| id.split('/').next().unwrap_or("surplus").to_string());
+            let display_name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| id.clone());
+            let list_in = parse_f64(item.get("pricing").and_then(|p| p.get("prompt")))
+                .or_else(|| parse_f64(mkt.and_then(|m| m.get("list_input_usd_per_mtok"))));
+            let list_out = parse_f64(item.get("pricing").and_then(|p| p.get("completion")))
+                .or_else(|| parse_f64(mkt.and_then(|m| m.get("list_output_usd_per_mtok"))));
+            let surp_in = parse_f64(mkt.and_then(|m| m.get("surplus_input_usd_per_mtok"))).or(list_in);
+            let surp_out = parse_f64(mkt.and_then(|m| m.get("surplus_output_usd_per_mtok"))).or(list_out);
+            let discount_pct = parse_f64(mkt.and_then(|m| m.get("discount_pct")));
+            let zdr_supported = item
+                .get("zdr")
+                .or_else(|| mkt.and_then(|m| m.get("zdr")))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let min_privacy = item
+                .get("min_privacy")
+                .or_else(|| mkt.and_then(|m| m.get("min_privacy")))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let context_length = item.get("context_length").and_then(Value::as_u64);
+            Some(SurplusCatalogModel {
+                id,
+                display_name,
+                provider_family: family,
+                list_input_usd_per_mtok: list_in,
+                list_output_usd_per_mtok: list_out,
+                surplus_input_usd_per_mtok: surp_in,
+                surplus_output_usd_per_mtok: surp_out,
+                discount_pct,
+                zdr_supported,
+                min_privacy,
+                context_length,
+            })
+        })
+        .collect()
+}
+
+fn parse_surplus_providers(body: &[u8]) -> SurplusProviderCatalog {
+    let Ok(root) = serde_json::from_slice::<Value>(body) else {
+        return SurplusProviderCatalog::default();
+    };
+    let arr = root
+        .get("providers")
+        .or_else(|| root.get("data"))
+        .or(Some(&root))
+        .and_then(Value::as_array);
+    let mut providers = Vec::new();
+    let mut zdr_any = false;
+    let mut priv_any = false;
+    if let Some(items) = arr {
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            let trusted = item.get("trusted").and_then(Value::as_bool).unwrap_or(false);
+            let zdr = item.get("zdr").and_then(Value::as_bool).unwrap_or(false);
+            let privacy_level = item
+                .get("privacy_level")
+                .or_else(|| item.get("privacyLevel"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if zdr {
+                zdr_any = true;
+            }
+            if privacy_level.is_some() {
+                priv_any = true;
+            }
+            providers.push(SurplusUpstreamProvider {
+                id: id.to_string(),
+                name,
+                trusted,
+                zdr,
+                privacy_level,
+            });
+        }
+    }
+    SurplusProviderCatalog {
+        zdr_routing_available: root
+            .get("zdr_routing_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(zdr_any || !providers.is_empty()),
+        min_privacy_available: root
+            .get("min_privacy_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(priv_any || !providers.is_empty()),
+        providers,
     }
 }
 
@@ -1349,6 +1906,13 @@ pub struct CloudRouteSettings {
     pub token_tor: bool,
     pub venice_all_tiers: bool,
     pub venice_pays: VenicePays,
+    pub surplus_require_zdr: bool,
+    pub surplus_privacy_level: SurplusPrivacyLevel,
+    pub surplus_route_objective: SurplusRouteObjective,
+    pub surplus_min_discount_pct: Option<u8>,
+    pub surplus_provider_pin: Option<String>,
+    pub surplus_max_turn_micro_usd: u64,
+    pub surplus_prefer_permit2_upto: bool,
 }
 
 impl Default for CloudRouteSettings {
@@ -1361,6 +1925,13 @@ impl Default for CloudRouteSettings {
             token_tor: true,
             venice_all_tiers: false,
             venice_pays: VenicePays::default(),
+            surplus_require_zdr: true,
+            surplus_privacy_level: SurplusPrivacyLevel::ZeroRetention,
+            surplus_route_objective: SurplusRouteObjective::Price,
+            surplus_min_discount_pct: None,
+            surplus_provider_pin: None,
+            surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD,
+            surplus_prefer_permit2_upto: false,
         }
     }
 }
@@ -1375,6 +1946,13 @@ impl CloudRouteSettings {
             token_tor: cfg.firewall_snapshot.token_tor,
             venice_all_tiers: cfg.venice_all_tiers,
             venice_pays: cfg.venice_pays,
+            surplus_require_zdr: cfg.surplus_require_zdr,
+            surplus_privacy_level: cfg.surplus_privacy_level,
+            surplus_route_objective: cfg.surplus_route_objective,
+            surplus_min_discount_pct: cfg.surplus_min_discount_pct,
+            surplus_provider_pin: cfg.surplus_provider_pin.clone(),
+            surplus_max_turn_micro_usd: cfg.surplus_max_turn_micro_usd,
+            surplus_prefer_permit2_upto: cfg.surplus_prefer_permit2_upto,
         }
     }
 }
@@ -1566,6 +2144,21 @@ impl CompositeUpstreamAdapter {
             .and_then(|c| c.wallet_signing_key_for_kind(WalletKind::Tempo))
     }
 
+    fn surplus_credentials(&self) -> (Option<String>, Option<(String, WalletSigningKey)>) {
+        self.credentials
+            .lock()
+            .ok()
+            .map(|c| {
+                let api_key = c.surplus_api_key().map(str::to_string);
+                let wallet = c
+                    .wallet_address_for_kind(WalletKind::Surplus)
+                    .map(str::to_string)
+                    .zip(c.wallet_signing_key_for_kind(WalletKind::Surplus));
+                (api_key, wallet)
+            })
+            .unwrap_or((None, None))
+    }
+
     /// The sender a connected app's Venice request goes through, as "Tor for
     /// Boundless & Venice" says (`veniceModels`, `veniceComplete`): with it
     /// on, the Sealed VM's, so nothing is sent while Cloak is stopped
@@ -1625,6 +2218,21 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Tempo => {
                     let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
                     sender.list_boundless_models().await
+                }
+                DoorRoute::Surplus => {
+                    let s = self.current_settings();
+                    let (api_key, wallet) = self.surplus_credentials();
+                    if api_key.is_none() && wallet.is_none() {
+                        return Err(DoorFailure::new(
+                            StatusCode::PAYMENT_REQUIRED,
+                            "surplus_wallet_required",
+                            SURPLUS_WALLET_WORDS,
+                        ));
+                    }
+                    let sender = self.venice_sender(s.token_tor).await?;
+                    let client = SurplusClient::new(sender, fresh_64_hex_identity(), s.token_tor);
+                    let (raw, _) = client.fetch_catalog(api_key.as_deref()).await?;
+                    Ok(raw)
                 }
                 DoorRoute::Zkapi => {
                     if let Some(zkapi) = self.current_zkapi_client() {
@@ -1727,6 +2335,39 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             },
                         )
                         .await
+                }
+                DoorRoute::Surplus => {
+                    let s = self.current_settings();
+                    let (api_key, wallet) = self.surplus_credentials();
+                    if api_key.is_none() && wallet.is_none() {
+                        return Err(DoorFailure::new(
+                            StatusCode::PAYMENT_REQUIRED,
+                            "surplus_wallet_required",
+                            SURPLUS_WALLET_WORDS,
+                        ));
+                    }
+                    let model = serde_json::from_slice::<Value>(&openai_body)
+                        .ok()
+                        .and_then(|v| v.get("model")?.as_str().map(str::to_string));
+                    let sender = self.venice_sender(s.token_tor).await?;
+                    let client = SurplusClient::new(sender, identity, s.token_tor);
+                    let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
+                    let res = client
+                        .chat_completions(
+                            &openai_body,
+                            model.as_deref(),
+                            s.surplus_require_zdr,
+                            s.surplus_privacy_level,
+                            s.surplus_route_objective,
+                            s.surplus_min_discount_pct,
+                            s.surplus_provider_pin.as_deref(),
+                            api_key.as_deref(),
+                            wallet_ref,
+                            s.surplus_max_turn_micro_usd,
+                            s.surplus_prefer_permit2_upto,
+                        )
+                        .await?;
+                    Ok(res.body)
                 }
                 DoorRoute::Zkapi => {
                     if let Some(zkapi) = self.current_zkapi_client() {

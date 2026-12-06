@@ -865,7 +865,9 @@ impl CoverTrafficPolicy {
         match route {
             DoorRoute::Zkapi => true,
             DoorRoute::Local => false,
-            DoorRoute::Near | DoorRoute::Venice | DoorRoute::Tempo => user_enabled,
+            DoorRoute::Near | DoorRoute::Venice | DoorRoute::Tempo | DoorRoute::Surplus => {
+                user_enabled
+            }
         }
     }
 

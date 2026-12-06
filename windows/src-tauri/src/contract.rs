@@ -12,11 +12,13 @@ pub use cloak_core::{
     VenicePays,
 };
 use cloak_core::{
-    AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
+    AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary,
+    ChainId, CloudCostEstimate, CloudCreditGlance, CloudUsageReceipt,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
     PaymentNetworkId, RelayBridgeQuote, SpendCostSource, SpendFundingKind, SpendPolicy,
-    SpendReceipt, SpendReceiptStatus, SpendSnapshot as CoreSpendSnapshot, StartupCheck, TorState,
+    SpendReceipt, SpendReceiptStatus, SpendSnapshot as CoreSpendSnapshot, StartupCheck,
+    SurplusPaymentGuard, SurplusPrivacyLevel, SurplusRouteObjective, SurplusTurnReceipt, TorState,
     TorStatus, VmState, VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
 };
 use cloak_door::RewriteStop;
@@ -177,6 +179,7 @@ pub enum DoorRoute {
     Near,
     Venice,
     Tempo,
+    Surplus,
     Zkapi,
 }
 
@@ -187,6 +190,7 @@ impl From<DoorRoute> for cloak_core::DoorRoute {
             DoorRoute::Near => Self::Near,
             DoorRoute::Venice => Self::Venice,
             DoorRoute::Tempo => Self::Tempo,
+            DoorRoute::Surplus => Self::Surplus,
             DoorRoute::Zkapi => Self::Zkapi,
         }
     }
@@ -199,6 +203,7 @@ impl From<cloak_core::DoorRoute> for DoorRoute {
             cloak_core::DoorRoute::Near => Self::Near,
             cloak_core::DoorRoute::Venice => Self::Venice,
             cloak_core::DoorRoute::Tempo => Self::Tempo,
+            cloak_core::DoorRoute::Surplus => Self::Surplus,
             cloak_core::DoorRoute::Zkapi => Self::Zkapi,
         }
     }
@@ -211,6 +216,7 @@ impl DoorRoute {
             Self::Near => "NEAR TEE",
             Self::Venice => "Direct Venice",
             Self::Tempo => "Boundless Tempo",
+            Self::Surplus => "Surplus",
             Self::Zkapi => "zkAPI",
         }
     }
@@ -221,13 +227,14 @@ impl DoorRoute {
             Self::Near => "cloud-api.near.ai",
             Self::Venice => "api.venice.ai",
             Self::Tempo => "api.boundless.computer",
+            Self::Surplus => "api.surplusintelligence.ai",
             Self::Zkapi => "zkapi.regents.sh",
         }
     }
 
     /// Whether a Chat message to this route is reworded on this PC before it leaves: zkAPI,
-    /// as the Mac's V chats are, and Venice and Boundless, as its Token Inference chats are
-    /// (`Chat.swift:9`). Local AI and NEAR take it as written.
+    /// as the Mac's V chats are, and Venice, Boundless, and Surplus (`Chat.swift:9`).
+    /// Local AI and NEAR take it as written.
     pub fn rewords(self) -> bool {
         cloak_core::DoorRoute::from(self).rewords()
     }
@@ -245,6 +252,10 @@ impl DoorRoute {
                 }
             },
             Self::Tempo => ("Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."),
+            Self::Surplus => (
+                "Surplus Base USDC",
+                "Paid per message in USDC on Base from your isolated Surplus wallet (or Surplus API key).",
+            ),
             Self::Zkapi => (
                 "zkAPI deposit",
                 "Each message uses a fresh one-time key from your zkAPI deposit.",
@@ -557,6 +568,7 @@ pub enum ProjectRoutePreferenceDto {
     Near,
     Venice,
     Tempo,
+    Surplus,
     Zkapi,
 }
 
@@ -568,6 +580,7 @@ impl From<cloak_core::ProjectRoutePreference> for ProjectRoutePreferenceDto {
             cloak_core::ProjectRoutePreference::Near => Self::Near,
             cloak_core::ProjectRoutePreference::Venice => Self::Venice,
             cloak_core::ProjectRoutePreference::Tempo => Self::Tempo,
+            cloak_core::ProjectRoutePreference::Surplus => Self::Surplus,
             cloak_core::ProjectRoutePreference::Zkapi => Self::Zkapi,
         }
     }
@@ -581,6 +594,7 @@ impl From<ProjectRoutePreferenceDto> for cloak_core::ProjectRoutePreference {
             ProjectRoutePreferenceDto::Near => Self::Near,
             ProjectRoutePreferenceDto::Venice => Self::Venice,
             ProjectRoutePreferenceDto::Tempo => Self::Tempo,
+            ProjectRoutePreferenceDto::Surplus => Self::Surplus,
             ProjectRoutePreferenceDto::Zkapi => Self::Zkapi,
         }
     }
@@ -717,6 +731,21 @@ pub struct AppStateSnapshot {
     pub platform: String,
     /// The person opted into withdrawing the zkAPI deposit 3 days before it expires (row 130).
     pub auto_withdraw_before_expiry: bool,
+    /// Surplus Intelligence settings (macOS 0.7.0 parity).
+    pub surplus_privacy_level: SurplusPrivacyLevel,
+    pub surplus_require_zdr: bool,
+    pub surplus_trusted_only: bool,
+    pub surplus_route_objective: SurplusRouteObjective,
+    pub surplus_min_discount_pct: Option<u8>,
+    pub surplus_provider_pin: Option<String>,
+    #[serde(rename = "surplusMaxTurnMicroUSD", alias = "surplusMaxTurnMicroUsd")]
+    pub surplus_max_turn_micro_usd: u64,
+    pub surplus_prefer_permit2_upto: bool,
+    pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
+    /// Inject approved Portable AI Profile categories into Local AI chats only (never cloud).
+    pub local_use_ai_profile: bool,
+    /// Highest-priority cloud credit glance for the tray header (Priority 1 zkAPI, Priority 2 Venice DIEM/key).
+    pub tray_credit_glance: Option<CloudCreditGlance>,
 }
 
 /// Coding agent CLI/IDE detected locally or inside WSL2.
@@ -1099,6 +1128,9 @@ pub enum ChatTurnReviewDto {
         earlier: Vec<ReviewMessageDto>,
         /// Hands the reviewed request to `send_chat_turn` as `reviewed`.
         fingerprint: String,
+        /// Zero-network pre-send cost estimate (excluded from `fingerprint`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_estimate: Option<CloudCostEstimate>,
     },
     /// The secret scan stops the turn before anything leaves this PC.
     Blocked { reason: String },
@@ -1134,7 +1166,7 @@ pub enum ChatTurnFailure {
 }
 
 /// Result of a Chat or Quick Bar turn with Privacy Shield pre-check metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatTurnResponse {
     pub id: String,
@@ -1166,6 +1198,10 @@ pub struct ChatTurnResponse {
     pub citations: Option<Vec<RagCitationDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attestation_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surplus_receipt: Option<SurplusTurnReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_receipt: Option<CloudUsageReceipt>,
 }
 
 /// The details of a NEAR response signature Cloak verified.
@@ -1377,6 +1413,7 @@ impl From<cloak_core::RagHit> for RagHitDto {
 pub struct ProviderCredentialsStatusDto {
     pub has_near_key: bool,
     pub has_venice_key: bool,
+    pub has_surplus_key: bool,
     pub near_sidecar_available: bool,
     pub near_sidecar_path: Option<String>,
     pub sender_sidecar_available: bool,
@@ -1430,6 +1467,7 @@ pub struct VeniceConnectionCheckDto {
 pub enum VaultWalletKind {
     Tempo,
     Venice,
+    Surplus,
     Arc,
     Zkapi,
 }
@@ -1441,9 +1479,10 @@ impl TryFrom<VaultWalletKind> for cloak_core::WalletKind {
         match k {
             VaultWalletKind::Tempo => Ok(Self::Tempo),
             VaultWalletKind::Venice => Ok(Self::Venice),
+            VaultWalletKind::Surplus => Ok(Self::Surplus),
             VaultWalletKind::Arc => Ok(Self::Arc),
             VaultWalletKind::Zkapi => Err(
-                "zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, or Arc wallet here."
+                "zkAPI uses a sealed LUKS2 payment disk inside the Phase-3 Hyper-V microVM rather than a host .cloakvault wallet. Create a Tempo, Venice, Surplus, or Arc wallet here."
                     .to_string(),
             ),
         }
@@ -1455,6 +1494,7 @@ impl From<cloak_core::WalletKind> for VaultWalletKind {
         match k {
             cloak_core::WalletKind::Tempo => Self::Tempo,
             cloak_core::WalletKind::Venice => Self::Venice,
+            cloak_core::WalletKind::Surplus => Self::Surplus,
             cloak_core::WalletKind::Arc => Self::Arc,
         }
     }
@@ -1545,6 +1585,46 @@ impl From<cloak_core::VaultImportSummary> for VaultImportResultDto {
 // ---------------------------------------------------------------------------
 // Phase-2 Completion & Phase-3 DTOs (docs/windows-plan.md Section 5 verbatim)
 // ---------------------------------------------------------------------------
+
+/// Partial update patch for Surplus Intelligence routing & payment preferences.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusSettingsPatchDto {
+    pub privacy_level: Option<SurplusPrivacyLevel>,
+    pub require_zdr: Option<bool>,
+    pub trusted_only: Option<bool>,
+    pub route_objective: Option<SurplusRouteObjective>,
+    pub min_discount_pct: Option<Option<u8>>,
+    pub provider_pin: Option<Option<String>>,
+    #[serde(rename = "maxTurnMicroUSD", alias = "maxTurnMicroUsd")]
+    pub max_turn_micro_usd: Option<u64>,
+    pub prefer_permit2_upto: Option<bool>,
+}
+
+/// Unified chronological Activity feed row merging Door requests, Permission audit, and Spend receipts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedActivityEntryDto {
+    pub id: String,
+    pub timestamp: String,
+    /// `"door"` | `"permission"` | `"spend"`
+    pub source: String,
+    pub actor: String,
+    pub status: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_text: Option<String>,
+}
+
+/// Serializable file export payload returned by CSV/JSON/Markdown export commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudActivityExportDto {
+    pub filename: String,
+    pub mime_type: String,
+    pub content: String,
+}
 
 /// Single non-custodial chain balance row matching macOS `v0.6.4` `UnifiedBalanceSummary`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

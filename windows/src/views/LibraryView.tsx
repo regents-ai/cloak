@@ -3,18 +3,25 @@ import { invoke } from "@tauri-apps/api/core";
 import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
 import type { RagFolderDto, RagHitDto } from "../types/cloak";
 import OfflineData from "../components/OfflineData";
+import { SegmentedControl } from "../components/Controls";
+import { PrivateInboxPanel } from "../components/PrivateInboxPanel";
+import { AiProfilePanel } from "../components/AiProfilePanel";
 
 import { RecipeDraftView, type Recipe } from "./RecipeDraftView";
+
+type LibraryTab = "library" | "inbox" | "profile";
 
 type Passage = {citation: string; text: string};
 type Source = {relativePath: string; passages: Passage[]};
 type LibraryAnswer = {method: "textSearch" | "modelSelection"; passages: RagHitDto[]};
 type ReportRow = {document: Source; hadText: boolean};
 
-export default function LibraryView({folders, refresh}: {
+export default function LibraryView({folders, refresh, onAnnounce}: {
   folders: RagFolderDto[];
   refresh: () => Promise<RagFolderDto[]>;
+  onAnnounce?: (msg: string) => void;
 }) {
+  const [tab, setTab] = useState<LibraryTab>("library");
   const [selected, select] = useState("");
   const [question, setQuestion] = useState("");
   const [passphrase, setPassphrase] = useState("");
@@ -83,19 +90,47 @@ export default function LibraryView({folders, refresh}: {
     })}>{name} · {passage.citation}</button>;
   }
 
+  const notify = (msg: string) => {
+    setStatus(msg);
+    onAnnounce?.(msg);
+  };
+
   return <div className="mx-auto max-w-[820px] space-y-5 pb-8">
-    <div className="flex items-center justify-between gap-4">
+    <div className="flex flex-wrap items-center justify-between gap-4">
       <h1 className="text-2xl font-semibold">Library</h1>
-      <button className="cloak-btn-secondary" disabled={busy || !native} onClick={() => run(async () => {
-        const path = await pickFolderDialog();
-        if (!path) return;
-        const added = await cloakIpc.addRagFolder(path);
-        await refresh(); select(added.id); setStatus(`Added ${added.name}.`);
-      })}>Add folder</button>
+      {tab === "library" && (
+        <button className="cloak-btn-secondary" disabled={busy || !native} onClick={() => run(async () => {
+          const path = await pickFolderDialog();
+          if (!path) return;
+          const added = await cloakIpc.addRagFolder(path);
+          await refresh(); select(added.id); setStatus(`Added ${added.name}.`);
+        })}>Add folder</button>
+      )}
     </div>
+    <div className="max-w-[440px]">
+      <SegmentedControl<LibraryTab>
+        ariaLabel="Library section"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "library", label: "Library" },
+          { value: "inbox", label: "Private Inbox" },
+          { value: "profile", label: "AI Profile" },
+        ]}
+      />
+    </div>
+    {tab === "inbox" && (
+      <PrivateInboxPanel
+        folders={folders}
+        onPromoted={() => void refresh()}
+        onAnnounce={notify}
+      />
+    )}
+    {tab === "profile" && <AiProfilePanel onAnnounce={notify} />}
+    {tab === "library" && <>
     {!native && <p>Open the Cloak desktop app to work with local folders.</p>}
     <section className="cloak-card space-y-3 p-5">
-      <label className="block space-y-1"><span>Collection</span>
+      <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Collection</span>
         <select className="cloak-input" value={folderId} disabled={busy || !folders.length || !native} onChange={e => {select(e.target.value); setStatus("");}}>
           {!folders.length && <option value="">Add a folder to begin</option>}
           {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
@@ -108,7 +143,7 @@ export default function LibraryView({folders, refresh}: {
         </select>
       </label>}
       <form className="space-y-2" onSubmit={e => {e.preventDefault(); void find();}}>
-        <label className="block space-y-1"><span>Search question</span>
+        <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Search question</span>
           <input className="cloak-input" value={question} onChange={e => setQuestion(e.target.value)} placeholder="Search this collection" />
         </label>
         <div className="flex flex-wrap gap-2">
@@ -133,7 +168,7 @@ export default function LibraryView({folders, refresh}: {
     </section>
     <section className="cloak-card space-y-3 p-5">
       <h2 className="font-semibold">Encrypted collection</h2>
-      <label className="block space-y-1"><span>Archive passphrase</span>
+      <label className="block space-y-1.5"><span className="block text-[12.5px] font-medium">Archive passphrase</span>
         <input className="cloak-input" type="password" autoComplete="off" value={passphrase} onChange={e=>setPassphrase(e.target.value)} />
       </label>
       <p className="text-sm">Use at least 12 characters for a new archive. Restoring creates a new folder.</p>
@@ -185,5 +220,6 @@ export default function LibraryView({folders, refresh}: {
     <OfflineData folders={folders} refresh={refresh} />
     {failure && <p role="alert">{failure}</p>}
     <p role="status" aria-live="polite">{busy ? "Working…" : status}</p>
+    </>}
   </div>;
 }

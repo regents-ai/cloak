@@ -9,7 +9,7 @@ import { cloakIpc } from "../lib/ipc";
 import { SegmentedControl, StatusPill } from "./Controls";
 
 type Timeframe = "today" | "7d" | "30d" | "all";
-type ProviderFilter = "all" | "venice" | "boundless" | "near" | "zkapi";
+type ProviderFilter = "all" | "venice" | "surplus" | "boundless" | "near" | "zkapi";
 
 function formatDiemMicro(micro: number): string {
   if (micro <= 0) return "0 DIEM";
@@ -21,6 +21,7 @@ function formatDiemMicro(micro: number): string {
 function providerTitle(raw: string): string {
   const lower = raw.toLowerCase();
   if (lower.includes("venice")) return "Venice";
+  if (lower.includes("surplus")) return "Surplus";
   if (lower.includes("boundless") || lower.includes("tempo")) return "Boundless";
   if (lower.includes("near")) return "NEAR AI";
   if (lower.includes("zkapi")) return "zkAPI";
@@ -73,6 +74,13 @@ export function CloudSpendActivitySection({
   };
 
   const breakdowns = summary?.providerBreakdowns ?? [];
+  const filteredReceipts = recentReceipts.filter((r) => {
+    if (provider === "all") return true;
+    const hay = `${r.provider ?? ""} ${r.service} ${r.railLabel ?? ""}`.toLowerCase();
+    return provider === "boundless"
+      ? hay.includes("boundless") || hay.includes("tempo")
+      : hay.includes(provider);
+  });
 
   return (
     <section aria-labelledby="cloud-spend-activity-heading" className="cloak-card p-5 space-y-4">
@@ -131,7 +139,7 @@ export function CloudSpendActivitySection({
             ]}
           />
         </div>
-        <div className="w-[360px] max-w-full">
+        <div className="w-[430px] max-w-full">
           <SegmentedControl<ProviderFilter>
             ariaLabel="Spend activity provider filter"
             value={provider}
@@ -139,6 +147,7 @@ export function CloudSpendActivitySection({
             options={[
               { value: "all", label: "All" },
               { value: "venice", label: "Venice" },
+              { value: "surplus", label: "Surplus" },
               { value: "boundless", label: "Boundless" },
               { value: "near", label: "NEAR" },
               { value: "zkapi", label: "zkAPI" },
@@ -272,7 +281,7 @@ export function CloudSpendActivitySection({
         </p>
       )}
 
-      {recentReceipts.length > 0 && (
+      {filteredReceipts.length > 0 && (
         <div className="space-y-1.5">
           <p className="text-[12px] font-medium" style={{ color: "var(--text-secondary)" }}>
             Recent receipts
@@ -284,7 +293,7 @@ export function CloudSpendActivitySection({
               border: "1px solid var(--border-hairline)",
             }}
           >
-            {recentReceipts.slice(0, 8).map((r) => (
+            {filteredReceipts.slice(0, 8).map((r) => (
               <div
                 key={r.id}
                 className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]"

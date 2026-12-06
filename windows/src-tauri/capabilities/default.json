@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Least-privilege desktop permissions for Regents Cloak windows (main, quickbar, traypanel, tripwire).",
-  "windows": ["main", "quickbar", "traypanel", "tripwire"],
+  "description": "Least-privilege desktop permissions for Regents Cloak windows (main, quickbar, traypanel, tripwire, permission).",
+  "windows": ["main", "quickbar", "traypanel", "tripwire", "permission"],
   "permissions": [
     "core:default",
     "core:event:default",

@@ -17,6 +17,10 @@ use crate::projects::{ProjectProfile, effective_door_model, merged_private_terms
 use crate::security_profile::{DoorRoute, SecurityProfile};
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy};
 use crate::storage;
+use crate::surplus::{
+    SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SurplusPaymentGuard, SurplusPrivacyLevel,
+    SurplusRouteObjective,
+};
 
 pub const DEFAULT_DOOR_PORT: u16 = 8742;
 /// Current local wallet terms version required before showing Funds (`WalletTermsGateView.swift`).
@@ -384,6 +388,37 @@ pub struct CloakConfig {
     /// for its reminders and the automatic withdrawal (the Mac's `depositExpires`).
     #[serde(default)]
     pub deposit_expires: Option<u64>,
+    /// Surplus Intelligence minimum upstream privacy tier (`SurplusPrivacyLevel`).
+    #[serde(default = "default_surplus_privacy_level")]
+    pub surplus_privacy_level: SurplusPrivacyLevel,
+    /// Surplus Intelligence Zero Data Retention requirement (fail-closed, default true).
+    #[serde(default = "default_true_flag")]
+    pub surplus_require_zdr: bool,
+    /// Surplus Intelligence trusted upstream providers only (default true).
+    #[serde(default = "default_true_flag")]
+    pub surplus_trusted_only: bool,
+    /// Surplus Intelligence routing optimization objective (`X-SI-Route-Objective`).
+    #[serde(default)]
+    pub surplus_route_objective: SurplusRouteObjective,
+    /// Optional minimum discount threshold (`1..=99`, e.g. `25` -> `/min25/...`).
+    #[serde(default)]
+    pub surplus_min_discount_pct: Option<u8>,
+    /// Optional pinned upstream provider ID for Surplus requests.
+    #[serde(default)]
+    pub surplus_provider_pin: Option<String>,
+    /// Per-turn x402 Base USDC cap for Surplus Intelligence (micro-USD, default $0.25).
+    #[serde(default = "default_surplus_max_turn_micro_usd")]
+    pub surplus_max_turn_micro_usd: u64,
+    /// Opt-in Permit2 `upto` exact-usage billing (default false = gasless EIP-3009 `exact`).
+    #[serde(default)]
+    pub surplus_prefer_permit2_upto: bool,
+    /// Persisted anti-double-spend guard for an ambiguous Surplus x402 submission.
+    /// Kept across Restore Defaults (never cleared while uncertain).
+    #[serde(default)]
+    pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
+    /// Inject approved Portable AI Profile categories into Local AI chats only (never cloud).
+    #[serde(default)]
+    pub local_use_ai_profile: bool,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -433,6 +468,18 @@ pub enum SmartPrivatePreset {
 
 fn default_quick_bar_shortcut() -> Option<String> {
     Some("Alt+Space".to_string())
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn default_surplus_privacy_level() -> SurplusPrivacyLevel {
+    SurplusPrivacyLevel::ZeroRetention
+}
+
+fn default_surplus_max_turn_micro_usd() -> u64 {
+    SURPLUS_DEFAULT_MAX_TURN_MICRO_USD
 }
 
 /// When the built-in model leaves memory after going unused; the Mac's Free memory choices.
@@ -504,6 +551,16 @@ impl Default for CloakConfig {
             offline_data_levels: BTreeMap::new(),
             auto_withdraw_before_expiry: false,
             deposit_expires: None,
+            surplus_privacy_level: default_surplus_privacy_level(),
+            surplus_require_zdr: true,
+            surplus_trusted_only: true,
+            surplus_route_objective: SurplusRouteObjective::Price,
+            surplus_min_discount_pct: None,
+            surplus_provider_pin: None,
+            surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD,
+            surplus_prefer_permit2_upto: false,
+            surplus_uncertain_payment: None,
+            local_use_ai_profile: false,
         }
     }
 }

@@ -52,6 +52,11 @@ import {
   Switch,
   type SegmentedOption,
 } from "../components/Controls";
+import { PermissionsCenterPanel } from "../components/PermissionsCenterPanel";
+import { SecretFirewallDemoCard } from "../components/SecretFirewallDemoCard";
+import { UnifiedActivityPanel } from "../components/UnifiedActivityPanel";
+
+type AppsViewTab = "apps" | "activity" | "permissions";
 
 interface AppsFirewallViewProps {
   state: AppStateSnapshot;
@@ -65,6 +70,7 @@ interface AppsFirewallViewProps {
   onSetPaused: (paused: boolean) => Promise<void>;
   onSetDefaultRoute: (route: DoorRoute, smartAutoFailover?: boolean) => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
+  onPreviewPermissionHud?: () => Promise<void>;
   onOpenFunds: () => void;
   phase3Status: Phase3RuntimeStatusDto | null;
   /** Starts Tor, then the Sealed VM, whichever is not running. */
@@ -103,11 +109,11 @@ const ALL_PAYMENT_NETWORKS: Array<{ id: string; label: string; chain: string }> 
   { id: "arc", label: "Arc", chain: "Chain 5042 · Public USDC bridge" },
 ];
 
-const ALL_ROUTES: DoorRoute[] = ["local", "near", "venice", "tempo", "zkapi"];
+const ALL_ROUTES: DoorRoute[] = ["local", "near", "venice", "surplus", "tempo", "zkapi"];
 
 /** Routes paid from the wallet and counted against spending limits (`usesSpendLedger` on the Mac). */
 function billsWallet(route: DoorRoute): boolean {
-  return route === "venice" || route === "tempo" || route === "zkapi";
+  return route === "venice" || route === "surplus" || route === "tempo" || route === "zkapi";
 }
 
 /** `SpendSnapshot.formatTodayLine` and `formatMonthLine` (SpendGuard.swift) on the Mac. */
@@ -145,11 +151,13 @@ export function AppsFirewallView({
   onSetPaused,
   onSetDefaultRoute,
   onPreviewTripwire,
+  onPreviewPermissionHud,
   onOpenFunds,
   phase3Status,
   onStartCloak,
   onAnnounce,
 }: AppsFirewallViewProps) {
+  const [activeTab, setActiveTab] = useState<AppsViewTab>("apps");
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all");
   const [busyToolId, setBusyToolId] = useState<string | null>(null);
   const [testingToolId, setTestingToolId] = useState<string | null>(null);
@@ -514,9 +522,35 @@ export function AppsFirewallView({
 
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
-      <header className="space-y-1">
+      <header className="space-y-3">
         <h1 className="text-[22px] font-semibold tracking-tight">Apps &amp; Firewall</h1>
+        <div className="max-w-[440px]">
+          <SegmentedControl<AppsViewTab>
+            ariaLabel="Apps and Firewall section"
+            value={activeTab}
+            onChange={setActiveTab}
+            options={[
+              { value: "apps", label: "Apps & Firewall" },
+              { value: "activity", label: "Activity" },
+              { value: "permissions", label: "Permissions" },
+            ]}
+          />
+        </div>
       </header>
+
+      {activeTab === "activity" && <UnifiedActivityPanel />}
+
+      {activeTab === "permissions" && (
+        <PermissionsCenterPanel
+          doorPort={state.doorPort}
+          apps={apps}
+          onPreviewHud={onPreviewPermissionHud ?? (async () => {})}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {activeTab === "apps" && (
+        <>
 
       {/* ================================================================
           CARD 1 — Apps on this PC
@@ -1550,6 +1584,8 @@ export function AppsFirewallView({
             </div>
           </div>
         </Disclosure>
+
+        <SecretFirewallDemoCard onAnnounce={onAnnounce} />
       </section>
 
       {/* ================================================================
@@ -1761,6 +1797,8 @@ export function AppsFirewallView({
           </div>
         </div>
       </Disclosure>
+        </>
+      )}
 
       <Modal
         open={confirmingLedgerReset}

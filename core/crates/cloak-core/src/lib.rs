@@ -24,19 +24,25 @@
 
 pub mod agent_task;
 pub mod agents;
+pub mod ai_profile;
 pub mod attachments;
 pub mod bridge;
+pub mod cloud_usage;
 pub mod control;
 pub mod credentials;
 pub mod diagnostics;
 pub mod firewall;
+pub mod firewall_demo;
 pub mod hyperv_guest;
 #[cfg(windows)]
 mod hyperv_boot_files;
+pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod mcp_firewall;
 pub mod models;
+pub mod permissions;
 pub mod privacy_shield;
+pub mod private_inbox;
 pub mod projects;
 pub mod rag;
 pub mod library_archive;
@@ -141,21 +147,48 @@ pub use storage::{
     default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
     write_owner_only_atomically,
 };
+pub use ai_profile::{
+    AiProfileCategory, AiProfileData, AiProfileEntry, AiProfileEntryStatus, AiProfileError,
+    AiProfileStore, MAX_PROFILE_IMPORT_BYTES,
+};
+pub use cloud_usage::{
+    ActivityRangeFilter, CloudActivityEvent, CloudCostEstimate, CloudCostSource,
+    CloudCreditGlance, CloudFundingKind, CloudSpendAnalytics, CloudUsageReceipt, CloudUsageStatus,
+    ProviderSpendBreakdown, VeniceAccountStatus, VeniceModelRateLimit,
+    build_cloud_spend_analytics, compute_tray_credit_glance, csv_formula_safe,
+    estimate_approx_tokens, estimate_cloud_cost, format_cloud_activity_csv,
+    format_cloud_activity_json,
+};
+pub use firewall_demo::{SecretFirewallDemoResult, run_secret_firewall_demo};
+pub use knowledge_history::{
+    KnowledgeHistoryError, KnowledgeHistoryStore, KnowledgeSnapshot, KnowledgeSnapshotKind,
+    KnowledgeSnapshotMeta, MAX_KNOWLEDGE_SNAPSHOTS,
+};
+pub use permissions::{
+    ContextPermissionScope, PermissionAuditEntry, PermissionCenter, PermissionCheckOutcome,
+    PermissionDuration, PermissionGrant,
+};
+pub use private_inbox::{
+    PrivateInboxError, PrivateInboxItem, PrivateInboxSource, PrivateInboxStatus,
+    PrivateInboxStore, is_refused_secret_file, safe_library_slug,
+};
 pub use surplus::{
     SURPLUS_ALLOWED_REQUEST_HEADERS, SURPLUS_API_HOST, SURPLUS_API_ORIGIN, SURPLUS_BASE_CHAIN_ID,
     SURPLUS_BASE_NETWORK, SURPLUS_BASE_PERMIT2_DOMAIN_SEPARATOR_HEX, SURPLUS_BASE_USDC,
     SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_MAX_PERMIT2_APPROVAL_MICRO_USD,
     SURPLUS_MAX_TIMEOUT_SECONDS, SURPLUS_MIN_TIMEOUT_SECONDS, SURPLUS_PERMIT2_CONTRACT,
-    SURPLUS_UPTO_PERMIT2_PROXY, SURPLUS_USDC_TOKEN_NAME, SURPLUS_USDC_TOKEN_VERSION,
-    SurplusChatPolicy, SurplusEip3009Transfer, SurplusError, SurplusPaymentGuard,
-    SurplusPaymentGuardResolution, SurplusPaymentResponse, SurplusPaymentScheme,
-    SurplusPermit2Transfer, SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective,
+    SURPLUS_ROUTE_PROBE_MAX_MICRO_USD, SURPLUS_ROUTE_PROBE_MAX_TOKENS, SURPLUS_UPTO_PERMIT2_PROXY,
+    SURPLUS_USDC_TOKEN_NAME, SURPLUS_USDC_TOKEN_VERSION, SurplusCatalogModel, SurplusChatPolicy,
+    SurplusEip3009Transfer, SurplusError, SurplusPaymentGuard, SurplusPaymentGuardResolution,
+    SurplusPaymentResponse, SurplusPaymentScheme, SurplusPermit2Status, SurplusPermit2Transfer,
+    SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective, SurplusRouteProbeResult,
     SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, base_permit2_domain_separator,
-    base_usdc_domain_separator, build_surplus_model_id, decimal_uint256_from_bytes,
-    eip3009_signing_digest, encode_exact_payment_signature_header,
+    base_usdc_domain_separator, build_surplus_chat_headers, build_surplus_model_id,
+    decimal_uint256_from_bytes, eip3009_signing_digest, encode_exact_payment_signature_header,
     encode_permit2_payment_signature_header, filter_surplus_request_headers,
     is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
-    sign_eip3009_exact, sign_permit2_upto, validate_permit2_approval_cap,
+    sign_eip3009_exact, sign_permit2_upto, surplus_chat_completions_path,
+    validate_permit2_approval_cap,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,

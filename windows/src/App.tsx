@@ -28,6 +28,7 @@ import {
   type ActivityEntryDto,
   type AppStateSnapshot,
   type ConnectedAppDto,
+  type ContextPermissionDecision,
   type DetectedCodingTool,
   type DiscoveredLocalServerDto,
   type DoorRoute,
@@ -44,6 +45,7 @@ import {
   type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
+import { parityIpc } from "./lib/parityIpc";
 import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
@@ -55,6 +57,7 @@ import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TrayPanelWindow } from "./windows/TrayPanelWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
+import { PermissionPromptHudWindow } from "./windows/PermissionPromptHudWindow";
 import { WelcomeTour } from "./components/WelcomeTour";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
@@ -159,6 +162,13 @@ export function App() {
       </AppErrorBoundary>
     );
   }
+  if (windowKind === "permission") {
+    return (
+      <AppErrorBoundary>
+        <PermissionPromptHudWindow />
+      </AppErrorBoundary>
+    );
+  }
 
   return (
     <AppErrorBoundary>
@@ -188,6 +198,7 @@ function MainShell() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
+  const [browserPermissionOpen, setBrowserPermissionOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [checkUpdates, setCheckUpdates] = useState(false);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
@@ -521,6 +532,18 @@ function MainShell() {
     }
   };
 
+  const handlePreviewPermissionHud = async () => {
+    if (isTauriRuntime()) {
+      try {
+        await parityIpc.previewPermissionHud();
+      } catch (err) {
+        announce(String(err));
+      }
+    } else {
+      setBrowserPermissionOpen(true);
+    }
+  };
+
   const openChat = (route: ShortcutRoute | null) => {
     setChatRequest({ kind: "new", route });
     setSection("chat");
@@ -660,7 +683,7 @@ function MainShell() {
                   Regents&nbsp;Cloak
                 </p>
                 <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v0.6.4 · {platformLabel(state.platform)}
+                  v0.7.1 · {platformLabel(state.platform)}
                 </p>
               </div>
             </div>
@@ -842,6 +865,7 @@ function MainShell() {
             onSetPaused={handleSetPaused}
             onSetDefaultRoute={handleSetDefaultRoute}
             onPreviewTripwire={handlePreviewTripwire}
+            onPreviewPermissionHud={handlePreviewPermissionHud}
             onOpenFunds={() => setSection("cloud")}
             phase3Status={phase3Status}
             onStartCloak={handleStartCloak}
@@ -851,7 +875,7 @@ function MainShell() {
 
         {section === "library" && (
           <Suspense fallback={<p role="status">Opening Library…</p>}>
-            <LibraryView folders={ragFolders} refresh={refreshRagFolders} />
+            <LibraryView folders={ragFolders} refresh={refreshRagFolders} onAnnounce={announce} />
           </Suspense>
         )}
 
@@ -1004,6 +1028,21 @@ function MainShell() {
             onResolvedBrowserPreview={(decision: TripwireDecision) => {
               setBrowserTripwireOpen(false);
               announce(`Tripwire decision: ${decision}`);
+            }}
+          />
+        </div>
+      )}
+
+      {browserPermissionOpen && (
+        <div className="fixed right-4 bottom-4 z-50 w-[440px] max-w-[calc(100vw-2rem)]">
+          <PermissionPromptHudWindow
+            onResolvedBrowserPreview={(decision: ContextPermissionDecision) => {
+              setBrowserPermissionOpen(false);
+              announce(
+                decision.allowed
+                  ? `Permission allowed (${decision.duration ?? "once"})`
+                  : "Permission denied"
+              );
             }}
           />
         </div>

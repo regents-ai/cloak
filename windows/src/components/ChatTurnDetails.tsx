@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { CheckCircle2, Circle, Eye, KeyRound, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck } from "lucide-react";
-import { DOOR_ROUTE_META, type NearSignature, type ReviewMessage, type SentRequest } from "../types/cloak";
+import { AlertTriangle, Check, CheckCircle2, Circle, Copy, Eye, KeyRound, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
+import {
+  DOOR_ROUTE_META,
+  type CloudCostEstimate,
+  type NearSignature,
+  type ReviewMessage,
+  type SentRequest,
+  type SurplusTurnReceipt,
+} from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import type { PendingTurn } from "../lib/chatHistory";
 import type { CloudRoute } from "../lib/models";
@@ -258,6 +265,8 @@ function estimatePreSendUsage(
     switch (request.route) {
       case "venice":
         return [0.75, 2.5, "Venice account DIEM/USD credits or Base USDC x402"];
+      case "surplus":
+        return [0.15, 0.6, "Surplus isolated Base USDC or Surplus API key"];
       case "near":
         return [0.6, 2.0, "NEAR AI account credits"];
       case "tempo":
@@ -291,10 +300,12 @@ function RequestSections({
   request,
   sent,
   earlier = [],
+  costEstimate,
 }: {
   request: SentRequest;
   sent: boolean;
   earlier?: ReviewMessage[];
+  costEstimate?: CloudCostEstimate | null;
 }) {
   const preSend = !sent ? estimatePreSendUsage(request, earlier) : null;
   return (
@@ -361,17 +372,39 @@ function RequestSections({
           rows={[
             ["Payment", request.spendingMethod],
             ["Details", request.spendingDetail],
-            ...(preSend
+            ...(costEstimate
               ? ([
-                  ["Est. tokens", `~${preSend.promptTokens.toLocaleString()} prompt tokens`],
-                  ["Est. compute", `${preSend.rangeText} (${preSend.railNote})`],
+                  [
+                    "Est. tokens",
+                    `~${costEstimate.approxInputTokens.toLocaleString()} in · ${costEstimate.typicalReplyMinTokens.toLocaleString()}–${costEstimate.typicalReplyMaxTokens.toLocaleString()} out`,
+                  ],
+                  ["Est. cost", `${costEstimate.displayRange} (${costEstimate.fundingSourceLabel})`],
                 ] as [string, string][])
-              : []),
+              : preSend
+                ? ([
+                    ["Est. tokens", `~${preSend.promptTokens.toLocaleString()} prompt tokens`],
+                    ["Est. compute", `${preSend.rangeText} (${preSend.railNote})`],
+                  ] as [string, string][])
+                : []),
           ]}
         />
-        {preSend && (
+        {costEstimate?.isCapacityWarning && costEstimate.availableCapacityNote && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[7px] px-2.5 py-2 text-[11.5px]"
+            style={{
+              background: "var(--status-amber-bg)",
+              border: "1px solid var(--status-amber-border)",
+              color: "var(--status-amber)",
+            }}
+          >
+            <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{costEstimate.availableCapacityNote}</span>
+          </div>
+        )}
+        {(costEstimate || preSend) && (
           <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            Rough pre-send estimate from outgoing text length; actual billing depends on provider token counts and reply length.
+            Pre-send estimate computed on this PC with zero network calls; actual billing depends on provider token counts and reply length.
           </p>
         )}
       </Section>
@@ -395,7 +428,7 @@ export function ReviewDialog({
   onSend,
   onClose,
 }: {
-  review: { request: SentRequest; earlier: ReviewMessage[] } | null;
+  review: { request: SentRequest; earlier: ReviewMessage[]; costEstimate?: CloudCostEstimate | null } | null;
   stale: boolean;
   busy: boolean;
   onRefresh: () => void;
@@ -405,7 +438,7 @@ export function ReviewDialog({
   return (
     <Modal open={review !== null} title="Review" subtitle={review?.request.destination} onClose={onClose} maxWidth="max-w-xl">
       {review && (
-        <div className="space-y-4">
+        <div className="space-y-3">
           {stale && (
             <div
               role="status"
@@ -420,9 +453,20 @@ export function ReviewDialog({
             </div>
           )}
 
-          <RequestSections request={review.request} sent={false} earlier={review.earlier} />
+          <RequestSections
+            request={review.request}
+            sent={false}
+            earlier={review.earlier}
+            costEstimate={review.costEstimate}
+          />
 
-          <div className="flex items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+          <div
+            className="sticky bottom-0 -mx-5 -mb-5 flex items-center gap-2 px-5 py-3"
+            style={{
+              background: "var(--bg-card)",
+              borderTop: "1px solid var(--border-hairline)",
+            }}
+          >
             <button type="button" className="cloak-btn-secondary" onClick={onClose}>
               Cancel
             </button>
@@ -440,6 +484,101 @@ export function ReviewDialog({
   );
 }
 
+/** Compact Surplus Intelligence routing & savings badge under a reply, with a secret-free mismatch report button. */
+export function SurplusReceiptLine({
+  receipt,
+  onAnnounce,
+}: {
+  receipt: SurplusTurnReceipt;
+  onAnnounce?: (msg: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const copyMismatchReport = async () => {
+    const report = [
+      "=== Regents Cloak · Surplus Model Mismatch Report (Secret-Free) ===",
+      `Requested model: ${receipt.requestedModel ?? "unknown"}`,
+      `Actual model:    ${receipt.actualModel ?? "unknown"}`,
+      `Provider:        ${receipt.provider ?? "unknown"}`,
+      `Provider family: ${receipt.providerFamily ?? "n/a"}`,
+      `Payment scheme:  ${receipt.paymentScheme ?? "api_key"}`,
+      `Request ID:      ${receipt.requestId ?? "n/a"}`,
+      `Cost USD:        ${receipt.costUsd ?? "n/a"}`,
+      "Note: Contains zero prompts, replies, API keys, or private keys.",
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopied(true);
+      onAnnounce?.("Copied secret-free Surplus mismatch report.");
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      onAnnounce?.("Couldn't access clipboard.");
+    }
+  };
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[11.5px]"
+      style={
+        receipt.modelMismatch
+          ? {
+              background: "var(--status-amber-bg)",
+              border: "1px solid var(--status-amber-border)",
+              color: "var(--status-amber)",
+            }
+          : {
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+              color: "var(--text-secondary)",
+            }
+      }
+    >
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        {receipt.modelMismatch ? (
+          <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-blue)" }} />
+        )}
+        <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+          Served by {receipt.provider ?? "Surplus"}
+        </span>
+        {receipt.costUsd !== null && (
+          <span className="tabular-nums">· ${receipt.costUsd}</span>
+        )}
+        {receipt.discountPct !== null && receipt.discountPct > 0 && (
+          <span className="font-semibold" style={{ color: "var(--status-green)" }}>
+            · {Math.round(receipt.discountPct)}% saved
+          </span>
+        )}
+        {receipt.modelMismatch && (
+          <span>
+            · Model mismatch ({receipt.actualModel ?? "different model"} instead of {receipt.requestedModel ?? "requested model"})
+          </span>
+        )}
+      </span>
+      {receipt.modelMismatch && (
+        <button
+          type="button"
+          onClick={() => void copyMismatchReport()}
+          className="cloak-btn-secondary inline-flex items-center gap-1 py-0.5 text-[11px]"
+        >
+          {copied ? (
+            <>
+              <Check aria-hidden="true" className="h-3 w-3" />
+              Copied
+            </>
+          ) : (
+            <>
+              <Copy aria-hidden="true" className="h-3 w-3" />
+              Copy mismatch report
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * What Cloak handed to the provider for one turn. `signature` is the NEAR reply's
  * result; `waiting` is true until the reply comes back. Key it by turn so the
@@ -448,12 +587,14 @@ export function ReviewDialog({
 export function SentDialog({
   request,
   signature,
+  surplusReceipt,
   restoredCount,
   waiting,
   onClose,
 }: {
   request: SentRequest | undefined;
   signature: NearSignature | undefined;
+  surplusReceipt?: SurplusTurnReceipt | null;
   restoredCount?: number;
   waiting: boolean;
   onClose: () => void;
@@ -498,6 +639,32 @@ export function SentDialog({
                   {waiting ? "Waiting" : "None"}
                 </p>
               )}
+            </Section>
+          )}
+
+          {request.route === "surplus" && surplusReceipt && (
+            <Section title="Surplus routing receipt">
+              <DetailRows
+                rows={[
+                  ["Provider", surplusReceipt.provider ?? "Surplus"],
+                  ["Requested", surplusReceipt.requestedModel ?? request.model],
+                  ["Served", surplusReceipt.actualModel ?? surplusReceipt.requestedModel ?? request.model],
+                  ["Payment", surplusReceipt.paymentScheme ?? "api_key"],
+                  ...(surplusReceipt.costUsd !== null
+                    ? [["Cost", `$${surplusReceipt.costUsd}`] as [string, string]]
+                    : []),
+                  ...(surplusReceipt.discountPct !== null
+                    ? [["Savings", `${Math.round(surplusReceipt.discountPct)}% vs list price`] as [string, string]]
+                    : []),
+                  ...(surplusReceipt.requestId
+                    ? [["Request ID", surplusReceipt.requestId] as [string, string]]
+                    : []),
+                  ...(surplusReceipt.routingDecisionMs !== null
+                    ? [["Routing time", `${surplusReceipt.routingDecisionMs} ms`] as [string, string]]
+                    : []),
+                ]}
+                mono
+              />
             </Section>
           )}
 
@@ -552,6 +719,7 @@ export interface ContinueSource {
 const CONTINUE_DETAILS: Record<CloudRoute, string> = {
   near: "Encrypted to sealed, verified hardware. Uses your NEAR key.",
   venice: "Venice promises not to keep your messages. Uses your Venice key.",
+  surplus: "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key.",
   tempo: "Paid from your Tempo wallet.",
   zkapi:
     "Each message uses a fresh pass that can't be linked to your deposit or to each other. Sent through Tor.",

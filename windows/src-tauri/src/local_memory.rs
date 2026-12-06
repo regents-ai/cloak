@@ -271,6 +271,11 @@ pub fn build_local_context_prefix(data_dir: &Path, cfg: &CloakConfig) -> Option<
             sections.push(format!("## Local Memory (MEMORY.md)\n{}", memory_md.trim()));
         }
     }
+    if cfg.local_use_ai_profile
+        && let Some(profile_block) = cloak_core::AiProfileStore::open(data_dir).local_prompt_block()
+    {
+        sections.push(profile_block);
+    }
     if sections.is_empty() {
         return None;
     }
@@ -381,11 +386,35 @@ pub async fn open_local_memory_folder(
     open_folder_in_os(&dir)
 }
 
+pub fn read_memory_pair(data_dir: &Path, cfg: &CloakConfig) -> (String, String) {
+    let snap = snapshot_from_disk(data_dir, cfg);
+    (snap.user_md, snap.memory_md)
+}
+
+pub fn write_memory_pair(
+    data_dir: &Path,
+    cfg: &CloakConfig,
+    user_md: &str,
+    memory_md: &str,
+) -> Result<(), AppError> {
+    let clamped_user = clamp_chars(user_md, USER_MEMORY_LIMIT);
+    let clamped_mem = clamp_chars(memory_md, MEMORY_LIMIT);
+    let local_dir = memories_dir(data_dir);
+    write_memory_files(&local_dir, &clamped_user, &clamped_mem)?;
+    if cfg.local_sync_hermes_memory
+        && let Some(hdir) = hermes_memories_dir()
+    {
+        write_memory_files(&hdir, &clamped_user, &clamped_mem)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_local_context_settings(
     use_memory: Option<bool>,
     sync_hermes: Option<bool>,
     share_machine_info: Option<bool>,
+    use_ai_profile: Option<bool>,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<crate::contract::AppStateSnapshot, AppError> {
@@ -398,6 +427,9 @@ pub async fn set_local_context_settings(
         }
         if let Some(v) = share_machine_info {
             cfg.local_share_machine_info = v;
+        }
+        if let Some(v) = use_ai_profile {
+            cfg.local_use_ai_profile = v;
         }
     });
     runtime.save_config_and_sync(&updated)?;

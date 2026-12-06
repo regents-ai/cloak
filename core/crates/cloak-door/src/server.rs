@@ -13,14 +13,14 @@ use axum::body::{Body, to_bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use chrono::Utc;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
-    CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
-    PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendCostSource, SpendDecision,
-    SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceipt, SpendSnapshot,
-    VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
+    ContextPermissionScope, CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId,
+    PrivacyShield, PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendCostSource,
+    SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceipt,
+    SpendSnapshot, VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -31,6 +31,7 @@ use uuid::Uuid;
 use crate::anthropic::AnthropicBridge;
 use crate::asked::{self, Asked, Memory};
 use crate::cloud::venice_other_model;
+use crate::context_api::{self, ContextBackend};
 use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
@@ -213,6 +214,7 @@ pub struct DoorState {
     inner: Arc<Mutex<DoorInner>>,
     upstream: Arc<dyn UpstreamAdapter>,
     reworder: Arc<OnceLock<Reworder>>,
+    context_backend: Arc<OnceLock<Arc<dyn ContextBackend>>>,
 }
 
 impl DoorState {
@@ -235,7 +237,13 @@ impl DoorState {
             })),
             upstream,
             reworder: Arc::default(),
+            context_backend: Arc::default(),
         }
+    }
+
+    /// Attaches the host-side Local Context API & Personal Permission Center backend once.
+    pub fn set_context_backend(&self, backend: Arc<dyn ContextBackend>) {
+        let _ = self.context_backend.set(backend);
     }
 
     /// Gives the door the rewording model's rewrites, once; the first one given stands.
@@ -545,6 +553,7 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         DoorRoute::Near => "near_unavailable",
         DoorRoute::Venice => "venice_unavailable",
         DoorRoute::Tempo => "tempo_unavailable",
+        DoorRoute::Surplus => "surplus_unavailable",
         DoorRoute::Zkapi => "zkapi_unavailable",
     }
 }
@@ -580,7 +589,7 @@ fn preferred_model(cfg: &CloakConfig, route: DoorRoute) -> Option<&str> {
     match route {
         DoorRoute::Local => Some(cfg.default_model.as_str()),
         DoorRoute::Tempo => Some(picked.unwrap_or(BOUNDLESS_DEFAULT_MODEL)),
-        DoorRoute::Near | DoorRoute::Venice | DoorRoute::Zkapi => picked,
+        DoorRoute::Near | DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::Zkapi => picked,
     }
 }
 
@@ -617,6 +626,12 @@ fn effective_model(
         }),
         DoorRoute::Venice => pick.ok_or_else(|| {
             none_listed("venice_unavailable", "Venice lists no private models right now.")
+        }),
+        DoorRoute::Surplus => pick.ok_or_else(|| {
+            none_listed(
+                "surplus_unavailable",
+                "Surplus Intelligence lists no models right now.",
+            )
         }),
         DoorRoute::Tempo | DoorRoute::Zkapi if anthropic => pick.ok_or_else(|| {
             DoorFailure::new(
@@ -949,7 +964,19 @@ fn router(state: DoorState, side: Side) -> Router {
             }),
         );
     let routes = match side {
-        Side::Host => routes.route("/healthz", get(handle_healthz)),
+        Side::Host => routes
+            .route("/healthz", get(handle_healthz))
+            .route(
+                "/v1/context/capabilities",
+                get(handle_context_capabilities),
+            )
+            .route("/v1/context/profile", get(handle_context_profile))
+            .route("/v1/context/memory", get(handle_context_memory))
+            .route("/v1/context/projects", get(handle_context_projects))
+            .route("/v1/context/search", post(handle_context_search))
+            .route("/v1/context/financial", any(handle_context_financial))
+            .route("/v1/context/publish", any(handle_context_publish))
+            .route("/v1/context/mcp", post(handle_context_mcp)),
         // The Mac's guest door answers the model paths only.
         Side::Guest => routes,
     };
@@ -1268,9 +1295,215 @@ async fn handle_not_found() -> Response {
     DoorFailure::new(
         StatusCode::NOT_FOUND,
         "not_found",
-        "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/messages, and /v1/messages/count_tokens only.",
+        "Cloak answers /healthz, /v1/models, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, and /v1/context/* only.",
     )
     .into_http_response(false)
+}
+
+fn require_context_backend(state: &DoorState) -> Result<Arc<dyn ContextBackend>, DoorFailure> {
+    state.context_backend.get().cloned().ok_or_else(|| {
+        DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "context_api_unavailable",
+            "Local Context API is not attached to this CloakDoor instance.",
+        )
+    })
+}
+
+async fn handle_context_capabilities(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = admit_request(&state, &headers, Side::Host) {
+        return err.into_http_response(false);
+    }
+    context_api::json_ok(context_api::capabilities_json())
+}
+
+async fn handle_context_profile(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    match context_api::authorize_scope(
+        &backend,
+        app.id,
+        &app.name,
+        ContextPermissionScope::ReadAiProfile,
+        "GET /v1/context/profile",
+    )
+    .await
+    {
+        Ok(cats) => {
+            let filter = (!cats.is_empty()).then_some(cats.as_slice());
+            let entries = backend.read_profile(filter);
+            context_api::json_ok(json!({ "entries": entries }))
+        }
+        Err(err) => err.into_http_response(false),
+    }
+}
+
+async fn handle_context_memory(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    match context_api::authorize_scope(
+        &backend,
+        app.id,
+        &app.name,
+        ContextPermissionScope::ReadMemory,
+        "GET /v1/context/memory",
+    )
+    .await
+    {
+        Ok(_) => context_api::json_ok(
+            serde_json::to_value(backend.read_memory()).unwrap_or_else(|_| json!({})),
+        ),
+        Err(err) => err.into_http_response(false),
+    }
+}
+
+async fn handle_context_projects(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    match context_api::authorize_scope(
+        &backend,
+        app.id,
+        &app.name,
+        ContextPermissionScope::ReadProjects,
+        "GET /v1/context/projects",
+    )
+    .await
+    {
+        Ok(_) => context_api::json_ok(json!({ "projects": backend.read_projects() })),
+        Err(err) => err.into_http_response(false),
+    }
+}
+
+async fn handle_context_search(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    let Ok(bytes) = to_bytes(body, 256 * 1024).await else {
+        return DoorFailure::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Search request body too large or unreadable.",
+        )
+        .into_http_response(false);
+    };
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let query = parsed
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let limit = parsed
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(8)
+        .clamp(1, 20) as usize;
+    match context_api::authorize_scope(
+        &backend,
+        app.id,
+        &app.name,
+        ContextPermissionScope::ReadLibraryFiles,
+        &format!("POST /v1/context/search ({query})"),
+    )
+    .await
+    {
+        Ok(_) => context_api::json_ok(json!({ "hits": backend.search_library(&query, limit) })),
+        Err(err) => err.into_http_response(false),
+    }
+}
+
+async fn handle_context_financial(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    if let Ok(backend) = require_context_backend(&state) {
+        let _ = backend.check_permission(
+            app.id,
+            &app.name,
+            ContextPermissionScope::ReadFinancialInfo,
+        );
+    }
+    DoorFailure::new(
+        StatusCode::FORBIDDEN,
+        "permission_forbidden",
+        "Reading financial or wallet info via Local Context API is permanently blocked.",
+    )
+    .into_http_response(false)
+}
+
+async fn handle_context_publish(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    if let Ok(backend) = require_context_backend(&state) {
+        let _ = backend.check_permission(
+            app.id,
+            &app.name,
+            ContextPermissionScope::ExternalPublication,
+        );
+    }
+    DoorFailure::new(
+        StatusCode::FORBIDDEN,
+        "permission_forbidden",
+        "External publication via Local Context API is permanently blocked.",
+    )
+    .into_http_response(false)
+}
+
+async fn handle_context_mcp(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let app = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let backend = match require_context_backend(&state) {
+        Ok(b) => b,
+        Err(err) => return err.into_http_response(false),
+    };
+    let Ok(bytes) = to_bytes(body, 512 * 1024).await else {
+        return DoorFailure::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "MCP request body too large or unreadable.",
+        )
+        .into_http_response(false);
+    };
+    context_api::handle_mcp_jsonrpc(&backend, app.id, &app.name, &bytes).await
 }
 
 async fn process_completion_request(
@@ -1519,6 +1752,12 @@ async fn process_completion_request(
                     SpendFundingKind::WalletPayment,
                     Some(PaymentNetworkId::Base),
                     "venice",
+                    "USDC",
+                ),
+                (DoorRoute::Surplus, _) => (
+                    SpendFundingKind::WalletPayment,
+                    Some(PaymentNetworkId::Base),
+                    "surplus",
                     "USDC",
                 ),
                 (DoorRoute::Near, _) => (
@@ -3093,5 +3332,229 @@ mod tests {
 
         server.shutdown().await;
         local_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn host_context_api_and_mcp_enforce_permissions_and_hard_blocks() {
+        use crate::context_api::{
+            ContextBackend, ContextMemorySnapshot, ContextPermissionDecision, ContextSearchHit,
+        };
+        use cloak_core::{
+            AiProfileCategory, AiProfileEntry, AiProfileEntryStatus, ContextPermissionScope,
+            PermissionCheckOutcome, PermissionDuration, PermissionGrant, ProjectProfile,
+        };
+
+        struct MockContextBackend {
+            allow_prompt: AtomicBool,
+            profile_entries: Vec<AiProfileEntry>,
+        }
+
+        impl ContextBackend for MockContextBackend {
+            fn check_permission(
+                &self,
+                app_id: Uuid,
+                _app_name: &str,
+                scope: ContextPermissionScope,
+            ) -> PermissionCheckOutcome {
+                if scope.is_hard_blocked() {
+                    return PermissionCheckOutcome::HardBlocked {
+                        reason: format!("{} is permanently blocked.", scope.title()),
+                    };
+                }
+                if scope == ContextPermissionScope::ReadProjects {
+                    return PermissionCheckOutcome::Allowed {
+                        grant: PermissionGrant {
+                            id: Uuid::new_v4(),
+                            app_id,
+                            app_name: "Codex".to_string(),
+                            scope,
+                            duration: PermissionDuration::OneHour,
+                            granted_at: Utc::now(),
+                            expires_at: None,
+                            remaining_uses: None,
+                            allowed_profile_categories: Vec::new(),
+                        },
+                    };
+                }
+                PermissionCheckOutcome::NeedsPrompt
+            }
+
+            fn prompt_user<'a>(
+                &'a self,
+                _app_id: Uuid,
+                _app_name: &'a str,
+                _scope: ContextPermissionScope,
+                _detail: &'a str,
+            ) -> BoxFuture<'a, ContextPermissionDecision> {
+                let allowed = self.allow_prompt.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    ContextPermissionDecision {
+                        allowed,
+                        duration: allowed.then_some(PermissionDuration::Once),
+                        allowed_profile_categories: vec![AiProfileCategory::HowIWork],
+                    }
+                })
+            }
+
+            fn record_grant_and_consume(
+                &self,
+                _app_id: Uuid,
+                _app_name: &str,
+                _scope: ContextPermissionScope,
+                decision: &ContextPermissionDecision,
+            ) -> Result<Vec<AiProfileCategory>, String> {
+                Ok(decision.allowed_profile_categories.clone())
+            }
+
+            fn record_denial(
+                &self,
+                _app_id: Uuid,
+                _app_name: &str,
+                _scope: ContextPermissionScope,
+                _detail: &str,
+            ) {
+            }
+
+            fn read_profile(
+                &self,
+                allowed_categories: Option<&[AiProfileCategory]>,
+            ) -> Vec<AiProfileEntry> {
+                self.profile_entries
+                    .iter()
+                    .filter(|e| {
+                        allowed_categories.is_none_or(|cats| cats.contains(&e.category))
+                    })
+                    .cloned()
+                    .collect()
+            }
+
+            fn read_memory(&self) -> ContextMemorySnapshot {
+                ContextMemorySnapshot {
+                    user_md: "User likes Rust.".to_string(),
+                    memory_md: "Cloak 0.7.0 parity.".to_string(),
+                }
+            }
+
+            fn read_projects(&self) -> Vec<ProjectProfile> {
+                Vec::new()
+            }
+
+            fn search_library(&self, query: &str, _limit: usize) -> Vec<ContextSearchHit> {
+                vec![ContextSearchHit {
+                    path: "notes/spec.md".to_string(),
+                    title: "Spec".to_string(),
+                    snippet: format!("Matched {query}"),
+                }]
+            }
+        }
+
+        let now = Utc::now();
+        let backend = Arc::new(MockContextBackend {
+            allow_prompt: AtomicBool::new(false),
+            profile_entries: vec![
+                AiProfileEntry {
+                    id: Uuid::new_v4(),
+                    category: AiProfileCategory::HowIWork,
+                    text: "Write concise Rust.".to_string(),
+                    status: AiProfileEntryStatus::Approved,
+                    source: "manual".to_string(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                AiProfileEntry {
+                    id: Uuid::new_v4(),
+                    category: AiProfileCategory::AboutMe,
+                    text: "Private bio.".to_string(),
+                    status: AiProfileEntryStatus::Approved,
+                    source: "manual".to_string(),
+                    created_at: now,
+                    updated_at: now,
+                },
+            ],
+        });
+
+        let state = DoorState::new(
+            CloakConfig::default(),
+            SpendLedger::in_memory(),
+            Arc::new(MockUpstream::new()),
+        );
+        state.set_context_backend(backend.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Capabilities endpoint works with valid bearer key
+        let caps = client
+            .get(format!("{}/v1/context/capabilities", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(caps.status(), 200);
+        let caps_body = caps.text().await.unwrap();
+        assert!(caps_body.contains("cloak_get_profile"));
+        assert!(caps_body.contains("read_financial_info"));
+
+        // 2. Hard-blocked endpoints ALWAYS return 403 permission_forbidden
+        for path in ["/v1/context/financial", "/v1/context/publish"] {
+            let resp = client
+                .get(format!("{}{path}", server.base_url()))
+                .header("Authorization", format!("Bearer {key}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403);
+            let txt = resp.text().await.unwrap();
+            assert!(txt.contains("permission_forbidden"), "{txt}");
+        }
+
+        // 3. Unapproved prompt fails closed (403 permission_denied)
+        let denied = client
+            .get(format!("{}/v1/context/profile", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+        assert!(denied.text().await.unwrap().contains("permission_denied"));
+
+        // 4. Approved prompt returns ONLY the allowed category (`HowIWork`, not `AboutMe`)
+        backend.allow_prompt.store(true, Ordering::SeqCst);
+        let allowed = client
+            .get(format!("{}/v1/context/profile", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), 200);
+        let profile_txt = allowed.text().await.unwrap();
+        assert!(profile_txt.contains("Write concise Rust."));
+        assert!(!profile_txt.contains("Private bio."));
+
+        // 5. MCP Streamable HTTP endpoint (`tools/list` + `tools/call`)
+        let mcp_list = client
+            .post(format!("{}/v1/context/mcp", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_list.status(), 200);
+        assert!(mcp_list.text().await.unwrap().contains("cloak_search_library"));
+
+        let mcp_call = client
+            .post(format!("{}/v1/context/mcp", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cloak_search_library","arguments":{"query":"surplus"}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mcp_call.status(), 200);
+        let mcp_body = mcp_call.text().await.unwrap();
+        assert!(mcp_body.contains("Matched surplus"), "{mcp_body}");
+
+        server.shutdown().await;
     }
 }

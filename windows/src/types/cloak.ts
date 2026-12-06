@@ -5,7 +5,7 @@ export type SecurityProfile = "localOnly" | "anonCloud" | "privateCloud";
 export type FirewallPreset = "standard" | "strict" | "paranoid";
 export type FirewallLevel = "standard" | "strict" | "paranoid" | "custom";
 export type FirewallRewriteMode = "review" | "automatic" | "off";
-export type DoorRoute = "local" | "near" | "venice" | "tempo" | "zkapi";
+export type DoorRoute = "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 
 export interface FirewallSettingsSnapshot {
@@ -121,7 +121,7 @@ export interface SpendSnapshot {
   recentReceipts: SpendReceiptDto[];
 }
 
-export type ProjectRoutePreference = "keepCurrent" | "local" | "near" | "venice" | "tempo" | "zkapi";
+export type ProjectRoutePreference = "keepCurrent" | "local" | "near" | "venice" | "tempo" | "surplus" | "zkapi";
 
 export interface ProjectProfileDto {
   id: string;
@@ -213,6 +213,20 @@ export interface AppStateSnapshot {
   platform: "windows" | "macos" | "linux";
   /** The person opted into withdrawing the zkAPI deposit 3 days before it expires (row 130). */
   autoWithdrawBeforeExpiry: boolean;
+  /** Surplus Intelligence routing & payment preferences (macOS 0.7.x parity). */
+  surplusPrivacyLevel?: SurplusPrivacyLevel;
+  surplusRequireZdr?: boolean;
+  surplusTrustedOnly?: boolean;
+  surplusRouteObjective?: SurplusRouteObjective;
+  surplusMinDiscountPct?: number | null;
+  surplusProviderPin?: string | null;
+  surplusMaxTurnMicroUSD?: number;
+  surplusPreferPermit2Upto?: boolean;
+  surplusUncertainPayment?: SurplusPaymentGuard | null;
+  /** Inject approved Portable AI Profile categories into Local AI chats only (never cloud). */
+  localUseAiProfile?: boolean;
+  /** Highest-priority credit glance for the tray header. */
+  trayCreditGlance?: CloudCreditGlance | null;
 }
 
 export interface DetectedCodingTool {
@@ -386,7 +400,13 @@ export interface ReviewMessage {
 
 /** The exact request a cloud turn would send (`review_chat_turn`), or why the secret scan stops it. */
 export type ChatTurnReview =
-  | { state: "ready"; request: SentRequest; earlier: ReviewMessage[]; fingerprint: string }
+  | {
+      state: "ready";
+      request: SentRequest;
+      earlier: ReviewMessage[];
+      fingerprint: string;
+      costEstimate?: CloudCostEstimate | null;
+    }
   | { state: "blocked"; reason: string };
 
 export interface RagCitationDto {
@@ -430,6 +450,8 @@ export interface ChatTurnResponse {
   timestamp: string;
   citations?: RagCitationDto[];
   attestationSummary?: string | null;
+  surplusReceipt?: SurplusTurnReceipt | null;
+  usageReceipt?: CloudUsageReceipt | null;
 }
 
 /** A tool the agent started using, for its task's steps (`start_agent_task`). */
@@ -564,6 +586,7 @@ export interface RagHitDto {
 export interface ProviderCredentialsStatusDto {
   hasNearKey: boolean;
   hasVeniceKey: boolean;
+  hasSurplusKey?: boolean;
   nearSidecarAvailable: boolean;
   nearSidecarPath: string | null;
   senderSidecarAvailable: boolean;
@@ -605,7 +628,7 @@ export interface VeniceConnectionCheckDto {
   summary: string;
 }
 
-export type VaultWalletKind = "tempo" | "venice" | "arc" | "zkapi";
+export type VaultWalletKind = "tempo" | "venice" | "surplus" | "arc" | "zkapi";
 
 export interface VaultWalletDto {
   id: string;
@@ -640,6 +663,7 @@ export const VAULT_WALLET_KIND_META: Record<
 > = {
   tempo: { label: "Tempo", asset: "USDC.e on Tempo" },
   venice: { label: "Venice", asset: "USDC on Base" },
+  surplus: { label: "Surplus", asset: "USDC on Base (isolated)" },
   arc: { label: "Arc", asset: "USDC on Arc Mainnet" },
   zkapi: { label: "zkAPI", asset: "ETH on Ethereum Mainnet" },
 };
@@ -1433,6 +1457,7 @@ export const DOOR_ROUTE_META: Record<DoorRoute, { label: string; shortLabel: str
   near: { label: "NEAR TEE", shortLabel: "NEAR" },
   venice: { label: "Direct Venice", shortLabel: "Venice" },
   tempo: { label: "Boundless Tempo", shortLabel: "Boundless" },
+  surplus: { label: "Surplus", shortLabel: "Surplus" },
   zkapi: { label: "zkAPI", shortLabel: "zkAPI" },
 };
 
@@ -1445,9 +1470,9 @@ export function routeAllowedInProfile(
   return profile === "privateCloud";
 }
 
-/** Whether a chat message to `route` is reworded on this PC before it leaves: zkAPI, Venice and Boundless (`DoorRoute::rewords`). */
+/** Whether a chat message to `route` is reworded on this PC before it leaves: zkAPI, Venice, Boundless, and Surplus (`DoorRoute::rewords`). */
 export function routeRewords(route: DoorRoute): boolean {
-  return route === "zkapi" || route === "venice" || route === "tempo";
+  return route === "zkapi" || route === "venice" || route === "tempo" || route === "surplus";
 }
 
 /** Prompt rewriting can't be turned off, nor a message sent as written: the zkAPI only profile (`enforcesPromptRewriting`). */
@@ -1733,4 +1758,275 @@ export type VerifyReceiptBundleResultDto = { fileName: string } & (
 export interface ExpiryTestAlertResultDto {
   ok: boolean;
   message: string;
+}
+
+// ---------------------------------------------------------------------------
+// macOS 0.7.1 Parity DTOs (Surplus Intelligence, Cost Estimates, Tray Glance,
+// Private Inbox, Portable AI Profile, Knowledge History, Secret Firewall Demo,
+// Unified Activity, Personal Permission Center & Floating Permission HUD)
+// ---------------------------------------------------------------------------
+
+export type SurplusPrivacyLevel = "default" | "standard" | "private" | "confidential";
+export type SurplusRouteObjective = "balanced" | "cheapest" | "fastest";
+export type SurplusPaymentScheme = "exact" | "upto";
+
+export interface SurplusPaymentGuard {
+  address: string | null;
+  beforeUsdcMicroUsd: number | null;
+  amountMicroUsd: number;
+  expiresAtUnix: number;
+  checkedUnchanged: boolean;
+}
+
+export interface SurplusTurnReceipt {
+  requestedModel: string | null;
+  actualModel: string | null;
+  provider: string | null;
+  providerFamily: string | null;
+  requestId: string | null;
+  marketplaceAttempts: number | null;
+  routingDecisionMs: number | null;
+  buyerCostMicroUsd: number | null;
+  listCostMicroUsd: number | null;
+  costUsd: string | null;
+  discountPct: number | null;
+  paymentScheme: SurplusPaymentScheme | null;
+  adaptedParams: string | null;
+  modelMismatch: boolean;
+}
+
+export interface SurplusCatalogModel {
+  id: string;
+  displayName: string;
+  providerFamily: string;
+  listInputUsdPerMtok: number | null;
+  listOutputUsdPerMtok: number | null;
+  surplusInputUsdPerMtok: number | null;
+  surplusOutputUsdPerMtok: number | null;
+  discountPct: number | null;
+  zdrSupported: boolean;
+  minPrivacy: string | null;
+  contextLength: number | null;
+}
+
+export interface SurplusUpstreamProvider {
+  id: string;
+  name: string;
+  trusted: boolean;
+  zdr: boolean;
+  privacyLevel: string | null;
+}
+
+export interface SurplusProviderCatalog {
+  zdrRoutingAvailable: boolean;
+  minPrivacyAvailable: boolean;
+  providers: SurplusUpstreamProvider[];
+}
+
+export interface SurplusPermit2Status {
+  address: string;
+  usdcBalanceMicroUsd: number;
+  ethBalanceWei: string;
+  allowanceMicroUsd: number;
+  approved: boolean;
+}
+
+export interface SurplusRouteProbeResult {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  receipt: SurplusTurnReceipt | null;
+  summary: string;
+}
+
+export interface SurplusSettingsPatchDto {
+  privacyLevel?: SurplusPrivacyLevel;
+  requireZdr?: boolean;
+  trustedOnly?: boolean;
+  routeObjective?: SurplusRouteObjective;
+  minDiscountPct?: number | null;
+  providerPin?: string | null;
+  maxTurnMicroUSD?: number;
+  preferPermit2Upto?: boolean;
+}
+
+export interface CloudCostEstimate {
+  route: DoorRoute;
+  model: string;
+  approxInputTokens: number;
+  typicalReplyMinTokens: number;
+  typicalReplyMaxTokens: number;
+  lowMicroUSD: number | null;
+  highMicroUSD: number | null;
+  fundingSourceLabel: string;
+  availableCapacityNote: string | null;
+  isCapacityWarning: boolean;
+  displayRange: string;
+}
+
+export interface CloudUsageReceipt {
+  fundingKind: "wallet_payment" | "account_credit";
+  costSource: "reported" | "estimated" | "unknown";
+  status: "settled" | "estimated" | "unresolved";
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  totalTokens?: number | null;
+  computeValueMicroUSD?: number | null;
+  diemCreditsMicroUSD?: number | null;
+  usdCreditsMicroUSD?: number | null;
+  ethSpentGwei?: number | null;
+  railLabel?: string | null;
+  note?: string | null;
+}
+
+export interface CloudCreditGlance {
+  kind: "zkapiExpiry" | "veniceDiem" | "veniceKey" | "ready" | string;
+  tone: "green" | "amber" | "red" | "neutral";
+  headline: string;
+  detail: string;
+  actionLabel: string | null;
+}
+
+export interface CloudActivityExportDto {
+  filename: string;
+  mimeType: string;
+  content: string;
+}
+
+export type PrivateInboxSource =
+  | "note"
+  | "clipboard"
+  | "file"
+  | "pdf"
+  | "image_ocr"
+  | "audio_transcript";
+export type PrivateInboxStatus = "inbox" | "triaged" | "archived";
+
+export interface PrivateInboxItem {
+  id: string;
+  title: string;
+  content: string;
+  source: PrivateInboxSource;
+  sourceLabel: string | null;
+  status: PrivateInboxStatus;
+  promotedTo: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AiProfileCategory =
+  | "about_me"
+  | "how_i_work"
+  | "my_projects"
+  | "what_ive_learned"
+  | "my_instructions";
+export type AiProfileEntryStatus = "approved" | "pending";
+
+export const AI_PROFILE_CATEGORIES: Array<{
+  id: AiProfileCategory;
+  title: string;
+  hint: string;
+}> = [
+  { id: "about_me", title: "About Me", hint: "Role, background, and domain expertise." },
+  { id: "how_i_work", title: "How I Work", hint: "Communication style, tools, and formatting preferences." },
+  { id: "my_projects", title: "My Projects", hint: "Active workstreams, repos, and long-term goals." },
+  { id: "what_ive_learned", title: "What I've Learned", hint: "Notes, principles, and reusable references." },
+  { id: "my_instructions", title: "My Instructions", hint: "Standing rules for Local AI responses." },
+];
+
+export interface AiProfileEntry {
+  id: string;
+  category: AiProfileCategory;
+  text: string;
+  status: AiProfileEntryStatus;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiProfileData {
+  enabledCategories: AiProfileCategory[];
+  entries: AiProfileEntry[];
+}
+
+export type KnowledgeSnapshotKind = "memory" | "profile" | "inbox" | "projects" | "combined";
+
+export interface KnowledgeSnapshotMeta {
+  id: string;
+  kind: KnowledgeSnapshotKind;
+  label: string;
+  sha256: string;
+  byteLen: number;
+  createdAt: string;
+}
+
+export interface SecretFirewallDemoResult {
+  secretBlocked: boolean;
+  bytesSent: number;
+  detectedSecretKinds: string[];
+  samplePiiInput: string;
+  maskedPiiOutput: string;
+  restoredPiiOutput: string;
+  piiRoundtripExact: boolean;
+  shieldedEntityCount: number;
+  summary: string;
+}
+
+export interface UnifiedActivityEntryDto {
+  id: string;
+  timestamp: string;
+  source: "door" | "permission" | "spend" | string;
+  actor: string;
+  status: string;
+  title: string;
+  detail: string;
+  costText?: string | null;
+}
+
+export type ContextPermissionScope =
+  | "read_library_files"
+  | "read_ai_profile"
+  | "read_memory"
+  | "read_projects"
+  | "read_financial_info"
+  | "external_publication";
+
+export type PermissionDuration = "once" | "one_hour" | "until_revoked";
+
+export interface PermissionGrant {
+  id: string;
+  appId: string;
+  appName: string;
+  scope: ContextPermissionScope;
+  duration: PermissionDuration;
+  grantedAt: string;
+  expiresAt: string | null;
+  remainingUses: number | null;
+  allowedProfileCategories: AiProfileCategory[];
+}
+
+export interface PermissionAuditEntry {
+  id: string;
+  timestamp: string;
+  appId: string;
+  appName: string;
+  scope: ContextPermissionScope;
+  decision: "allowed" | "denied" | "hard_blocked" | "timed_out" | "revoked" | string;
+  detail: string;
+}
+
+export interface ContextPermissionPrompt {
+  promptId: string;
+  appId: string;
+  appName: string;
+  scope: ContextPermissionScope;
+  scopeTitle: string;
+  detail: string;
+  timeoutSeconds: number;
+}
+
+export interface ContextPermissionDecision {
+  allowed: boolean;
+  duration: PermissionDuration | null;
+  allowedProfileCategories: AiProfileCategory[];
 }
