@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { Check, Copy, FileText, Image as ImageIcon, X } from "lucide-react";
+import { AudioWaveform, Check, Copy, FileText, Film, Image as ImageIcon, X } from "lucide-react";
 import type { ChatAttachment, ChatAttachmentKind } from "../types/cloak";
 import { Modal } from "./Controls";
 
@@ -56,7 +56,7 @@ function base64Of(blob: Blob): Promise<string> {
 }
 
 /**
- * A file or photo on a message, or waiting to be sent with the next one.
+ * A file, photo or recording on a message, or waiting to be sent with the next one.
  * While Cloak holds its contents in memory, clicking opens a preview (`ChatView.swift:1746`).
  */
 export function AttachmentChip({
@@ -71,7 +71,7 @@ export function AttachmentChip({
   truncated: boolean;
   kind?: ChatAttachmentKind;
   detail?: string | null;
-  /** The file with its text or base64 photo; missing once Cloak no longer holds it. */
+  /** The file with its text, transcript or base64 photo; missing once Cloak no longer holds it. */
   file: ChatAttachment | undefined;
   onRemove?: () => void;
 }) {
@@ -109,6 +109,10 @@ export function AttachmentChip({
             />
           ) : effectiveKind === "image" ? (
             <ImageIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+          ) : effectiveKind === "audio" ? (
+            <AudioWaveform aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+          ) : effectiveKind === "video" ? (
+            <Film aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
           ) : (
             <FileText aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color: "var(--text-muted)" }} />
           )}

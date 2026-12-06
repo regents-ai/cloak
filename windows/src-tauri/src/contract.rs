@@ -914,9 +914,13 @@ pub enum ChatAttachmentKind {
     Pdf,
     Document,
     Image,
+    /// A recording, carried as its transcript.
+    Audio,
+    /// A video, carried as the transcript of its sound track.
+    Video,
 }
 
-/// A local file or image attached to a Chat message, read strictly on this PC
+/// A local file, image or recording attached to a Chat message, read strictly on this PC
 /// (`read_chat_attachment`). Its contents go only to a Local AI chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -929,7 +933,7 @@ pub struct ChatAttachment {
     pub truncated: bool,
     #[serde(default)]
     pub kind: ChatAttachmentKind,
-    /// Optional human-readable detail (e.g. `"3 pages"`, `"640×480"`, `"DOCX"`).
+    /// Optional human-readable detail (e.g. `"3 pages"`, `"640×480"`, `"DOCX"`, `"4m 12s · Transcript"`).
     #[serde(default)]
     pub detail: Option<String>,
     /// In-memory base64 image payload for Local AI vision models only (never saved to SQLite).
