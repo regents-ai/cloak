@@ -8,8 +8,8 @@
 
 use cloak_core::control::Reason;
 pub use cloak_core::{
-    BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort, SmartPrivatePreset,
-    VenicePays,
+    BridgeAsset, FreeMemory, NeuralPiiStatus, NeuralPiiStatusSnapshot, ProofFreshness,
+    RagIndexSize, ResponseEffort, SmartPrivatePreset, VenicePays,
 };
 use cloak_core::{
     AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary,
@@ -340,6 +340,8 @@ pub struct FirewallRulePatch {
     #[serde(alias = "tripwireHUD")]
     pub tripwire_hud: Option<bool>,
     pub mask_entities: Option<bool>,
+    #[serde(alias = "neuralPII")]
+    pub neural_pii: Option<bool>,
     #[serde(alias = "neuralPIIFailurePolicyIsBlock")]
     pub neural_pii_failure_policy_is_block: Option<bool>,
     pub spend_guard_enabled: Option<bool>,
@@ -359,6 +361,7 @@ impl From<FirewallRulePatch> for cloak_core::FirewallRulePatch {
             block_secrets: p.block_secrets,
             tripwire_hud: p.tripwire_hud,
             mask_entities: p.mask_entities,
+            neural_pii: p.neural_pii,
             neural_pii_failure_policy_is_block: p.neural_pii_failure_policy_is_block,
             spend_guard_enabled: p.spend_guard_enabled,
             rewrite_mode: p.rewrite_mode.map(Into::into),
@@ -692,6 +695,10 @@ pub struct AppStateSnapshot {
     pub chat_models: BTreeMap<DoorRoute, String>,
     pub private_words: String,
     pub local_voice_auto_speak: bool,
+    /// Use the downloaded offline Supertonic 3 neural voice for read-aloud (`docs/windows-plan.md` row 36).
+    pub local_use_downloaded_voice: bool,
+    /// Enable on-device Smart masking (`NewmeanPII`, `docs/windows-plan.md` row 42).
+    pub neural_pii: bool,
     /// How long local models that read it think before answering.
     pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
@@ -1095,6 +1102,10 @@ pub struct ChatTurnRequest {
     pub attachments: Vec<ChatAttachment>,
     #[serde(default)]
     pub allow_scrub_and_send: bool,
+    /// Explicitly allow a single turn to proceed regex-only when Smart masking (`NewmeanPII`)
+    /// is enabled in Block mode but unavailable (`docs/windows-plan.md` row 22).
+    #[serde(default)]
+    pub allow_degraded_neural: bool,
     /// Search the approved folders for notes to send with this turn.
     pub use_rag: bool,
     /// The chat was continued from a local chat; local notes stay on this PC.
@@ -1130,10 +1141,17 @@ pub enum ChatTurnReviewDto {
         fingerprint: String,
         /// Zero-network pre-send cost estimate (excluded from `fingerprint`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        cost_estimate: Option<CloudCostEstimate>,
+        cost_estimate: Option<Box<CloudCostEstimate>>,
+        /// Set when Smart masking was unavailable and the request fell back to regex-only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        degraded_privacy_reason: Option<String>,
     },
-    /// The secret scan stops the turn before anything leaves this PC.
-    Blocked { reason: String },
+    /// The secret scan or Smart masking fail-closed policy stops the turn before anything leaves.
+    Blocked {
+        reason: String,
+        #[serde(default)]
+        neural_pii_blocked: bool,
+    },
 }
 
 /// Minimal line-cited local RAG reference attached to a Chat turn.
@@ -1202,6 +1220,12 @@ pub struct ChatTurnResponse {
     pub surplus_receipt: Option<SurplusTurnReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_receipt: Option<CloudUsageReceipt>,
+    /// True when blocked because Smart masking (`NewmeanPII`) is enabled in Block mode and unavailable.
+    #[serde(default)]
+    pub neural_pii_blocked: bool,
+    /// Non-empty when Smart masking was unavailable and this turn proceeded in regex-only mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded_privacy_reason: Option<String>,
 }
 
 /// The details of a NEAR response signature Cloak verified.

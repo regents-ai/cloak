@@ -1,0 +1,46 @@
+name: Windows Funds Verification (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Verification mode (preflight = $0 read-only RPC + Windows Rust Funds suites)"
+        required: true
+        default: "preflight"
+        type: choice
+        options:
+          - preflight
+
+permissions:
+  contents: read
+
+jobs:
+  windows-funds-preflight:
+    name: Windows Funds Preflight (Rows 77–82, 132)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core -> core/target
+            windows/src-tauri -> windows/src-tauri/target
+
+      - name: Run Windows Funds preflight harness ($0 read-only)
+        shell: pwsh
+        run: |
+          .\windows\scripts\verify-funds-live.ps1 -Mode preflight -OutputPath .\windows-funds-preflight-proof.json
+          Get-Content .\windows-funds-preflight-proof.json
+
+      - name: Upload redacted preflight proof artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-funds-preflight-proof
+          path: windows-funds-preflight-proof.json
+          retention-days: 14

@@ -19,7 +19,7 @@ import { cloakIpc } from "./ipc";
 /** What a failed turn needs to ask the same question again. */
 export type ChatResend = Pick<
   ChatTurnRequest,
-  "route" | "model" | "prompt" | "wording" | "allowScrubAndSend" | "attachments" | "pays"
+  "route" | "model" | "prompt" | "wording" | "allowScrubAndSend" | "allowDegradedNeural" | "attachments" | "pays"
 >;
 
 /** A file or image attached to a sent message, as saved: metadata only, never its text or pixels. */
@@ -84,6 +84,10 @@ export interface ChatMessage {
   /** How a Venice message was paid; the chat keeps what its first Venice turn used. */
   pays?: VenicePays;
   blocked?: boolean;
+  /** True when blocked because Smart masking (`NewmeanPII`) is unavailable in Block mode. */
+  neuralPiiBlocked?: boolean;
+  /** Non-empty when Smart masking was unavailable and this reply ran regex-only. */
+  degradedPrivacyReason?: string | null;
   secretKinds?: string[];
   entitiesMasked?: number;
   costMicroUsd?: number;

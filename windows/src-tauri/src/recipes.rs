@@ -141,9 +141,13 @@ pub fn recipe_review(
     )
     .map_err(noted("recipes", UNPREPARED))?;
     let mut aliases = RedactionMap::new();
-    let protected =
-        PrivacyShield::protect_request_json(&body, &mut aliases, &cfg.privacy_shield_policy())
-            .map_err(|e| e.to_string())?;
+    let protected = PrivacyShield::protect_request_json_with_neural(
+        &body,
+        &mut aliases,
+        &cfg.privacy_shield_policy(),
+        Some(runtime.neural_pii.as_ref()),
+    )
+    .map_err(|e| e.to_string())?;
     let wire = protected.data;
     let value: Value = serde_json::from_slice(&wire).map_err(noted("recipes", UNPREPARED))?;
     let id = Uuid::new_v4();

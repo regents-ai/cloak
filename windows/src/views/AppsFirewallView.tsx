@@ -37,6 +37,7 @@ import {
   type FirewallPreset,
   type FirewallRewriteMode,
   type FirewallRulePatch,
+  type NeuralPiiStatusSnapshot,
   type Phase3RuntimeStatusDto,
   type SpendPolicyPatch,
   type WireOutcome,
@@ -209,6 +210,70 @@ export function AppsFirewallView({
   const [doorModelDraft, setDoorModelDraft] = useState(state.doorModel);
   const [confirmingLedgerReset, setConfirmingLedgerReset] = useState(false);
   const closeLedgerReset = useCallback(() => setConfirmingLedgerReset(false), []);
+
+  // On-device Smart masking (NewmeanPII, row 42)
+  const [neuralStatus, setNeuralStatus] = useState<NeuralPiiStatusSnapshot | null>(null);
+  const [neuralBusy, setNeuralBusy] = useState(false);
+  const [neuralError, setNeuralError] = useState<string | null>(null);
+
+  const refreshNeuralStatus = useCallback(async () => {
+    try {
+      const snap = await cloakIpc.getNeuralPiiStatus();
+      setNeuralStatus(snap);
+    } catch {
+      // Keep last known status.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshNeuralStatus();
+  }, [refreshNeuralStatus, state.neuralPii]);
+
+  const handleToggleNeuralPii = async (enabled: boolean) => {
+    setNeuralError(null);
+    if (enabled && neuralStatus && !neuralStatus.isInstalledOnDisk) {
+      await handleDownloadNeuralPii();
+      return;
+    }
+    try {
+      await onUpdateRule({ neuralPii: enabled });
+      await refreshNeuralStatus();
+      onAnnounce(enabled ? "Smart masking enabled" : "Smart masking turned off");
+    } catch (err) {
+      setNeuralError(refusalText(err));
+    }
+  };
+
+  const handleDownloadNeuralPii = async () => {
+    setNeuralBusy(true);
+    setNeuralError(null);
+    try {
+      const snap = await cloakIpc.downloadNeuralPiiModel();
+      setNeuralStatus(snap);
+      await onRefreshAll();
+      onAnnounce("Smart masking model downloaded and loaded");
+    } catch (err) {
+      setNeuralError(refusalText(err));
+      await refreshNeuralStatus();
+    } finally {
+      setNeuralBusy(false);
+    }
+  };
+
+  const handleRemoveNeuralPii = async () => {
+    setNeuralBusy(true);
+    setNeuralError(null);
+    try {
+      const snap = await cloakIpc.removeNeuralPiiModel();
+      setNeuralStatus(snap);
+      await onRefreshAll();
+      onAnnounce("Removed Smart masking model");
+    } catch (err) {
+      setNeuralError(refusalText(err));
+    } finally {
+      setNeuralBusy(false);
+    }
+  };
 
   useEffect(() => {
     setPrivateWordsDraft(state.privateWords);
@@ -1493,6 +1558,127 @@ export function AppsFirewallView({
               checked={fw.maskEntities}
               onChange={(v) => void onUpdateRule({ maskEntities: v })}
             />
+
+            {fw.maskEntities && (
+              <div
+                className="py-3 space-y-2.5"
+                style={{ borderTop: "1px solid var(--border-hairline)" }}
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-[13px] font-medium">Smart masking (on-device neural NER)</p>
+                    <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      Runs a pure-C quantized transformer ({neuralStatus?.formattedSize ?? "12.1 MB"}, Apache-2.0) locally on CPU to mask people, companies, phone numbers, street addresses, IDs, financial accounts, and dates of birth. Downloaded only when you choose.
+                    </p>
+                  </div>
+                  <Switch
+                    label="Smart masking (on-device neural NER)"
+                    checked={Boolean(state.neuralPii)}
+                    disabled={neuralBusy}
+                    onChange={(next) => void handleToggleNeuralPii(next)}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {neuralBusy || neuralStatus?.status.state === "downloading" ? (
+                      <StatusPill tone="amber">Downloading…</StatusPill>
+                    ) : neuralStatus?.status.state === "loading" ? (
+                      <StatusPill tone="amber">Loading…</StatusPill>
+                    ) : neuralStatus?.status.state === "ready" ? (
+                      <StatusPill tone={state.neuralPii ? "green" : "neutral"}>
+                        {state.neuralPii ? "On · Ready" : "Installed · Off"}
+                      </StatusPill>
+                    ) : neuralStatus?.status.state === "installed" ? (
+                      <StatusPill tone="neutral">Installed · Off</StatusPill>
+                    ) : neuralStatus?.status.state === "failed" ? (
+                      <StatusPill tone="red">Failed</StatusPill>
+                    ) : (
+                      <StatusPill tone="neutral">Not downloaded</StatusPill>
+                    )}
+                    {neuralStatus?.buildInfo && (
+                      <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        NewmeanPII v{neuralStatus.modelVersion} · {neuralStatus.buildInfo}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(!neuralStatus || neuralStatus.status.state === "notDownloaded") && (
+                      <button
+                        type="button"
+                        disabled={neuralBusy}
+                        onClick={() => void handleDownloadNeuralPii()}
+                        className="cloak-btn-secondary"
+                      >
+                        Download {neuralStatus?.formattedSize ?? "12.1 MB"}
+                      </button>
+                    )}
+                    {neuralStatus?.status.state === "failed" && (
+                      <button
+                        type="button"
+                        disabled={neuralBusy}
+                        onClick={() => void handleDownloadNeuralPii()}
+                        className="cloak-btn-secondary"
+                      >
+                        Try Again
+                      </button>
+                    )}
+                    {neuralStatus?.isInstalledOnDisk && (
+                      <button
+                        type="button"
+                        disabled={neuralBusy}
+                        onClick={() => void handleRemoveNeuralPii()}
+                        className="cloak-btn-secondary"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {(neuralError || neuralStatus?.status.state === "failed") && (
+                  <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+                    {neuralError ??
+                      (neuralStatus?.status.state === "failed" ? neuralStatus.status.message : "")}
+                  </p>
+                )}
+
+                {state.neuralPii && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] px-3 py-2.5"
+                    style={{
+                      background: "var(--bg-card-subtle)",
+                      border: "1px solid var(--border-hairline)",
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <label htmlFor="neural-pii-failure-policy" className="text-[12.5px] font-medium block">
+                        When Smart masking is unavailable
+                      </label>
+                      <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                        {fw.neuralPiiFailurePolicyIsBlock
+                          ? "Block cloud requests until the model is ready (fail-closed default)."
+                          : "Use basic regex checks and tag Connected Apps responses with X-Cloak-Privacy-Mode: degraded-regex-only."}
+                      </p>
+                    </div>
+                    <select
+                      id="neural-pii-failure-policy"
+                      value={fw.neuralPiiFailurePolicyIsBlock ? "block" : "degrade"}
+                      onChange={(e) =>
+                        void onUpdateRule({
+                          neuralPiiFailurePolicyIsBlock: e.target.value === "block",
+                        })
+                      }
+                      className="cloak-input"
+                    >
+                      <option value="block">Block cloud requests</option>
+                      <option value="degrade">Use basic checks</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div
               className="flex flex-wrap items-center justify-between gap-3 py-3"

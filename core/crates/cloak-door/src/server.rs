@@ -17,10 +17,10 @@ use axum::routing::{any, get, post};
 use chrono::Utc;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
-    ContextPermissionScope, CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId,
-    PrivacyShield, PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendCostSource,
-    SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceipt,
-    SpendSnapshot, VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
+    ContextPermissionScope, CreatedAppResponse, DoorConnectionCheck, DoorRoute, NeuralSpanDetector,
+    PaymentNetworkId, PrivacyShield, PrivacyShieldError, RedactionMap, SmartPrivatePreset,
+    SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote,
+    SpendReceipt, SpendSnapshot, VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -215,6 +215,7 @@ pub struct DoorState {
     upstream: Arc<dyn UpstreamAdapter>,
     reworder: Arc<OnceLock<Reworder>>,
     context_backend: Arc<OnceLock<Arc<dyn ContextBackend>>>,
+    neural_pii: Arc<OnceLock<Arc<dyn NeuralSpanDetector>>>,
 }
 
 impl DoorState {
@@ -238,12 +239,18 @@ impl DoorState {
             upstream,
             reworder: Arc::default(),
             context_backend: Arc::default(),
+            neural_pii: Arc::default(),
         }
     }
 
     /// Attaches the host-side Local Context API & Personal Permission Center backend once.
     pub fn set_context_backend(&self, backend: Arc<dyn ContextBackend>) {
         let _ = self.context_backend.set(backend);
+    }
+
+    /// Attaches the on-device neural PII detector (`NeuralPiiManager`) once.
+    pub fn set_neural_pii(&self, detector: Arc<dyn NeuralSpanDetector>) {
+        let _ = self.neural_pii.set(detector);
     }
 
     /// Gives the door the rewording model's rewrites, once; the first one given stands.
@@ -1747,16 +1754,49 @@ async fn process_completion_request(
     };
 
     // 6. Privacy Shield on what goes: the Secret Tripwire again, then per-app reversible
-    //    alias masking, merging pinned or active project private terms (`Door.swift:1793`).
-    let (protected_bytes, masked_count) = {
+    //    alias masking (plus optional on-device NewmeanPII), merging pinned or active project
+    //    private terms (`Door.swift:1793`).
+    let neural_detector = state.neural_pii.get().cloned();
+    let (protected_bytes, masked_count, degraded_privacy_reason) = {
         let mut guard = state.inner.lock().unwrap();
         let map = guard.redaction_maps.entry(admitted.id).or_default();
-        match PrivacyShield::protect_request_json(&shield_input, map, &shield_policy) {
-            Ok(p) => (p.data, p.masked_count),
+        match PrivacyShield::protect_request_json_with_neural(
+            &shield_input,
+            map,
+            &shield_policy,
+            neural_detector.as_deref(),
+        ) {
+            Ok(p) => (p.data, p.masked_count, p.degraded_privacy_reason),
             Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
                 drop(guard);
                 return secret_refused(&state, admitted, model_label, endpoint, started, kinds, message)
                     .into_http_response(anthropic);
+            }
+            Err(PrivacyShieldError::NeuralPiiUnavailable { message, .. }) => {
+                drop(guard);
+                let err = DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "neural_pii_unavailable",
+                    message.clone(),
+                );
+                state.record_activity(ActivityEntryDto {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    app_id: admitted.app_id(),
+                    app_name: admitted.name,
+                    route,
+                    model: Some(model_label),
+                    endpoint: endpoint.to_string(),
+                    stage: "blocked".to_string(),
+                    status_code: err.status.as_u16(),
+                    shielded_count: 0,
+                    restored_count: 0,
+                    blocked_secret_kinds: Vec::new(),
+                    error_code: Some(err.code.to_string()),
+                    summary: message,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return err.into_http_response(anthropic);
             }
             Err(PrivacyShieldError::InvalidJson(msg)) => {
                 drop(guard);
@@ -2133,6 +2173,11 @@ async fn process_completion_request(
                 }
             }
             state.record_outcome(route, None);
+            let degraded_note = if degraded_privacy_reason.is_some() {
+                " [regex-only fallback]"
+            } else {
+                ""
+            };
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
@@ -2148,12 +2193,19 @@ async fn process_completion_request(
                 blocked_secret_kinds: Vec::new(),
                 error_code: None,
                 summary: format!(
-                    "Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored).",
+                    "Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored){degraded_note}.",
                     route.provider_name()
                 ),
                 duration_ms: started.elapsed().as_millis() as u64,
             });
-            ok_response(content_type, response_body)
+            let mut resp = ok_response(content_type, response_body);
+            if degraded_privacy_reason.is_some() {
+                resp.headers_mut().insert(
+                    axum::http::header::HeaderName::from_static("x-cloak-privacy-mode"),
+                    HeaderValue::from_static("degraded-regex-only"),
+                );
+            }
+            resp
         }
         // The provider answered, so it may have charged: the hold stays counted.
         // Its rest is unchanged, as on the Mac, whose code for this
@@ -3742,6 +3794,74 @@ mod tests {
             .unwrap();
         assert_eq!(secret_draft.status(), 400);
         assert!(secret_draft.text().await.unwrap().contains("secret_detected"));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn door_enforces_neural_pii_block_and_degraded_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let neural_mgr = Arc::new(cloak_core::NeuralPiiManager::new(
+            dir.path().join("newmean-pii"),
+        ));
+        let mut cfg = CloakConfig {
+            neural_pii: true,
+            default_route: DoorRoute::Local,
+            ..Default::default()
+        };
+        cfg.firewall_snapshot.neural_pii_failure_policy_is_block = true;
+
+        let upstream = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), upstream.clone());
+        state.set_neural_pii(neural_mgr);
+        let key = state.create_app("Cursor").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        let body = serde_json::json!({
+            "model": "cloak-local",
+            "messages": [{"role": "user", "content": "Contact Elena at elena@example.com"}]
+        })
+        .to_string();
+
+        // 1. Block policy refuses with 503 neural_pii_unavailable and sends nothing upstream.
+        let blocked = client
+            .post(format!("{}/v1/chat/completions", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), 503);
+        let blocked_txt = blocked.text().await.unwrap();
+        assert!(blocked_txt.contains("neural_pii_unavailable"), "{blocked_txt}");
+        assert_eq!(upstream.calls.load(Ordering::SeqCst), 0);
+
+        // 2. Switching policy to degraded regex-only sends with X-Cloak-Privacy-Mode header.
+        state.update_config(|c| {
+            c.firewall_snapshot.neural_pii_failure_policy_is_block = false;
+        });
+        let degraded = client
+            .post(format!("{}/v1/chat/completions", server.base_url()))
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(degraded.status(), 200);
+        assert_eq!(
+            degraded
+                .headers()
+                .get("x-cloak-privacy-mode")
+                .and_then(|v| v.to_str().ok()),
+            Some("degraded-regex-only")
+        );
+        let sent_bytes = upstream.last_body.lock().unwrap().clone().unwrap();
+        let sent = String::from_utf8(sent_bytes).unwrap();
+        assert!(sent.contains("[EMAIL_1]"));
+        assert!(!sent.contains("elena@example.com"));
 
         server.shutdown().await;
     }

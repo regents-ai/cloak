@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::neural_pii::{NeuralDetectionError, NeuralSpan, NeuralSpanDetector};
+
 /// Policy governing outbound cloud behavior when Neural PII is enabled and unavailable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum NeuralPIIFailurePolicy {
@@ -91,6 +93,8 @@ impl SecretFinding {
 pub enum PrivacyShieldError {
     #[error("{message}")]
     SecretBlocked { kinds: Vec<String>, message: String },
+    #[error("{message}")]
+    NeuralPiiUnavailable { reason: String, message: String },
     #[error("{0}")]
     InvalidJson(String),
     #[error("{0}")]
@@ -102,6 +106,9 @@ pub enum PrivacyShieldError {
 pub struct RequestProtection {
     pub data: Vec<u8>,
     pub masked_count: usize,
+    /// Set when Smart masking (Neural PII) was enabled and unavailable, and the policy
+    /// allowed the request to continue in regex-only mode.
+    pub degraded_privacy_reason: Option<String>,
 }
 
 /// Conversation/app-local reversible alias map kept strictly in memory.
@@ -137,8 +144,30 @@ impl RedactionMap {
     /// Masks sensitive entities in `text`, mutating the map to assign stable aliases across
     /// repeated mentions and turns. Returns `(masked, replacements)`.
     pub fn mask(&mut self, text: &str, private_terms: &[String]) -> (String, usize) {
+        self.mask_inner(text, private_terms, None)
+            .expect("regex-only masking cannot fail")
+    }
+
+    /// Masks sensitive entities in `text` using regex rules, custom private terms, AND an
+    /// optional on-device `NeuralSpanDetector`. Propagates `NeuralDetectionError` cleanly
+    /// if the detector is unavailable or fails inference.
+    pub fn mask_with_neural(
+        &mut self,
+        text: &str,
+        private_terms: &[String],
+        neural: Option<&dyn NeuralSpanDetector>,
+    ) -> Result<(String, usize), NeuralDetectionError> {
+        self.mask_inner(text, private_terms, neural)
+    }
+
+    fn mask_inner(
+        &mut self,
+        text: &str,
+        private_terms: &[String],
+        neural: Option<&dyn NeuralSpanDetector>,
+    ) -> Result<(String, usize), NeuralDetectionError> {
         if text.is_empty() {
-            return (String::new(), 0);
+            return Ok((String::new(), 0));
         }
         let mut working = self.clone();
         working.reserve_existing_aliases(text);
@@ -280,6 +309,17 @@ impl RedactionMap {
             total += count;
         }
 
+        // 2b. Optional on-device neural NER spans (`NewmeanPII`), skipping any span that
+        // overlaps an already-assigned alias token.
+        if let Some(detector) = neural {
+            let spans = detector.detect_spans(&current)?;
+            if !spans.is_empty() {
+                let (updated, count) = working.replace_neural_spans(&current, &spans);
+                current = updated;
+                total += count;
+            }
+        }
+
         // 3. Re-apply previously assigned non-structured session aliases.
         if !working.reverse.is_empty() {
             let (reapplied, reapplied_count) = working.reapply_known_aliases(&current, false);
@@ -288,7 +328,59 @@ impl RedactionMap {
         }
 
         *self = working;
-        (current, total)
+        Ok((current, total))
+    }
+
+    fn replace_neural_spans(&mut self, text: &str, spans: &[NeuralSpan]) -> (String, usize) {
+        let alias_ranges = find_alias_ranges(text);
+        let mut sorted: Vec<&NeuralSpan> = spans
+            .iter()
+            .filter(|s| {
+                s.range.start < s.range.end
+                    && s.range.end <= text.len()
+                    && text.is_char_boundary(s.range.start)
+                    && text.is_char_boundary(s.range.end)
+            })
+            .collect();
+        sorted.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+
+        let mut out = String::new();
+        let mut copied_up_to = 0usize;
+        let mut alias_idx = 0usize;
+        let mut count = 0usize;
+
+        for span in sorted {
+            let start = span.range.start;
+            let end = span.range.end;
+            if start < copied_up_to {
+                continue;
+            }
+            if overlaps_sorted_ranges(start, end, &alias_ranges, &mut alias_idx) {
+                continue;
+            }
+            let val = &text[start..end];
+            if val.chars().count() < 2 || is_alias_token(val) {
+                continue;
+            }
+            if count == 0 {
+                out.reserve(text.len());
+            }
+            if start > copied_up_to {
+                out.push_str(&text[copied_up_to..start]);
+            }
+            let alias = self.alias(val, span.kind, true, None);
+            out.push_str(&alias);
+            copied_up_to = end;
+            count += 1;
+        }
+
+        if count == 0 {
+            return (text.to_string(), 0);
+        }
+        if copied_up_to < text.len() {
+            out.push_str(&text[copied_up_to..]);
+        }
+        (out, count)
     }
 
     /// Non-mutating pass that replaces ONLY values already recorded in this `RedactionMap`.
@@ -876,10 +968,28 @@ impl PrivacyShield {
         map: &mut RedactionMap,
         policy: &PrivacyShieldPolicy,
     ) -> Result<RequestProtection, PrivacyShieldError> {
+        Self::protect_request_json_with_neural(body, map, policy, None)
+    }
+
+    /// Same as [`Self::protect_request_json`], additionally running the optional on-device
+    /// `NeuralSpanDetector` (`NewmeanPII`) when `policy.mask_entities && policy.neural_pii`.
+    ///
+    /// Enforces `policy.neural_pii_failure_policy` fail-closed:
+    /// - `Block`: returns `Err(PrivacyShieldError::NeuralPiiUnavailable)` if the detector
+    ///   is absent, unloaded, or fails inference.
+    /// - `AllowDegradedRegexOnly`: records `degraded_privacy_reason` and continues with
+    ///   deterministic regex + private-terms masking.
+    pub fn protect_request_json_with_neural(
+        body: &[u8],
+        map: &mut RedactionMap,
+        policy: &PrivacyShieldPolicy,
+        neural_detector: Option<&dyn NeuralSpanDetector>,
+    ) -> Result<RequestProtection, PrivacyShieldError> {
         if !policy.is_active() {
             return Ok(RequestProtection {
                 data: body.to_vec(),
                 masked_count: 0,
+                degraded_privacy_reason: None,
             });
         }
 
@@ -923,8 +1033,15 @@ impl PrivacyShield {
             return Ok(RequestProtection {
                 data: body.to_vec(),
                 masked_count: 0,
+                degraded_privacy_reason: None,
             });
         }
+
+        let mut neural_ctx = NeuralMaskContext::new(
+            policy.neural_pii,
+            policy.neural_pii_failure_policy,
+            neural_detector,
+        )?;
 
         let mut working_map = map.clone();
         let mut total_masked = 0usize;
@@ -932,7 +1049,12 @@ impl PrivacyShield {
         if let Some(Value::Array(messages)) = root.get_mut("messages") {
             for msg in messages.iter_mut() {
                 if let Value::Object(obj) = msg {
-                    total_masked += mask_message(obj, &mut working_map, &policy.private_terms);
+                    total_masked += mask_message(
+                        obj,
+                        &mut working_map,
+                        &policy.private_terms,
+                        &mut neural_ctx,
+                    )?;
                 }
             }
         }
@@ -956,7 +1078,8 @@ impl PrivacyShield {
             if let Some(val) = root.get_mut(top_key) {
                 match val {
                     Value::String(text) => {
-                        let (masked, replaced) = working_map.mask(text, &policy.private_terms);
+                        let (masked, replaced) =
+                            neural_ctx.mask_text(&mut working_map, text, &policy.private_terms)?;
                         if replaced > 0 {
                             *text = masked;
                             total_masked += replaced;
@@ -967,8 +1090,11 @@ impl PrivacyShield {
                             if let Some(Value::String(text)) =
                                 part.as_object_mut().and_then(|o| o.get_mut("text"))
                             {
-                                let (masked, replaced) =
-                                    working_map.mask(text, &policy.private_terms);
+                                let (masked, replaced) = neural_ctx.mask_text(
+                                    &mut working_map,
+                                    text,
+                                    &policy.private_terms,
+                                )?;
                                 if replaced > 0 {
                                     *text = masked;
                                     total_masked += replaced;
@@ -985,11 +1111,13 @@ impl PrivacyShield {
                 mask_string_values_recursively(metadata, &mut working_map, &policy.private_terms);
         }
 
+        let degraded_privacy_reason = neural_ctx.degraded_reason;
         *map = working_map;
         if total_masked == 0 {
             return Ok(RequestProtection {
                 data: body.to_vec(),
                 masked_count: 0,
+                degraded_privacy_reason,
             });
         }
         let encoded = serde_json::to_vec(&Value::Object(root)).map_err(|_| {
@@ -1001,6 +1129,7 @@ impl PrivacyShield {
         Ok(RequestProtection {
             data: encoded,
             masked_count: total_masked,
+            degraded_privacy_reason,
         })
     }
 
@@ -1454,16 +1583,105 @@ fn scrub_secrets_in_value(value: &mut Value, count: &mut usize) {
     }
 }
 
+struct NeuralMaskContext<'a> {
+    detector: Option<&'a dyn NeuralSpanDetector>,
+    failure_policy: NeuralPIIFailurePolicy,
+    degraded_reason: Option<String>,
+}
+
+impl<'a> NeuralMaskContext<'a> {
+    fn new(
+        enabled: bool,
+        failure_policy: NeuralPIIFailurePolicy,
+        detector: Option<&'a dyn NeuralSpanDetector>,
+    ) -> Result<Self, PrivacyShieldError> {
+        if !enabled {
+            return Ok(Self {
+                detector: None,
+                failure_policy,
+                degraded_reason: None,
+            });
+        }
+        match detector {
+            Some(det) => match det.check_ready() {
+                Ok(()) => Ok(Self {
+                    detector: Some(det),
+                    failure_policy,
+                    degraded_reason: None,
+                }),
+                Err(err) => Self::handle_failure(failure_policy, err),
+            },
+            None => Self::handle_failure(
+                failure_policy,
+                NeuralDetectionError::ModelNotLoaded {
+                    status: "model not loaded".to_string(),
+                },
+            ),
+        }
+    }
+
+    fn handle_failure(
+        failure_policy: NeuralPIIFailurePolicy,
+        err: NeuralDetectionError,
+    ) -> Result<Self, PrivacyShieldError> {
+        let reason = err.user_message();
+        match failure_policy {
+            NeuralPIIFailurePolicy::Block => Err(PrivacyShieldError::NeuralPiiUnavailable {
+                message: format!(
+                    "Blocked before sending: {reason} Download or load Smart masking in Firewall, or choose Send Regex-Only."
+                ),
+                reason,
+            }),
+            NeuralPIIFailurePolicy::AllowDegradedRegexOnly => Ok(Self {
+                detector: None,
+                failure_policy,
+                degraded_reason: Some(reason),
+            }),
+        }
+    }
+
+    fn mask_text(
+        &mut self,
+        map: &mut RedactionMap,
+        text: &str,
+        private_terms: &[String],
+    ) -> Result<(String, usize), PrivacyShieldError> {
+        let Some(det) = self.detector else {
+            return Ok(map.mask(text, private_terms));
+        };
+        match map.mask_with_neural(text, private_terms, Some(det)) {
+            Ok(result) => Ok(result),
+            Err(err) => {
+                let reason = err.user_message();
+                match self.failure_policy {
+                    NeuralPIIFailurePolicy::Block => Err(PrivacyShieldError::NeuralPiiUnavailable {
+                        message: format!(
+                            "Blocked before sending: {reason} Download or load Smart masking in Firewall, or choose Send Regex-Only."
+                        ),
+                        reason,
+                    }),
+                    NeuralPIIFailurePolicy::AllowDegradedRegexOnly => {
+                        self.detector = None;
+                        self.degraded_reason = Some(reason);
+                        Ok(map.mask(text, private_terms))
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn mask_message(
     message: &mut serde_json::Map<String, Value>,
     map: &mut RedactionMap,
     private_terms: &[String],
-) -> usize {
+    neural: &mut NeuralMaskContext<'_>,
+) -> Result<usize, PrivacyShieldError> {
     let mut count = 0usize;
     if let Some(content) = message.get_mut("content") {
         match content {
             Value::String(text) => {
-                let (masked, replaced) = map.mask(text, private_terms);
+                let (masked, replaced) = neural.mask_text(map, text, private_terms)?;
                 if replaced > 0 {
                     *text = masked;
                     count += replaced;
@@ -1478,7 +1696,7 @@ fn mask_message(
                         continue;
                     }
                     if let Some(Value::String(text)) = obj.get_mut("text") {
-                        let (masked, replaced) = map.mask(text, private_terms);
+                        let (masked, replaced) = neural.mask_text(map, text, private_terms)?;
                         if replaced > 0 {
                             *text = masked;
                             count += replaced;
@@ -1496,6 +1714,7 @@ fn mask_message(
                 .and_then(Value::as_object_mut)
                 .and_then(|f| f.get_mut("arguments"))
             {
+                // Structured regex + private terms only; never run free-text NER on JSON tool arguments.
                 let (masked, replaced) = map.mask(args, private_terms);
                 if replaced > 0 {
                     *args = masked;
@@ -1517,14 +1736,14 @@ fn mask_message(
     }
     for extra_key in ["reasoning_content", "reasoning", "name", "refusal"] {
         if let Some(Value::String(text)) = message.get_mut(extra_key) {
-            let (masked, replaced) = map.mask(text, private_terms);
+            let (masked, replaced) = neural.mask_text(map, text, private_terms)?;
             if replaced > 0 {
                 *text = masked;
                 count += replaced;
             }
         }
     }
-    count
+    Ok(count)
 }
 
 fn mask_tool_definition(
@@ -2154,5 +2373,115 @@ mod tests {
             PrivacyShield::protect_request_json(b"{not-json", &mut guard_map, &policy),
             Err(PrivacyShieldError::InvalidJson(_))
         ));
+    }
+
+    struct StubNeuralDetector {
+        result: Result<Vec<(&'static str, &'static str)>, NeuralDetectionError>,
+    }
+
+    impl NeuralSpanDetector for StubNeuralDetector {
+        fn check_ready(&self) -> Result<(), NeuralDetectionError> {
+            self.result.as_ref().map(|_| ()).map_err(Clone::clone)
+        }
+
+        fn detect_spans(&self, text: &str) -> Result<Vec<NeuralSpan>, NeuralDetectionError> {
+            let pairs = self.result.as_ref().map_err(Clone::clone)?;
+            let mut spans = Vec::new();
+            for (needle, kind) in pairs {
+                if let Some(start) = text.find(needle) {
+                    spans.push(NeuralSpan {
+                        range: start..start + needle.len(),
+                        kind,
+                    });
+                }
+            }
+            Ok(spans)
+        }
+    }
+
+    #[test]
+    fn neural_pii_masks_restores_and_enforces_failure_policy() {
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "user", "content": "Email Elena Rostova at elena@acme.example about Acme Corp."}
+            ]
+        }))
+        .unwrap();
+
+        let detector = StubNeuralDetector {
+            result: Ok(vec![("Elena Rostova", "PERSON"), ("Acme Corp", "ORG")]),
+        };
+        let mut map = RedactionMap::new();
+        let mut policy = PrivacyShieldPolicy {
+            neural_pii: true,
+            neural_pii_failure_policy: NeuralPIIFailurePolicy::Block,
+            ..Default::default()
+        };
+
+        let protected = PrivacyShield::protect_request_json_with_neural(
+            &payload,
+            &mut map,
+            &policy,
+            Some(&detector),
+        )
+        .unwrap();
+        assert!(protected.degraded_privacy_reason.is_none());
+        let wire = String::from_utf8(protected.data).unwrap();
+        assert!(!wire.contains("Elena Rostova"));
+        assert!(!wire.contains("Acme Corp"));
+        assert!(!wire.contains("elena@acme.example"));
+        assert!(wire.contains("[PERSON_1]"));
+        assert!(wire.contains("[ORG_1]"));
+        assert!(wire.contains("[EMAIL_1]"));
+
+        // Assistant response restores neural aliases cleanly.
+        let completion = serde_json::to_vec(&serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "Follow up with [PERSON_1] at [ORG_1] ([EMAIL_1])."
+                }
+            }]
+        }))
+        .unwrap();
+        let (restored, count) = PrivacyShield::restore_completion_json(&completion, &map);
+        assert_eq!(count, 1);
+        let restored_str = String::from_utf8(restored).unwrap();
+        assert!(restored_str.contains("Elena Rostova"));
+        assert!(restored_str.contains("Acme Corp"));
+        assert!(restored_str.contains("elena@acme.example"));
+
+        // Unavailable detector in Block mode fails closed.
+        let failing = StubNeuralDetector {
+            result: Err(NeuralDetectionError::ModelNotLoaded {
+                status: "model not downloaded".to_string(),
+            }),
+        };
+        let mut block_map = RedactionMap::new();
+        let err = PrivacyShield::protect_request_json_with_neural(
+            &payload,
+            &mut block_map,
+            &policy,
+            Some(&failing),
+        )
+        .unwrap_err();
+        assert!(matches!(err, PrivacyShieldError::NeuralPiiUnavailable { .. }));
+
+        // Unavailable detector in AllowDegradedRegexOnly falls back to regex + sets reason.
+        policy.neural_pii_failure_policy = NeuralPIIFailurePolicy::AllowDegradedRegexOnly;
+        let mut degraded_map = RedactionMap::new();
+        let degraded = PrivacyShield::protect_request_json_with_neural(
+            &payload,
+            &mut degraded_map,
+            &policy,
+            Some(&failing),
+        )
+        .unwrap();
+        assert!(degraded.degraded_privacy_reason.is_some());
+        let degraded_wire = String::from_utf8(degraded.data).unwrap();
+        assert!(!degraded_wire.contains("elena@acme.example"));
+        assert!(degraded_wire.contains("[EMAIL_1]"));
+        assert!(degraded_wire.contains("Elena Rostova"));
     }
 }

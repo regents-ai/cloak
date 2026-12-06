@@ -28,6 +28,7 @@ export interface FirewallRulePatch {
   blockSecrets?: boolean;
   tripwireHud?: boolean;
   maskEntities?: boolean;
+  neuralPii?: boolean;
   neuralPiiFailurePolicyIsBlock?: boolean;
   spendGuardEnabled?: boolean;
   rewriteMode?: FirewallRewriteMode;
@@ -38,6 +39,45 @@ export interface FirewallRulePatch {
   clipboardSecretGuard?: boolean;
   boundlessAttribution?: boolean;
   privateWords?: string;
+}
+
+/** Lifecycle status of the optional on-device NewmeanPII Smart masking model (`row 42`). */
+export type NeuralPiiStatus =
+  | { state: "notDownloaded" }
+  | { state: "installed" }
+  | { state: "downloading" }
+  | { state: "loading" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface NeuralPiiStatusSnapshot {
+  status: NeuralPiiStatus;
+  totalBytes: number;
+  formattedSize: string;
+  modelVersion: string;
+  isInstalledOnDisk: boolean;
+  isLoaded: boolean;
+  buildInfo: string | null;
+}
+
+/** Lifecycle status of the optional offline Supertonic 3 ONNX read-aloud voice (`row 36`). */
+export type OfflineVoiceState =
+  | "notDownloaded"
+  | "downloading"
+  | "paused"
+  | "installed"
+  | "failed";
+
+export interface OfflineVoiceStatusDto {
+  state: OfflineVoiceState;
+  downloadedBytes: number;
+  totalBytes: number;
+  currentFile: string | null;
+  error: string | null;
+  modelId: string;
+  revision: string;
+  voiceName: string;
+  loaded: boolean;
 }
 
 export interface SpendPolicyDto {
@@ -174,6 +214,10 @@ export interface AppStateSnapshot {
   chatModels: Partial<Record<Exclude<DoorRoute, "local">, string>>;
   privateWords: string;
   localVoiceAutoSpeak: boolean;
+  /** Use the downloaded offline Supertonic 3 neural voice for read-aloud (`row 36`). */
+  localUseDownloadedVoice?: boolean;
+  /** On-device Smart masking (`NewmeanPII`, `row 42`). */
+  neuralPii?: boolean;
   /** How long local models that read it think before answering. */
   responseEffort: ResponseEffort;
   /** The welcome tour has been shown once. */
@@ -390,6 +434,8 @@ export interface ChatTurnRequest {
   reviewed?: string;
   /** How this chat's Venice turns are paid, kept from its first Venice turn; none takes the setting. */
   pays?: VenicePays;
+  /** Explicitly allow a single turn to proceed regex-only when Smart masking is unavailable (`row 22`). */
+  allowDegradedNeural?: boolean;
 }
 
 /** One earlier message of a reviewed request, as the provider receives it. */
@@ -406,8 +452,9 @@ export type ChatTurnReview =
       earlier: ReviewMessage[];
       fingerprint: string;
       costEstimate?: CloudCostEstimate | null;
+      degradedPrivacyReason?: string | null;
     }
-  | { state: "blocked"; reason: string };
+  | { state: "blocked"; reason: string; neuralPiiBlocked?: boolean };
 
 export interface RagCitationDto {
   relativePath: string;
@@ -452,6 +499,10 @@ export interface ChatTurnResponse {
   attestationSummary?: string | null;
   surplusReceipt?: SurplusTurnReceipt | null;
   usageReceipt?: CloudUsageReceipt | null;
+  /** True when blocked because Smart masking (`NewmeanPII`) is enabled in Block mode and unavailable. */
+  neuralPiiBlocked?: boolean;
+  /** Non-empty when Smart masking was unavailable and this turn proceeded in regex-only mode. */
+  degradedPrivacyReason?: string | null;
 }
 
 /** A tool the agent started using, for its task's steps (`start_agent_task`). */

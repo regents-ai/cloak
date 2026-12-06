@@ -24,6 +24,7 @@ mod workspace_voice;
 mod workspace_translation;
 mod workspace_media;
 mod read_aloud;
+mod supertonic;
 mod attachments;
 pub mod contract;
 mod media_transcript;
@@ -95,7 +96,8 @@ use crate::contract::{
     DoorStateDto, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
     GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent, ModelStopDto,
-    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto, ProjectProfileDto,
+    NearAttestationResultDto, NearSignatureDto, NeuralPiiStatusSnapshot, Phase3RuntimeStatusDto,
+    ProjectProfileDto,
     ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
     RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
     SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
@@ -356,6 +358,10 @@ pub struct CloakRuntime {
     expiry_nudge: tokio::sync::Notify,
     /// macOS 0.7.0 parity stores & host Local Context API / MCP backend.
     parity: Arc<parity_070::Parity070State>,
+    /// On-device neural PII detector (`NewmeanPII`, Apache-2.0, `docs/windows-plan.md` rows 22 & 42).
+    pub(crate) neural_pii: Arc<cloak_core::NeuralPiiManager>,
+    /// Offline neural read-aloud voice (`Supertone/supertonic-3` ONNX, `docs/windows-plan.md` row 36).
+    pub(crate) supertonic_voice: Arc<supertonic::SupertonicVoiceManager>,
     /// Tracks the last verified Windows scheduled expiry-reminder sync for Trust & Proofs.
     expiry_schedule: expiry_care::ExpiryScheduleTracker,
 }
@@ -506,6 +512,22 @@ impl CloakRuntime {
         let managed_llama = Arc::new(ManagedLlamaRuntime::new());
         let hyperv_supervisor = Arc::new(HyperVGuestSupervisor::new(&data_dir));
         let parity = Arc::new(parity_070::Parity070State::open(&data_dir));
+        let neural_pii = Arc::new(cloak_core::NeuralPiiManager::new(
+            data_dir.join("models").join("newmean-pii"),
+        ));
+        let supertonic_voice = Arc::new(supertonic::SupertonicVoiceManager::new(
+            data_dir.join("models").join("supertonic-3"),
+        ));
+        door_state.set_neural_pii(Arc::clone(&neural_pii) as Arc<dyn cloak_core::NeuralSpanDetector>);
+        if door_state.config().neural_pii && neural_pii.is_installed_on_disk() {
+            let loader = Arc::clone(&neural_pii);
+            std::thread::Builder::new()
+                .name("cloak-neural-pii-load".to_string())
+                .spawn(move || {
+                    let _ = loader.refresh_install_state(true);
+                })
+                .ok();
+        }
         door_state.set_context_backend(Arc::new(parity_070::TauriContextBackend::new(
             Arc::clone(&parity),
             door_state.clone(),
@@ -551,6 +573,8 @@ impl CloakRuntime {
             trust_state: trust_proofs::TrustState::default(),
             expiry_nudge: tokio::sync::Notify::new(),
             parity,
+            neural_pii,
+            supertonic_voice,
             expiry_schedule: expiry_care::ExpiryScheduleTracker::default(),
         }
     }
@@ -831,6 +855,8 @@ impl CloakRuntime {
                 .collect(),
             private_words: cfg.private_words.clone(),
             local_voice_auto_speak: cfg.local_voice_auto_speak,
+            local_use_downloaded_voice: cfg.local_use_downloaded_voice,
+            neural_pii: cfg.neural_pii,
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
             venice_all_tiers: cfg.venice_all_tiers,
@@ -2404,12 +2430,23 @@ async fn update_firewall_rule(
         ));
     }
 
+    let neural_pii_patch = patch.neural_pii;
     let core_patch: cloak_core::FirewallRulePatch = patch.into();
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.apply_firewall_patch(core_patch);
         enforce_core_profile_invariants(cfg);
     });
     runtime.save_config_and_sync(&updated_cfg)?;
+    if let Some(enabled) = neural_pii_patch {
+        if enabled {
+            if runtime.neural_pii.is_installed_on_disk() {
+                let mgr = Arc::clone(&runtime.neural_pii);
+                let _ = tokio::task::spawn_blocking(move || mgr.refresh_install_state(true)).await;
+            }
+        } else {
+            runtime.neural_pii.unload_model();
+        }
+    }
     if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
         runtime.invalidate_sender_client().await;
     }
@@ -2419,6 +2456,55 @@ async fn update_firewall_rule(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Returns the current install/load status of the on-device Smart masking (`NewmeanPII`) model.
+#[tauri::command]
+async fn get_neural_pii_status(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<NeuralPiiStatusSnapshot, AppError> {
+    Ok(runtime.neural_pii.snapshot())
+}
+
+/// Explicitly downloads (~12.1 MB, SHA-256 verified) and loads the on-device Smart masking
+/// (`NewmeanPII`) model, enabling Smart masking in Cloak Firewall (`docs/windows-plan.md` row 42).
+#[tauri::command]
+async fn download_neural_pii_model(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<NeuralPiiStatusSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.neural_pii = true;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let app_snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &app_snapshot);
+
+    let status = runtime
+        .neural_pii
+        .download_and_load()
+        .await
+        .map_err(AppError::Model)?;
+    let app_snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &app_snapshot);
+    Ok(status)
+}
+
+/// Unloads and deletes the on-device Smart masking (`NewmeanPII`) model weights from disk,
+/// and turns Smart masking off.
+#[tauri::command]
+async fn remove_neural_pii_model(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<NeuralPiiStatusSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.neural_pii = false;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let _ = runtime.neural_pii.remove_model();
+    let app_snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &app_snapshot);
+    Ok(runtime.neural_pii.snapshot())
 }
 
 #[tauri::command]
@@ -2478,6 +2564,21 @@ async fn set_local_voice_auto_speak(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.local_voice_auto_speak = enabled;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn set_local_use_downloaded_voice(
+    enabled: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.local_use_downloaded_voice = enabled;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -3413,9 +3514,18 @@ async fn review_chat_turn(
     ) {
         return Ok(ChatTurnReviewDto::Blocked {
             reason: secret_block_reason(&turn.scrub),
+            neural_pii_blocked: false,
         });
     }
-    let cloud = prepare_cloud_request(&request, &cfg, &turn)?;
+    let cloud = match prepare_cloud_request(&request, &cfg, &turn, &runtime.neural_pii)? {
+        CloudPrepareOutcome::Ready(cloud) => cloud,
+        CloudPrepareOutcome::NeuralPiiBlocked { message, .. } => {
+            return Ok(ChatTurnReviewDto::Blocked {
+                reason: message,
+                neural_pii_blocked: true,
+            });
+        }
+    };
     let earlier = protected_earlier(&cloud.body).ok_or_else(unreadable_message)?;
     // Zero-network pre-send cost estimate (strictly excluded from `cloud.fingerprint`).
     let mut est_messages: Vec<String> = earlier.iter().map(|m| m.content.clone()).collect();
@@ -3425,19 +3535,20 @@ async fn review_chat_turn(
         .lock()
         .map(|g| (g.has_venice_key(), g.has_surplus_key()))
         .unwrap_or((false, false));
-    let cost_estimate = Some(runtime.parity.estimate_turn_cost_internal(
+    let cost_estimate = Some(Box::new(runtime.parity.estimate_turn_cost_internal(
         request.route,
         &request.model,
         &est_messages,
         &cfg,
         has_venice_key,
         has_surplus_key,
-    ));
+    )));
     Ok(ChatTurnReviewDto::Ready {
         earlier,
         request: Box::new(cloud.sent),
         fingerprint: cloud.fingerprint,
         cost_estimate,
+        degraded_privacy_reason: cloud.degraded_privacy_reason,
     })
 }
 
@@ -3596,6 +3707,13 @@ struct CloudRequest {
     fingerprint: String,
     /// How a Venice turn is paid: the chat's own choice, else the setting.
     pays: VenicePays,
+    /// Non-empty when Smart masking was unavailable and this turn proceeded regex-only.
+    degraded_privacy_reason: Option<String>,
+}
+
+enum CloudPrepareOutcome {
+    Ready(Box<CloudRequest>),
+    NeuralPiiBlocked { reason: String, message: String },
 }
 
 /// Builds the cloud request for a prepared turn: its messages, then the body
@@ -3604,7 +3722,8 @@ fn prepare_cloud_request(
     request: &ChatTurnRequest,
     cfg: &CloakConfig,
     turn: &PreparedTurn,
-) -> Result<CloudRequest, AppError> {
+    neural_pii: &cloak_core::NeuralPiiManager,
+) -> Result<CloudPrepareOutcome, AppError> {
     let scrub_secrets = request.allow_scrub_and_send && turn.scrub.secret_count > 0;
     let messages = cloud_chat_messages(
         turn.rag_context.as_deref(),
@@ -3638,15 +3757,27 @@ fn prepare_cloud_request(
         // User explicitly confirmed Scrub & Send; secrets were already scrubbed above.
         shield_policy.block_secrets = false;
     }
+    if request.allow_degraded_neural {
+        // User explicitly confirmed Send Regex-Only for this turn.
+        shield_policy.neural_pii_failure_policy =
+            cloak_core::NeuralPIIFailurePolicy::AllowDegradedRegexOnly;
+    }
     let mut redaction_map = RedactionMap::new();
-    let protected =
-        PrivacyShield::protect_request_json(&raw_openai_body, &mut redaction_map, &shield_policy)
-            .map_err(|err| match err {
-                PrivacyShieldError::SecretBlocked { message, .. } => {
-                    AppError::SecurityProfileBlocked(message)
-                }
-                other => AppError::InvalidInput(other.to_string()),
-            })?;
+    let protected = match PrivacyShield::protect_request_json_with_neural(
+        &raw_openai_body,
+        &mut redaction_map,
+        &shield_policy,
+        Some(neural_pii),
+    ) {
+        Ok(protected) => protected,
+        Err(PrivacyShieldError::NeuralPiiUnavailable { reason, message }) => {
+            return Ok(CloudPrepareOutcome::NeuralPiiBlocked { reason, message });
+        }
+        Err(PrivacyShieldError::SecretBlocked { message, .. }) => {
+            return Err(AppError::SecurityProfileBlocked(message));
+        }
+        Err(other) => return Err(AppError::InvalidInput(other.to_string())),
+    };
 
     let pays = request.pays.unwrap_or(cfg.venice_pays);
     let (spending_method, spending_detail) = request.route.spending(pays);
@@ -3684,7 +3815,7 @@ fn prepare_cloud_request(
         spending_detail: spending_detail.to_string(),
     };
     let fingerprint = request_fingerprint(&sent, &protected.data);
-    Ok(CloudRequest {
+    Ok(CloudPrepareOutcome::Ready(Box::new(CloudRequest {
         body: protected.data,
         masked_count: protected.masked_count,
         redaction_map,
@@ -3692,7 +3823,8 @@ fn prepare_cloud_request(
         sent,
         fingerprint,
         pays,
-    })
+        degraded_privacy_reason: protected.degraded_privacy_reason,
+    })))
 }
 
 /// What a reviewed request is held to at sending: its route, whether it goes
@@ -3815,6 +3947,8 @@ async fn answer_chat_turn(
             attestation_summary: None,
             surplus_receipt: None,
             usage_receipt: None,
+            neural_pii_blocked: false,
+            degraded_privacy_reason: None,
         });
     }
 
@@ -3902,12 +4036,69 @@ async fn answer_chat_turn(
             attestation_summary: None,
             surplus_receipt: None,
             usage_receipt: None,
+            neural_pii_blocked: false,
+            degraded_privacy_reason: None,
         });
     }
 
     // 6. The scrubbed, alias-protected request, built by the same steps as a
     // review. A reviewed request goes out only as the person saw it.
-    let prepared = prepare_cloud_request(&request, &cfg, &turn)?;
+    let prepared = match prepare_cloud_request(&request, &cfg, &turn, &runtime.neural_pii)? {
+        CloudPrepareOutcome::Ready(prepared) => prepared,
+        CloudPrepareOutcome::NeuralPiiBlocked { reason, message } => {
+            runtime.record_ui_activity(ActivityEntryDto {
+                id: turn_id.clone(),
+                timestamp: now.clone(),
+                app_name: "Cloak Chat".to_string(),
+                route: request.route,
+                model: request.model.clone(),
+                status: "blocked".to_string(),
+                secrets_blocked: 0,
+                entities_masked: 0,
+                secret_kinds: Vec::new(),
+                cost_micro_usd: 0,
+                summary: format!(
+                    "Blocked before {} (Smart masking unavailable)",
+                    request.route.display_name()
+                ),
+                destination_host: request.route.destination_host().to_string(),
+                privacy_mode: "Smart masking unavailable · Blocked".to_string(),
+                signature_status: None,
+                redacted_wire_preview: format!("{reason} Nothing was sent."),
+            });
+            let snapshot = runtime.snapshot();
+            sync_tray_and_emit(app, &snapshot);
+            return Ok(ChatTurnResponse {
+                id: turn_id,
+                route: request.route,
+                model: request.model.clone(),
+                reply: message.clone(),
+                blocked: true,
+                block_reason: Some(message),
+                failure: Some(ChatTurnFailure::NotSent),
+                stopped: false,
+                secrets_detected: turn.scrub.secret_count,
+                secret_kinds: turn.scrub.secret_kinds,
+                entities_masked: 0,
+                cost_micro_usd: 0,
+                tokens: None,
+                restored_count: 0,
+                near_signature: None,
+                sent_request: None,
+                guarantees: vec![
+                    "Nothing sent".to_string(),
+                    "Smart masking unavailable".to_string(),
+                ],
+                timestamp: now,
+                citations,
+                attestation_summary: None,
+                surplus_receipt: None,
+                usage_receipt: None,
+                neural_pii_blocked: true,
+                degraded_privacy_reason: Some(reason),
+            });
+        }
+    };
     if !matches_review(&request, &prepared) {
         return Err(AppError::InvalidInput(REVIEW_CHANGED.to_string()));
     }
@@ -3922,8 +4113,9 @@ async fn answer_chat_turn(
         restores,
         sent: sent_request,
         pays,
+        degraded_privacy_reason,
         ..
-    } = prepared;
+    } = *prepared;
     let requested_model = request.model.clone();
     let sent = AtomicBool::new(false);
     let announce_sending = || {
@@ -4827,6 +5019,11 @@ async fn answer_chat_turn(
             )?);
     }
 
+    let mut final_guarantees = cloud.guarantees;
+    if degraded_privacy_reason.is_some() {
+        final_guarantees.push("Regex-only (Smart masking unavailable)".to_string());
+    }
+
     Ok(ChatTurnResponse {
         id: turn_id,
         route: request.route,
@@ -4844,12 +5041,14 @@ async fn answer_chat_turn(
         restored_count: cloud.restored_count,
         near_signature: cloud.near_signature,
         sent_request: sent_request_out,
-        guarantees: cloud.guarantees,
+        guarantees: final_guarantees,
         timestamp: now,
         citations,
         attestation_summary: cloud.attestation_summary,
         surplus_receipt: cloud.surplus_receipt,
         usage_receipt,
+        neural_pii_blocked: false,
+        degraded_privacy_reason,
     })
 }
 
@@ -7571,6 +7770,9 @@ pub fn run() {
             send_chat_turn,
             review_chat_turn,
             stop_chat_turn,
+            get_neural_pii_status,
+            download_neural_pii_model,
+            remove_neural_pii_model,
             trust_proofs::export_chat_receipt,
             discover_local_servers,
             set_local_server,
@@ -7669,6 +7871,12 @@ pub fn run() {
             workspace_media::search_windows_media,
             workspace_media::open_windows_media,
             read_aloud::synthesize_speech,
+            read_aloud::get_offline_voice_status,
+            read_aloud::download_offline_voice,
+            read_aloud::pause_offline_voice_download,
+            read_aloud::cancel_offline_voice_download,
+            read_aloud::remove_offline_voice,
+            set_local_use_downloaded_voice,
             attachments::read_chat_attachment,
             recipes::recipe_list,
             recipes::recipe_save,
@@ -8178,6 +8386,7 @@ mod tests {
             ],
             attachments: Vec::new(),
             allow_scrub_and_send,
+            allow_degraded_neural: false,
             use_rag: false,
             continued: false,
             reviewed: None,
@@ -8281,7 +8490,11 @@ mod tests {
             ..cloud_turn_with_secret_in_history(false)
         };
         let turn = prepare_turn(&request, &cfg, &rt).await.expect("prepare");
-        let cloud = prepare_cloud_request(&request, &cfg, &turn).expect("cloud");
+        let CloudPrepareOutcome::Ready(cloud) =
+            prepare_cloud_request(&request, &cfg, &turn, &rt.neural_pii).expect("cloud")
+        else {
+            panic!("expected ready cloud request");
+        };
         let wire = String::from_utf8_lossy(&cloud.body);
         assert!(!wire.contains("OrionCodename"));
         assert!(!wire.contains("SECRET_NOTE_TOKEN"));
@@ -8404,7 +8617,14 @@ mod tests {
         let cfg = rt.door_state.config();
         let prepare = async |request: &ChatTurnRequest, cfg: &CloakConfig| {
             let turn = prepare_turn(request, cfg, &rt).await.expect("prepare turn");
-            prepare_cloud_request(request, cfg, &turn).expect("prepare cloud request")
+            match prepare_cloud_request(request, cfg, &turn, &rt.neural_pii)
+                .expect("prepare cloud request")
+            {
+                CloudPrepareOutcome::Ready(cloud) => *cloud,
+                CloudPrepareOutcome::NeuralPiiBlocked { message, .. } => {
+                    panic!("unexpected neural block: {message}")
+                }
+            }
         };
         let request = ChatTurnRequest {
             prompt: "Email dev@acme.example about the release.".to_string(),
@@ -8524,7 +8744,12 @@ mod tests {
         };
         let sent = async |request: &ChatTurnRequest, cfg: &CloakConfig| {
             let prepared = prepare_turn(request, cfg, &rt).await?;
-            prepare_cloud_request(request, cfg, &prepared).map(|cloud| cloud.sent)
+            match prepare_cloud_request(request, cfg, &prepared, &rt.neural_pii)? {
+                CloudPrepareOutcome::Ready(cloud) => Ok(cloud.sent),
+                CloudPrepareOutcome::NeuralPiiBlocked { message, .. } => {
+                    Err(AppError::SecurityProfileBlocked(message))
+                }
+            }
         };
 
         for route in [DoorRoute::Zkapi, DoorRoute::Tempo, DoorRoute::Venice] {
@@ -8569,7 +8794,12 @@ mod tests {
             },
         ];
         let prepared = prepare_turn(&later, &cfg, &rt).await.expect("prepare");
-        let body = prepare_cloud_request(&later, &cfg, &prepared).expect("cloud").body;
+        let CloudPrepareOutcome::Ready(cloud) =
+            prepare_cloud_request(&later, &cfg, &prepared, &rt.neural_pii).expect("cloud")
+        else {
+            panic!("expected ready cloud request");
+        };
+        let body = cloud.body;
         let wire = String::from_utf8_lossy(&body);
         assert!(wire.contains("Describe the project."));
         assert!(!wire.contains("Bluefinch"));
@@ -8622,7 +8852,14 @@ mod tests {
         let cfg = rt.door_state.config();
         let prepare = async |request: &ChatTurnRequest| {
             let turn = prepare_turn(request, &cfg, &rt).await.expect("prepare turn");
-            prepare_cloud_request(request, &cfg, &turn).expect("prepare cloud request")
+            match prepare_cloud_request(request, &cfg, &turn, &rt.neural_pii)
+                .expect("prepare cloud request")
+            {
+                CloudPrepareOutcome::Ready(cloud) => *cloud,
+                CloudPrepareOutcome::NeuralPiiBlocked { message, .. } => {
+                    panic!("unexpected neural block: {message}")
+                }
+            }
         };
         let request = ChatTurnRequest {
             prompt: "What is the launch codename?".to_string(),

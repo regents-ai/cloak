@@ -206,6 +206,10 @@ pub struct ChatTurnRequest {
     #[serde(default)]
     pub system_prompt: Option<String>,
     pub use_rag: bool,
+    /// Explicitly allow a single turn to proceed regex-only when Smart masking (Neural PII)
+    /// is enabled but unavailable (`docs/windows-plan.md` row 22).
+    #[serde(default)]
+    pub allow_degraded_neural: bool,
 }
 
 /// Response DTO for `send_chat_turn`.
@@ -222,6 +226,14 @@ pub struct ChatTurnResponse {
     pub citations: Vec<crate::rag::RagCitation>,
     #[serde(default)]
     pub attestation_summary: Option<String>,
+    /// True when the turn was blocked before sending because Smart masking (Neural PII)
+    /// is enabled in Block mode but the on-device model is unavailable.
+    #[serde(default)]
+    pub neural_pii_blocked: bool,
+    /// Non-empty when Smart masking was enabled and unavailable, and this turn proceeded
+    /// in degraded regex-only mode (either via policy or explicit user confirmation).
+    #[serde(default)]
+    pub degraded_privacy_reason: Option<String>,
 }
 
 /// Patch DTO for `update_firewall_rule(patch)` matching `docs/windows-plan.md` Section 3.
@@ -232,6 +244,8 @@ pub struct FirewallRulePatch {
     #[serde(rename = "tripwireHUD", alias = "tripwireHud")]
     pub tripwire_hud: Option<bool>,
     pub mask_entities: Option<bool>,
+    #[serde(rename = "neuralPII", alias = "neuralPii")]
+    pub neural_pii: Option<bool>,
     #[serde(
         rename = "neuralPIIFailurePolicyIsBlock",
         alias = "neuralPiiFailurePolicyIsBlock"
@@ -314,6 +328,12 @@ pub struct CloakConfig {
     pub local_server_url: Option<String>,
     #[serde(default)]
     pub local_voice_auto_speak: bool,
+    /// Use the downloaded offline Supertonic 3 neural voice for read-aloud (`docs/windows-plan.md` row 36).
+    #[serde(default)]
+    pub local_use_downloaded_voice: bool,
+    /// Enable on-device Smart masking (`NewmeanPII`, `docs/windows-plan.md` row 42).
+    #[serde(default)]
+    pub neural_pii: bool,
     /// The welcome tour has been shown once.
     #[serde(default)]
     pub welcomed: bool,
@@ -529,6 +549,8 @@ impl Default for CloakConfig {
             spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None,
             local_voice_auto_speak: false,
+            local_use_downloaded_voice: false,
+            neural_pii: false,
             welcomed: false,
             chat_models: BTreeMap::new(),
             response_effort: ResponseEffort::Medium,
@@ -608,6 +630,9 @@ impl CloakConfig {
         }
         if let Some(v) = patch.mask_entities {
             self.firewall_snapshot.mask_entities = v;
+        }
+        if let Some(v) = patch.neural_pii {
+            self.neural_pii = v;
         }
         if let Some(v) = patch.neural_pii_failure_policy_is_block {
             self.firewall_snapshot.neural_pii_failure_policy_is_block = v;
@@ -713,7 +738,7 @@ impl CloakConfig {
         PrivacyShieldPolicy {
             block_secrets: self.firewall_snapshot.block_secrets,
             mask_entities: self.firewall_snapshot.mask_entities,
-            neural_pii: false,
+            neural_pii: self.neural_pii,
             neural_pii_failure_policy: if self.firewall_snapshot.neural_pii_failure_policy_is_block
             {
                 crate::privacy_shield::NeuralPIIFailurePolicy::Block

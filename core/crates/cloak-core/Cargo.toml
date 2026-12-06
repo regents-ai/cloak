@@ -17,6 +17,7 @@ cap-primitives = "3"
 cap-std = "3"
 flate2 = "1"
 lopdf = { version = "0.38", default-features = false }
+newmean-pii = "1.7.2"
 oo7 = { version = "0.4", optional = true, default-features = false, features = ["tokio", "native_crypto"] }
 ring = "0.17"
 unicode-normalization = "0.1"

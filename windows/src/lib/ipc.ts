@@ -59,8 +59,10 @@ import type {
   NearTraceFileDto,
   NearTraceTurnInput,
   NearTracesSnapshotDto,
+  NeuralPiiStatusSnapshot,
   OfflineDatasetDto,
   OfflineProgressDto,
+  OfflineVoiceStatusDto,
   Phase3RuntimeStatusDto,
   PinnedAppCloud,
   CloudSpendExportResultDto,
@@ -133,6 +135,7 @@ export const EVENT_QUICKBAR_HIDDEN = "cloak://quickbar-hidden";
 export const EVENT_COVER_LOG_CHANGED = "cloak://cover-log-changed";
 export const EVENT_CLIPBOARD_SECRET = "cloak://clipboard-secret-detected";
 export const EVENT_OFFLINE_DATA_CHANGED = "cloak://offline-data-changed";
+export const EVENT_VOICE_DOWNLOAD_PROGRESS = "cloak://voice-download-progress";
 
 /** Where a tray item takes the main window. */
 export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
@@ -805,6 +808,8 @@ class BrowserMockBackend {
       chatModels: {},
       privateWords: "",
       localVoiceAutoSpeak: false,
+      localUseDownloadedVoice: false,
+      neuralPii: false,
       responseEffort: "medium",
       welcomed: false,
       veniceAllTiers: false,
@@ -1468,6 +1473,7 @@ class BrowserMockBackend {
     if (patch.blockSecrets !== undefined) fw.blockSecrets = patch.blockSecrets;
     if (patch.tripwireHud !== undefined) fw.tripwireHud = patch.tripwireHud;
     if (patch.maskEntities !== undefined) fw.maskEntities = patch.maskEntities;
+    if (patch.neuralPii !== undefined) this.state.neuralPii = patch.neuralPii;
     if (patch.neuralPiiFailurePolicyIsBlock !== undefined)
       fw.neuralPiiFailurePolicyIsBlock = patch.neuralPiiFailurePolicyIsBlock;
     if (patch.spendGuardEnabled !== undefined) {
@@ -1517,6 +1523,11 @@ class BrowserMockBackend {
 
   setLocalVoiceAutoSpeak(enabled: boolean): AppStateSnapshot {
     this.state.localVoiceAutoSpeak = enabled;
+    return this.recompute();
+  }
+
+  setLocalUseDownloadedVoice(enabled: boolean): AppStateSnapshot {
+    this.state.localUseDownloadedVoice = enabled;
     return this.recompute();
   }
 
@@ -4120,6 +4131,51 @@ export const cloakIpc = {
       ? invoke("update_firewall_rule", { patch })
       : Promise.resolve(mock.updateFirewallRule(patch)),
 
+  getNeuralPiiStatus: (): Promise<NeuralPiiStatusSnapshot> =>
+    isTauriRuntime()
+      ? invoke("get_neural_pii_status")
+      : Promise.resolve({
+          status: mock.getAppState().neuralPii ? { state: "ready" } : { state: "notDownloaded" },
+          totalBytes: 12_110_000,
+          formattedSize: "12.1 MB",
+          modelVersion: "1.1.0",
+          isInstalledOnDisk: Boolean(mock.getAppState().neuralPii),
+          isLoaded: Boolean(mock.getAppState().neuralPii),
+          buildInfo: "preview",
+        }),
+
+  downloadNeuralPiiModel: (): Promise<NeuralPiiStatusSnapshot> =>
+    isTauriRuntime()
+      ? invoke("download_neural_pii_model")
+      : Promise.resolve().then(() => {
+          mock.updateFirewallRule({ neuralPii: true });
+          return {
+            status: { state: "ready" },
+            totalBytes: 12_110_000,
+            formattedSize: "12.1 MB",
+            modelVersion: "1.1.0",
+            isInstalledOnDisk: true,
+            isLoaded: true,
+            buildInfo: "preview",
+          };
+        }),
+
+  removeNeuralPiiModel: (): Promise<NeuralPiiStatusSnapshot> =>
+    isTauriRuntime()
+      ? invoke("remove_neural_pii_model")
+      : Promise.resolve().then(() => {
+          mock.updateFirewallRule({ neuralPii: false });
+          return {
+            status: { state: "notDownloaded" },
+            totalBytes: 12_110_000,
+            formattedSize: "12.1 MB",
+            modelVersion: "1.1.0",
+            isInstalledOnDisk: false,
+            isLoaded: false,
+            buildInfo: null,
+          };
+        }),
+
   updateSpendPolicy: (patch: SpendPolicyPatch): Promise<AppStateSnapshot> =>
     isTauriRuntime()
       ? invoke("update_spend_policy", { patch })
@@ -4134,6 +4190,96 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_local_voice_auto_speak", { enabled })
       : Promise.resolve(mock.setLocalVoiceAutoSpeak(enabled)),
+
+  setLocalUseDownloadedVoice: (enabled: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_local_use_downloaded_voice", { enabled })
+      : Promise.resolve(mock.setLocalUseDownloadedVoice(enabled)),
+
+  getOfflineVoiceStatus: (): Promise<OfflineVoiceStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_offline_voice_status")
+      : Promise.resolve({
+          state: mock.getAppState().localUseDownloadedVoice ? "installed" : "notDownloaded",
+          downloadedBytes: mock.getAppState().localUseDownloadedVoice ? 398_653_248 : 0,
+          totalBytes: 398_653_248,
+          currentFile: null,
+          error: null,
+          modelId: "supertonic-3",
+          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+          voiceName: "F1",
+          loaded: false,
+        }),
+
+  downloadOfflineVoice: (): Promise<OfflineVoiceStatusDto> =>
+    isTauriRuntime()
+      ? invoke("download_offline_voice")
+      : Promise.resolve({
+          state: "installed",
+          downloadedBytes: 398_653_248,
+          totalBytes: 398_653_248,
+          currentFile: null,
+          error: null,
+          modelId: "supertonic-3",
+          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+          voiceName: "F1",
+          loaded: false,
+        }),
+
+  pauseOfflineVoiceDownload: (): Promise<OfflineVoiceStatusDto> =>
+    isTauriRuntime()
+      ? invoke("pause_offline_voice_download")
+      : Promise.resolve({
+          state: "paused",
+          downloadedBytes: 120_000_000,
+          totalBytes: 398_653_248,
+          currentFile: null,
+          error: null,
+          modelId: "supertonic-3",
+          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+          voiceName: "F1",
+          loaded: false,
+        }),
+
+  cancelOfflineVoiceDownload: (): Promise<OfflineVoiceStatusDto> =>
+    isTauriRuntime()
+      ? invoke("cancel_offline_voice_download")
+      : Promise.resolve({
+          state: "notDownloaded",
+          downloadedBytes: 0,
+          totalBytes: 398_653_248,
+          currentFile: null,
+          error: null,
+          modelId: "supertonic-3",
+          revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+          voiceName: "F1",
+          loaded: false,
+        }),
+
+  removeOfflineVoice: (): Promise<OfflineVoiceStatusDto> =>
+    isTauriRuntime()
+      ? invoke("remove_offline_voice")
+      : Promise.resolve().then(() => {
+          mock.setLocalUseDownloadedVoice(false);
+          return {
+            state: "notDownloaded",
+            downloadedBytes: 0,
+            totalBytes: 398_653_248,
+            currentFile: null,
+            error: null,
+            modelId: "supertonic-3",
+            revision: "3cadd1ee6394adea1bd021217a0e650ede09a323",
+            voiceName: "F1",
+            loaded: false,
+          };
+        }),
+
+  onVoiceDownloadProgress: async (
+    cb: (status: OfflineVoiceStatusDto) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) return () => {};
+    return listen<OfflineVoiceStatusDto>(EVENT_VOICE_DOWNLOAD_PROGRESS, (e) => cb(e.payload));
+  },
 
   setResponseEffort: (effort: ResponseEffort): Promise<AppStateSnapshot> =>
     isTauriRuntime()

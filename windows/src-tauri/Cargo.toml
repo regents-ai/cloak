@@ -36,6 +36,9 @@ tar = "0.4"
 flate2 = "1"
 base64 = "0.22"
 hex = "0.4"
+ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs"] }
+rand = "0.8"
+unicode-normalization = "0.1"
 zeroize = "1"
 
 cloak-core = { path = "../../core/crates/cloak-core" }

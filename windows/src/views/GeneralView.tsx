@@ -20,6 +20,7 @@ import {
   SECURITY_PROFILE_META,
   type AppStateSnapshot,
   type FirewallPreset,
+  type OfflineVoiceStatusDto,
   type RagFolderDto,
   type SecurityProfile,
 } from "../types/cloak";
@@ -570,7 +571,7 @@ export function GeneralView({
         <h2 id="local-voice-heading" className="px-4 pt-4 text-[14px] font-semibold">
           Local Voice
         </h2>
-        <div className="flex items-center justify-between gap-4 px-4 pb-4 pt-3">
+        <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-3">
           <div>
             <label htmlFor="local-voice-switch" className="text-[13.5px] font-medium block">
               Read replies aloud automatically
@@ -586,6 +587,11 @@ export function GeneralView({
             onChange={onChangeLocalVoiceAutoSpeak}
           />
         </div>
+        <OfflineVoiceRow
+          useDownloadedVoice={Boolean(state.localUseDownloadedVoice)}
+          onAnnounce={onAnnounce}
+          onStateUpdated={onStateUpdated}
+        />
       </section>
 
       <section aria-labelledby="local-context-heading" className="cloak-card">
@@ -840,6 +846,255 @@ export function GeneralView({
         <Suspense fallback={<p role="status">Opening Trust &amp; Proofs…</p>}>
           <TrustProofsDialog onClose={closeTrustProofs} onAnnounce={onAnnounce} />
         </Suspense>
+      )}
+    </div>
+  );
+}
+
+function formatVoiceMb(bytes: number): string {
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+function OfflineVoiceRow({
+  useDownloadedVoice,
+  onAnnounce,
+  onStateUpdated,
+}: {
+  useDownloadedVoice: boolean;
+  onAnnounce: (msg: string) => void;
+  onStateUpdated: (next: AppStateSnapshot) => void;
+}) {
+  const [status, setStatus] = useState<OfflineVoiceStatusDto | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await cloakIpc.getOfflineVoiceStatus());
+    } catch {
+      // Keep last known status.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    let unlisten: (() => void) | null = null;
+    void cloakIpc.onVoiceDownloadProgress((next) => setStatus(next)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [refresh]);
+
+  const toggleUseDownloaded = async (enabled: boolean) => {
+    setError(null);
+    try {
+      const next = await cloakIpc.setLocalUseDownloadedVoice(enabled);
+      onStateUpdated(next);
+      onAnnounce(
+        enabled
+          ? "Switched read-aloud to Supertonic 3 offline voice"
+          : "Switched read-aloud back to built-in system voice"
+      );
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleDownload = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const snap = await cloakIpc.downloadOfflineVoice();
+      setStatus(snap);
+      if (snap.state === "installed") {
+        const next = await cloakIpc.setLocalUseDownloadedVoice(true);
+        onStateUpdated(next);
+        onAnnounce("Supertonic 3 offline voice downloaded and verified");
+      }
+    } catch (err) {
+      setError(String(err));
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePause = async () => {
+    try {
+      const snap = await cloakIpc.pauseOfflineVoiceDownload();
+      setStatus(snap);
+      onAnnounce("Paused Supertonic 3 download");
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      const snap = await cloakIpc.cancelOfflineVoiceDownload();
+      setStatus(snap);
+      onAnnounce("Cancelled Supertonic 3 download");
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
+  const handleRemove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const snap = await cloakIpc.removeOfflineVoice();
+      setStatus(snap);
+      const next = await cloakIpc.getAppState();
+      onStateUpdated(next);
+      onAnnounce("Removed Supertonic 3 offline voice");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const state = status?.state ?? "notDownloaded";
+  const downloaded = status?.downloadedBytes ?? 0;
+  const total = status?.totalBytes ?? 398_653_248;
+  const pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+
+  return (
+    <div
+      className="px-4 pb-4 pt-3 space-y-2.5"
+      style={{ borderTop: "1px solid var(--border-hairline)" }}
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0 flex-1">
+          <label htmlFor="supertonic-voice-switch" className="text-[13.5px] font-medium block">
+            Use downloaded neural voice (Supertonic 3)
+          </label>
+          <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            Natural offline 44.1 kHz voice (~{formatVoiceMb(total)} ONNX, pinned by SHA-256). Downloaded only when you click Download; never sends text off this PC.
+          </p>
+        </div>
+        <Switch
+          id="supertonic-voice-switch"
+          label="Use downloaded neural voice (Supertonic 3)"
+          checked={useDownloadedVoice}
+          disabled={state !== "installed" && !useDownloadedVoice}
+          onChange={(enabled) => void toggleUseDownloaded(enabled)}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {state === "installed" ? (
+            <StatusPill tone={useDownloadedVoice ? "green" : "neutral"}>
+              {useDownloadedVoice ? "Active · Verified" : "Installed · Off"}
+            </StatusPill>
+          ) : state === "downloading" ? (
+            <StatusPill tone="amber">Downloading {pct}%</StatusPill>
+          ) : state === "paused" ? (
+            <StatusPill tone="amber">Paused ({pct}%)</StatusPill>
+          ) : state === "failed" ? (
+            <StatusPill tone="red">Failed</StatusPill>
+          ) : (
+            <StatusPill tone="neutral">Not downloaded</StatusPill>
+          )}
+          <span className="tabular-nums text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+            {state === "downloading" || state === "paused"
+              ? `${formatVoiceMb(downloaded)} / ${formatVoiceMb(total)}`
+              : `Voice F1 · ${formatVoiceMb(total)}`}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(state === "notDownloaded" || state === "failed") && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDownload()}
+              className="cloak-btn-secondary"
+            >
+              {state === "failed" ? "Retry Download" : `Download ${formatVoiceMb(total)}`}
+            </button>
+          )}
+          {state === "paused" && (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDownload()}
+                className="cloak-btn-primary"
+              >
+                Resume
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleCancel()}
+                className="cloak-btn-secondary"
+              >
+                Cancel
+              </button>
+            </>
+          )}
+          {state === "downloading" && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handlePause()}
+                className="cloak-btn-secondary"
+              >
+                Pause
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCancel()}
+                className="cloak-btn-secondary"
+              >
+                Cancel
+              </button>
+            </>
+          )}
+          {state === "installed" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRemove()}
+              className="cloak-btn-secondary"
+            >
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+
+      {(state === "downloading" || state === "paused") && (
+        <div className="space-y-1">
+          <div
+            className="h-1.5 w-full overflow-hidden rounded-full"
+            style={{ background: "var(--bg-active)" }}
+          >
+            <div
+              className="h-full transition-all duration-150"
+              style={{
+                width: `${pct}%`,
+                background: state === "paused" ? "var(--status-amber)" : "var(--accent)",
+              }}
+            />
+          </div>
+          {status?.currentFile && (
+            <p className="font-mono-cloak text-[11px]" style={{ color: "var(--text-muted)" }}>
+              {status.currentFile}
+            </p>
+          )}
+        </div>
+      )}
+
+      {(error || status?.error) && (
+        <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
+          {error ?? status?.error}
+        </p>
       )}
     </div>
   );

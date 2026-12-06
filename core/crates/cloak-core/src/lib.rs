@@ -40,6 +40,7 @@ pub mod knowledge_history;
 pub mod linux_sandbox;
 pub mod mcp_firewall;
 pub mod models;
+pub mod neural_pii;
 pub mod permissions;
 pub mod privacy_shield;
 pub mod private_inbox;
@@ -112,6 +113,10 @@ pub use models::{
     inspect_model_on_disk, inspect_rewording_model, is_safe_model_id, load_curated_catalog,
     parse_curated_catalog_json, rewording_model, scan_installed_models, verify_adapter,
     verify_rewording_model,
+};
+pub use neural_pii::{
+    DEVELOPER_ALLOW_LIST, NeuralDetectionError, NeuralPiiManager, NeuralPiiStatus,
+    NeuralPiiStatusSnapshot, NeuralSpan, NeuralSpanDetector, TRACKED_LABELS, alias_kind,
 };
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,

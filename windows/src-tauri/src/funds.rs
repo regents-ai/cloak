@@ -1229,4 +1229,60 @@ mod tests {
         assert_eq!(format_erc20_18("50000000000000"), "<0.0001");
         assert_eq!(format_erc20_18("100000000000000"), "0.0001");
     }
+
+    #[test]
+    fn rows_77_to_82_and_132_enforce_all_runtime_funds_invariants() {
+        let tmp = crate::TempDirGuard::new("funds-invariants");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+
+        // Rows 78 & 79 (zkAPI): allowed under AnonCloud and PrivateCloud once terms accepted, blocked under LocalOnly.
+        let mut cfg = signed_cloud();
+        assert!(ensure_zkapi_wallet(&cfg).is_ok());
+        cfg.set_security_profile(SecurityProfile::AnonCloud);
+        assert!(ensure_zkapi_wallet(&cfg).is_ok());
+        cfg.set_security_profile(SecurityProfile::LocalOnly);
+        assert!(matches!(
+            ensure_zkapi_wallet(&cfg),
+            Err(AppError::SecurityProfileBlocked(_))
+        ));
+
+        // Row 80 (Boundless): close/withdraw strictly reads saved tempo-deposit.json and forgets only when unchanged.
+        assert!(rt.load_tempo_deposit().is_none());
+        let saved = serde_json::json!({
+            "channelId": "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "depositMicros": 5_000_000u64,
+        });
+        let deposit_path = rt.tempo_deposit_path();
+        storage::write_owner_only_atomically(
+            &deposit_path,
+            serde_json::to_vec(&saved).unwrap().as_slice(),
+        )
+        .unwrap();
+        assert_eq!(rt.load_tempo_deposit(), Some(saved.clone()));
+        // A different deposit object does NOT forget the saved one.
+        rt.forget_tempo_deposit_if_unchanged(&serde_json::json!({ "channelId": "0x2222" }));
+        assert_eq!(rt.load_tempo_deposit(), Some(saved.clone()));
+        // Matching deposit object cleanly forgets it (writes JSON null).
+        rt.forget_tempo_deposit_if_unchanged(&saved);
+        assert!(rt.load_tempo_deposit().is_none());
+
+        // Row 81 (Arc Gateway): fee cap follows Mac's 1.5x rule clamped within $0.25..=$50.00.
+        assert_eq!(recommended_gateway_max_fee(10_000), 250_000);
+        assert_eq!(recommended_gateway_max_fee(1_000_000), 1_500_000);
+        assert_eq!(recommended_gateway_max_fee(40_000_000), 50_000_000);
+
+        // Row 81, 82, 132 (Arc Send, Gateway, CCTP V2): tx hash validation & spend network guardrails.
+        assert!(is_tx_hash(&format!("0x{}", "a1".repeat(32))));
+        assert!(!is_tx_hash("0x1234"));
+        let mut net_cfg = signed_cloud();
+        net_cfg.spend_policy.enabled = true;
+        net_cfg.spend_policy.allowed_networks = [PaymentNetworkId::Base].into_iter().collect();
+        // Arc send blocked when Arc network is unchecked; Base-only mint allowed.
+        assert!(ensure_spend_networks(&net_cfg, &[PaymentNetworkId::Arc]).is_err());
+        assert!(ensure_spend_networks(&net_cfg, &[PaymentNetworkId::Base]).is_ok());
+        assert!(
+            ensure_spend_networks(&net_cfg, &[PaymentNetworkId::Arc, PaymentNetworkId::Base])
+                .is_err()
+        );
+    }
 }

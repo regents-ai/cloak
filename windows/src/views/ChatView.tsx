@@ -439,8 +439,15 @@ function FailedReply({
         </span>
         <div className="flex items-center gap-1.5">
           {msg.sentRequest && <SentButton onClick={onShowSent} />}
-          <StatusPill tone="amber" icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}>
-            {failure.stopped ? "Stopped" : "Not answered"}
+          <StatusPill
+            tone={msg.neuralPiiBlocked ? "red" : "amber"}
+            icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}
+          >
+            {msg.neuralPiiBlocked
+              ? "Firewall · Unavailable"
+              : failure.stopped
+                ? "Stopped"
+                : "Not answered"}
           </StatusPill>
         </div>
       </div>
@@ -451,10 +458,26 @@ function FailedReply({
       </p>
       <div className="flex flex-wrap gap-2">
         {/* Only the newest failure can be asked again, so its answer lands right after its question. */}
-        {newest && (
+        {newest && msg.neuralPiiBlocked && (
           <button
             type="button"
             className="cloak-btn-primary"
+            disabled={busy}
+            title="Send this single turn with regex and Private words masking only."
+            onClick={() =>
+              onRetry({
+                ...failure,
+                resend: { ...failure.resend, allowDegradedNeural: true },
+              })
+            }
+          >
+            Send Regex-Only
+          </button>
+        )}
+        {newest && (
+          <button
+            type="button"
+            className={msg.neuralPiiBlocked ? "cloak-btn-secondary" : "cloak-btn-primary"}
             disabled={busy}
             title={
               charged
@@ -2015,6 +2038,8 @@ export function ChatView({
         model: resp.model,
         pays: resend.pays,
         blocked: resp.blocked,
+        neuralPiiBlocked: resp.neuralPiiBlocked,
+        degradedPrivacyReason: resp.degradedPrivacyReason ?? undefined,
         secretKinds: resp.secretKinds,
         entitiesMasked: resp.entitiesMasked,
         costMicroUsd: resp.costMicroUsd,
@@ -2039,7 +2064,9 @@ export function ChatView({
         if (!resp.failure) await turn.save(reply);
       }
       await onRefreshState();
-      if (resp.blocked) {
+      if (resp.neuralPiiBlocked) {
+        onAnnounce("Smart masking unavailable — nothing was sent");
+      } else if (resp.blocked) {
         onAnnounce("Secret blocked before it was sent");
       } else if (resp.stopped) {
         onAnnounce("Stopped");
@@ -2968,6 +2995,13 @@ export function ChatView({
                                 icon={<ShieldAlert aria-hidden="true" className="h-3 w-3" />}
                               >
                                 Blocked before send
+                              </StatusPill>
+                            ) : msg.degradedPrivacyReason ? (
+                              <StatusPill
+                                tone="amber"
+                                icon={<TriangleAlert aria-hidden="true" className="h-3 w-3" />}
+                              >
+                                Regex-only
                               </StatusPill>
                             ) : (
                               <StatusPill
