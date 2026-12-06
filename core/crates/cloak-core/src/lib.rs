@@ -45,6 +45,7 @@ pub mod security_profile;
 pub mod spend_guard;
 pub mod state;
 pub mod storage;
+pub mod surplus;
 pub mod tor;
 pub mod tor_relay;
 pub mod vault;
@@ -136,6 +137,22 @@ pub use storage::{
     command_line, configure_child_death_signal, default_config_dir, default_data_dir,
     default_runtime_dir, make_owner_only_dir, set_owner_only_file_permissions, user_home_dir,
     write_owner_only_atomically,
+};
+pub use surplus::{
+    SURPLUS_ALLOWED_REQUEST_HEADERS, SURPLUS_API_HOST, SURPLUS_API_ORIGIN, SURPLUS_BASE_CHAIN_ID,
+    SURPLUS_BASE_NETWORK, SURPLUS_BASE_PERMIT2_DOMAIN_SEPARATOR_HEX, SURPLUS_BASE_USDC,
+    SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, SURPLUS_MAX_PERMIT2_APPROVAL_MICRO_USD,
+    SURPLUS_MAX_TIMEOUT_SECONDS, SURPLUS_MIN_TIMEOUT_SECONDS, SURPLUS_PERMIT2_CONTRACT,
+    SURPLUS_UPTO_PERMIT2_PROXY, SURPLUS_USDC_TOKEN_NAME, SURPLUS_USDC_TOKEN_VERSION,
+    SurplusChatPolicy, SurplusEip3009Transfer, SurplusError, SurplusPaymentGuard,
+    SurplusPaymentGuardResolution, SurplusPaymentResponse, SurplusPaymentScheme,
+    SurplusPermit2Transfer, SurplusPrivacyLevel, SurplusProviderCatalog, SurplusRouteObjective,
+    SurplusTurnReceipt, SurplusUpstreamProvider, SurplusX402Terms, base_permit2_domain_separator,
+    base_usdc_domain_separator, build_surplus_model_id, decimal_uint256_from_bytes,
+    eip3009_signing_digest, encode_exact_payment_signature_header,
+    encode_permit2_payment_signature_header, filter_surplus_request_headers,
+    is_allowed_surplus_url, parse_decimal_uint256_be, permit2_signing_digest, recover_eth_signer,
+    sign_eip3009_exact, sign_permit2_upto, validate_permit2_approval_cap,
 };
 pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,
