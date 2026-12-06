@@ -1,7 +1,7 @@
 use super::{
-    ActivityEntryDto, CloakConfig, CloakRuntime, DEFAULT_NEAR_MODEL, DoorRoute, NearSidecarClient,
-    NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text, note_failure, noted,
-    pins, session_log,
+    ActivityEntryDto, CloakConfig, CloakRuntime, DEFAULT_NEAR_MODEL, DoorRoute, NearRoute,
+    NearSidecarClient, NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text,
+    note_failure, noted, pins, session_log,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -226,20 +226,13 @@ pub async fn recipe_send(
             session_log::note("recipes", detail);
             reason.to_string()
         })?;
-    let tor = if cfg.firewall_snapshot.near_tor {
-        Some(
-            runtime
-                .active_tor_socks()
-                .ok_or("Start Tor before sending this brief.")?,
-        )
-    } else {
-        None
-    };
-    let client = NearSidecarClient::new(helper).with_tor_socks_override(tor);
+    let via = NearRoute::pick(cfg.firewall_snapshot.near_tor, runtime.tor_manager.socks_addr())
+        .ok_or("Start Tor before sending this brief.")?;
+    let client = NearSidecarClient::new(helper);
     let result = tokio::select! {
         biased;
         _ = review.revoked.changed() => return Err("Settings changed. The request stopped.".into()),
-        r = client.ask(&review.model, &key, &review.wire, tor.is_some(), cfg.proof_freshness.seconds(), false, cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| {
+        r = client.ask(&review.model, &key, &review.wire, via, cfg.proof_freshness.seconds(), false, cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| {
             note_failure("near", &e.failure);
             e.failure.message
         })?

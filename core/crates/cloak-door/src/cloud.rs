@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -33,12 +33,15 @@ pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud.";
 pub const VENICE_KEY_WORDS: &str = "Add your Venice key in Private Cloud.";
 /// Said when a Venice turn paid from the wallet has no wallet to pay from.
 pub const VENICE_WALLET_WORDS: &str = "Create a Venice wallet in Private Cloud.";
+/// Said when a connected app's NEAR request would go through Tor while Cloak's Tor isn't
+/// running (`nearComplete`, `RegentsCloakApp.swift:667`), naming where the switch is here.
+const NEAR_TOR_STOPPED_WORDS: &str =
+    "Start Cloak to route NEAR AI Gateway through Tor, or turn off Tor for NEAR in Private Cloud.";
 /// Said when the NEAR helper quits before it answers (`NearStop.Kind.ended`).
 const NEAR_HELPER_QUIT_WORDS: &str = "Cloak's NEAR helper quit before it answered. Try again.";
 /// Said when the NEAR helper cannot start (`NearStop.Kind.helper`).
 const NEAR_HELPER_START_WORDS: &str =
     "Cloak's NEAR helper didn't start. Install Cloak again, then try again.";
-const DEFAULT_TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
 const SEALED_VM_WORDS: &str =
     "zkAPI Anon Inference needs the Sealed VM. Start it in Private Cloud, then try again.";
@@ -122,27 +125,42 @@ pub fn locate_sender_sidecar() -> Option<PathBuf> {
     locate_sidecar("CLOAK_SENDER_BIN", "cloak-sender", "sender")
 }
 
-/// Probes for a local loopback Tor SOCKS5 listener (`CLOAK_TOR_SOCKS`, `127.0.0.1:9050`,
-/// or `127.0.0.1:9150`). Strictly rejects any non-loopback address fail-closed.
-pub fn probe_local_tor_socks(timeout: Duration) -> Option<SocketAddr> {
-    if let Ok(raw) = std::env::var("CLOAK_TOR_SOCKS") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let addr: SocketAddr = trimmed.parse().ok()?;
-            if !addr.ip().is_loopback() {
-                return None;
-            }
-            return TcpStream::connect_timeout(&addr, timeout).ok().map(|_| addr);
+/// The way a NEAR request goes, as the Mac's `NearRoute` (`Near.swift:14`): straight from
+/// this device, or through the SOCKS port of the Tor Cloak started, never another Tor found
+/// on this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearRoute {
+    Direct,
+    Tor(SocketAddr),
+}
+
+impl NearRoute {
+    /// The route as the Mac's `NearMode.route` picks it (`NearMode.swift:147`): direct with
+    /// Tor for NEAR AI off, else through Cloak's own Tor while it runs; none while the switch
+    /// is on and Cloak's Tor isn't running, so nothing is sent.
+    pub fn pick(near_tor: bool, cloak_tor: Option<SocketAddr>) -> Option<Self> {
+        match near_tor {
+            false => Some(Self::Direct),
+            true => cloak_tor.map(Self::Tor),
         }
     }
 
-    for port in [9050u16, 9150u16] {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-        if TcpStream::connect_timeout(&addr, timeout).is_ok() {
-            return Some(addr);
+    pub fn via_tor(self) -> bool {
+        matches!(self, Self::Tor(_))
+    }
+
+    /// `guest/near`'s route: over Tor, with a fresh Tor identity each for NEAR and Intel.
+    fn line(self) -> Value {
+        match self {
+            Self::Direct => json!({"via": "direct"}),
+            Self::Tor(socks) => json!({
+                "via": "tor_tcp",
+                "addr": socks.to_string(),
+                "near_identity": fresh_tor_identity(),
+                "intel_identity": fresh_tor_identity(),
+            }),
         }
     }
-    None
 }
 
 /// Typed hardware attestation & TLS proof returned by `cloak-near`.
@@ -282,18 +300,16 @@ fn near_unreadable(detail: &str) -> DoorFailure {
 }
 
 /// Subprocess client speaking `guest/near`'s exact single-line JSON protocol
-/// (`models`, `check`, `ask` over `direct` or `tor_tcp`). Never logs API keys.
+/// (`models`, `check`, `ask` on the `NearRoute` each is given). Never logs API keys.
 #[derive(Debug, Clone)]
 pub struct NearSidecarClient {
     sidecar_path: PathBuf,
-    tor_socks_override: Option<SocketAddr>,
 }
 
 impl NearSidecarClient {
     pub fn new(sidecar_path: impl Into<PathBuf>) -> Self {
         Self {
             sidecar_path: sidecar_path.into(),
-            tor_socks_override: None,
         }
     }
 
@@ -309,45 +325,38 @@ impl NearSidecarClient {
         Ok(Self::new(path))
     }
 
-    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
-        self.tor_socks_override = addr;
-        self
-    }
-
     pub fn sidecar_path(&self) -> &Path {
         &self.sidecar_path
     }
 
     /// Lists live NEAR models via `cloak-near`'s `models` request.
-    pub async fn models(&self, use_tor: bool, require_pq: bool) -> Result<Vec<u8>, DoorFailure> {
-        let route = self.build_route_json(use_tor)?;
+    pub async fn models(&self, route: NearRoute, require_pq: bool) -> Result<Vec<u8>, DoorFailure> {
         let req = json!({
             "request": "models",
-            "route": route,
+            "route": route.line(),
             "require_pq": require_pq,
         });
         let answer = self.exchange(&req).await?;
-        parse_near_models_answer(&answer, use_tor)
+        parse_near_models_answer(&answer, route.via_tor())
     }
 
     /// Runs hardware TEE & GPU attestation verification via `cloak-near`'s `check` request.
     pub async fn check(
         &self,
         model: &str,
-        use_tor: bool,
+        route: NearRoute,
         proof_age_secs: u64,
         require_pq: bool,
     ) -> Result<NearAttestationProof, DoorFailure> {
-        let route = self.build_route_json(use_tor)?;
         let req = json!({
             "request": "check",
             "model": model,
-            "route": route,
+            "route": route.line(),
             "proof_age": proof_age_secs,
             "require_pq": require_pq,
         });
         let answer = self.exchange(&req).await?;
-        parse_near_check_answer(&answer, use_tor)
+        parse_near_check_answer(&answer, route.via_tor())
     }
 
     /// Executes an E2EE v3 attested completion via `cloak-near`'s `ask` request.
@@ -357,7 +366,7 @@ impl NearSidecarClient {
         model: &str,
         api_key: &str,
         openai_body: &[u8],
-        use_tor: bool,
+        route: NearRoute,
         proof_age_secs: u64,
         require_pq: bool,
         require_signature: bool,
@@ -374,11 +383,10 @@ impl NearSidecarClient {
                 "the NEAR chat body is not JSON",
             ))
         })?;
-        let route = self.build_route_json(use_tor).map_err(not_sent)?;
         let req = json!({
             "request": "ask",
             "model": model,
-            "route": route,
+            "route": route.line(),
             "proof_age": proof_age_secs,
             "key": api_key,
             "body": body_val,
@@ -390,31 +398,7 @@ impl NearSidecarClient {
             sent: broke.delivered,
             signature_block: None,
         })?;
-        parse_near_ask_answer(&answer, use_tor)
-    }
-
-    fn build_route_json(&self, use_tor: bool) -> Result<Value, DoorFailure> {
-        if !use_tor {
-            return Ok(json!({"via": "direct"}));
-        }
-        let socks = match self.tor_socks_override {
-            Some(addr) if addr.ip().is_loopback() => Some(addr),
-            Some(_) => None,
-            None => probe_local_tor_socks(DEFAULT_TOR_PROBE_TIMEOUT),
-        };
-        let Some(addr) = socks else {
-            return Err(DoorFailure::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "tor_down",
-                "Tor isn't running. Start Tor in Private Cloud.",
-            ));
-        };
-        Ok(json!({
-            "via": "tor_tcp",
-            "addr": addr.to_string(),
-            "near_identity": fresh_tor_identity(),
-            "intel_identity": fresh_tor_identity(),
-        }))
+        parse_near_ask_answer(&answer, route.via_tor())
     }
 
     /// Writes `request` as one line to the kept helper, started if none runs,
@@ -1399,6 +1383,11 @@ pub type NearClientSource =
 pub type SenderClientSource =
     Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<SenderSidecarClient>, DoorFailure>> + Send + Sync>;
 
+/// The SOCKS port of the Tor Cloak started, while it runs: the one Tor a connected app's
+/// NEAR request may go through. The Windows app hands over its Tor manager's; `cloak serve`
+/// starts no Tor and has none.
+pub type CloakTorSource = Arc<dyn Fn() -> Option<SocketAddr> + Send + Sync>;
+
 /// Live composite `UpstreamAdapter` routing every `DoorRoute` to its real local or cloud
 /// transport while honoring live firewall toggles (`near_tor`, `near_require_signature`, `token_tor`)
 /// and reading keys strictly from `EncryptedCredentialStore`.
@@ -1407,7 +1396,7 @@ pub struct CompositeUpstreamAdapter {
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     settings: Arc<Mutex<CloudRouteSettings>>,
     near_client: Option<NearClientSource>,
-    tor_socks_override: Mutex<Option<SocketAddr>>,
+    cloak_tor: Option<CloakTorSource>,
     helper_sender: Option<SenderClientSource>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
@@ -1425,7 +1414,7 @@ impl CompositeUpstreamAdapter {
             credentials,
             settings,
             near_client: None,
-            tor_socks_override: Mutex::new(None),
+            cloak_tor: None,
             helper_sender: None,
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
@@ -1438,21 +1427,10 @@ impl CompositeUpstreamAdapter {
         self
     }
 
-    pub fn with_tor_socks_override(self, addr: Option<SocketAddr>) -> Self {
-        self.set_tor_socks_override(addr);
+    pub fn with_cloak_tor(mut self, source: CloakTorSource) -> Self {
+        self.cloak_tor = Some(source);
         self
     }
-
-    pub fn set_tor_socks_override(&self, addr: Option<SocketAddr>) {
-        if let Ok(mut guard) = self.tor_socks_override.lock() {
-            *guard = addr;
-        }
-    }
-
-    fn current_tor_socks_override(&self) -> Option<SocketAddr> {
-        self.tor_socks_override.lock().ok().and_then(|g| *g)
-    }
-
     /// The payment helper on this device, which goes direct: for connected
     /// apps, it carries Venice requests while "Tor for Boundless & Venice"
     /// is off, and is started for the first one that needs it.
@@ -1512,6 +1490,19 @@ impl CompositeUpstreamAdapter {
             None => NearSidecarClient::discover()?,
         };
         Ok(client.with_tor_socks_override(self.current_tor_socks_override()))
+    }
+
+    /// The way a connected app's NEAR request goes now, as the Mac's `nearModels` and
+    /// `nearComplete` pick it (`RegentsCloakApp.swift:620`, `:647`): direct with Tor for
+    /// NEAR AI off, else only through Cloak's own Tor. While it isn't running, or under
+    /// `cloak serve`, which starts none, nothing is sent.
+    fn near_route(&self, near_tor: bool) -> Result<NearRoute, DoorFailure> {
+        let words = match self.cloak_tor {
+            Some(_) => NEAR_TOR_STOPPED_WORDS,
+            None => "NEAR AI through Tor works only in the Cloak app.",
+        };
+        NearRoute::pick(near_tor, self.cloak_tor.as_ref().and_then(|tor| tor()))
+            .ok_or_else(|| DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_down", words))
     }
 
     fn near_api_key(&self) -> Option<String> {
@@ -1607,8 +1598,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Local => self.local.list_models(route).await,
                 DoorRoute::Near => {
                     let s = self.current_settings();
+                    let via = self.near_route(s.near_tor)?;
                     let client = self.build_near_client().await?;
-                    client.models(s.near_tor, s.near_require_pq).await
+                    client.models(via, s.near_require_pq).await
                 }
                 DoorRoute::Venice => {
                     // Venice lists its models to anyone; the door lists them only
@@ -1651,6 +1643,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Local => self.local.complete(route, openai_body, identity).await,
                 DoorRoute::Near => {
                     let s = self.current_settings();
+                    let via = self.near_route(s.near_tor)?;
                     let key = self.near_api_key().ok_or_else(|| {
                         DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
@@ -1669,7 +1662,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             &model,
                             &key,
                             &openai_body,
-                            s.near_tor,
+                            via,
                             s.near_proof_age_secs,
                             s.near_require_pq,
                             s.near_require_signature,
@@ -2360,10 +2353,13 @@ done
 
         let client = NearSidecarClient::new(&mock_bin);
 
-        let models = client.models(false, false).await.unwrap();
+        let models = client.models(NearRoute::Direct, false).await.unwrap();
         assert!(String::from_utf8_lossy(&models).contains("Qwen/Qwen3.8-27B"));
 
-        let proof = client.check("Qwen/Qwen3.8-27B", false, 600, false).await.unwrap();
+        let proof = client
+            .check("Qwen/Qwen3.8-27B", NearRoute::Direct, 600, false)
+            .await
+            .unwrap();
         assert_eq!(proof.gpus, 4);
         assert!(proof.hybrid_pqc);
 
@@ -2372,7 +2368,7 @@ done
                 "Qwen/Qwen3.8-27B",
                 "near-test-key",
                 br#"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"hi"}]}"#,
-                false,
+                NearRoute::Direct,
                 600,
                 false,
                 true,
@@ -2387,17 +2383,79 @@ done
 
         // One helper answered every line, so the proof it keeps for
         // `proof_age` is used again.
-        let models = client.models(false, false).await.unwrap();
+        let models = client.models(NearRoute::Direct, false).await.unwrap();
         assert!(String::from_utf8_lossy(&models).contains("line-4"));
+    }
 
-        // Tor requested with unreachable / invalid override fails closed with tor_down!
-        let tor_client = NearSidecarClient::new(&mock_bin)
-            .with_tor_socks_override(Some(SocketAddr::from(([10, 0, 0, 1], 9050))));
-        let err = tor_client
-            .check("Qwen/Qwen3.8-27B", true, 600, false)
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "tor_down");
+    /// With Tor for NEAR AI on, a connected app's NEAR request goes only through the Tor
+    /// Cloak started: while it isn't running, and under `cloak serve`, which starts none,
+    /// the NEAR helper hears nothing, so nothing is sent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connected_apps_near_request_over_tor_goes_only_through_cloaks_own_tor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mock_bin = dir.path().join("mock-cloak-near");
+        let heard = dir.path().join("heard");
+        std::fs::write(
+            &mock_bin,
+            "#!/bin/sh\nIFS= read -r line && printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/heard\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = SecretStore::new(dir.path());
+        let mut creds =
+            EncryptedCredentialStore::open(dir.path().join("creds.sealed"), store).unwrap();
+        creds.set_near_api_key(Some("near-test-key".to_string())).unwrap();
+        let creds = Arc::new(Mutex::new(creds));
+        let settings = Arc::new(Mutex::new(CloudRouteSettings {
+            near_tor: true,
+            ..CloudRouteSettings::default()
+        }));
+        let cloak_tor: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+        let adapter = |tor: Option<CloakTorSource>| {
+            let helper = mock_bin.clone();
+            let adapter = CompositeUpstreamAdapter::new(
+                Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
+                Arc::clone(&creds),
+                Arc::clone(&settings),
+            )
+            .with_near_client(Arc::new(move || {
+                let helper = helper.clone();
+                Box::pin(async move { Ok(NearSidecarClient::new(helper)) })
+            }));
+            match tor {
+                Some(tor) => adapter.with_cloak_tor(tor),
+                None => adapter,
+            }
+        };
+        let in_app = adapter(Some(Arc::new({
+            let cloak_tor = Arc::clone(&cloak_tor);
+            move || *cloak_tor.lock().unwrap()
+        })));
+        let serve = adapter(None);
+        let body = br#"{"model":"Qwen/Qwen3.8-27B","messages":[{"role":"user","content":"hi"}]}"#;
+
+        for door in [&in_app, &serve] {
+            let listed = door.list_models(DoorRoute::Near).await.unwrap_err();
+            assert_eq!(listed.code, "tor_down");
+            let asked = door
+                .complete(DoorRoute::Near, body.to_vec(), "near")
+                .await
+                .unwrap_err();
+            assert_eq!(asked.code, "tor_down");
+        }
+        assert!(!heard.exists(), "the NEAR helper heard a request");
+
+        let socks = SocketAddr::from(([127, 0, 0, 1], 19050));
+        *cloak_tor.lock().unwrap() = Some(socks);
+        assert_eq!(in_app.near_route(true).unwrap(), NearRoute::Tor(socks));
+        assert_eq!(NearRoute::Tor(socks).line()["addr"], "127.0.0.1:19050");
+        assert!(serve.near_route(true).is_err());
+        for door in [&in_app, &serve] {
+            assert_eq!(door.near_route(false).unwrap(), NearRoute::Direct);
+        }
     }
 
     #[tokio::test]
