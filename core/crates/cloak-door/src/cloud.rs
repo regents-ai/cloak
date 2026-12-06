@@ -1299,6 +1299,12 @@ enum VenicePayer {
 pub type NearClientSource =
     Arc<dyn Fn() -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
 
+/// Hands over the payment helper on this device, started first if it is not running. The
+/// Windows app starts it only once it matches its pin, as the Mac does
+/// (`DirectSender.ensureRunning`, `DirectSender.swift:55`).
+pub type SenderClientSource =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<Arc<SenderSidecarClient>, DoorFailure>> + Send + Sync>;
+
 /// Live composite `UpstreamAdapter` routing every `DoorRoute` to its real local or cloud
 /// transport while honoring live firewall toggles (`near_tor`, `near_require_signature`, `token_tor`)
 /// and reading keys strictly from `EncryptedCredentialStore`.
@@ -1307,7 +1313,7 @@ pub struct CompositeUpstreamAdapter {
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     settings: Arc<Mutex<CloudRouteSettings>>,
     near_client: Option<NearClientSource>,
-    sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
+    helper_sender: Option<SenderClientSource>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
@@ -1324,7 +1330,7 @@ impl CompositeUpstreamAdapter {
             credentials,
             settings,
             near_client: None,
-            sender_client: Mutex::new(None),
+            helper_sender: None,
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
             zkapi_client: Mutex::new(None),
@@ -1333,6 +1339,14 @@ impl CompositeUpstreamAdapter {
 
     pub fn with_near_client(mut self, source: NearClientSource) -> Self {
         self.near_client = Some(source);
+        self
+    }
+
+    /// The payment helper on this device, which goes direct: for connected
+    /// apps, it carries Venice requests while "Tor for Boundless & Venice"
+    /// is off, and is started for the first one that needs it.
+    pub fn with_helper_sender(mut self, source: SenderClientSource) -> Self {
+        self.helper_sender = Some(source);
         self
     }
 
@@ -1346,15 +1360,6 @@ impl CompositeUpstreamAdapter {
             *guard = client;
         }
         self
-    }
-
-    /// The payment helper on this device, which goes direct: for connected
-    /// apps, it carries Venice requests while "Tor for Boundless & Venice"
-    /// is off.
-    pub fn set_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
-        if let Ok(mut guard) = self.sender_client.lock() {
-            *guard = client;
-        }
     }
 
     /// The Sealed VM's sender on port 8020, there while Cloak runs: for
@@ -1452,22 +1457,23 @@ impl CompositeUpstreamAdapter {
     /// The sender a connected app's Venice request goes through, as "Tor for
     /// Boundless & Venice" says (`veniceModels`, `veniceComplete`): with it
     /// on, the Sealed VM's, so nothing is sent while Cloak is stopped
-    /// (`Failure.stopped`); with it off, the helper on this device.
-    fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
+    /// (`Failure.stopped`); with it off, the helper on this device, started
+    /// first if it is not running (`Supervisor.swift:679` `veniceDirect`). A helper that
+    /// does not start has sent nothing, so the request's hold is given back.
+    async fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         if token_tor {
             return self.vm_sender_client().ok_or_else(cloak_stopped);
         }
-        self.sender_client
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .ok_or_else(|| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "sender_sidecar_unavailable",
-                    "Venice isn't ready yet. Send one message in a Venice chat in Cloak to start it, then try again.",
-                )
-            })
+        let unavailable = |words: String| {
+            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "sender_sidecar_unavailable", words)
+        };
+        // Only the app can start the helper; `cloak serve` has none.
+        let Some(source) = &self.helper_sender else {
+            return Err(unavailable("Venice without Tor works only in the Cloak app.".to_string()));
+        };
+        source()
+            .await
+            .map_err(|stop| unavailable(stop.message).with_detail(stop.detail))
     }
 
     fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
@@ -1497,7 +1503,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     // with what Pay with sends with.
                     let s = self.current_settings();
                     self.venice_payer(s.venice_pays)?;
-                    let sender = self.venice_sender(s.token_tor)?;
+                    let sender = self.venice_sender(s.token_tor).await?;
                     // A Tor identity of its own for each request: the door
                     // keeps no conversation to give one to.
                     let client = VeniceClient::new(sender, fresh_64_hex_identity(), s.token_tor);
@@ -1562,7 +1568,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let s = self.current_settings();
                     let openai_body = venice_door_body(&openai_body)?;
                     let payer = self.venice_payer(s.venice_pays)?;
-                    let sender = self.venice_sender(s.token_tor)?;
+                    let sender = self.venice_sender(s.token_tor).await?;
                     let client =
                         VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), s.token_tor);
                     match payer {
@@ -1766,6 +1772,17 @@ mod tests {
                 }),
             })
         })))
+    }
+
+    /// A source for the helper on this device that hands over `client`, and
+    /// counts each time the door asks it to start the helper.
+    fn helper_source(client: Arc<SenderSidecarClient>, starts: &Arc<AtomicUsize>) -> SenderClientSource {
+        let starts = Arc::clone(starts);
+        Arc::new(move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+            let client = Arc::clone(&client);
+            Box::pin(async move { Ok(client) })
+        })
     }
 
     /// Venice as seen through the sender named `name`: its text models are
@@ -2007,8 +2024,10 @@ mod tests {
     /// "Tor for Boundless & Venice" says, and nothing is sent while Cloak is
     /// stopped (`RegentsCloakApp.swift:456`). Their Venice follows the
     /// switch: the Sealed VM's sender with it on, and nothing sent while
-    /// Cloak is stopped; the helper on this device with it off
-    /// (`RegentsCloakApp.swift:679`). Neither sender stands in for the other.
+    /// Cloak is stopped; the helper on this device with it off, started for
+    /// the first request (`RegentsCloakApp.swift:679`, `Supervisor.swift:679`).
+    /// Neither sender stands in for the other, and the helper never starts
+    /// while the switch is on.
     #[tokio::test]
     async fn connected_apps_send_boundless_through_the_sealed_vm_and_venice_as_the_switch_says() {
         let dir = tempfile::tempdir().unwrap();
@@ -2024,16 +2043,18 @@ mod tests {
             ..Default::default()
         }));
         assert!(settings.lock().unwrap().token_tor);
+        let (vm_opened, helper_opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let helper_starts = Arc::new(AtomicUsize::new(0));
+        let (vm_addr, vm_asked) = fake_sender("vm", venice_named("vm"));
+        let (helper_addr, _) = fake_sender("helper", venice_named("helper"));
         let adapter = CompositeUpstreamAdapter::new(
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
             Arc::new(Mutex::new(creds)),
             Arc::clone(&settings),
-        );
-        let (vm_opened, helper_opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (vm_addr, vm_asked) = fake_sender("vm", venice_named("vm"));
-        let (helper_addr, _) = fake_sender("helper", venice_named("helper"));
-        adapter.set_sender_client(Some(counted(helper_addr, &helper_opened)));
+        )
+        .with_helper_sender(helper_source(counted(helper_addr, &helper_opened), &helper_starts));
         let opened = || (vm_opened.load(Ordering::SeqCst), helper_opened.load(Ordering::SeqCst));
+        let started = || helper_starts.load(Ordering::SeqCst);
         let ask = || br#"{"model":"m","messages":[]}"#.to_vec();
         let from = |reply: Result<Vec<u8>, DoorFailure>, name: &str| {
             String::from_utf8_lossy(&reply.unwrap()).contains(&format!("\"{name}\""))
@@ -2048,22 +2069,22 @@ mod tests {
         }
         let err = adapter.list_models(DoorRoute::Zkapi).await.unwrap_err();
         assert_eq!(err.code, "zkapi_requires_sealed_vm");
-        assert_eq!(opened(), (0, 0));
+        assert_eq!((opened(), started()), ((0, 0), 0));
 
         // Tor on and Cloak running: the Sealed VM's sender carries both.
         adapter.set_vm_sender_client(Some(counted(vm_addr, &vm_opened)));
         assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
         assert!(from(adapter.list_models(DoorRoute::Venice).await, "vm"));
         assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "vm"));
-        assert_eq!(opened(), (3, 0));
+        assert_eq!((opened(), started()), ((3, 0), 0));
 
-        // Tor off: Venice goes through the helper, Boundless still through
-        // the Sealed VM.
+        // Tor off: Venice goes through the helper, started for it, and
+        // Boundless still through the Sealed VM.
         settings.lock().unwrap().token_tor = false;
         assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
         assert!(from(adapter.list_models(DoorRoute::Venice).await, "helper"));
         assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "helper"));
-        assert_eq!(opened(), (4, 2));
+        assert_eq!((opened(), started()), ((4, 2), 2));
 
         // Tor off and Cloak stopped: Boundless sends nothing rather than use
         // the helper.
@@ -2072,7 +2093,7 @@ mod tests {
         let err = adapter.complete(DoorRoute::Tempo, ask()).await.unwrap_err();
         assert_eq!(err.code, "cloak_stopped");
         assert!(crate::hold::nothing_charged(&err));
-        assert_eq!(opened(), (4, 2));
+        assert_eq!((opened(), started()), ((4, 2), 2));
 
         // The door gave each Venice request a Tor identity of its own.
         let identities: Vec<String> = vm_asked
@@ -2113,21 +2134,47 @@ mod tests {
             venice_pays: VenicePays::Wallet,
             ..Default::default()
         }));
+        // The helper on this PC fails its first start, with a code that
+        // alone would keep a hold (`SenderSidecarClient::spawn`), and starts
+        // after that.
+        let starts = Arc::new(AtomicUsize::new(0));
+        let helper = Arc::new(SenderSidecarClient::connect_tcp(sender_addr).unwrap());
+        let source: SenderClientSource = {
+            let starts = Arc::clone(&starts);
+            Arc::new(move || {
+                let first = starts.fetch_add(1, Ordering::SeqCst) == 0;
+                let helper = Arc::clone(&helper);
+                Box::pin(async move {
+                    if first {
+                        return Err(DoorFailure::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "sender_io_error",
+                            "Cloak's payment helper did not start.",
+                        ));
+                    }
+                    Ok(helper)
+                })
+            })
+        };
         let adapter = CompositeUpstreamAdapter::new(
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
             Arc::clone(&creds),
             Arc::clone(&settings),
-        );
+        )
+        .with_helper_sender(source);
         let ask = |model: &str| format!(r#"{{"model":"{model}","messages":[]}}"#).into_bytes();
 
-        // No wallet: refused before anything is sent, never paid with the key.
+        // No wallet: refused before the helper starts or anything is sent,
+        // never paid with the key.
         let err = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap_err();
         assert_eq!(err.code, "venice_wallet_required");
         assert!(crate::hold::nothing_charged(&err));
         let err = adapter.list_models(DoorRoute::Venice).await.unwrap_err();
         assert_eq!(err.code, "venice_wallet_required");
+        assert_eq!(starts.load(Ordering::SeqCst), 0);
 
-        // A wallet but the helper on this PC not running yet: still nothing sent.
+        // A wallet but the helper on this PC does not start: still nothing
+        // sent, and the hold is given back.
         creds
             .lock()
             .unwrap()
@@ -2137,9 +2184,6 @@ mod tests {
         assert_eq!(err.code, "sender_sidecar_unavailable");
         assert!(crate::hold::nothing_charged(&err));
         assert!(asked.lock().unwrap().is_empty());
-        adapter.set_sender_client(Some(Arc::new(
-            SenderSidecarClient::connect_tcp(sender_addr).unwrap(),
-        )));
 
         // Paid from the wallet: the request carries a sign-in and no key.
         let reply = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap();

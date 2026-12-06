@@ -412,7 +412,10 @@ function MainShell() {
     }
   };
 
-  /** Chat's start before a send over Tor (the Mac's `Chat.startThen`): starts Tor, then the Sealed VM. */
+  /**
+   * Starts Tor, then the Sealed VM: Chat's start before a send that needs Cloak (the Mac's
+   * `Chat.startThen`), and the Start beside a closed door in Connected Apps.
+   */
   const handleStartCloak = async () => {
     try {
       let status = await cloakIpc.getPhase3RuntimeStatus();
@@ -435,7 +438,7 @@ function MainShell() {
     else if (shortcut.kind === "tour") setTourOpen(true);
     else if (shortcut.kind === "sealedVm") void handleToggleSealedVm();
     else {
-      const blocked = shortcut.route && chatBlockedReason(shortcut.route, state.securityProfile, Boolean(phase3Status?.zkapiReady));
+      const blocked = shortcut.route && chatBlockedReason(shortcut.route, state.securityProfile);
       if (blocked) announce(blocked);
       else openChat(shortcut.route);
     }
@@ -564,13 +567,13 @@ function MainShell() {
                 style={{
                   background: state.doorPaused
                     ? "var(--status-amber)"
-                    : state.doorRunning
+                    : state.door.state === "open"
                       ? "var(--status-green)"
                       : "var(--status-red)",
                 }}
               />
               <span>
-                {state.doorPaused ? "Apps paused" : state.doorRunning ? "Apps ready" : "Apps stopped"}
+                {state.doorPaused ? "Apps paused" : state.door.state === "open" ? "Apps ready" : "Apps stopped"}
               </span>
             </span>
             <code
@@ -661,6 +664,8 @@ function MainShell() {
             onSetDefaultRoute={handleSetDefaultRoute}
             onPreviewTripwire={handlePreviewTripwire}
             onOpenFunds={() => setSection("cloud")}
+            phase3Status={phase3Status}
+            onStartCloak={handleStartCloak}
             onAnnounce={announce}
           />
         )}

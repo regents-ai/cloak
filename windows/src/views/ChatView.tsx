@@ -790,7 +790,6 @@ export function ChatView({
   const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => {
     const def = state.defaultRoute;
     if (!routeAllowedInProfile(def, state.securityProfile)) return "local";
-    if (def === "zkapi" && !zkapiReady) return "local";
     if (def === "tempo" && !tempoAvailable) return "local";
     return def;
   });
@@ -1006,12 +1005,8 @@ export function ChatView({
   });
 
   useEffect(() => {
-    if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) {
-      setPickedRoute("local");
-    } else if (pickedRoute === "zkapi" && !zkapiReady) {
-      setPickedRoute("local");
-    }
-  }, [pickedRoute, state.securityProfile, zkapiReady]);
+    if (!routeAllowedInProfile(pickedRoute, state.securityProfile)) setPickedRoute("local");
+  }, [pickedRoute, state.securityProfile]);
 
   const chatModes = useMemo(() => {
     const modes: Array<{
@@ -1057,21 +1052,22 @@ export function ChatView({
       });
     }
 
+    // Open while Cloak is stopped: a zkAPI send starts it, as on the Mac (`Chat.swift:2140`).
     const zkAllowed = routeAllowedInProfile("zkapi", state.securityProfile);
     modes.push({
       route: "zkapi",
       label: "zkAPI",
-      enabled: zkAllowed && zkapiReady,
+      enabled: zkAllowed,
       badge: zkapiReady ? "Live" : "VM stopped",
       tooltip: !zkAllowed
         ? ROUTE_OFF
-        : zkapiReady
+        : cloakRunning
           ? "Anonymous, over Tor through the Sealed VM."
-          : "Start Tor and the Sealed VM in Private Cloud to use zkAPI.",
+          : "Anonymous, over Tor through the Sealed VM. Cloak starts when you send.",
     });
 
     return modes;
-  }, [state.securityProfile, tempoAvailable, zkapiReady]);
+  }, [state.securityProfile, tempoAvailable, zkapiReady, cloakRunning]);
 
   /** Reads `listRoute`'s models from the provider. A list already being read is shared. */
   const loadModels = <R extends CloudRoute>(listRoute: R): Promise<NonNullable<ModelLists[R]>> => {
@@ -1823,12 +1819,26 @@ export function ChatView({
   };
 
   /**
-   * As the Mac's `needsRunning` and `Chat.startThen`: a Venice or Boundless send over Tor goes
-   * through the Sealed VM, so Cloak starts first when it isn't running. Gives why it couldn't.
+   * As the Mac's `needsRunning` and `Chat.startThen` (`Chat.swift:2140`, `:2091`, `:1396`): a zkAPI
+   * send, and a Venice or Boundless send over Tor, go through the Sealed VM, and NEAR over Tor
+   * needs Tor, so Cloak starts first when it isn't running. A provider Allowed connections turns
+   * off, and a part that stopped for a reason, never start it (`Chat.canAutoStart`). Gives why
+   * the send can't go yet.
    */
   const startCloakFor = async (sendRoute: DoorRoute): Promise<string | null> => {
-    const needsRunning = (sendRoute === "venice" || sendRoute === "tempo") && state.firewallSnapshot.tokenTor;
-    if (!needsRunning || cloakRunning) return null;
+    const fw = state.firewallSnapshot;
+    const needsRunning =
+      routeAllowedInProfile(sendRoute, state.securityProfile) &&
+      (sendRoute === "zkapi"
+        ? !cloakRunning
+        : sendRoute === "venice" || sendRoute === "tempo"
+          ? fw.tokenTor && !cloakRunning
+          : sendRoute === "near" &&
+            fw.nearTor &&
+            Boolean(credentialsStatus?.hasNearKey) &&
+            phase3Status?.torState !== "running");
+    if (!needsRunning) return null;
+    if (cloudStop) return waitingWords(cloudStop.part, cloudStop.stop);
     setStarting("Cloak");
     try {
       await onStartCloak();
@@ -2033,7 +2043,7 @@ export function ChatView({
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
-      // Venice's list comes over Tor too, so Cloak starts before it is read, as on the Mac.
+      // zkAPI's list, and Venice's with Tor on, come through the Sealed VM, so Cloak starts before it is read, as on the Mac.
       const cloakStopped = await startCloakFor(route);
       model = cloakStopped === null ? await modelForSend(route) : { stop: cloakStopped };
       setReadingModels(false);
@@ -2347,13 +2357,12 @@ export function ChatView({
   const torRule: "nearTor" | "tokenTor" | null =
     route === "near" ? "nearTor" : route === "venice" || route === "tempo" ? "tokenTor" : null;
   const torOn = torRule !== null && state.firewallSnapshot[torRule];
-  const torReady = Boolean(credentialsStatus?.torSocksAvailable);
   const torTip =
     torRule === "nearTor"
       ? torOn
-        ? torReady
+        ? phase3Status?.torState === "running"
           ? "Tor is on for NEAR, so NEAR sees a Tor address, not yours. It's slower. Click to turn it off."
-          : "Tor is on for NEAR. Start Tor in Private Cloud to send. Click to go direct."
+          : "Tor is on for NEAR. Cloak starts when you send and connects through Tor. Click to go direct."
         : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor."
       : torOn
         ? cloakRunning
@@ -3566,7 +3575,7 @@ export function ChatView({
                 </button>
               </div>
             ) : (
-              !zkapiReady && (
+              !cloakRunning && (
                 <div
                   className="rounded-[7px] p-2.5 space-y-2 text-[11.5px]"
                   style={{
@@ -3576,13 +3585,9 @@ export function ChatView({
                 >
                   {/* Four lines kept free, so the box keeps its height whatever it says. */}
                   <p className="h-16 leading-4 line-clamp-4" style={{ color: "var(--text-secondary)" }}>
-                    {cloudStop ? (
-                      waitingWords(cloudStop.part, cloudStop.stop)
-                    ) : (
-                      <>
-                        Start Tor and the Sealed VM in <strong>Private Cloud</strong> to use zkAPI.
-                      </>
-                    )}
+                    {cloudStop
+                      ? waitingWords(cloudStop.part, cloudStop.stop)
+                      : "Cloak isn't running. It starts when you send over Tor."}
                   </p>
                   {cloudStop?.stop.startAgain ? (
                     <button

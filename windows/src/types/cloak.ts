@@ -103,13 +103,23 @@ export interface ProjectProfileInputDto {
   localNotes: string;
 }
 
+/** Why the door for connected apps could not open (the Mac's `Door.Refusal`). */
+export type DoorRefusal = { kind: "portTaken"; port: number } | { kind: "address" };
+
+/** How the door for connected apps stands (the Mac's `Door.State`). */
+export type DoorState =
+  | { state: "closed" }
+  | { state: "open"; port: number }
+  | { state: "refused"; refusal: DoorRefusal };
+
 export interface AppStateSnapshot {
   securityProfile: SecurityProfile;
   firewallLevel: FirewallLevel;
   firewallSnapshot: FirewallSettingsSnapshot;
   firewallCustomHighlights: string[];
+  /** The port chosen for the door, which it listens on while open. */
   doorPort: number;
-  doorRunning: boolean;
+  door: DoorState;
   doorPaused: boolean;
   defaultRoute: DoorRoute;
   defaultModel: string;

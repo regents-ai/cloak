@@ -595,6 +595,26 @@ pub struct ProjectProfileInputDto {
     pub local_notes: String,
 }
 
+/// How the door for connected apps stands (the Mac's `Door.State`, `Door.swift:249`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DoorStateDto {
+    Closed,
+    Open { port: u16 },
+    /// It could not open.
+    Refused { refusal: DoorRefusalDto },
+}
+
+/// Why the door could not open (the Mac's `Door.Refusal`, `Door.swift:257`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DoorRefusalDto {
+    /// Another app holds this port.
+    PortTaken { port: u16 },
+    /// The address could not be opened, for any other reason.
+    Address,
+}
+
 /// Master application state returned by `get_app_state` and mutating commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -604,7 +624,7 @@ pub struct AppStateSnapshot {
     pub firewall_snapshot: FirewallSettingsSnapshot,
     pub firewall_custom_highlights: Vec<String>,
     pub door_port: u16,
-    pub door_running: bool,
+    pub door: DoorStateDto,
     pub door_paused: bool,
     pub default_route: DoorRoute,
     pub default_model: String,

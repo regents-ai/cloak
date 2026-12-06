@@ -764,7 +764,7 @@ class BrowserMockBackend {
       firewallSnapshot: snap,
       firewallCustomHighlights: [],
       doorPort: 8742,
-      doorRunning: true,
+      door: { state: "open", port: 8742 },
       doorPaused: false,
       defaultRoute: "local",
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
@@ -1214,9 +1214,35 @@ class BrowserMockBackend {
     this.state.firewallLevel = detectFirewallLevel(fw);
     this.state.firewallCustomHighlights =
       this.state.firewallLevel === "custom" ? customHighlights(fw) : [];
+    this.state.door = this.doorOpens() ? { state: "open", port: this.state.doorPort } : { state: "closed" };
     const cloned = structuredClone(this.state);
     this.stateListeners.forEach((cb) => cb(cloned));
     return cloned;
+  }
+
+  /**
+   * Whether the door for connected apps is open, as the app's keeper turns it: Cloak runs, the
+   * profile allows no cloud, or the default route or an app that isn't paused can be answered
+   * without the Sealed VM (Local, NEAR without Tor, Venice without Tor).
+   */
+  private doorOpens(): boolean {
+    const fw = this.state.firewallSnapshot;
+    const profile = this.state.securityProfile;
+    const withoutVm = (route: DoorRoute) =>
+      routeAllowedInProfile(route, profile) &&
+      (route === "local" || (route === "near" && !fw.nearTor) || (route === "venice" && !fw.tokenTor));
+    const running = this.phase3Status.torState === "running" && this.phase3Status.vmState === "running";
+    return (
+      running ||
+      profile === "localOnly" ||
+      withoutVm(this.state.defaultRoute) ||
+      this.apps.some(
+        (app) =>
+          !app.paused &&
+          (withoutVm(app.localOnly ? "local" : (app.route ?? this.state.defaultRoute)) ||
+            app.allowedAlternatives.some(withoutVm))
+      )
+    );
   }
 
   subscribeState(cb: (s: AppStateSnapshot) => void): UnlistenFn {
@@ -1475,7 +1501,6 @@ class BrowserMockBackend {
       throw new Error("Another app is using this port.");
     }
     this.state.doorPort = port;
-    this.state.doorRunning = true;
     return this.recompute();
   }
 
@@ -1708,6 +1733,7 @@ class BrowserMockBackend {
     const app = this.apps.find((a) => a.id === appId);
     if (!app) throw new Error("That app isn't connected anymore.");
     app.paused = paused;
+    this.recompute();
   }
 
   /** The tray panel's pinned apps: the back end's rules for them, without Smart Private Cloud failover. */
@@ -1766,6 +1792,7 @@ class BrowserMockBackend {
       !app.localOnly && routeAllowedInProfile(wanted, this.state.securityProfile)
         ? wanted
         : "local";
+    this.recompute();
   }
 
   /** A newly added app: the default route and no rules of its own. */
@@ -3224,6 +3251,7 @@ class BrowserMockBackend {
     this.phase3Status.zkapiReady =
       this.phase3Status.torState === "running" &&
       this.phase3Status.vmState === "running";
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3234,6 +3262,7 @@ class BrowserMockBackend {
     this.phase3Status.torSocksAddr = null;
     this.phase3Status.torSummary = "Tor is stopped.";
     this.phase3Status.zkapiReady = false;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3248,6 +3277,7 @@ class BrowserMockBackend {
     this.phase3Status.vmLastCheck = { passed: true, at: new Date().toISOString() };
     this.phase3Status.vmSummary = "The Sealed VM is running.";
     this.phase3Status.zkapiReady = true;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3260,6 +3290,7 @@ class BrowserMockBackend {
     this.phase3Status.vmState = "stopped";
     this.phase3Status.vmSummary = "The Sealed VM is stopped.";
     this.phase3Status.zkapiReady = false;
+    this.recompute();
     return structuredClone(this.phase3Status);
   }
 
@@ -3412,7 +3443,7 @@ class BrowserMockBackend {
         "",
         "[System & App]",
         "Release: 0.6.11 (Browser Stand-in Preview)",
-        `Door: running on 127.0.0.1:${this.state.doorPort}`,
+        `Door: ${this.state.doorPaused ? "paused" : this.state.door.state} on 127.0.0.1:${this.state.doorPort}`,
         `Security Profile: ${this.state.securityProfile}`,
         `Firewall Level: ${this.state.firewallLevel}`,
       ].join("\n"),
@@ -3790,6 +3821,10 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_door_port", { port })
       : Promise.resolve().then(() => mock.setDoorPort(port)),
+
+  /** Turns the door again after it couldn't open; its new state arrives as a state change. */
+  openDoorAgain: (): Promise<void> =>
+    isTauriRuntime() ? invoke("open_door_again") : Promise.resolve(),
 
   /** Clears finished receipts; spending totals and limits stay. */
   clearSpendReceipts: (): Promise<AppStateSnapshot> =>
