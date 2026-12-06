@@ -1,0 +1,3 @@
+{"state":{"buildKind":"isolated_dev","dpKey":"absent","legacyKey":"present_k1","sealedFilesExist":true,"reqState":"idle","keyOverwritten":false,"mintedOverSealed":false,"devTouchedLegacy":false}}
+{"action":"BeginKeyResolve","state":{"reqState":"resolving"}}
+{"action":"ReadAndMirrorLegacy","state":{"reqState":"resolved","devTouchedLegacy":true}}

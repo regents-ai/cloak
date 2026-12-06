@@ -152,11 +152,19 @@ struct TrustProofsTests {
     }
 
     @Test func formalCatalogReflectsRealRepoSpecsAndZ3Coverage() {
-        #expect(FormalVerificationCatalog.stateMachines.count == 6)
-        #expect(FormalVerificationCatalog.tlaConfigCount == 20)
+        #expect(FormalVerificationCatalog.stateMachines.count == 14)
+        #expect(FormalVerificationCatalog.tlaConfigCount == 61)
         #expect(FormalVerificationCatalog.z3EvaluatedCount == 6)
         #expect(FormalVerificationCatalog.z3UnsupportedCount == 0)
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "GuestFilesystemIsolation" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "SpendLedger" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "ArcBridgeJournal" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "SecurityProfileGate" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "ShieldedWallet" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "ShieldedWalletBroadcast" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "ShieldedWalletPhase3SwapAndAIFund" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "SurplusPaymentAndPrivacy" })
+        #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "KeychainKeySafety" })
         #expect(FormalVerificationCatalog.containmentPolicies.count == 2)
 
         for spec in FormalVerificationCatalog.containmentPolicies {

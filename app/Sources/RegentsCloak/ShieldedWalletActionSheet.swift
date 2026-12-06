@@ -1,18 +1,25 @@
 #if CLOAK_SHIELDED_WALLET_DEV
+import CloakChat
 import SwiftUI
 
-/// Deposit, Send or Withdraw: the person fills in the action, reviews the
-/// engine's quote, and only then sends it. Every press of Review and of the
-/// final button reaches the engine, which answers in order; the latest
-/// quote is the one shown, and every confirmed hash is listed.
+/// Deposit, Send or Withdraw: the person fills in the action, chooses the
+/// broadcast privacy mode (gasless Public Broadcaster, Sponsored EIP-7702, or
+/// explicit Self-broadcast), reviews the pinned quote + Chainlink oracle check,
+/// confirms via Touch ID (for private sends & withdrawals), and broadcasts once.
 struct ShieldedWalletActionSheet: View {
     let wallet: ShieldedWallet
     let opened: ShieldedWalletOpened
     let kind: ShieldedWalletAction.Kind
+    var initialTokenSymbol: String? = nil
+    var initialAmount: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var tokenID: String?
     @State private var amount = ""
     @State private var recipient = ""
+    @State private var broadcastMode: ShieldedWalletBroadcastMode = .selfEoa
+    @State private var broadcasterFee = "0.20"
+    @State private var broadcasterMaxCap = "0.25"
+    @State private var tipCapEth = "0.005"
     @State private var problem: Problem?
     @State private var quotes = 0
     @State private var review: Review?
@@ -21,7 +28,7 @@ struct ShieldedWalletActionSheet: View {
     @State private var transactions: [String] = []
 
     private enum Field {
-        case amount, to, action
+        case amount, to, broadcast, action
     }
 
     private struct Problem {
@@ -64,9 +71,33 @@ struct ShieldedWalletActionSheet: View {
                 form
             }
         }
-        .frame(width: 460, height: 440)
+        .frame(width: 520, height: kind == .deposit ? 480 : 600)
         .interactiveDismissDisabled(sends > 0)
-        .onAppear { tokenID = tokens.first?.id }
+        .onAppear {
+            if let initialTokenSymbol,
+               let matched = tokens.first(where: { $0.symbol.caseInsensitiveCompare(initialTokenSymbol) == .orderedSame })
+            {
+                tokenID = matched.id
+            } else {
+                tokenID = tokens.first?.id
+            }
+            if let initialAmount, !initialAmount.isEmpty {
+                amount = initialAmount
+            }
+            if kind != .deposit,
+               !wallet.configuredBroadcasterURL.isEmpty,
+               !wallet.configuredBroadcasterAddress.isEmpty
+            {
+                broadcastMode = .publicBroadcaster
+            } else {
+                broadcastMode = .selfEoa
+            }
+        }
+        .task {
+            if wallet.poolSnapshot == nil {
+                await wallet.refreshPhase2ReadModelsQuietly()
+            }
+        }
     }
 
     /// Public tokens go in; private ones move privately or come out.
@@ -118,6 +149,83 @@ struct ShieldedWalletActionSheet: View {
                         problemText(.to)
                     }
                 }
+                if let selected {
+                    let hintContext = ShieldedHintContext(
+                        action: kind.phase2ActionKind,
+                        tokenSymbol: selected.symbol,
+                        amountDecimal: amount,
+                        poolSnapshot: wallet.poolSnapshot,
+                        recentActivity: wallet.activitySnapshot?.entries ?? [],
+                        spendableNotes: wallet.notesSnapshot?.spendableNotes ?? [],
+                        transport: wallet.phase2TransportPosture,
+                        nowUnix: Int64(Date().timeIntervalSince1970)
+                    )
+                    let hints = ShieldedPrivacyHintEngine.evaluate(hintContext)
+                    if !hints.isEmpty {
+                        Section("Privacy guidance") {
+                            ShieldedPrivacyHintsBanner(hints: hints, tokenSymbol: selected.symbol) { suggested in
+                                amount = suggested
+                            }
+                        }
+                    }
+                }
+                if kind != .deposit {
+                    Section {
+                        Picker("Broadcast", selection: $broadcastMode) {
+                            Text("Gasless broadcaster").tag(ShieldedWalletBroadcastMode.publicBroadcaster)
+                            Text("Sponsored EIP-7702").tag(ShieldedWalletBroadcastMode.relayAdapt7702)
+                            Text("Self-broadcast").tag(ShieldedWalletBroadcastMode.selfEoa)
+                        }
+                        switch broadcastMode {
+                        case .publicBroadcaster:
+                            LabeledContent("Broadcaster") {
+                                if wallet.configuredBroadcasterURL.isEmpty {
+                                    Text("Not configured")
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    Text(wallet.configuredBroadcasterURL)
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            TextField(
+                                "Broadcaster fee (\(selected?.symbol ?? "token"))",
+                                text: $broadcasterFee,
+                                prompt: Text("0.5"))
+                            TextField(
+                                "Max fee cap (\(selected?.symbol ?? "token"))",
+                                text: $broadcasterMaxCap,
+                                prompt: Text("1"))
+                        case .relayAdapt7702:
+                            LabeledContent("7702 contract") {
+                                if wallet.configured7702Contract.isEmpty {
+                                    Text("Not configured")
+                                        .foregroundStyle(.orange)
+                                } else {
+                                    ShieldedWalletAddress(address: wallet.configured7702Contract)
+                                }
+                            }
+                            TextField("Max coinbase tip (ETH)", text: $tipCapEth, prompt: Text("0.005"))
+                        case .selfEoa:
+                            Label(
+                                "Self-broadcast pays gas from your public EOA and links it to this transaction on-chain.",
+                                systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        problemText(.broadcast)
+                    } header: {
+                        Text("Privacy Broadcast")
+                    } footer: {
+                        if broadcastMode == .publicBroadcaster {
+                            Text("Fee is paid inside the ZK proof from your shielded balance. Zero ETH needed on your EOA; fees are checked against on-chain Chainlink oracles.")
+                        } else if broadcastMode == .relayAdapt7702 {
+                            Text("Uses a fresh zero-ETH ephemeral EOA with EIP-7702 authorization bound into the proof. Configure contract & builder RPC in Privacy & Nodes.")
+                        }
+                    }
+                }
             }
             .formStyle(.grouped)
             VStack(alignment: .leading, spacing: 10) {
@@ -135,7 +243,7 @@ struct ShieldedWalletActionSheet: View {
                         .keyboardShortcut(.cancelAction)
                     Button("Review") { requestQuote(for: selected) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!wallet.online)
+                        .disabled(!wallet.online || quotes > 0)
                 }
             }
             .padding(20)
@@ -144,6 +252,7 @@ struct ShieldedWalletActionSheet: View {
 
     private func reviewing(_ review: Review) -> some View {
         let terms = review.quote.terms
+        let mode = terms.broadcastMode ?? .selfEoa
         let destination = kind == .deposit ? opened.privateAddress : terms.action.to
         return VStack(spacing: 0) {
             Form {
@@ -153,14 +262,49 @@ struct ShieldedWalletActionSheet: View {
                         LabeledContent("To") { ShieldedWalletAddress(address: destination) }
                     }
                     if !terms.protocolFee.isZero {
-                        LabeledContent("Fee", value: review.token.amount(terms.protocolFee))
+                        LabeledContent("Protocol fee", value: review.token.amount(terms.protocolFee))
                     }
-                    LabeledContent("Network fee") {
-                        Text("Up to \(ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: "ETH").formattedCeiling)")
+                    LabeledContent("Broadcast") {
+                        HStack(spacing: 6) {
+                            Text(mode.title)
+                            if mode == .selfEoa && kind != .deposit {
+                                ShieldedWalletPill(words: "EOA linked", color: .orange)
+                            } else if mode != .selfEoa {
+                                ShieldedWalletPill(words: "Gasless", color: .green)
+                            }
+                        }
+                    }
+                    if let broadcaster = terms.broadcaster {
+                        LabeledContent("Pinned broadcaster") {
+                            ShieldedWalletAddress(address: broadcaster.railgunAddress)
+                        }
+                        if let feeVal = UInt128(broadcaster.feeAmount),
+                           let capVal = UInt128(broadcaster.maxFeeCap)
+                        {
+                            LabeledContent("Broadcaster fee") {
+                                Text("\(review.token.amount(ShieldedUnits(feeVal))) (cap \(review.token.amount(ShieldedUnits(capVal))))")
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                    if let oracle = terms.oracleSanity, oracle.verified {
+                        LabeledContent("Oracle fee check") {
+                            ShieldedWalletPill(words: "Chainlink verified", color: .green)
+                        }
+                    }
+                    if let spec7702 = terms.relayAdapt7702 {
+                        LabeledContent("7702 contract") {
+                            ShieldedWalletAddress(address: spec7702.contract)
+                        }
+                    }
+                    if mode == .selfEoa {
+                        LabeledContent("Network fee") {
+                            Text("Up to \(ShieldedAmount(units: terms.networkFee, decimals: 18, symbol: "ETH").formattedCeiling)")
+                        }
                     }
                     LabeledContent("Arrives", value: review.token.amount(terms.arrives))
                 } footer: {
-                    Text(kind.visibility)
+                    Text(kind.visibility(for: mode))
                 }
             }
             .formStyle(.grouped)
@@ -178,9 +322,9 @@ struct ShieldedWalletActionSheet: View {
                     }
                     .keyboardShortcut(.cancelAction)
                     .disabled(sends > 0)
-                    Button(kind.title) { confirm(review) }
+                    Button(kind == .deposit ? "Deposit" : "Confirm & \(kind.title)") { confirm(review) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!wallet.online)
+                        .disabled(!wallet.online || sends > 0)
                 }
             }
             .padding(20)
@@ -237,6 +381,7 @@ struct ShieldedWalletActionSheet: View {
     }
 
     private func requestQuote(for token: Token?) {
+        guard wallet.online, quotes == 0, review == nil, transactions.isEmpty else { return }
         problem = nil
         guard let token else {
             problem = Problem(field: .action, message: tokens.isEmpty ? "Sync first to choose a token." : "Choose a token.")
@@ -258,18 +403,97 @@ struct ShieldedWalletActionSheet: View {
             problem = Problem(field: .amount, message: limit)
             return
         }
+
+        var normalizedRecipient: String? = nil
+        if kind == .withdraw {
+            let trimmed = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch ShieldedEIP55.validate(trimmed) {
+            case .valid(let checksummed):
+                normalizedRecipient = checksummed
+            case .invalidChecksum:
+                problem = Problem(field: .to, message: ShieldedWalletProblem.invalidChecksum.message)
+                return
+            case .invalidFormat:
+                problem = Problem(field: .to, message: "Enter a valid 0x Ethereum address.")
+                return
+            }
+        } else if kind == .send {
+            normalizedRecipient = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let broadcast: ShieldedBroadcastOptions
+        if kind == .deposit || broadcastMode == .selfEoa {
+            broadcast = .selfEoa
+        } else if broadcastMode == .publicBroadcaster {
+            guard let tokenAddress = token.address else {
+                problem = Problem(field: .broadcast, message: "Choose a shielded ERC-20 token for gasless broadcast.")
+                return
+            }
+            let url = wallet.configuredBroadcasterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bAddr = wallet.configuredBroadcasterAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty, !bAddr.isEmpty else {
+                problem = Problem(field: .broadcast, message: "Configure a pinned broadcaster in Privacy & Nodes first.")
+                return
+            }
+            guard case .amount(let feeUnits) = ShieldedAmount.parse(broadcasterFee, decimals: token.decimals),
+                  case .amount(let capUnits) = ShieldedAmount.parse(broadcasterMaxCap, decimals: token.decimals),
+                  !feeUnits.isZero, !capUnits.isZero
+            else {
+                problem = Problem(field: .broadcast, message: "Enter a valid broadcaster fee and max cap.")
+                return
+            }
+            guard feeUnits.value <= capUnits.value else {
+                problem = Problem(field: .broadcast, message: "Broadcaster fee exceeds your max fee cap.")
+                return
+            }
+            broadcast = ShieldedBroadcastOptions(
+                mode: .publicBroadcaster,
+                broadcaster: ShieldedBroadcasterSpec(
+                    url: url,
+                    railgunAddress: bAddr,
+                    feeToken: tokenAddress,
+                    feeAmount: String(feeUnits.value),
+                    maxFeeCap: String(capUnits.value)),
+                relayAdapt7702: nil,
+                retryRecoveryKey: nil)
+        } else {
+            let contract = wallet.configured7702Contract.trimmingCharacters(in: .whitespacesAndNewlines)
+            let builder = wallet.configured7702BuilderRPC.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !contract.isEmpty, !builder.isEmpty else {
+                problem = Problem(field: .broadcast, message: "Configure the EIP-7702 contract and builder RPC in Privacy & Nodes.")
+                return
+            }
+            guard case .valid(let checksummedContract) = ShieldedEIP55.validate(contract) else {
+                problem = Problem(field: .broadcast, message: "The configured EIP-7702 contract has an invalid address or checksum.")
+                return
+            }
+            guard case .amount(let tipUnits) = ShieldedAmount.parse(tipCapEth, decimals: 18), !tipUnits.isZero else {
+                problem = Problem(field: .broadcast, message: "Enter a valid max coinbase tip in ETH.")
+                return
+            }
+            broadcast = ShieldedBroadcastOptions(
+                mode: .relayAdapt7702,
+                broadcaster: nil,
+                relayAdapt7702: ShieldedRelayAdapt7702Spec(
+                    contract: checksummedContract,
+                    builderRpc: builder,
+                    maxCoinbaseTip: String(tipUnits.value)),
+                retryRecoveryKey: nil)
+        }
+
         let action = ShieldedWalletAction(
             kind: kind, token: token.address, amount: units,
-            to: kind == .deposit ? nil : recipient.trimmingCharacters(in: .whitespacesAndNewlines))
+            to: normalizedRecipient)
         quotes += 1
         Task {
             defer { quotes -= 1 }
             do {
-                let quote = try await wallet.quote(action)
+                let quote = try await wallet.quote(action, broadcast: broadcast)
                 guard quote.terms.action.matches(action) else {
                     problem = Problem(field: .action, message: "The quote didn’t match your request. Review again.")
                     return
                 }
+                guard review == nil, transactions.isEmpty else { return }
                 review = Review(quote: quote, token: token)
             } catch {
                 show(error)
@@ -278,6 +502,7 @@ struct ShieldedWalletActionSheet: View {
     }
 
     private func confirm(_ review: Review) {
+        guard wallet.online, sends == 0, transactions.isEmpty else { return }
         problem = nil
         sends += 1
         Task {
@@ -315,12 +540,37 @@ private extension ShieldedWalletAction.Kind {
         }
     }
 
-    /// What anyone watching the chain can see.
-    var visibility: String {
+    var phase2ActionKind: ShieldedActionKind {
         switch self {
-        case .deposit: "Visible on Ethereum: your public address, the token and the amount."
-        case .send: "Visible on Ethereum: your public address paid the network fee. The amount, the token and the recipient stay private."
-        case .withdraw: "Visible on Ethereum: the recipient, the token and the amount."
+        case .deposit: .shield
+        case .send: .privateTransfer
+        case .withdraw: .unshield
+        }
+    }
+
+    /// What anyone watching the chain can see, depending on broadcast mode.
+    func visibility(for mode: ShieldedWalletBroadcastMode) -> String {
+        switch self {
+        case .deposit:
+            "Visible on Ethereum: your public address, the token and the amount."
+        case .send:
+            switch mode {
+            case .publicBroadcaster:
+                "Visible on Ethereum: the broadcaster submitted the proof. Your public address is never linked; the amount, token and recipient stay private."
+            case .relayAdapt7702:
+                "Visible on Ethereum: a fresh zero-ETH ephemeral EOA authorized RelayAdapt7702. Your public address is never linked."
+            case .selfEoa:
+                "Visible on Ethereum: your public address paid the network fee. The amount, token and recipient stay private."
+            }
+        case .withdraw:
+            switch mode {
+            case .publicBroadcaster:
+                "Visible on Ethereum: the recipient, token and amount. The broadcaster paid gas; your own public address is not linked."
+            case .relayAdapt7702:
+                "Visible on Ethereum: the recipient, token and amount via a fresh ephemeral EIP-7702 EOA."
+            case .selfEoa:
+                "Visible on Ethereum: your public address paid gas, plus the recipient, token and amount."
+            }
         }
     }
 }

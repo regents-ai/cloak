@@ -199,9 +199,10 @@ extension AppDelegate {
         }
         Notifier.shared.start()
         noticeFinishedDownloads()
-        // Authoritative Local Only choke point: block VM/Tor starts from CLI, AppleScript,
-        // widgets, and UI alike whenever the active Security Profile forbids cloud traffic.
+        // Authoritative Local Only / Anon Only choke points: block VM/Tor starts
+        // under Local only and block direct non-Tor HTTPS outside All modes.
         supervisor.allowStart = { AppSettings.standard.securityProfile.allowsAnyCloud }
+        supervisor.allowDirectCloud = { AppSettings.standard.securityProfile == .privateCloud }
         // The agent's model requests from the guest come in at the door.
         supervisor.door = { [door] socket in door.accept(guest: socket) }
         Task { [door] in await door.refreshSpendSnapshot() }
@@ -270,7 +271,7 @@ extension AppDelegate {
         Task { [unowned self, supervisor] in
             for await profile in Observations({ AppSettings.standard.securityProfile }) {
                 if !profile.allowsAnyCloud,
-                    supervisor.phase == .running || supervisor.phase.state == .preparing
+                    supervisor.phase == .running || supervisor.phase.state == .preparing || supervisor.phase == .stopping(.restart)
                 {
                     _ = supervisor.send(.pause)
                 }
@@ -283,6 +284,7 @@ extension AppDelegate {
                     self.madeChat?.nearMode.clearSensitiveState()
                 }
                 if profile != .privateCloud {
+                    supervisor.stopDirectSender()
                     self.madeChat?.arcMode.clearSensitiveState()
                 } else if AppSettings.standard.walletTermsAccepted {
                     Task { await self.madeChat?.arcMode.refresh() }

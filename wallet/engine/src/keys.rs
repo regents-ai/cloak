@@ -35,8 +35,25 @@ pub struct Keys {
     pub railgun: Arc<dyn RailgunSigner>,
     /// The public account, absent for a viewing-key wallet.
     pub public: Option<PrivateKeySigner>,
+    /// Dedicated domain-separated 32-byte root for monotonic single-use ephemeral
+    /// Private AI funding HD addresses (`m/44'/60'/1984'/1'/<index>`), zeroized on drop.
+    pub ephemeral_root: Option<Zeroizing<[u8; 32]>>,
     pub viewing: ViewingKey,
     pub wallet_id: String,
+}
+
+impl Keys {
+    /// Derives a fresh, single-use secp256k1 signer along the isolated ephemeral path
+    /// `m/44'/60'/1984'/1'/<index>`, strictly disjoint from the user's main EOA.
+    pub fn derive_ephemeral_signer(&self, index: u32) -> Option<PrivateKeySigner> {
+        let root = self.ephemeral_root.as_ref()?;
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(root.as_slice())
+            .expect("HMAC-SHA256 accepts 32-byte key");
+        mac.update(b"cloak-ephemeral-ai-fund:m/44'/60'/1984'/1'/");
+        mac.update(&index.to_be_bytes());
+        let child = Zeroizing::new(mac.finalize().into_bytes());
+        PrivateKeySigner::from_slice(&child).ok()
+    }
 }
 
 /// Why a secret was refused.
@@ -59,10 +76,17 @@ pub fn from_phrase(phrase: &str) -> Result<Keys, InvalidSecret> {
         .phrase(phrase.as_str())
         .build()
         .map_err(|_| InvalidSecret)?;
+    let mut eph_hash = Sha256::new();
+    eph_hash.update(b"cloak-ephemeral-root-v1:");
+    eph_hash.update(spending.as_bytes());
+    eph_hash.update(viewing.as_bytes());
+    let mut eph_root = Zeroizing::new([0u8; 32]);
+    eph_root.copy_from_slice(&eph_hash.finalize());
     Ok(Keys {
         wallet_id: wallet_id(&viewing, &spending.public_key()),
         railgun: signer::PrivateKeySigner::new(spending, viewing, ChainId::All),
         public: Some(public),
+        ephemeral_root: Some(eph_root),
         viewing,
     })
 }
@@ -108,6 +132,7 @@ pub fn from_viewing_key(encoded: &str) -> Result<Keys, InvalidSecret> {
             spending_public,
         }),
         public: None,
+        ephemeral_root: None,
         viewing,
     })
 }

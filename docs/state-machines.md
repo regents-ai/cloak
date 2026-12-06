@@ -2025,3 +2025,74 @@ card's start and the door's request whose app leaves have checks.
 The worker's frame reader and model check, the boot file writer, the guest's
 check harness, and the pin and source scripts run straight through, with no
 state kept between steps.
+
+## 11. Formally verified money, key, and privacy state machines (`formal/models/`)
+
+Every implicit state machine touching money, cryptographic keys, or privacy
+boundaries is modeled in bounded TLA+ under `formal/models/` and checked by
+`./formal/check.sh --require-prover` (Everystate `0.4.4` safety invariants +
+`WF_vars` temporal liveness properties + JSONL trace conformance, alongside
+OpenShell Z3 policy containment):
+
+- **`SpendLedger.tla`** (`app/Sources/CloakChat/SpendGuard.swift`,
+  `app/Sources/CloakDoor/Door.swift`). Models daily spend reservations,
+  pre-dispatch vs post-dispatch failures, crash recovery (`.reserved -> .ambiguous`),
+  corrupt-ledger fail-closed quarantine & explicit reset, idempotency replay, and
+  monotonic clock high-water mark protection.
+  - **Counterexample fixed (`Door.swift:2162`):** `isDefinitePreChargeFailure`
+    previously included `"stopped"`, so stopping/pausing Cloak *after*
+    `dispatchedPaidRequest = true` released the reservation instead of marking it
+    `.ambiguous`, allowing daily cap bypass via stop/retry loops. `"stopped"` is
+    now excluded so pre-dispatch cancels still release while post-dispatch stops
+    conservatively count toward the budget.
+  - **Counterexample modeled (`SpendGuard.swift`):** rolling the system clock
+    backward reset `dayKey(for: now)` without a persisted monotonic high-water
+    mark (`SpendLedgerUnsafeClockRollback`, fixed alongside chaos harness).
+  - **Liveness:** `EveryReservationTerminates`, `CorruptLedgerRecoverable`.
+- **`ArcBridgeJournal.tla`** (`app/Sources/CloakChat/ArcWallet.swift`,
+  `CrossRailBridge.swift`, `app/Sources/RegentsCloak/ArcMode.swift`). Models Arc
+  CCTP V2 USDC burns, journal persistence, IRIS v2 attestation polling, and Base
+  `MessageTransmitterV2.receiveMessage` claiming.
+  - **Counterexamples fixed (`ArcMode.swift`):** (1) `recordPendingCCTPBurn`
+    previously truncated `queuedCCTPBurns` with `.prefix(10)`, silently dropping
+    active unminted burns; (2) `completePendingCCTPMint` checked non-nil strings
+    without requiring `attestation.isReady == true`; (3) `recoverCCTPBurn` could
+    re-queue and double-claim an already-minted burn hash (now guarded by
+    persisted `claimedCCTPBurnHashes`); (4) source/destination domains were
+    hardcoded to `.arc`/`.base` instead of reading each record's domains.
+  - **Counterexample modeled (`ArcWallet.swift` / `CrossRailBridge.swift`):**
+    corrupt journal JSON silently returning `.empty` and overwriting pending
+    burns on next save (`ArcBridgeUnsafeCorruptDrop`).
+  - **Liveness:** `PersistedBurnEventuallyClaimed`.
+- **`SecurityProfileGate.tla`** (`SecurityProfile.swift`, `Supervisor.swift`,
+  `DirectSender.swift`, `AppDelegate+Launch.swift`). Models profile transitions
+  (`localOnly`, `anonCloud`, `privateCloud`), VM/Tor lifecycle, and host
+  direct-HTTPS `cloak-sender`.
+  - **Counterexamples fixed (`Supervisor.swift`, `AppDelegate+Launch.swift`):**
+    (1) `send(.verify)` bypassed `allowStart()`, booting Tor+VM under `Local only`;
+    (2) `exchangeDirect` and `veniceDirect` had no `allowStart()`/`allowDirectCloud()`
+    check, leaking direct HTTPS outside `All modes`;
+    (3) `AppDelegate+Launch.swift` omitted `phase == .stopping(.restart)` when
+    pausing on downgrade, and `Supervisor.send(.prepared)` / `.stopping(.restart) + .stopped`
+    did not re-check `allowStart()`;
+    (4) `directSender.stop()` was only called on `.quit`, never on profile downgrade.
+  - **Liveness:** `LocalOnlyEventuallyStopsCloud`, `NonPrivateEventuallyStopsDirectSender`.
+- **`ShieldedWallet.tla`** (`wallet/engine/src/{session,chain,state}.rs`,
+  `ShieldedWallet.swift`, `ShieldedWalletActionSheet.swift`). Models wallet
+  authority (`full` vs `viewOnly`), `SecurityProfile` online gate, AEAD state
+  health, single-use quote binding, live RAILGUN pool fee re-check, pre-broadcast
+  `eth_simulateV1` completeness, and Kohaku pending-op discard on submit failure.
+  - **Counterexample fixed (`session.rs`, `ShieldedWalletActionSheet.swift`, `ShieldedWallet.swift`):**
+    confirming a quote did not disable the confirm button while `sends > 0`, and
+    `Wallet::send` did not consume `pending_quote`, allowing a double-click or
+    Return repeat during ZK proving (or a replayed/tampered quote) to broadcast a
+    second on-chain transaction from one reviewed quote. Quotes are now
+    single-use and exact-bound in `session.rs`, single-flight in
+    `ShieldedWalletActionSheet.swift`, and fail-closed offline in `ShieldedWallet.swift`.
+  - **Liveness:** `ActiveActionEventuallyCompletes`.
+- **`KeychainKeySafety.tla`** (`KeychainStore.swift`, `ConversationStore.swift`,
+  `ShieldedWalletVault.swift`). Models `addUnique` non-overwrite across Data
+  Protection and legacy login keychains, sibling sealed-file lockout protection,
+  and `shouldSkipLegacyKeychain()` blocking legacy keychain fallbacks in
+  isolated dev/test bundles (`NoLegacyKeychainTouchInIsolatedDev`, liveness
+  `KeyLookupEventuallyResolves`).

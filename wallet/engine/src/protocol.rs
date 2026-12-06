@@ -21,9 +21,43 @@ pub enum Op {
     Phrase,
     Open,
     Sync,
+    Prewarm,
     Quote,
     Send,
     Faucet,
+    // Phase 2 read models (both camelCase and snake_case accepted).
+    #[serde(alias = "pool_stats")]
+    PoolStats,
+    #[serde(alias = "notes_and_utxos")]
+    NotesAndUtxos,
+    #[serde(alias = "activity_history")]
+    ActivityHistory,
+    // Phase 3 multi-chain, private swaps & 1-click Private AI funding (both casings + aliases).
+    #[serde(alias = "supported_chains")]
+    SupportedChains,
+    #[serde(alias = "private_swap_quote")]
+    PrivateSwapQuote,
+    #[serde(alias = "private_swap_execute")]
+    PrivateSwapExecute,
+    #[serde(
+        alias = "private_ai_fund_quote",
+        alias = "fundPrivateAiQuote",
+        alias = "fund_private_ai_quote"
+    )]
+    PrivateAiFundQuote,
+    #[serde(
+        alias = "private_ai_fund_execute",
+        alias = "fundPrivateAiExecute",
+        alias = "fund_private_ai_execute"
+    )]
+    PrivateAiFundExecute,
+    // Phase 3+ stranded-funds-proof ephemeral vault recovery & live privacy self-audit.
+    #[serde(alias = "ephemeral_vaults")]
+    EphemeralVaults,
+    #[serde(alias = "sweep_ephemeral")]
+    SweepEphemeral,
+    #[serde(alias = "privacy_audit")]
+    PrivacyAudit,
 }
 
 #[derive(Deserialize)]
@@ -32,14 +66,28 @@ pub struct OpenRequest {
     pub secret: Secret,
     pub network: NetworkRequest,
     pub state_directory: PathBuf,
+    /// When `true`, proving refuses uncached circuit shapes instead of fetching on demand.
+    #[serde(default)]
+    pub require_prewarmed_artifacts: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrewarmRequest {
+    #[serde(default)]
+    pub circuits: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuoteRequest {
     pub action: Action,
+    #[serde(default)]
+    pub broadcast: BroadcastOptions,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     pub quote: Quote,
 }
@@ -59,7 +107,60 @@ impl Drop for Secret {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+/// Broadcast privacy mode matching the shared macOS + Windows Phase 2 contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroadcastMode {
+    #[default]
+    SelfEoa,
+    PublicBroadcaster,
+    RelayAdapt7702,
+}
+
+/// Caller-supplied options for gasless broadcasting when requesting a quote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastOptions {
+    #[serde(default)]
+    pub mode: BroadcastMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcaster: Option<BroadcasterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
+    /// Optional opaque HMAC key of a pending `RecoveryRow` when retrying through an
+    /// alternate broadcaster (enforces shared-nullifier mutual exclusion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_recovery_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcasterSpec {
+    pub url: String,
+    pub railgun_address: String,
+    pub fee_token: String,
+    pub fee_amount: String,
+    pub max_fee_cap: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayAdapt7702Spec {
+    pub contract: String,
+    pub builder_rpc: String,
+    pub max_coinbase_tip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleSanity {
+    pub source: String,
+    pub fair_gas_fee: String,
+    pub max_allowed_fee: String,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Action {
     Deposit {
@@ -78,7 +179,7 @@ pub enum Action {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Quote {
     pub action: Action,
@@ -86,9 +187,19 @@ pub struct Quote {
     pub arrives: String,
     pub network_fee: String,
     pub transactions: Vec<Gas>,
+    #[serde(default)]
+    pub broadcast_mode: BroadcastMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcaster: Option<BroadcasterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_sanity: Option<OracleSanity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_recovery_key: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Gas {
     pub gas_limit: String,
@@ -120,6 +231,15 @@ pub struct PublicBalance {
     pub amount: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStatus {
+    pub ready: bool,
+    pub cached_circuits: Vec<String>,
+    pub missing_circuits: Vec<String>,
+    pub pinned_commit: String,
+}
+
 #[derive(Serialize)]
 pub struct NewPhrase {
     pub phrase: String,
@@ -140,12 +260,376 @@ pub struct Opened {
     pub public_address: Option<String>,
     pub can_send: bool,
     pub snapshot: Option<Snapshot>,
+    pub artifacts: ArtifactStatus,
+    pub poi_posture: String,
+    pub rpc_quorum_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_recovery_keys: Vec<String>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sent {
     pub transactions: Vec<String>,
     pub snapshot: Snapshot,
+    pub broadcast_mode: BroadcastMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
+}
+
+// MARK: - Phase 2 Read Models (`pool_stats`, `notes_and_utxos`, `activity_history`)
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolBucketStat {
+    pub token_symbol: String,
+    pub bucket_amount_decimal: String,
+    pub deposit_count: i64,
+    pub exit_count: i64,
+    pub window_days: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolStatsSnapshot {
+    pub chain_id: u64,
+    pub as_of_unix: i64,
+    pub stale_after_seconds: i32,
+    pub buckets: Vec<PoolBucketStat>,
+    pub is_distinct_depositor_estimate: bool,
+    pub disclaimer: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NoteLockReason {
+    Spendable,
+    #[serde(rename_all = "camelCase")]
+    PoiStandby {
+        remaining_seconds: i32,
+        standby_ends_at_unix: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    InFlightBroadcast {
+        tx_ref: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UnconfirmedBlock {
+        confirmations: i32,
+        required: i32,
+    },
+    Spent,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteRecord {
+    pub id: String,
+    pub token_symbol: String,
+    pub amount_decimal: String,
+    pub chain_id: u64,
+    pub lock_reason: NoteLockReason,
+    pub received_at_unix: i64,
+    pub commitment_prefix: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotesSnapshot {
+    pub chain_id: u64,
+    pub as_of_block: u64,
+    pub as_of_unix: i64,
+    pub notes: Vec<NoteRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEntry {
+    pub id: String,
+    pub kind: String,
+    pub token_symbol: String,
+    pub amount_decimal: String,
+    pub fee_decimal: String,
+    pub status: String,
+    pub timestamp_unix: i64,
+    pub tx_hash: String,
+    pub counterparty_label: String,
+    pub broadcast_mode: BroadcastMode,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySnapshot {
+    pub chain_id: u64,
+    pub as_of_unix: i64,
+    pub is_encrypted_at_rest: bool,
+    pub entries: Vec<ActivityEntry>,
+}
+
+// MARK: - Phase 3 Multi-Chain, Verified Private Swaps & 1-Click Private AI Funding
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportedChainInfo {
+    pub chain_id: u64,
+    pub name: String,
+    pub native_symbol: String,
+    pub is_testnet: bool,
+    pub has_native_railgun_pool: bool,
+    pub available_rails: Vec<String>,
+    pub supported_tokens: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportedChainsResponse {
+    pub chains: Vec<SupportedChainInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainlinkOracleReference {
+    #[serde(alias = "feed_address")]
+    pub feed_address: String,
+    #[serde(alias = "pair_label")]
+    pub pair_label: String,
+    #[serde(alias = "reference_rate_decimal")]
+    pub reference_rate_decimal: String,
+    #[serde(alias = "updated_at_unix")]
+    pub updated_at_unix: i64,
+    #[serde(alias = "heartbeat_seconds")]
+    pub heartbeat_seconds: i64,
+    #[serde(default, alias = "round_id", skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapQuoteRequest {
+    #[serde(alias = "source_chain_id")]
+    pub source_chain_id: u64,
+    #[serde(alias = "destination_chain_id")]
+    pub destination_chain_id: u64,
+    #[serde(alias = "sell_token_symbol")]
+    pub sell_token_symbol: String,
+    #[serde(default, alias = "sell_token_address")]
+    pub sell_token_address: Option<String>,
+    #[serde(alias = "buy_token_symbol")]
+    pub buy_token_symbol: String,
+    #[serde(default, alias = "buy_token_address")]
+    pub buy_token_address: Option<String>,
+    #[serde(alias = "sell_amount_decimal")]
+    pub sell_amount_decimal: String,
+    #[serde(default = "default_slippage_bps", alias = "max_slippage_bps")]
+    pub max_slippage_bps: u32,
+    #[serde(default, alias = "preferred_rail")]
+    pub preferred_rail: Option<String>,
+    #[serde(default, alias = "recipient_address")]
+    pub recipient_address: Option<String>,
+}
+
+fn default_slippage_bps() -> u32 {
+    50
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapQuote {
+    pub quote_id: String,
+    pub rail: String,
+    pub source_chain_id: u64,
+    pub destination_chain_id: u64,
+    pub sell_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sell_token_address: Option<String>,
+    pub buy_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buy_token_address: Option<String>,
+    pub sell_amount_decimal: String,
+    pub expected_buy_amount_decimal: String,
+    pub min_buy_amount_decimal: String,
+    pub fee_decimal: String,
+    pub slippage_bps: u32,
+    pub price_impact_bps: u32,
+    pub chainlink_oracle: ChainlinkOracleReference,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_tor_circuit_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub router_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient_address: Option<String>,
+    pub expires_at_unix: i64,
+    pub exact_quote_sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapExecuteRequest {
+    #[serde(alias = "quote_id")]
+    pub quote_id: String,
+    #[serde(alias = "exact_quote_sha256")]
+    pub exact_quote_sha256: String,
+    #[serde(default, alias = "isolated_tor_circuit_id")]
+    pub isolated_tor_circuit_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSwapExecuteResponse {
+    pub quote_id: String,
+    pub exact_quote_sha256: String,
+    pub tx_hash: String,
+    pub status: String,
+    pub submitted_at_unix: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingQuoteRequest {
+    pub target: String,
+    #[serde(default = "default_source_chain", alias = "source_chain_id")]
+    pub source_chain_id: u64,
+    #[serde(alias = "source_token_symbol")]
+    pub source_token_symbol: String,
+    #[serde(default, alias = "source_token_address")]
+    pub source_token_address: Option<String>,
+    #[serde(alias = "source_amount_decimal")]
+    pub source_amount_decimal: String,
+    #[serde(default = "default_slippage_bps", alias = "max_slippage_bps")]
+    pub max_slippage_bps: u32,
+    #[serde(default = "default_true", alias = "require_isolated_tor_circuit")]
+    pub require_isolated_tor_circuit: bool,
+}
+
+fn default_source_chain() -> u64 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingQuote {
+    pub quote_id: String,
+    pub target: String,
+    pub source_chain_id: u64,
+    pub destination_chain_id: u64,
+    pub source_token_symbol: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_token_address: Option<String>,
+    pub source_amount_decimal: String,
+    pub destination_token_symbol: String,
+    pub fresh_ephemeral_address: String,
+    pub address_index: u32,
+    pub isolated_tor_circuit_id: String,
+    pub route_summary: String,
+    pub estimated_ai_credits_usd: String,
+    pub min_received_decimal: String,
+    pub fee_decimal: String,
+    pub chainlink_reference_rate_decimal: String,
+    pub chainlink_oracle: ChainlinkOracleReference,
+    pub expires_at_unix: i64,
+    pub exact_quote_sha256: String,
+    pub privacy_guarantees: Vec<String>,
+    pub residual_risks: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingExecuteRequest {
+    #[serde(alias = "quote_id")]
+    pub quote_id: String,
+    #[serde(alias = "exact_quote_sha256")]
+    pub exact_quote_sha256: String,
+    #[serde(alias = "fresh_ephemeral_address")]
+    pub fresh_ephemeral_address: String,
+    #[serde(alias = "isolated_tor_circuit_id")]
+    pub isolated_tor_circuit_id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateAIFundingExecuteResponse {
+    pub quote_id: String,
+    pub exact_quote_sha256: String,
+    pub fresh_ephemeral_address: String,
+    pub tx_hash: String,
+    pub status: String,
+    pub submitted_at_unix: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EphemeralVaultStatus {
+    pub address_index: u32,
+    pub ephemeral_address: String,
+    pub target: String,
+    pub destination_chain_id: u64,
+    pub token_symbol: String,
+    pub funded_amount_decimal: String,
+    pub live_usdc_decimal: String,
+    pub live_eth_decimal: String,
+    pub funding_tx_hash: String,
+    pub created_at_unix: i64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_tx_hash: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EphemeralVaultsResponse {
+    pub vaults: Vec<EphemeralVaultStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepEphemeralRequest {
+    #[serde(alias = "address_index")]
+    pub address_index: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepEphemeralResponse {
+    pub address_index: u32,
+    pub ephemeral_address: String,
+    pub swept_token_symbol: String,
+    pub swept_amount_decimal: String,
+    pub destination_private_address: String,
+    pub tx_hash: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyAuditReport {
+    pub chain_id: u64,
+    pub audited_at_unix: i64,
+    pub state_file_encrypted_v2: bool,
+    pub state_permissions_octal: String,
+    pub opaque_state_filename: bool,
+    pub artifacts_verified_count: usize,
+    pub artifacts_total_pinned: usize,
+    pub tampered_artifact_paths: Vec<String>,
+    pub rpc_quorum_count: usize,
+    pub rpc_quorum_agreed: bool,
+    pub chainlink_live: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eth_usd_price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usdc_usd_price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_age_seconds: Option<i64>,
+    pub poi_posture: String,
+    pub tls_resumption_disabled: bool,
+    pub ephemeral_vault_count: usize,
+    pub ephemeral_reuse_count: usize,
+    pub main_eoa_collision_count: usize,
+    pub consumed_quote_count: usize,
 }
 
 /// The value of an `ok` line.
@@ -155,15 +639,37 @@ pub enum Reply {
     Phrase(NewPhrase),
     Opened(Opened),
     Snapshot(Snapshot),
-    Quote(Quote),
+    Artifacts(ArtifactStatus),
+    Quote(Box<Quote>),
     Sent(Sent),
+    PoolStats(PoolStatsSnapshot),
+    Notes(NotesSnapshot),
+    Activity(ActivitySnapshot),
+    SupportedChains(SupportedChainsResponse),
+    PrivateSwapQuote(Box<PrivateSwapQuote>),
+    PrivateSwapExecute(PrivateSwapExecuteResponse),
+    PrivateAIFundingQuote(Box<PrivateAIFundingQuote>),
+    PrivateAIFundingExecute(PrivateAIFundingExecuteResponse),
+    EphemeralVaults(EphemeralVaultsResponse),
+    SweepEphemeral(SweepEphemeralResponse),
+    PrivacyAudit(PrivacyAuditReport),
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum Progress {
-    Block { block: u64, target: u64 },
-    Step { step: Step },
+    Sync {
+        block: u64,
+        target: u64,
+    },
+    Artifact {
+        circuit: String,
+        done: u64,
+        total: u64,
+    },
+    Step {
+        step: Step,
+    },
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -174,27 +680,35 @@ pub enum Step {
     Confirming,
 }
 
+/// One JSON line written to standard output.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Line<'a> {
+    Progress(&'a Progress),
+    Ok(&'a Reply),
+    Error { code: Code, message: &'a str },
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Code {
     InvalidRequest,
     InvalidSecret,
-    StateUnreadable,
-    Network,
-    WrongChain,
-    ViewOnly,
     InvalidAddress,
     InvalidAmount,
+    ViewOnly,
     InsufficientFunds,
+    WrongChain,
+    NotTestChain,
+    StateUnreadable,
+    Network,
     Rejected,
     Reverted,
-    NotTestChain,
     Internal,
 }
 
-/// A refused or failed request. `message` is shown on screen as is. `place` names where it
-/// happened for the diagnostic line on standard error, which never carries secrets, notes,
-/// amounts or addresses.
+/// An error ready to cross the wire: `message` is shown to the person, `place` goes only to
+/// stderr for diagnosing where it came from.
 #[derive(Debug)]
 pub struct Failure {
     pub code: Code,
@@ -216,27 +730,26 @@ impl Failure {
     }
 
     pub fn network(place: &'static str) -> Self {
-        Self::new(Code::Network, "The network could not be reached.", place)
-    }
-
-    pub fn internal(place: &'static str) -> Self {
-        Self::new(Code::Internal, "Something went wrong in the wallet.", place)
+        Self::new(
+            Code::Network,
+            "The network could not be reached. Try again.",
+            place,
+        )
     }
 
     pub fn state_unreadable(place: &'static str) -> Self {
         Self::new(
             Code::StateUnreadable,
-            "The saved wallet data could not be read.",
+            "The wallet's saved state could not be read.",
             place,
         )
     }
-}
 
-/// One line of standard output.
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Line<'a> {
-    Progress(&'a Progress),
-    Ok(&'a Reply),
-    Error { code: Code, message: &'a str },
+    pub fn internal(place: &'static str) -> Self {
+        Self::new(
+            Code::Internal,
+            "The wallet ran into an unexpected error.",
+            place,
+        )
+    }
 }

@@ -1,0 +1,6 @@
+{"state":{"walletMode":"full","online":true,"stateHealth":"healthy","stage":"idle","quoteAvailable":false,"poolFeeChanged":false,"simResult":"none","pendingOps":0,"broadcastCount":0,"sentFeeDrifted":false,"sentWithoutFullSim":false,"sentViewOnlyOrOffline":false,"sentOnDamagedState":false}}
+{"action":"RequestQuote","state":{"stage":"quoted","quoteAvailable":true}}
+{"action":"PoolFeeDrifts","state":{"poolFeeChanged":true}}
+{"action":"ConfirmSend","state":{"stage":"proving","quoteAvailable":false,"pendingOps":1}}
+{"action":"RunSimulation","state":{"stage":"simulating","simResult":"full_ok"}}
+{"action":"BroadcastTx","state":{"stage":"broadcast","broadcastCount":1,"sentFeeDrifted":true}}

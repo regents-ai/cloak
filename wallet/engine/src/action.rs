@@ -131,7 +131,7 @@ fn public_address(text: &str) -> Result<Address, Failure> {
 }
 
 /// `0x` and 40 hex digits; mixed case must be the correct checksum.
-fn hex_address(text: &str) -> Option<Address> {
+pub(crate) fn hex_address(text: &str) -> Option<Address> {
     let hex = text.strip_prefix("0x")?;
     if hex.len() != 40 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
@@ -142,7 +142,7 @@ fn hex_address(text: &str) -> Option<Address> {
     (!mixed || address.to_checksum(None) == text).then_some(address)
 }
 
-fn private_address(text: &str, chain_id: u64) -> Result<RailgunAddress, Failure> {
+pub(crate) fn private_address(text: &str, chain_id: u64) -> Result<RailgunAddress, Failure> {
     let address = RailgunAddress::from_str(text).map_err(|_| {
         Failure::new(
             Code::InvalidAddress,
@@ -158,5 +158,22 @@ fn private_address(text: &str, chain_id: u64) -> Result<RailgunAddress, Failure>
             "That private address belongs to a different network.",
             "private address chain",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_eip55_rejects_bad_mixed_case_checksums() {
+        // Valid EIP-55 checksummed mainnet USDC address
+        assert!(hex_address("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48").is_some());
+        // All lowercase and all uppercase are accepted
+        assert!(hex_address("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48").is_some());
+        assert!(hex_address("0xA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48").is_some());
+        // Single flipped case character in mixed-case address MUST be rejected
+        assert!(hex_address("0xa0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48").is_none());
+        assert!(hex_address("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eb48").is_none());
     }
 }

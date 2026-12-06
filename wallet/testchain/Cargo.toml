@@ -7,8 +7,9 @@ publish.workspace = true
 
 [dependencies]
 alloy = { workspace = true, features = ["std", "network", "providers", "rpc-types"] }
+cloak-wallet = { path = "../engine" }
 kohaku-fork-kit = { workspace = true }
 rand = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal"] }
 tracing-subscriber = "0.3.23"

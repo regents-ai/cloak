@@ -2511,9 +2511,13 @@ public final class Door {
     private nonisolated static let minAllowedOutputTokens: Int = 64
 
     /// Errors known to fail BEFORE any upstream provider charge occurs.
-    private nonisolated static func isDefinitePreChargeFailure(_ error: Failure) -> Bool {
+    /// `"stopped"` is intentionally excluded: pre-dispatch cancellation happens
+    /// while `dispatchedPaidRequest == false` (releasing cleanly), whereas a
+    /// post-dispatch stop may occur after upstream payment submission and must
+    /// conservatively mark `.ambiguous` so the spend cap cannot be bypassed.
+    internal nonisolated static func isDefinitePreChargeFailure(_ error: Failure) -> Bool {
         if [400, 401, 402, 403, 404, 429].contains(error.status) { return true }
-        return ["no_funds", "no_wallet", "model_not_found", "model_unavailable", "stopped"].contains(error.code)
+        return ["no_funds", "no_wallet", "model_not_found", "model_unavailable"].contains(error.code)
     }
 
     /// Overflow-safe conversion of `ceil(tokens * ratePerMillion)` into micro-USD.

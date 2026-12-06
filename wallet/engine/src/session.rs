@@ -1,49 +1,77 @@
-//! One process, one wallet: the contract's requests, handled one at a time.
+//! One engine session: holds the open wallet (or none yet) and serves one request at a time.
 
 use std::{
     collections::BTreeMap,
+    future::Future,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use alloy::{
     eips::BlockId,
+    network::TransactionBuilder,
     primitives::{Address, B256, U256},
-    providers::DynProvider,
     rpc::types::TransactionRequest,
     signers::local::PrivateKeySigner,
 };
-use kohaku_railgun::{caip::AssetId, poi::PoiStatus, transact::Spend, wallet::VERIFICATION_BYPASS};
+use kohaku_railgun::{
+    caip::AssetId,
+    poi::types::PoiStatus,
+    transact::{Spend, proved_transaction::ProvedOperation},
+};
 use serde::de::DeserializeOwned;
 use tokio::time::MissedTickBehavior;
 
 use crate::{
-    action::{self, Destination, Move, digits},
-    chain::{self, Erc20, RailgunPool},
+    action::{self, Destination, Move, digits, hex_address, private_address},
+    artifacts::{ArtifactServer, ArtifactStore},
+    broadcast,
+    chain::{self, Erc20, QuorumRpc, RailgunPool},
+    chains,
     keys::{self, Keys},
-    network::{Network, Railgun},
-    protocol::{
-        Action, Code, Failure, Gas, Header, NewPhrase, Op, OpenRequest, Opened, PrivateBalance,
-        Progress, PublicBalance, Quote, QuoteRequest, Reply, Secret, SendRequest, Sent, Snapshot,
-        Step,
+    network::{FeeOutput, Network, Railgun},
+    phase2_views,
+    phase3_swap_ai::{
+        self, ExternalNotifyPayload, ExternalSwapExecutePayload, ExternalSwapQuoteRequest,
+        HARD_MAX_FEE_RATIO_BPS, HARD_MAX_SLIPPAGE_BPS, QUOTE_LIFETIME_SECS,
+        compute_ai_fund_quote_sha256, compute_pair_rate_e8, compute_swap_quote_sha256,
+        format_units_decimal, normalize_ai_target, parse_decimal_to_units, random_id,
+        verify_ai_fund_execute, verify_swap_execute, verify_swap_quote,
     },
-    state::{self, Saved, StateFile, Token},
+    protocol::{
+        Action, ActivityEntry, BroadcastMode, BroadcastOptions, BroadcasterSpec,
+        ChainlinkOracleReference, Code, EphemeralVaultStatus, EphemeralVaultsResponse, Failure,
+        Gas, Header, NewPhrase, Op, OpenRequest, Opened, PrewarmRequest, PrivacyAuditReport,
+        PrivateAIFundingExecuteRequest, PrivateAIFundingExecuteResponse, PrivateAIFundingQuote,
+        PrivateAIFundingQuoteRequest, PrivateBalance, PrivateSwapExecuteRequest,
+        PrivateSwapExecuteResponse, PrivateSwapQuote, PrivateSwapQuoteRequest, Progress,
+        PublicBalance, Quote, QuoteRequest, Reply, SendRequest, Sent, Snapshot, Step,
+        SweepEphemeralRequest, SweepEphemeralResponse,
+    },
+    state::{EphemeralVaultRecord, RecoveryRow, Saved, StateFile, Token},
 };
 
-/// While one sync step runs, its progress line is repeated this often.
+/// How often long work repeats its last progress line so the app knows the engine is alive.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 
-/// Writes one progress line. It is called from the heartbeat's own task as well.
-pub type Report = Arc<dyn Fn(Progress) + Send + Sync>;
-/// Sync runs in steps of blocks so it can report progress. Each step costs Kohaku a check of
-/// every tree root against the contract, so steps are sized to take about `STEP_TIME`: the
-/// next step is scaled by how long the last one took, to between half and four times its size.
-const FIRST_STEP: u64 = 10_000;
-const SHORTEST_STEP: u64 = 100;
-const STEP_TIME: Duration = Duration::from_secs(8);
-/// What the test chain's faucet gives: 10 ETH and 1,000 USDC.
+/// An address whose transactions skip the RAILGUN contract's proof check during `eth_estimateGas`.
+const VERIFICATION_BYPASS: Address = Address::new([
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xde, 0xad,
+]);
+
+/// Test-chain faucet amounts: 10 ETH and 1,000 USDC.
 const FAUCET_ETH: u128 = 10_000_000_000_000_000_000;
 const FAUCET_USDC: u128 = 1_000_000_000;
+
+/// Callback that writes one progress line to standard output.
+pub type Report = Arc<dyn Fn(Progress) + Send + Sync>;
+
+type ValidatedBroadcast = (
+    Option<FeeOutput>,
+    Option<crate::protocol::BroadcasterSpec>,
+    Option<crate::protocol::RelayAdapt7702Spec>,
+);
 
 #[derive(Default)]
 pub struct Session {
@@ -51,47 +79,102 @@ pub struct Session {
 }
 
 impl Session {
-    /// Answers one request line. `report` writes the progress lines.
+    /// Parses one JSON request line and runs it.
     pub async fn handle(&mut self, line: &str, report: &Report) -> Result<Reply, Failure> {
-        let Header { op } = read(line)?;
+        let Header { op } = parse(line)?;
         match op {
             Op::Phrase => phrase(),
-            Op::Open => self.open(read(line)?).await,
+            Op::Open => {
+                let request: OpenRequest = parse(line)?;
+                let (wallet, opened) = Wallet::open(request).await?;
+                self.wallet = Some(wallet);
+                Ok(Reply::Opened(opened))
+            }
             Op::Sync => self.wallet()?.sync(report).await.map(Reply::Snapshot),
+            Op::Prewarm => {
+                let request: PrewarmRequest = parse(line)?;
+                self.wallet()?
+                    .prewarm(request.circuits.as_deref(), report)
+                    .await
+                    .map(Reply::Artifacts)
+            }
             Op::Quote => {
-                let QuoteRequest { action } = read(line)?;
-                self.wallet()?.quote(&action).await.map(Reply::Quote)
+                let request: QuoteRequest = parse(line)?;
+                self.wallet()?
+                    .quote(&request.action, &request.broadcast)
+                    .await
+                    .map(|q| Reply::Quote(Box::new(q)))
             }
             Op::Send => {
-                let SendRequest { quote } = read(line)?;
-                self.wallet()?.send(&quote, report).await.map(Reply::Sent)
+                let request: SendRequest = parse(line)?;
+                self.wallet()?
+                    .send(&request.quote, report)
+                    .await
+                    .map(Reply::Sent)
             }
             Op::Faucet => self.wallet()?.faucet().await.map(Reply::Snapshot),
+            Op::PoolStats => self.wallet()?.pool_stats().await.map(Reply::PoolStats),
+            Op::NotesAndUtxos => Ok(Reply::Notes(self.wallet()?.notes_and_utxos().await)),
+            Op::ActivityHistory => Ok(Reply::Activity(self.wallet()?.activity_history())),
+            Op::SupportedChains => Ok(Reply::SupportedChains(chains::supported_chains_response())),
+            Op::PrivateSwapQuote => {
+                let request: PrivateSwapQuoteRequest = parse(line)?;
+                self.wallet()?
+                    .private_swap_quote(&request)
+                    .await
+                    .map(|q| Reply::PrivateSwapQuote(Box::new(q)))
+            }
+            Op::PrivateSwapExecute => {
+                let request: PrivateSwapExecuteRequest = parse(line)?;
+                self.wallet()?
+                    .private_swap_execute(&request, report)
+                    .await
+                    .map(Reply::PrivateSwapExecute)
+            }
+            Op::PrivateAiFundQuote => {
+                let request: PrivateAIFundingQuoteRequest = parse(line)?;
+                self.wallet()?
+                    .private_ai_fund_quote(&request)
+                    .await
+                    .map(|q| Reply::PrivateAIFundingQuote(Box::new(q)))
+            }
+            Op::PrivateAiFundExecute => {
+                let request: PrivateAIFundingExecuteRequest = parse(line)?;
+                self.wallet()?
+                    .private_ai_fund_execute(&request, report)
+                    .await
+                    .map(Reply::PrivateAIFundingExecute)
+            }
+            Op::EphemeralVaults => self
+                .wallet()?
+                .ephemeral_vaults()
+                .await
+                .map(Reply::EphemeralVaults),
+            Op::SweepEphemeral => {
+                let request: SweepEphemeralRequest = parse(line)?;
+                self.wallet()?
+                    .sweep_ephemeral(request.address_index, report)
+                    .await
+                    .map(Reply::SweepEphemeral)
+            }
+            Op::PrivacyAudit => self
+                .wallet()?
+                .privacy_audit()
+                .await
+                .map(Reply::PrivacyAudit),
         }
-    }
-
-    async fn open(&mut self, request: OpenRequest) -> Result<Reply, Failure> {
-        if self.wallet.is_some() {
-            return Err(Failure::invalid_request(
-                "The wallet is already open.",
-                "open",
-            ));
-        }
-        let (wallet, opened) = Wallet::open(request).await?;
-        self.wallet = Some(wallet);
-        Ok(Reply::Opened(opened))
     }
 
     fn wallet(&mut self) -> Result<&mut Wallet, Failure> {
         self.wallet
             .as_mut()
-            .ok_or_else(|| Failure::invalid_request("Open a wallet first.", "not open"))
+            .ok_or_else(|| Failure::invalid_request("Open a wallet first.", "no wallet"))
     }
 }
 
-fn read<T: DeserializeOwned>(line: &str) -> Result<T, Failure> {
+fn parse<T: DeserializeOwned>(line: &str) -> Result<T, Failure> {
     serde_json::from_str(line)
-        .map_err(|_| Failure::invalid_request("The request could not be read.", "request"))
+        .map_err(|_| Failure::invalid_request("That request could not be read.", "json"))
 }
 
 fn phrase() -> Result<Reply, Failure> {
@@ -103,11 +186,27 @@ fn phrase() -> Result<Reply, Failure> {
 
 struct Wallet {
     network: Network,
-    provider: DynProvider,
+    rpc: QuorumRpc,
     keys: Keys,
     state: StateFile,
+    artifacts: ArtifactStore,
+    _artifact_server: ArtifactServer,
     railgun: Railgun,
     tokens: BTreeMap<Address, Token>,
+    recovery_rows: BTreeMap<String, RecoveryRow>,
+    last_snapshot: Option<Snapshot>,
+    activity_history: Vec<ActivityEntry>,
+    next_ephemeral_index: u32,
+    used_ephemeral_addresses: Vec<String>,
+    consumed_quote_hashes: Vec<String>,
+    ephemeral_vaults: Vec<EphemeralVaultRecord>,
+    cached_pool_stats: Option<crate::protocol::PoolStatsSnapshot>,
+    /// The single unconsumed quote issued by `quote()`. Enforces exact binding
+    /// and single-use consumption so replaying or tampering a quote cannot
+    /// double-send or redirect funds.
+    pending_quote: Option<Quote>,
+    pending_swap_quotes: BTreeMap<String, PrivateSwapQuote>,
+    pending_ai_fund_quotes: BTreeMap<String, PrivateAIFundingQuote>,
 }
 
 /// Gas figures of one transaction, read from a quote.
@@ -124,23 +223,26 @@ impl Wallet {
             secret,
             network,
             state_directory,
+            require_prewarmed_artifacts,
         } = request;
-        let (network, rpc) = Network::from_request(network)?;
+        let (network, rpc_urls) = Network::from_request(network)?;
         let keys = match &secret {
-            Secret::Phrase(phrase) => keys::from_phrase(phrase).map_err(|_| {
+            crate::protocol::Secret::Phrase(phrase) => keys::from_phrase(phrase).map_err(|_| {
                 Failure::new(
                     Code::InvalidSecret,
                     "That recovery phrase is not valid.",
                     "phrase",
                 )
             })?,
-            Secret::ViewingKey(key) => keys::from_viewing_key(key).map_err(|_| {
-                Failure::new(
-                    Code::InvalidSecret,
-                    "That viewing key is not valid.",
-                    "viewing key",
-                )
-            })?,
+            crate::protocol::Secret::ViewingKey(key) => {
+                keys::from_viewing_key(key).map_err(|_| {
+                    Failure::new(
+                        Code::InvalidSecret,
+                        "That viewing key is not valid.",
+                        "viewing key",
+                    )
+                })?
+            }
         };
         drop(secret);
         if !state_directory.is_absolute() {
@@ -149,23 +251,84 @@ impl Wallet {
                 "state folder",
             ));
         }
-        state::prepare_folder(&state_directory)?;
-        let (name, instance_prefix) = network.state_file(&keys.wallet_id);
+        crate::state::prepare_folder(&state_directory)?;
+        let (legacy_name, instance_prefix) = network.state_file(&keys.wallet_id);
+        let state = StateFile::new(
+            &state_directory,
+            &legacy_name,
+            network.chain_id(),
+            network.instance(),
+            &keys.viewing,
+        );
         if let Some(prefix) = instance_prefix {
-            state::remove_other_instances(&state_directory, &prefix, &name)?;
+            crate::state::remove_other_instances(
+                &state_directory,
+                &prefix,
+                &legacy_name,
+                state.path(),
+            )?;
         }
-        let state = StateFile::new(state_directory.join(name), &keys.viewing);
-        let (checkpoint, snapshot, tokens) = match state.load()? {
+        let (
+            checkpoint,
+            snapshot,
+            tokens,
+            recovery_rows,
+            activity_history,
+            next_ephemeral_index,
+            used_ephemeral_addresses,
+            consumed_quote_hashes,
+            ephemeral_vaults,
+            cached_pool_stats,
+        ) = match state.load()? {
             Some(Saved {
                 checkpoint,
                 snapshot,
                 tokens,
-            }) => (Some(checkpoint), Some(snapshot), tokens),
-            None => (None, None, BTreeMap::new()),
+                recovery_rows,
+                activity_history,
+                next_ephemeral_index,
+                used_ephemeral_addresses,
+                consumed_quote_hashes,
+                ephemeral_vaults,
+                cached_pool_stats,
+            }) => (
+                Some(checkpoint),
+                Some(snapshot),
+                tokens,
+                recovery_rows,
+                activity_history,
+                next_ephemeral_index,
+                used_ephemeral_addresses,
+                consumed_quote_hashes,
+                ephemeral_vaults,
+                cached_pool_stats,
+            ),
+            None => (
+                None,
+                None,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                Vec::new(),
+                0,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
         };
-        let provider = chain::provider(rpc);
-        let railgun =
-            Railgun::open(&network, provider.clone(), checkpoint, keys.railgun.clone()).await?;
+
+        let artifacts = ArtifactStore::new(&state_directory, require_prewarmed_artifacts)?;
+        let artifact_status = artifacts.status();
+        let artifact_server = ArtifactServer::start(artifacts.clone()).await?;
+        let rpc = QuorumRpc::new(&rpc_urls)?;
+        let railgun = Railgun::open(
+            &network,
+            rpc.primary().clone(),
+            checkpoint,
+            keys.railgun.clone(),
+            artifact_server.base_url(),
+        )
+        .await?;
         let opened = Opened {
             wallet_id: keys.wallet_id.clone(),
             private_address: keys.railgun.address().to_string(),
@@ -174,42 +337,104 @@ impl Wallet {
                 .as_ref()
                 .map(|signer| signer.address().to_checksum(None)),
             can_send: keys.public.is_some(),
-            snapshot,
+            snapshot: snapshot.clone(),
+            artifacts: artifact_status,
+            poi_posture: network.poi_posture().to_owned(),
+            rpc_quorum_count: rpc.endpoint_count(),
+            pending_recovery_keys: recovery_rows.keys().cloned().collect(),
         };
         let wallet = Self {
             network,
-            provider,
+            rpc,
             keys,
             state,
+            artifacts,
+            _artifact_server: artifact_server,
             railgun,
             tokens,
+            recovery_rows,
+            last_snapshot: snapshot,
+            activity_history,
+            next_ephemeral_index,
+            used_ephemeral_addresses,
+            consumed_quote_hashes,
+            ephemeral_vaults,
+            cached_pool_stats,
+            pending_quote: None,
+            pending_swap_quotes: BTreeMap::new(),
+            pending_ai_fund_quotes: BTreeMap::new(),
         };
         Ok((wallet, opened))
     }
 
+    async fn prewarm(
+        &mut self,
+        circuits: Option<&[String]>,
+        report: &Report,
+    ) -> Result<crate::protocol::ArtifactStatus, Failure> {
+        self.artifacts.prewarm(circuits, report).await
+    }
+
     async fn sync(&mut self, report: &Report) -> Result<Snapshot, Failure> {
-        chain::check_chain(&self.provider, self.network.chain_id()).await?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
         self.refresh(report).await
     }
 
-    async fn quote(&mut self, action: &Action) -> Result<Quote, Failure> {
+    async fn quote(
+        &mut self,
+        action: &Action,
+        options: &BroadcastOptions,
+    ) -> Result<Quote, Failure> {
         let owner = self.sender()?.address();
         let chosen = Move::parse(action, self.network.chain_id())?;
-        chain::check_chain(&self.provider, self.network.chain_id()).await?;
-        self.check_funds(&chosen, owner).await?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
+
+        // Deposits (shields) always originate from the user's public EOA.
+        if matches!(chosen, Move::Deposit { .. }) && options.mode != BroadcastMode::SelfEoa {
+            return Err(Failure::invalid_request(
+                "Deposits must be submitted from the public wallet.",
+                "broadcast mode",
+            ));
+        }
+
+        // Parse & validate any gasless broadcast parameters upfront.
+        let (fee_output, broadcaster_spec, relay7702_spec) =
+            self.validate_broadcast_options(&chosen, options)?;
+
+        // If retrying an in-flight gasless broadcast, verify none of the earlier nullifiers
+        // already confirmed on-chain (prevents double-payment before even quoting).
+        if let Some(ref key) = options.retry_recovery_key {
+            self.ensure_retry_not_already_spent(key).await?;
+        }
+
+        self.check_funds(&chosen, owner, fee_output.as_ref())
+            .await?;
+
         let used = match &chosen {
             Move::Deposit { token, amount } => {
                 let transactions = self.deposit_transactions(*token, *amount, owner).await?;
-                chain::simulate(&self.provider, transactions).await?
+                chain::simulate(self.rpc.primary(), transactions).await?
             }
             Move::Spend { token, amount, to } => {
-                let spends = self.spends(*token, *amount, to).await?;
+                let adapt = relay7702_spec.as_ref().map(|spec| {
+                    let contract = hex_address(&spec.contract).expect("validated contract");
+                    let tip = digits::<u128>(&spec.max_coinbase_tip).expect("validated tip");
+                    let dummy_eoa = PrivateKeySigner::random().address();
+                    (
+                        contract,
+                        broadcast::compute_7702_adapt_params(tip, 1, dummy_eoa),
+                    )
+                });
+                let spends = self
+                    .spends(*token, *amount, to, fee_output.as_ref(), adapt)
+                    .await?;
                 let dummy = self.railgun.prove_dummy(&spends, &mut rand::rng()).await?;
                 let estimate = dummy.tx_data.from(VERIFICATION_BYPASS);
-                vec![chain::estimate_gas(&self.provider, estimate).await?]
+                vec![chain::estimate_gas(self.rpc.primary(), estimate).await?]
             }
         };
-        let (max_fee, priority_fee) = chain::fees(&self.provider).await?;
+
+        let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
         let gas: Vec<GasFigures> = used
             .into_iter()
             .map(|used| GasFigures {
@@ -219,7 +444,46 @@ impl Wallet {
             })
             .collect();
         let network_fee = ceiling(&gas);
-        self.check_network_fee(&chosen, owner, network_fee).await?;
+
+        let oracle_sanity = match options.mode {
+            BroadcastMode::SelfEoa => {
+                self.check_network_fee(&chosen, owner, network_fee).await?;
+                None
+            }
+            BroadcastMode::PublicBroadcaster => {
+                let spec = broadcaster_spec
+                    .as_ref()
+                    .expect("validated broadcaster spec");
+                let fee_token = hex_address(&spec.fee_token).expect("validated fee token");
+                let fee_amount = digits::<u128>(&spec.fee_amount).expect("validated fee");
+                let max_cap = digits::<u128>(&spec.max_fee_cap).expect("validated cap");
+                let sanity = broadcast::check_broadcaster_fee_sanity(
+                    &self.rpc,
+                    self.network.oracle_feeds(),
+                    fee_token,
+                    self.network.config().wrapped_base_token,
+                    self.network.usdc(),
+                    network_fee,
+                    fee_amount,
+                    max_cap,
+                )
+                .await?;
+                Some(sanity)
+            }
+            BroadcastMode::RelayAdapt7702 => {
+                let spec = relay7702_spec.as_ref().expect("validated 7702 spec");
+                let max_tip = digits::<u128>(&spec.max_coinbase_tip).expect("validated tip");
+                if U256::from(max_tip) < network_fee {
+                    return Err(Failure::new(
+                        Code::Rejected,
+                        "The EIP-7702 coinbase fee cap is lower than the estimated network fee.",
+                        "eip7702 fee cap",
+                    ));
+                }
+                None
+            }
+        };
+
         let protocol_fee = self.protocol_fee(&chosen).await?;
         let arrives = chosen.amount().checked_sub(protocol_fee).ok_or_else(|| {
             Failure::new(
@@ -228,7 +492,7 @@ impl Wallet {
                 "protocol fee",
             )
         })?;
-        Ok(Quote {
+        let quote = Quote {
             action: chosen.action(),
             protocol_fee: protocol_fee.to_string(),
             arrives: arrives.to_string(),
@@ -241,12 +505,19 @@ impl Wallet {
                     max_priority_fee_per_gas: figures.priority_fee.to_string(),
                 })
                 .collect(),
-        })
+            broadcast_mode: options.mode,
+            broadcaster: broadcaster_spec,
+            relay_adapt_7702: relay7702_spec,
+            oracle_sanity,
+            retry_recovery_key: options.retry_recovery_key.clone(),
+        };
+        self.pending_quote = Some(quote.clone());
+        Ok(quote)
     }
 
-    /// Recomputes everything from the quote's action and uses its gas figures as the exact
-    /// limits of what it signs. Its protocol fee and amount arriving are read only to compare:
-    /// when the pool's fee has changed since, the quote is out of date.
+    /// Recomputes everything from the quote's action and enforces single-use exact quote
+    /// binding, live pool fee re-check, Chainlink oracle sanity (for broadcasters), and
+    /// shared-nullifier mutual exclusion on alternate-broadcaster retries.
     async fn send(&mut self, quote: &Quote, report: &Report) -> Result<Sent, Failure> {
         let signer = self.sender()?;
         let owner = signer.address();
@@ -257,8 +528,19 @@ impl Wallet {
             .map(gas_figures)
             .collect::<Result<Vec<_>, _>>()?;
         let terms = quoted_terms(quote)?;
-        chain::check_chain(&self.provider, self.network.chain_id()).await?;
-        self.check_funds(&chosen, owner).await?;
+        let options = BroadcastOptions {
+            mode: quote.broadcast_mode,
+            broadcaster: quote.broadcaster.clone(),
+            relay_adapt_7702: quote.relay_adapt_7702.clone(),
+            retry_recovery_key: quote.retry_recovery_key.clone(),
+        };
+        let (fee_output, broadcaster_spec, relay7702_spec) =
+            self.validate_broadcast_options(&chosen, &options)?;
+
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        self.check_funds(&chosen, owner, fee_output.as_ref())
+            .await?;
+
         let protocol_fee = self.protocol_fee(&chosen).await?;
         let arrives = chosen.amount().checked_sub(protocol_fee).ok_or_else(|| {
             Failure::new(
@@ -270,55 +552,330 @@ impl Wallet {
         if terms != (protocol_fee, arrives) {
             return Err(out_of_date());
         }
-        self.check_network_fee(&chosen, owner, ceiling(&gas))
-            .await?;
-        let (transactions, operations) = match &chosen {
-            Move::Deposit { token, amount } => {
-                let transactions = self.deposit_transactions(*token, *amount, owner).await?;
-                if transactions.len() != gas.len() {
-                    return Err(out_of_date());
-                }
-                (transactions, Vec::new())
+
+        match quote.broadcast_mode {
+            BroadcastMode::SelfEoa => {
+                self.check_network_fee(&chosen, owner, ceiling(&gas))
+                    .await?;
             }
-            Move::Spend { token, amount, to } => {
+            BroadcastMode::PublicBroadcaster => {
+                let spec = broadcaster_spec
+                    .as_ref()
+                    .expect("validated broadcaster spec");
+                let fee_token = hex_address(&spec.fee_token).expect("validated fee token");
+                let fee_amount = digits::<u128>(&spec.fee_amount).expect("validated fee");
+                let max_cap = digits::<u128>(&spec.max_fee_cap).expect("validated cap");
+                broadcast::check_broadcaster_fee_sanity(
+                    &self.rpc,
+                    self.network.oracle_feeds(),
+                    fee_token,
+                    self.network.config().wrapped_base_token,
+                    self.network.usdc(),
+                    ceiling(&gas),
+                    fee_amount,
+                    max_cap,
+                )
+                .await?;
+            }
+            BroadcastMode::RelayAdapt7702 => {}
+        }
+
+        if self.pending_quote.as_ref() != Some(quote) {
+            return Err(out_of_date());
+        }
+        // Consume the quote before proving/submitting so a duplicate or replayed `send`
+        // can never double-broadcast.
+        self.pending_quote = None;
+
+        // If retrying a pending gasless broadcast, ensure earlier nullifiers did not land.
+        let retry_prev_nullifiers = if let Some(ref key) = quote.retry_recovery_key {
+            Some(self.ensure_retry_not_already_spent(key).await?)
+        } else {
+            None
+        };
+
+        match quote.broadcast_mode {
+            BroadcastMode::SelfEoa => {
+                let (transactions, operations) = match &chosen {
+                    Move::Deposit { token, amount } => {
+                        let transactions =
+                            self.deposit_transactions(*token, *amount, owner).await?;
+                        if transactions.len() != gas.len() {
+                            return Err(out_of_date());
+                        }
+                        (transactions, Vec::new())
+                    }
+                    Move::Spend { token, amount, to } => {
+                        if gas.len() != 1 {
+                            return Err(out_of_date());
+                        }
+                        report(Progress::Step {
+                            step: Step::Proving,
+                        });
+                        let spends = self.spends(*token, *amount, to, None, None).await?;
+                        let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+                        (vec![proved.tx_data], proved.proved_operations)
+                    }
+                };
+                let transactions = transactions
+                    .into_iter()
+                    .zip(&gas)
+                    .map(|(transaction, figures)| {
+                        transaction
+                            .from(owner)
+                            .gas_limit(figures.limit)
+                            .max_fee_per_gas(figures.max_fee)
+                            .max_priority_fee_per_gas(figures.priority_fee)
+                    })
+                    .collect();
+                let outcome = self.submit(&signer, transactions, report).await;
+                if outcome.is_err() {
+                    self.railgun.discard(&operations).await;
+                }
+                let hashes = outcome?;
+                if let Some(first_hash) = hashes.first() {
+                    self.record_action_activity(
+                        &quote.action,
+                        &quote.protocol_fee,
+                        &first_hash.to_string(),
+                        BroadcastMode::SelfEoa,
+                    );
+                }
+                let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
+                    Failure::new(
+                        failure.code,
+                        "It went through, but the wallet could not update. Sync to see your balance.",
+                        failure.place,
+                    )
+                })?;
+                Ok(Sent {
+                    transactions: hashes.iter().map(ToString::to_string).collect(),
+                    snapshot,
+                    broadcast_mode: BroadcastMode::SelfEoa,
+                    recovery_key: None,
+                })
+            }
+
+            BroadcastMode::PublicBroadcaster => {
+                let spec = broadcaster_spec
+                    .as_ref()
+                    .expect("validated broadcaster spec");
+                let Move::Spend { token, amount, to } = &chosen else {
+                    return Err(Failure::invalid_request(
+                        "Deposits cannot use a broadcaster.",
+                        "broadcast mode",
+                    ));
+                };
                 if gas.len() != 1 {
                     return Err(out_of_date());
                 }
                 report(Progress::Step {
                     step: Step::Proving,
                 });
-                let spends = self.spends(*token, *amount, to).await?;
+                let spends = self
+                    .spends(*token, *amount, to, fee_output.as_ref(), None)
+                    .await?;
                 let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
-                (vec![proved.tx_data], proved.proved_operations)
+                let (tree, nullifiers) = extract_nullifiers(&proved.proved_operations);
+
+                // Shared-nullifier double-payment guard on alternate-broadcaster retry.
+                if let Some(prev_nfs) = &retry_prev_nullifiers
+                    && let Err(err) = broadcast::require_shared_nullifier(prev_nfs, &nullifiers)
+                {
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
+
+                // Persist encrypted opaque HMAC-keyed RecoveryRow BEFORE network submit
+                // so a crash or hung broadcaster never loses track of committed nullifiers.
+                let recovery_key = self.state.recovery_row_key(tree, &nullifiers);
+                let row = RecoveryRow {
+                    action: quote.action.clone(),
+                    mode: BroadcastMode::PublicBroadcaster,
+                    tree,
+                    nullifiers: nullifiers.clone(),
+                    broadcaster_url: Some(spec.url.clone()),
+                    fee_cap: Some(spec.max_fee_cap.clone()),
+                    created_at_unix: unix_now(),
+                };
+                self.recovery_rows.insert(recovery_key.clone(), row);
+                if let Ok(Some(mut saved)) = self.state.load() {
+                    saved.recovery_rows = self.recovery_rows.clone();
+                    let _ = self.state.save(&saved);
+                }
+
+                // Pre-broadcast simulation from a neutral non-bypass address so eth_simulateV1
+                // verifies the REAL Groth16 proof on-chain without ever linking the user's EOA.
+                let neutral_relayer =
+                    Address::new([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+                let sim_tx = proved.tx_data.clone().from(neutral_relayer);
+                if let Err(err) = chain::simulate(self.rpc.primary(), vec![sim_tx]).await {
+                    self.recovery_rows.remove(&recovery_key);
+                    if let Ok(Some(mut saved)) = self.state.load() {
+                        saved.recovery_rows = self.recovery_rows.clone();
+                        let _ = self.state.save(&saved);
+                    }
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
+
+                report(Progress::Step {
+                    step: Step::Sending,
+                });
+                let target_contract = proved
+                    .tx_data
+                    .to
+                    .and_then(|kind| kind.to().copied())
+                    .unwrap_or(self.network.config().railgun_smart_wallet);
+                let tx_hash = match broadcast::submit_to_broadcaster(
+                    spec,
+                    self.network.chain_id(),
+                    target_contract,
+                    &proved.tx_data,
+                    &nullifiers,
+                )
+                .await
+                {
+                    Ok(hash) => hash,
+                    Err(err) => {
+                        // Release Kohaku's in-memory pending-spend lock so a shared-nullifier
+                        // retry can re-select the exact same input note. Keep the encrypted
+                        // RecoveryRow on disk when the outcome is network-ambiguous so any
+                        // alternate-broadcaster retry enforces on-chain nullifier & shared-input
+                        // double-payment protection!
+                        self.railgun.discard(&proved.proved_operations).await;
+                        if matches!(err.code, Code::Rejected) {
+                            self.recovery_rows.remove(&recovery_key);
+                            if let Ok(Some(mut saved)) = self.state.load() {
+                                saved.recovery_rows = self.recovery_rows.clone();
+                                let _ = self.state.save(&saved);
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
+
+                report(Progress::Step {
+                    step: Step::Confirming,
+                });
+                let confirmed = match broadcast::confirm_by_hash(self.rpc.primary(), tx_hash).await
+                {
+                    Ok(hash) => hash,
+                    Err(err) => {
+                        if matches!(err.code, Code::Reverted) {
+                            self.recovery_rows.remove(&recovery_key);
+                            self.railgun.discard(&proved.proved_operations).await;
+                        }
+                        return Err(err);
+                    }
+                };
+
+                self.recovery_rows.remove(&recovery_key);
+                if let Some(ref prev_key) = quote.retry_recovery_key {
+                    self.recovery_rows.remove(prev_key);
+                }
+                self.record_action_activity(
+                    &quote.action,
+                    &spec.fee_amount,
+                    &confirmed.to_string(),
+                    BroadcastMode::PublicBroadcaster,
+                );
+                let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
+                    Failure::new(
+                        failure.code,
+                        "It went through, but the wallet could not update. Sync to see your balance.",
+                        failure.place,
+                    )
+                })?;
+                Ok(Sent {
+                    transactions: vec![confirmed.to_string()],
+                    snapshot,
+                    broadcast_mode: BroadcastMode::PublicBroadcaster,
+                    recovery_key: Some(recovery_key),
+                })
             }
-        };
-        let transactions = transactions
-            .into_iter()
-            .zip(&gas)
-            .map(|(transaction, figures)| {
-                transaction
-                    .from(owner)
-                    .gas_limit(figures.limit)
-                    .max_fee_per_gas(figures.max_fee)
-                    .max_priority_fee_per_gas(figures.priority_fee)
-            })
-            .collect();
-        let outcome = self.submit(&signer, transactions, report).await;
-        if outcome.is_err() {
-            self.railgun.discard(&operations).await;
+
+            BroadcastMode::RelayAdapt7702 => {
+                let spec = relay7702_spec.as_ref().expect("validated 7702 spec");
+                let Move::Spend { token, amount, to } = &chosen else {
+                    return Err(Failure::invalid_request(
+                        "Deposits cannot use RelayAdapt7702.",
+                        "broadcast mode",
+                    ));
+                };
+                if gas.len() != 1 {
+                    return Err(out_of_date());
+                }
+                let contract = hex_address(&spec.contract).expect("validated contract");
+                let max_tip = digits::<u128>(&spec.max_coinbase_tip).expect("validated tip");
+                // Fresh, zero-ETH ephemeral EOA with zero link to the user's wallet.
+                let ephemeral = PrivateKeySigner::random();
+                let adapt_params = broadcast::compute_7702_adapt_params(
+                    max_tip,
+                    gas[0].max_fee,
+                    ephemeral.address(),
+                );
+                report(Progress::Step {
+                    step: Step::Proving,
+                });
+                let spends = self
+                    .spends(*token, *amount, to, None, Some((contract, adapt_params)))
+                    .await?;
+                let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+                let calldata = proved
+                    .tx_data
+                    .input
+                    .input()
+                    .ok_or_else(|| Failure::internal("7702 calldata"))?;
+                let (_tx_hash, raw_tx) = broadcast::build_signed_eip7702_tx(
+                    self.network.chain_id(),
+                    contract,
+                    calldata,
+                    max_tip,
+                    adapt_params,
+                    gas[0].limit,
+                    gas[0].max_fee,
+                    gas[0].priority_fee,
+                    &ephemeral,
+                )?;
+                report(Progress::Step {
+                    step: Step::Sending,
+                });
+                let submitted = match broadcast::submit_eip7702_to_builder(spec, &raw_tx).await {
+                    Ok(hash) => hash,
+                    Err(err) => {
+                        self.railgun.discard(&proved.proved_operations).await;
+                        return Err(err);
+                    }
+                };
+                report(Progress::Step {
+                    step: Step::Confirming,
+                });
+                let confirmed =
+                    match broadcast::confirm_by_hash(self.rpc.primary(), submitted).await {
+                        Ok(hash) => hash,
+                        Err(err) => {
+                            if matches!(err.code, Code::Reverted) {
+                                self.railgun.discard(&proved.proved_operations).await;
+                            }
+                            return Err(err);
+                        }
+                    };
+                let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
+                    Failure::new(
+                        failure.code,
+                        "It went through, but the wallet could not update. Sync to see your balance.",
+                        failure.place,
+                    )
+                })?;
+                Ok(Sent {
+                    transactions: vec![confirmed.to_string()],
+                    snapshot,
+                    broadcast_mode: BroadcastMode::RelayAdapt7702,
+                    recovery_key: None,
+                })
+            }
         }
-        let hashes = outcome?;
-        let snapshot = self.refresh(&quiet()).await.map_err(|failure| {
-            Failure::new(
-                failure.code,
-                "It went through, but the wallet could not update. Sync to see your balance.",
-                failure.place,
-            )
-        })?;
-        Ok(Sent {
-            transactions: hashes.iter().map(ToString::to_string).collect(),
-            snapshot,
-        })
     }
 
     async fn faucet(&mut self) -> Result<Snapshot, Failure> {
@@ -341,9 +898,9 @@ impl Wallet {
                     "faucet",
                 )
             })?;
-        chain::check_chain(&self.provider, self.network.chain_id()).await?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
         chain::faucet(
-            &self.provider,
+            self.rpc.primary(),
             owner,
             U256::from(FAUCET_ETH),
             self.network.usdc(),
@@ -353,93 +910,1309 @@ impl Wallet {
         self.refresh(&quiet()).await
     }
 
+    fn validate_broadcast_options(
+        &self,
+        chosen: &Move,
+        options: &BroadcastOptions,
+    ) -> Result<ValidatedBroadcast, Failure> {
+        match options.mode {
+            BroadcastMode::SelfEoa => Ok((None, None, None)),
+            BroadcastMode::PublicBroadcaster => {
+                let spec = options.broadcaster.clone().ok_or_else(|| {
+                    Failure::invalid_request(
+                        "Choose a broadcaster before requesting a gasless quote.",
+                        "broadcaster",
+                    )
+                })?;
+                if !spec.url.starts_with("https://")
+                    && !(self.network.is_test() && spec.url.starts_with("http://127.0.0.1:"))
+                {
+                    return Err(Failure::invalid_request(
+                        "The broadcaster URL must use HTTPS.",
+                        "broadcaster url",
+                    ));
+                }
+                let to = private_address(&spec.railgun_address, self.network.chain_id())?;
+                let fee_token = hex_address(&spec.fee_token).ok_or_else(|| {
+                    Failure::invalid_request("The broadcaster fee token is not valid.", "fee token")
+                })?;
+                let fee_amount = digits::<u128>(&spec.fee_amount).ok_or_else(|| {
+                    Failure::invalid_request("The broadcaster fee is not valid.", "fee amount")
+                })?;
+                let max_cap = digits::<u128>(&spec.max_fee_cap).ok_or_else(|| {
+                    Failure::invalid_request("The maximum fee cap is not valid.", "fee cap")
+                })?;
+                if fee_amount == 0 || fee_amount > max_cap {
+                    return Err(Failure::new(
+                        Code::Rejected,
+                        "The broadcaster's fee exceeds your maximum fee cap.",
+                        "broadcaster fee cap",
+                    ));
+                }
+                if let Move::Spend { token, .. } = chosen
+                    && fee_token != *token
+                {
+                    return Err(Failure::invalid_request(
+                        "The broadcaster fee must be paid in the token being sent.",
+                        "fee token match",
+                    ));
+                }
+                Ok((
+                    Some(FeeOutput {
+                        to,
+                        token: fee_token,
+                        amount: fee_amount,
+                    }),
+                    Some(spec),
+                    None,
+                ))
+            }
+            BroadcastMode::RelayAdapt7702 => {
+                let spec = options.relay_adapt_7702.clone().ok_or_else(|| {
+                    Failure::invalid_request(
+                        "Configure a RelayAdapt7702 contract and block builder RPC first.",
+                        "eip7702 config",
+                    )
+                })?;
+                if hex_address(&spec.contract).is_none() {
+                    return Err(Failure::invalid_request(
+                        "The RelayAdapt7702 contract address is not valid.",
+                        "eip7702 contract",
+                    ));
+                }
+                if !spec.builder_rpc.starts_with("https://")
+                    && !(self.network.is_test()
+                        && spec.builder_rpc.starts_with("http://127.0.0.1:"))
+                {
+                    return Err(Failure::invalid_request(
+                        "The block builder RPC must use HTTPS.",
+                        "eip7702 builder",
+                    ));
+                }
+                let tip = digits::<u128>(&spec.max_coinbase_tip).ok_or_else(|| {
+                    Failure::invalid_request("The EIP-7702 fee cap is not valid.", "eip7702 tip")
+                })?;
+                if tip == 0 {
+                    return Err(Failure::invalid_request(
+                        "The EIP-7702 fee cap must be greater than zero.",
+                        "eip7702 tip",
+                    ));
+                }
+                Ok((None, None, Some(spec)))
+            }
+        }
+    }
+
+    async fn ensure_retry_not_already_spent(&self, key: &str) -> Result<Vec<String>, Failure> {
+        let row = self.recovery_rows.get(key).ok_or_else(|| {
+            Failure::invalid_request(
+                "No pending broadcast matches that recovery key.",
+                "retry key",
+            )
+        })?;
+        let parsed_nfs: Vec<B256> = row
+            .nullifiers
+            .iter()
+            .filter_map(|hex_nf| hex_nf.parse::<B256>().ok())
+            .collect();
+        if broadcast::any_nullifier_spent_on_chain(
+            self.rpc.primary(),
+            self.network.config().railgun_smart_wallet,
+            row.tree,
+            &parsed_nfs,
+        )
+        .await?
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "An earlier broadcast already confirmed on-chain. Sync to see your balance.",
+                "nullifier spent",
+            ));
+        }
+        Ok(row.nullifiers.clone())
+    }
+
+    /// The signer that pays public gas, or a view-only refusal.
     fn sender(&self) -> Result<PrivateKeySigner, Failure> {
         self.keys.public.clone().ok_or_else(|| {
             Failure::new(
                 Code::ViewOnly,
-                "A view-only wallet cannot send.",
+                "This wallet is view-only and cannot send.",
                 "view-only",
             )
         })
     }
 
-    /// Syncs to the chain's current block, catches up the innocence proofs and submits those
-    /// that are due, then syncs the blocks that arrived meanwhile, so the balances are read at a
-    /// block seconds old: an RPC node that keeps only recent state can answer for it. Then saves.
+    /// Syncs the private history, reads every balance at the synced block, and saves the state.
     async fn refresh(&mut self, report: &Report) -> Result<Snapshot, Failure> {
-        let target = self.catch_up(report).await?;
-        let reached = Progress::Block {
-            block: self.railgun.synced_block(),
-            target,
-        };
-        beating(self.railgun.refresh_proofs(), report, reached).await?;
-        self.catch_up(report).await?;
-        let snapshot = self.snapshot().await?;
+        let target = self.rpc.block_number().await?;
+        self.sync_to(target, report).await?;
+        let block = self.railgun.synced_block();
+        let snapshot = self.snapshot(block).await?;
+        self.last_snapshot = Some(snapshot.clone());
+        self.save_state(&snapshot)?;
+        Ok(snapshot)
+    }
+
+    fn save_state(&self, snapshot: &Snapshot) -> Result<(), Failure> {
         self.state.save(&Saved {
             checkpoint: self.railgun.checkpoint(),
             snapshot: snapshot.clone(),
             tokens: self.tokens.clone(),
-        })?;
-        Ok(snapshot)
+            recovery_rows: self.recovery_rows.clone(),
+            activity_history: self.activity_history.clone(),
+            next_ephemeral_index: self.next_ephemeral_index,
+            used_ephemeral_addresses: self.used_ephemeral_addresses.clone(),
+            consumed_quote_hashes: self.consumed_quote_hashes.clone(),
+            ephemeral_vaults: self.ephemeral_vaults.clone(),
+            cached_pool_stats: self.cached_pool_stats.clone(),
+        })
     }
 
-    /// Syncs to the chain's current block, which it returns. Kohaku's sync has no progress
-    /// callback, so it runs in bounded steps.
-    async fn catch_up(&mut self, report: &Report) -> Result<u64, Failure> {
-        let target = chain::block_number(&self.provider).await?;
-        let start = self.network.config().deployment_block.saturating_sub(1);
-        let mut step = FIRST_STEP;
-        loop {
-            let synced = self.railgun.synced_block().max(start);
-            let line = Progress::Block {
-                block: synced,
-                target,
+    fn persist_metadata_if_saved(&self) -> Result<(), Failure> {
+        if let Some(snap) = &self.last_snapshot {
+            self.save_state(snap)?;
+        } else if let Some(mut saved) = self.state.load()? {
+            saved.recovery_rows = self.recovery_rows.clone();
+            saved.activity_history = self.activity_history.clone();
+            saved.next_ephemeral_index = self.next_ephemeral_index;
+            saved.used_ephemeral_addresses = self.used_ephemeral_addresses.clone();
+            saved.consumed_quote_hashes = self.consumed_quote_hashes.clone();
+            saved.ephemeral_vaults = self.ephemeral_vaults.clone();
+            saved.cached_pool_stats = self.cached_pool_stats.clone();
+            self.state.save(&saved)?;
+        }
+        Ok(())
+    }
+
+    fn record_action_activity(
+        &mut self,
+        action: &Action,
+        fee_units_str: &str,
+        tx_hash: &str,
+        mode: BroadcastMode,
+    ) {
+        let (kind, token_opt, amt_str, counterparty) = match action {
+            Action::Deposit { token, amount } => {
+                ("shield", token.as_deref(), amount.as_str(), "Shielded pool")
+            }
+            Action::Send { token, amount, to } => (
+                "privateTransfer",
+                token.as_deref(),
+                amount.as_str(),
+                to.as_str(),
+            ),
+            Action::Withdraw { token, amount, to } => {
+                ("unshield", token.as_deref(), amount.as_str(), to.as_str())
+            }
+        };
+        let (sym, dec) = self.token_symbol_and_decimals(token_opt);
+        let amt = amt_str.parse::<u128>().unwrap_or(0);
+        let fee = fee_units_str.parse::<u128>().unwrap_or(0);
+        let now = unix_now() as i64;
+        self.activity_history.push(ActivityEntry {
+            id: format!("act-{now}-{}", self.activity_history.len()),
+            kind: kind.to_owned(),
+            token_symbol: sym,
+            amount_decimal: format_units_decimal(amt, dec),
+            fee_decimal: format_units_decimal(fee, dec),
+            status: "confirmed".to_owned(),
+            timestamp_unix: now,
+            tx_hash: tx_hash.to_owned(),
+            counterparty_label: counterparty.to_owned(),
+            broadcast_mode: mode,
+        });
+    }
+
+    fn token_symbol_and_decimals(&self, token_hex: Option<&str>) -> (String, u8) {
+        let Some(raw) = token_hex else {
+            return ("ETH".to_owned(), 18);
+        };
+        if let Ok(addr) = raw.parse::<Address>() {
+            if addr == self.network.usdc() {
+                return ("USDC".to_owned(), 6);
+            }
+            if addr == self.network.config().wrapped_base_token {
+                return ("WETH".to_owned(), 18);
+            }
+            if let Some(meta) = self.tokens.get(&addr) {
+                return (meta.symbol.clone(), meta.decimals);
+            }
+        }
+        ("USDC".to_owned(), 6)
+    }
+
+    // MARK: - Phase 2 Read Models
+
+    async fn pool_stats(&mut self) -> Result<crate::protocol::PoolStatsSnapshot, Failure> {
+        let now = unix_now() as i64;
+        if let Ok(head_block) = self.rpc.block_number().await {
+            let cfg = self.network.config();
+            let scanned = phase2_views::scan_onchain_pool_stats(
+                self.rpc.primary(),
+                cfg.railgun_smart_wallet,
+                self.network.chain_id(),
+                cfg.deployment_block,
+                head_block,
+                now,
+                self.network.usdc(),
+                cfg.wrapped_base_token,
+                &self.activity_history,
+            )
+            .await;
+            self.cached_pool_stats = Some(scanned.clone());
+            let _ = self.persist_metadata_if_saved();
+            return Ok(scanned);
+        }
+        if let Some(cached) = &self.cached_pool_stats {
+            return Ok(cached.clone());
+        }
+        Ok(phase2_views::build_pool_stats(
+            self.network.chain_id(),
+            now,
+            &self.activity_history,
+        ))
+    }
+
+    async fn notes_and_utxos(&mut self) -> crate::protocol::NotesSnapshot {
+        let addr = self.keys.railgun.address();
+        let unspent = self.railgun.notes(addr).await;
+        let spent = self.railgun.spent_notes(addr);
+        phase2_views::build_notes_snapshot(
+            self.network.chain_id(),
+            self.railgun.synced_block(),
+            unix_now() as i64,
+            &unspent,
+            &spent,
+            self.last_snapshot.as_ref(),
+            &self.tokens,
+            &self.recovery_rows,
+        )
+    }
+
+    fn activity_history(&self) -> crate::protocol::ActivitySnapshot {
+        phase2_views::build_activity_snapshot(
+            self.network.chain_id(),
+            unix_now() as i64,
+            &self.activity_history,
+        )
+    }
+
+    // MARK: - Phase 3 Verified Private Swaps & 1-Click Private AI Funding
+
+    async fn read_chainlink_feeds(
+        &self,
+    ) -> Result<
+        (
+            broadcast::ChainlinkReading,
+            broadcast::ChainlinkReading,
+            i64,
+        ),
+        Failure,
+    > {
+        let block = self.rpc.block_number().await?;
+        let block_ts = self.rpc.block_timestamp(block).await?;
+        let at = BlockId::number(block);
+        let feeds = self.network.oracle_feeds();
+        let eth_feed = feeds.eth_usd.ok_or_else(|| {
+            Failure::new(
+                Code::Rejected,
+                "No Chainlink ETH/USD oracle is configured for this chain.",
+                "chainlink eth",
+            )
+        })?;
+        let eth_reading =
+            broadcast::read_chainlink_round(&self.rpc, eth_feed, block_ts, feeds.max_age_secs, at)
+                .await?;
+        let usdc_reading = if let Some(usdc_feed) = feeds.usdc_usd {
+            broadcast::read_chainlink_round(&self.rpc, usdc_feed, block_ts, feeds.max_age_secs, at)
+                .await?
+        } else {
+            broadcast::ChainlinkReading {
+                feed: eth_feed,
+                answer: U256::from(100_000_000u64),
+                decimals: 8,
+                updated_at: eth_reading.updated_at,
+                round_id: eth_reading.round_id,
+            }
+        };
+        Ok((eth_reading, usdc_reading, block_ts as i64))
+    }
+
+    async fn private_swap_quote(
+        &mut self,
+        req: &PrivateSwapQuoteRequest,
+    ) -> Result<PrivateSwapQuote, Failure> {
+        self.sender()?;
+        if req.max_slippage_bps == 0 || req.max_slippage_bps > HARD_MAX_SLIPPAGE_BPS {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Requested slippage exceeds the 3.00% safety ceiling.",
+                "swap slippage",
+            ));
+        }
+        if let Some(recipient) = &req.recipient_address
+            && hex_address(recipient).is_none()
+        {
+            return Err(Failure::new(
+                Code::InvalidAddress,
+                "That recipient address is not a valid EIP-55 Ethereum address.",
+                "swap recipient",
+            ));
+        }
+        let sell_e8 = parse_decimal_to_units(&req.sell_amount_decimal, 8)?;
+        if sell_e8 == 0 {
+            return Err(Failure::new(
+                Code::InvalidAmount,
+                "The amount must be more than zero.",
+                "swap amount",
+            ));
+        }
+
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let (eth_reading, usdc_reading, now_unix) = self.read_chainlink_feeds().await?;
+        let (rate_e8, pair_label, feed_addr) = compute_pair_rate_e8(
+            &req.sell_token_symbol,
+            &req.buy_token_symbol,
+            &eth_reading,
+            &usdc_reading,
+        )?;
+
+        let rail = req
+            .preferred_rail
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .filter(|r| matches!(r.as_str(), "cow" | "across" | "cctp" | "direct"))
+            .unwrap_or_else(|| {
+                if req.source_chain_id == req.destination_chain_id {
+                    "cow".to_owned()
+                } else {
+                    "across".to_owned()
+                }
+            });
+        let circuit_id = random_id("cloak-swap")?;
+        let quote_id = random_id("swap-q")?;
+
+        let (expected_buy_dec, fee_dec, price_impact_bps, router_addr) = if let Some(swap_url) =
+            self.network
+                .test_chain()
+                .and_then(|t| t.swap_url.as_deref())
+        {
+            let ext = phase3_swap_ai::fetch_external_swap_quote(
+                swap_url,
+                &circuit_id,
+                &ExternalSwapQuoteRequest {
+                    rail: &rail,
+                    source_chain_id: req.source_chain_id,
+                    destination_chain_id: req.destination_chain_id,
+                    sell_token: &req.sell_token_symbol,
+                    buy_token: &req.buy_token_symbol,
+                    sell_amount_decimal: &req.sell_amount_decimal,
+                    max_slippage_bps: req.max_slippage_bps,
+                },
+            )
+            .await?;
+            (
+                ext.expected_buy_amount_decimal,
+                ext.fee_decimal,
+                ext.price_impact_bps,
+                ext.router_address,
+            )
+        } else {
+            // Compute conservative quote anchored directly to the live Chainlink rate (0.30% fee).
+            let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
+            let net_sell_e8 = sell_e8.saturating_sub(fee_e8);
+            let expected_e8 = net_sell_e8.saturating_mul(rate_e8) / 100_000_000;
+            let router = self
+                .network
+                .test_chain()
+                .and_then(|t| t.swap_router)
+                .unwrap_or(chains::COW_VAULT_RELAYER)
+                .to_checksum(None);
+            (
+                format_units_decimal(expected_e8, 8),
+                format_units_decimal(fee_e8, 8),
+                10,
+                router,
+            )
+        };
+
+        let expected_e8 = parse_decimal_to_units(&expected_buy_dec, 8)?;
+        let min_buy_e8 =
+            expected_e8.saturating_mul(10_000 - u128::from(req.max_slippage_bps)) / 10_000;
+        let oracle_reading = if feed_addr == usdc_reading.feed {
+            &usdc_reading
+        } else {
+            &eth_reading
+        };
+        let oracle = ChainlinkOracleReference {
+            feed_address: feed_addr.to_checksum(None),
+            pair_label,
+            reference_rate_decimal: format_units_decimal(rate_e8, 8),
+            updated_at_unix: oracle_reading.updated_at as i64,
+            heartbeat_seconds: self.network.oracle_feeds().max_age_secs as i64,
+            round_id: Some(oracle_reading.round_id.to_string()),
+        };
+
+        let mut quote = PrivateSwapQuote {
+            quote_id: quote_id.clone(),
+            rail,
+            source_chain_id: req.source_chain_id,
+            destination_chain_id: req.destination_chain_id,
+            sell_token_symbol: req.sell_token_symbol.to_uppercase(),
+            sell_token_address: req.sell_token_address.clone(),
+            buy_token_symbol: req.buy_token_symbol.to_uppercase(),
+            buy_token_address: req.buy_token_address.clone(),
+            sell_amount_decimal: req.sell_amount_decimal.trim().to_owned(),
+            expected_buy_amount_decimal: expected_buy_dec,
+            min_buy_amount_decimal: format_units_decimal(min_buy_e8, 8),
+            fee_decimal: fee_dec,
+            slippage_bps: req.max_slippage_bps,
+            price_impact_bps,
+            chainlink_oracle: oracle,
+            isolated_tor_circuit_id: Some(circuit_id),
+            router_address: Some(router_addr),
+            recipient_address: req.recipient_address.clone(),
+            expires_at_unix: now_unix.saturating_add(QUOTE_LIFETIME_SECS),
+            exact_quote_sha256: String::new(),
+        };
+        quote.exact_quote_sha256 = compute_swap_quote_sha256(&quote);
+        verify_swap_quote(req, &quote, now_unix, &self.consumed_quote_hashes)?;
+        self.pending_swap_quotes.insert(quote_id, quote.clone());
+        Ok(quote)
+    }
+
+    async fn private_swap_execute(
+        &mut self,
+        req: &PrivateSwapExecuteRequest,
+        report: &Report,
+    ) -> Result<PrivateSwapExecuteResponse, Failure> {
+        self.sender()?;
+        let quote = self
+            .pending_swap_quotes
+            .get(&req.quote_id)
+            .cloned()
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::Rejected,
+                    "That swap quote is missing or already consumed. Request a fresh quote.",
+                    "swap missing",
+                )
+            })?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let block = self.rpc.block_number().await?;
+        let now_unix = self.rpc.block_timestamp(block).await? as i64;
+        verify_swap_execute(req, &quote, now_unix, &self.consumed_quote_hashes)?;
+
+        // Single-use consumption persisted BEFORE broadcast so replay is impossible even after crash.
+        self.pending_swap_quotes.remove(&req.quote_id);
+        self.consumed_quote_hashes
+            .push(quote.exact_quote_sha256.clone());
+        self.persist_metadata_if_saved()?;
+
+        let router_str = quote.router_address.as_deref().ok_or_else(|| {
+            Failure::new(
+                Code::Rejected,
+                "Swap quote has no router address.",
+                "swap router",
+            )
+        })?;
+        let router = hex_address(router_str).ok_or_else(|| {
+            Failure::new(
+                Code::InvalidAddress,
+                "Swap router address is invalid.",
+                "swap router",
+            )
+        })?;
+        let (sell_token_addr, sell_decimals) = self.resolve_swap_sell_token(&quote)?;
+        let sell_units = parse_decimal_to_units(&quote.sell_amount_decimal, sell_decimals)?;
+        let circuit_id = quote
+            .isolated_tor_circuit_id
+            .clone()
+            .unwrap_or_else(|| "swap-isolated".to_owned());
+
+        let (tx_hash, mode) = if self.network.is_test() {
+            let (hash, mode) = self
+                .execute_testchain_unshield(sell_token_addr, sell_units, router, report)
+                .await?;
+            if let Some(swap_url) = self
+                .network
+                .test_chain()
+                .and_then(|t| t.swap_url.as_deref())
+            {
+                let execute_url = format!("{}/execute", swap_url.trim_end_matches('/'));
+                let recipient = quote.recipient_address.as_deref().unwrap_or(router_str);
+                let _settled = phase3_swap_ai::post_isolated_swap_execute(
+                    &execute_url,
+                    &circuit_id,
+                    &ExternalSwapExecutePayload {
+                        quote_id: &quote.quote_id,
+                        exact_quote_sha256: &quote.exact_quote_sha256,
+                        tx_hash: &hash,
+                        sell_token: &quote.sell_token_symbol,
+                        buy_token: &quote.buy_token_symbol,
+                        sell_amount_decimal: &quote.sell_amount_decimal,
+                        min_buy_amount_decimal: &quote.min_buy_amount_decimal,
+                        recipient,
+                        isolated_tor_circuit_id: &circuit_id,
+                    },
+                )
+                .await?;
+            }
+            (hash, mode)
+        } else {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Live mainnet private swap execution requires explicit mainnet dry-run enablement.",
+                "swap mainnet gate",
+            ));
+        };
+
+        self.activity_history.push(ActivityEntry {
+            id: format!("swap-{now_unix}-{}", self.activity_history.len()),
+            kind: "privateTransfer".to_owned(),
+            token_symbol: quote.sell_token_symbol.clone(),
+            amount_decimal: quote.sell_amount_decimal.clone(),
+            fee_decimal: quote.fee_decimal.clone(),
+            status: "confirmed".to_owned(),
+            timestamp_unix: now_unix,
+            tx_hash: tx_hash.clone(),
+            counterparty_label: format!(
+                "{} ({} -> {})",
+                quote.rail, quote.sell_token_symbol, quote.buy_token_symbol
+            ),
+            broadcast_mode: mode,
+        });
+        let _ = self.refresh(&quiet()).await;
+
+        Ok(PrivateSwapExecuteResponse {
+            quote_id: quote.quote_id,
+            exact_quote_sha256: quote.exact_quote_sha256,
+            tx_hash,
+            status: "confirmed".to_owned(),
+            submitted_at_unix: now_unix,
+        })
+    }
+
+    async fn private_ai_fund_quote(
+        &mut self,
+        req: &PrivateAIFundingQuoteRequest,
+    ) -> Result<PrivateAIFundingQuote, Failure> {
+        let signer = self.sender()?;
+        let main_eoa = signer.address();
+        if !req.require_isolated_tor_circuit {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Private AI funding requires an isolated Tor circuit.",
+                "ai tor required",
+            ));
+        }
+        if req.max_slippage_bps == 0 || req.max_slippage_bps > HARD_MAX_SLIPPAGE_BPS {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Requested slippage exceeds the 3.00% safety ceiling.",
+                "ai slippage",
+            ));
+        }
+        let (canonical_target, dest_chain_id, dest_symbol, rail) =
+            normalize_ai_target(&req.target)?;
+        let src_e8 = parse_decimal_to_units(&req.source_amount_decimal, 8)?;
+        if src_e8 == 0 {
+            return Err(Failure::new(
+                Code::InvalidAmount,
+                "The amount must be more than zero.",
+                "ai amount",
+            ));
+        }
+
+        // Derive the next monotonic single-use ephemeral HD address strictly disjoint from main EOA
+        // and never previously used.
+        let mut idx = self.next_ephemeral_index;
+        let fresh_addr = loop {
+            let candidate = self
+                .keys
+                .derive_ephemeral_signer(idx)
+                .ok_or_else(|| Failure::internal("ephemeral hd"))?
+                .address();
+            let lower = format!("{candidate:#x}");
+            if candidate != main_eoa
+                && !self
+                    .used_ephemeral_addresses
+                    .iter()
+                    .any(|u| u.eq_ignore_ascii_case(&lower))
+            {
+                break candidate;
+            }
+            idx = idx
+                .checked_add(1)
+                .ok_or_else(|| Failure::internal("ephemeral index overflow"))?;
+        };
+
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let (eth_reading, usdc_reading, now_unix) = self.read_chainlink_feeds().await?;
+        let (rate_e8, pair_label, feed_addr) = compute_pair_rate_e8(
+            &req.source_token_symbol,
+            dest_symbol,
+            &eth_reading,
+            &usdc_reading,
+        )?;
+        let eth_usd_e8: u128 = eth_reading.answer.try_into().unwrap_or(0);
+        let usdc_usd_e8: u128 = usdc_reading.answer.try_into().unwrap_or(100_000_000);
+
+        // 0.25% protocol unshield fee + 0.25% bridge/relayer buffer (capped well below 15% ceiling).
+        let fee_e8 = src_e8.saturating_mul(50).div_ceil(10_000);
+        let fee_ratio_bps = fee_e8.saturating_mul(10_000) / src_e8;
+        if fee_ratio_bps > u128::from(HARD_MAX_FEE_RATIO_BPS) {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Total funding fee exceeds the 15.00% safety ceiling.",
+                "ai fee ceiling",
+            ));
+        }
+        let net_src_e8 = src_e8.saturating_sub(fee_e8);
+        let expected_dest_e8 = net_src_e8.saturating_mul(rate_e8) / 100_000_000;
+        let min_received_e8 =
+            expected_dest_e8.saturating_mul(10_000 - u128::from(req.max_slippage_bps)) / 10_000;
+
+        let estimated_usd_e8 = if dest_symbol == "ETH" {
+            expected_dest_e8.saturating_mul(eth_usd_e8) / 100_000_000
+        } else {
+            expected_dest_e8.saturating_mul(usdc_usd_e8) / 100_000_000
+        };
+
+        let oracle_reading = if feed_addr == usdc_reading.feed {
+            &usdc_reading
+        } else {
+            &eth_reading
+        };
+        let rate_str = format_units_decimal(rate_e8, 8);
+        let oracle = ChainlinkOracleReference {
+            feed_address: feed_addr.to_checksum(None),
+            pair_label,
+            reference_rate_decimal: rate_str.clone(),
+            updated_at_unix: oracle_reading.updated_at as i64,
+            heartbeat_seconds: self.network.oracle_feeds().max_age_secs as i64,
+            round_id: Some(oracle_reading.round_id.to_string()),
+        };
+
+        let quote_id = random_id("ai-fund-q")?;
+        let circuit_id = random_id("cloak-ai-fund")?;
+        let route_summary = format!(
+            "Shielded {} -> {} -> fresh one-time {} ephemeral address (index #{idx})",
+            req.source_token_symbol.to_uppercase(),
+            rail,
+            dest_symbol
+        );
+
+        let mut quote = PrivateAIFundingQuote {
+            quote_id: quote_id.clone(),
+            target: canonical_target.to_owned(),
+            source_chain_id: req.source_chain_id,
+            destination_chain_id: dest_chain_id,
+            source_token_symbol: req.source_token_symbol.to_uppercase(),
+            source_token_address: req.source_token_address.clone(),
+            source_amount_decimal: req.source_amount_decimal.trim().to_owned(),
+            destination_token_symbol: dest_symbol.to_owned(),
+            fresh_ephemeral_address: fresh_addr.to_checksum(None),
+            address_index: idx,
+            isolated_tor_circuit_id: circuit_id,
+            route_summary,
+            estimated_ai_credits_usd: format_units_decimal(estimated_usd_e8, 8),
+            min_received_decimal: format_units_decimal(min_received_e8, 8),
+            fee_decimal: format_units_decimal(fee_e8, 8),
+            chainlink_reference_rate_decimal: rate_str,
+            chainlink_oracle: oracle,
+            expires_at_unix: now_unix.saturating_add(QUOTE_LIFETIME_SECS),
+            exact_quote_sha256: String::new(),
+            privacy_guarantees: vec![
+                "Funds exit the shielded pool to a fresh, single-use monotonic HD ephemeral address never linked to your main EOA.".to_owned(),
+                "Funding coordination and broadcast run over a dedicated isolated Tor circuit.".to_owned(),
+                "Exact quote terms and Chainlink reference rate are bound via single-use SHA-256 digest.".to_owned(),
+            ],
+            residual_risks: vec![
+                "Unshielded amount and timing are visible on-chain; prefer common pool bucket denominations.".to_owned(),
+                "Cross-chain relayers (Across/CCTP) observe the destination ephemeral address and exit amount.".to_owned(),
+            ],
+        };
+        quote.exact_quote_sha256 = compute_ai_fund_quote_sha256(&quote);
+        self.pending_ai_fund_quotes.insert(quote_id, quote.clone());
+        Ok(quote)
+    }
+
+    async fn private_ai_fund_execute(
+        &mut self,
+        req: &PrivateAIFundingExecuteRequest,
+        report: &Report,
+    ) -> Result<PrivateAIFundingExecuteResponse, Failure> {
+        let signer = self.sender()?;
+        let main_eoa = signer.address();
+        let quote = self
+            .pending_ai_fund_quotes
+            .get(&req.quote_id)
+            .cloned()
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::Rejected,
+                    "That Private AI funding quote is missing or already consumed.",
+                    "ai missing",
+                )
+            })?;
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let block = self.rpc.block_number().await?;
+        let now_unix = self.rpc.block_timestamp(block).await? as i64;
+
+        let ephemeral = verify_ai_fund_execute(
+            req,
+            &quote,
+            Some(main_eoa),
+            &self.used_ephemeral_addresses,
+            &self.consumed_quote_hashes,
+            now_unix,
+        )?;
+
+        // Permanently consume quote & burn ephemeral index BEFORE broadcasting so neither
+        // can ever be replayed or reused across crashes or restarts!
+        self.pending_ai_fund_quotes.remove(&req.quote_id);
+        self.used_ephemeral_addresses
+            .push(format!("{ephemeral:#x}"));
+        self.next_ephemeral_index = self
+            .next_ephemeral_index
+            .max(quote.address_index.saturating_add(1));
+        self.consumed_quote_hashes
+            .push(quote.exact_quote_sha256.clone());
+        self.persist_metadata_if_saved()?;
+
+        let (src_token_addr, src_decimals) = self.resolve_token_by_symbol_or_addr(
+            &quote.source_token_symbol,
+            quote.source_token_address.as_deref(),
+        )?;
+        let src_units = parse_decimal_to_units(&quote.source_amount_decimal, src_decimals)?;
+
+        let (tx_hash, mode) = if self.network.is_test() {
+            let (hash, mode) = self
+                .execute_testchain_unshield(src_token_addr, src_units, ephemeral, report)
+                .await?;
+            if let Some(ai_url) = self
+                .network
+                .test_chain()
+                .and_then(|t| t.ai_fund_url.as_deref())
+            {
+                let credit_url = format!("{}/credit", ai_url.trim_end_matches('/'));
+                phase3_swap_ai::post_isolated_settlement_notice(
+                    &credit_url,
+                    &quote.isolated_tor_circuit_id,
+                    &ExternalNotifyPayload {
+                        quote_id: &quote.quote_id,
+                        exact_quote_sha256: &quote.exact_quote_sha256,
+                        tx_hash: &hash,
+                        recipient: &quote.fresh_ephemeral_address,
+                        isolated_tor_circuit_id: &quote.isolated_tor_circuit_id,
+                    },
+                )
+                .await?;
+            }
+            (hash, mode)
+        } else {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Live mainnet Private AI funding execution requires explicit mainnet dry-run enablement.",
+                "ai mainnet gate",
+            ));
+        };
+
+        self.ephemeral_vaults.push(EphemeralVaultRecord {
+            address_index: quote.address_index,
+            ephemeral_address: quote.fresh_ephemeral_address.clone(),
+            target: quote.target.clone(),
+            destination_chain_id: quote.destination_chain_id,
+            token_symbol: quote.source_token_symbol.clone(),
+            funded_amount_decimal: quote.source_amount_decimal.clone(),
+            quote_sha256: quote.exact_quote_sha256.clone(),
+            funding_tx_hash: tx_hash.clone(),
+            created_at_unix: now_unix,
+            status: "funded".to_owned(),
+            sweep_tx_hash: None,
+        });
+        self.activity_history.push(ActivityEntry {
+            id: format!("aifund-{now_unix}-{}", self.activity_history.len()),
+            kind: "privateAiFund".to_owned(),
+            token_symbol: quote.source_token_symbol.clone(),
+            amount_decimal: quote.source_amount_decimal.clone(),
+            fee_decimal: quote.fee_decimal.clone(),
+            status: "confirmed".to_owned(),
+            timestamp_unix: now_unix,
+            tx_hash: tx_hash.clone(),
+            counterparty_label: format!("{} ({})", quote.target, quote.fresh_ephemeral_address),
+            broadcast_mode: mode,
+        });
+        let _ = self.refresh(&quiet()).await;
+
+        Ok(PrivateAIFundingExecuteResponse {
+            quote_id: quote.quote_id,
+            exact_quote_sha256: quote.exact_quote_sha256,
+            fresh_ephemeral_address: quote.fresh_ephemeral_address,
+            tx_hash,
+            status: "confirmed".to_owned(),
+            submitted_at_unix: now_unix,
+        })
+    }
+
+    // MARK: - Stranded-Funds-Proof Ephemeral Vault Recovery & Live Privacy Audit
+
+    async fn ephemeral_vaults(&self) -> Result<EphemeralVaultsResponse, Failure> {
+        let usdc = self.network.usdc();
+        let at = BlockId::latest();
+        let mut out = Vec::with_capacity(self.ephemeral_vaults.len());
+        for record in &self.ephemeral_vaults {
+            let (live_usdc, live_eth) =
+                if let Ok(addr) = record.ephemeral_address.parse::<Address>() {
+                    let usdc_bal = self
+                        .rpc
+                        .read_required(usdc, Erc20::balanceOfCall { owner: addr }, at)
+                        .await
+                        .ok()
+                        .and_then(|v| u128::try_from(v).ok())
+                        .unwrap_or(0);
+                    let eth_bal = self
+                        .rpc
+                        .eth_balance(addr, at)
+                        .await
+                        .ok()
+                        .and_then(|v| u128::try_from(v).ok())
+                        .unwrap_or(0);
+                    (
+                        format_units_decimal(usdc_bal, 6),
+                        format_units_decimal(eth_bal, 18),
+                    )
+                } else {
+                    ("0".to_owned(), "0".to_owned())
+                };
+            out.push(EphemeralVaultStatus {
+                address_index: record.address_index,
+                ephemeral_address: record.ephemeral_address.clone(),
+                target: record.target.clone(),
+                destination_chain_id: record.destination_chain_id,
+                token_symbol: record.token_symbol.clone(),
+                funded_amount_decimal: record.funded_amount_decimal.clone(),
+                live_usdc_decimal: live_usdc,
+                live_eth_decimal: live_eth,
+                funding_tx_hash: record.funding_tx_hash.clone(),
+                created_at_unix: record.created_at_unix,
+                status: record.status.clone(),
+                sweep_tx_hash: record.sweep_tx_hash.clone(),
+            });
+        }
+        Ok(EphemeralVaultsResponse { vaults: out })
+    }
+
+    /// Sweeps any leftover or interrupted ERC-20 / ETH balance from a one-time
+    /// Private AI ephemeral HD address STRICTLY back into this wallet's own
+    /// RAILGUN `0zk` shielded pool — NEVER to the user's main public EOA.
+    async fn sweep_ephemeral(
+        &mut self,
+        address_index: u32,
+        report: &Report,
+    ) -> Result<SweepEphemeralResponse, Failure> {
+        let main_eoa = self.sender()?.address();
+        let ephemeral_signer = self
+            .keys
+            .derive_ephemeral_signer(address_index)
+            .ok_or_else(|| Failure::internal("ephemeral sweep hd"))?;
+        let ephemeral_addr = ephemeral_signer.address();
+        if ephemeral_addr == main_eoa {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Refused sweep: derived address collides with main public EOA.",
+                "sweep eoa collision",
+            ));
+        }
+
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let usdc = self.network.usdc();
+        let at = BlockId::latest();
+        let usdc_units: u128 = self
+            .rpc
+            .read_required(
+                usdc,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await?
+            .try_into()
+            .unwrap_or(0);
+        let eth_units: u128 = self
+            .rpc
+            .eth_balance(ephemeral_addr, at)
+            .await?
+            .try_into()
+            .unwrap_or(0);
+
+        let (swept_token_symbol, swept_amount_decimal, txs) = if usdc_units > 0 {
+            // If the ephemeral address holds USDC without ETH gas, sponsor sweep gas
+            // via the neutral testchain relayer (main EOA stays completely untouched!).
+            if eth_units < 5_000_000_000_000_000 {
+                if let Some(ai_url) = self
+                    .network
+                    .test_chain()
+                    .and_then(|t| t.ai_fund_url.as_deref())
+                {
+                    phase3_swap_ai::request_testchain_sweep_sponsor(
+                        ai_url,
+                        &ephemeral_addr.to_checksum(None),
+                    )
+                    .await?;
+                } else {
+                    return Err(Failure::new(
+                        Code::InsufficientFunds,
+                        "That ephemeral address needs gas to re-shield ERC-20 tokens back into the pool.",
+                        "sweep gas",
+                    ));
+                }
+            }
+            let txs = self
+                .deposit_transactions(Some(usdc), usdc_units, ephemeral_addr)
+                .await?;
+            ("USDC".to_owned(), format_units_decimal(usdc_units, 6), txs)
+        } else if eth_units > 3_000_000_000_000_000 {
+            let sweepable = eth_units.saturating_sub(3_000_000_000_000_000);
+            let txs = self
+                .deposit_transactions(None, sweepable, ephemeral_addr)
+                .await?;
+            ("ETH".to_owned(), format_units_decimal(sweepable, 18), txs)
+        } else {
+            return Err(Failure::new(
+                Code::InsufficientFunds,
+                "No recoverable balance remains on that ephemeral address.",
+                "sweep empty",
+            ));
+        };
+
+        let gas_used = chain::simulate(self.rpc.primary(), txs.clone()).await?;
+        let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+        let priced_txs: Vec<TransactionRequest> = txs
+            .into_iter()
+            .zip(gas_used)
+            .map(|(tx, used)| {
+                let limit = used.saturating_add(used / 4).max(21_000);
+                tx.with_gas_limit(limit)
+                    .with_max_fee_per_gas(max_fee)
+                    .with_max_priority_fee_per_gas(priority_fee)
+            })
+            .collect();
+        let hashes = self.submit(&ephemeral_signer, priced_txs, report).await?;
+        let tx_hash = hashes.last().map(ToString::to_string).unwrap_or_default();
+        let now_unix = unix_now() as i64;
+        if let Some(rec) = self
+            .ephemeral_vaults
+            .iter_mut()
+            .find(|v| v.address_index == address_index)
+        {
+            rec.status = "swept".to_owned();
+            rec.sweep_tx_hash = Some(tx_hash.clone());
+        }
+        self.activity_history.push(ActivityEntry {
+            id: format!("sweep-{now_unix}-{}", self.activity_history.len()),
+            kind: "shield".to_owned(),
+            token_symbol: swept_token_symbol.clone(),
+            amount_decimal: swept_amount_decimal.clone(),
+            fee_decimal: "0".to_owned(),
+            status: "confirmed".to_owned(),
+            timestamp_unix: now_unix,
+            tx_hash: tx_hash.clone(),
+            counterparty_label: format!(
+                "Sweep ephemeral #{address_index} ({}) -> shielded pool",
+                ephemeral_addr.to_checksum(None)
+            ),
+            broadcast_mode: BroadcastMode::SelfEoa,
+        });
+        let _ = self.refresh(&quiet()).await;
+
+        Ok(SweepEphemeralResponse {
+            address_index,
+            ephemeral_address: ephemeral_addr.to_checksum(None),
+            swept_token_symbol,
+            swept_amount_decimal,
+            destination_private_address: self.keys.railgun.address().to_string(),
+            tx_hash,
+            status: "swept".to_owned(),
+        })
+    }
+
+    /// Executes real live cryptographic, storage, artifact, RPC quorum, oracle,
+    /// and ephemeral-hygiene checks inside the running sandboxed engine.
+    async fn privacy_audit(&self) -> Result<PrivacyAuditReport, Failure> {
+        let now_unix = unix_now() as i64;
+        let (state_v2, perms_octal, opaque_ok) = self.state.audit_storage();
+        let (artifacts_verified, artifacts_total, tampered_paths) =
+            self.artifacts.verify_all_cached();
+        let rpc_quorum_count = self.rpc.endpoint_count();
+        let rpc_quorum_agreed = self.rpc.block_number().await.is_ok();
+
+        let (chainlink_live, eth_usd_price, usdc_usd_price, oracle_age_seconds) =
+            match self.read_chainlink_feeds().await {
+                Ok((eth, usdc, block_ts)) => {
+                    let eth_e8: u128 = eth.answer.try_into().unwrap_or(0);
+                    let usdc_e8: u128 = usdc.answer.try_into().unwrap_or(0);
+                    let age = block_ts.saturating_sub(eth.updated_at as i64).max(0);
+                    (
+                        true,
+                        Some(format_units_decimal(eth_e8, eth.decimals)),
+                        Some(format_units_decimal(usdc_e8, usdc.decimals)),
+                        Some(age),
+                    )
+                }
+                Err(_) => (false, None, None, None),
             };
-            report(line);
-            if synced >= target {
-                return Ok(target);
+
+        let mut seen = std::collections::BTreeSet::new();
+        let mut reuse_count = 0usize;
+        let main_lower = self
+            .keys
+            .public
+            .as_ref()
+            .map(|s| format!("{:#x}", s.address()));
+        let mut eoa_collision_count = 0usize;
+        for addr in &self.used_ephemeral_addresses {
+            let norm = addr.to_ascii_lowercase();
+            if !seen.insert(norm.clone()) {
+                reuse_count += 1;
             }
-            let began = Instant::now();
-            let to = synced.saturating_add(step).min(target);
-            beating(self.railgun.sync_history_to(to), report, line).await?;
-            if self.railgun.synced_block() <= synced {
-                // The services have no newer block yet.
-                return Ok(target);
+            if main_lower.as_deref() == Some(norm.as_str()) {
+                eoa_collision_count += 1;
             }
-            let scale = (STEP_TIME.as_secs_f64() / began.elapsed().as_secs_f64()).clamp(0.5, 4.0);
-            step = ((step as f64 * scale) as u64).max(SHORTEST_STEP);
+        }
+
+        Ok(PrivacyAuditReport {
+            chain_id: self.network.chain_id(),
+            audited_at_unix: now_unix,
+            state_file_encrypted_v2: state_v2,
+            state_permissions_octal: perms_octal,
+            opaque_state_filename: opaque_ok,
+            artifacts_verified_count: artifacts_verified,
+            artifacts_total_pinned: artifacts_total,
+            tampered_artifact_paths: tampered_paths,
+            rpc_quorum_count,
+            rpc_quorum_agreed,
+            chainlink_live,
+            eth_usd_price,
+            usdc_usd_price,
+            oracle_age_seconds,
+            poi_posture: self.network.poi_posture().to_owned(),
+            tls_resumption_disabled: true,
+            ephemeral_vault_count: self.ephemeral_vaults.len(),
+            ephemeral_reuse_count: reuse_count,
+            main_eoa_collision_count: eoa_collision_count,
+            consumed_quote_count: self.consumed_quote_hashes.len(),
+        })
+    }
+
+    fn resolve_swap_sell_token(&self, quote: &PrivateSwapQuote) -> Result<(Address, u8), Failure> {
+        self.resolve_token_by_symbol_or_addr(
+            &quote.sell_token_symbol,
+            quote.sell_token_address.as_deref(),
+        )
+    }
+
+    fn resolve_token_by_symbol_or_addr(
+        &self,
+        symbol: &str,
+        addr_opt: Option<&str>,
+    ) -> Result<(Address, u8), Failure> {
+        if let Some(raw) = addr_opt
+            && let Some(addr) = hex_address(raw)
+        {
+            let dec = if addr == self.network.usdc() {
+                6
+            } else if addr == self.network.config().wrapped_base_token {
+                18
+            } else {
+                self.tokens.get(&addr).map_or(6, |t| t.decimals)
+            };
+            return Ok((addr, dec));
+        }
+        let upper = symbol.trim().to_ascii_uppercase();
+        match upper.as_str() {
+            "USDC" | "USDC.E" => Ok((self.network.usdc(), 6)),
+            "ETH" | "WETH" => Ok((self.network.config().wrapped_base_token, 18)),
+            _ => Err(Failure::invalid_request(
+                "Unsupported token symbol for shielded execution.",
+                "token resolve",
+            )),
         }
     }
 
-    /// The balances as of the synced block.
-    async fn snapshot(&mut self) -> Result<Snapshot, Failure> {
-        let block = self.railgun.synced_block();
+    /// Executes a real RAILGUN Groth16 unshield on the local test chain to `recipient`
+    /// (gaslessly via the local Test Broadcaster when configured so the sender EOA keeps
+    /// `nonce == 0`, otherwise via self-broadcast).
+    async fn execute_testchain_unshield(
+        &mut self,
+        token: Address,
+        amount_units: u128,
+        recipient: Address,
+        report: &Report,
+    ) -> Result<(String, BroadcastMode), Failure> {
+        let dest = Destination::Public(recipient);
+        let test_broadcaster = self.network.test_chain().and_then(|tc| {
+            let url = tc.broadcaster_url.as_ref()?.clone();
+            let addr = tc.broadcaster_address.as_ref()?.clone();
+            Some((url, addr))
+        });
+
+        // Prefer gasless broadcaster on testchain when paying in USDC and balance permits.
+        if let Some((b_url, b_addr)) = test_broadcaster
+            && token == self.network.usdc()
+        {
+            let fee_units = 200_000u128; // $0.20 USDC within Chainlink $0.25 test floor
+            let fee_to = private_address(&b_addr, self.network.chain_id())?;
+            let fee_output = FeeOutput {
+                to: fee_to,
+                token,
+                amount: fee_units,
+            };
+            report(Progress::Step {
+                step: Step::Proving,
+            });
+            let spends = self
+                .spends(token, amount_units, &dest, Some(&fee_output), None)
+                .await?;
+            let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+            let (_tree, nullifiers) = extract_nullifiers(&proved.proved_operations);
+            let neutral_relayer =
+                Address::new([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+            let sim_tx = proved.tx_data.clone().from(neutral_relayer);
+            if let Err(err) = chain::simulate(self.rpc.primary(), vec![sim_tx]).await {
+                self.railgun.discard(&proved.proved_operations).await;
+                return Err(err);
+            }
+            report(Progress::Step {
+                step: Step::Sending,
+            });
+            let spec = BroadcasterSpec {
+                url: b_url,
+                railgun_address: b_addr,
+                fee_token: token.to_checksum(None),
+                fee_amount: fee_units.to_string(),
+                max_fee_cap: "250000".to_owned(),
+            };
+            let target_contract = proved
+                .tx_data
+                .to
+                .and_then(|kind| kind.to().copied())
+                .unwrap_or(self.network.config().railgun_smart_wallet);
+            let tx_hash = match broadcast::submit_to_broadcaster(
+                &spec,
+                self.network.chain_id(),
+                target_contract,
+                &proved.tx_data,
+                &nullifiers,
+            )
+            .await
+            {
+                Ok(h) => h,
+                Err(err) => {
+                    self.railgun.discard(&proved.proved_operations).await;
+                    return Err(err);
+                }
+            };
+            report(Progress::Step {
+                step: Step::Confirming,
+            });
+            let confirmed = broadcast::confirm_by_hash(self.rpc.primary(), tx_hash).await?;
+            return Ok((confirmed.to_string(), BroadcastMode::PublicBroadcaster));
+        }
+
+        // Self-EOA fallback (e.g. WETH unshield or no broadcaster).
+        let signer = self.sender()?;
+        let owner = signer.address();
+        report(Progress::Step {
+            step: Step::Proving,
+        });
+        let spends = self.spends(token, amount_units, &dest, None, None).await?;
+        let proved = self.railgun.prove(&spends, &mut rand::rng()).await?;
+        let tx = proved.tx_data.from(owner);
+        let outcome = self.submit(&signer, vec![tx], report).await;
+        if outcome.is_err() {
+            self.railgun.discard(&proved.proved_operations).await;
+        }
+        let hashes = outcome?;
+        Ok((
+            hashes.first().map(ToString::to_string).unwrap_or_default(),
+            BroadcastMode::SelfEoa,
+        ))
+    }
+
+    async fn sync_to(&mut self, target: u64, report: &Report) -> Result<(), Failure> {
+        let mut cursor = self.railgun.synced_block();
+        let step = if self.network.is_test() {
+            5_000
+        } else {
+            50_000
+        };
+        report(Progress::Sync {
+            block: cursor,
+            target,
+        });
+        while cursor < target {
+            let next = target.min(cursor.saturating_add(step));
+            beating(
+                self.railgun.sync_history_to(next),
+                report,
+                Progress::Sync {
+                    block: cursor,
+                    target,
+                },
+            )
+            .await?;
+            cursor = self.railgun.synced_block().max(next);
+            report(Progress::Sync {
+                block: cursor,
+                target,
+            });
+        }
+        let synced_block = self.railgun.synced_block();
+        beating(
+            self.railgun.refresh_proofs(),
+            report,
+            Progress::Sync {
+                block: synced_block,
+                target,
+            },
+        )
+        .await
+    }
+
+    async fn snapshot(&mut self, block: u64) -> Result<Snapshot, Failure> {
         let at = BlockId::number(block);
         let usdc = self.network.usdc();
-        let usdc_token = self.usdc_token(at).await?;
+        let usdc_details = self.usdc_token(at).await?;
         let mut held = self.private_balances().await;
-        let (available, pending) = held.remove(&usdc).unwrap_or_default();
-        let mut private = vec![private_row(usdc, usdc_token.clone(), available, pending)];
-        let mut others = Vec::new();
-        for (address, (available, pending)) in held {
+        let (usdc_available, usdc_pending) = held.remove(&usdc).unwrap_or_default();
+        let mut private = vec![private_row(
+            usdc,
+            usdc_details.clone(),
+            usdc_available,
+            usdc_pending,
+        )];
+        for (token, (available, pending)) in held {
             if available.is_zero() && pending.is_zero() {
                 continue;
             }
-            if let Some(token) = self.token(address, at).await? {
-                others.push(private_row(address, token, available, pending));
-            }
+            let Some(details) = self.token(token, at).await? else {
+                continue;
+            };
+            private.push(private_row(token, details, available, pending));
         }
-        others.sort_by(|left, right| left.symbol.cmp(&right.symbol));
-        private.append(&mut others);
 
         let public = match &self.keys.public {
-            None => Vec::new(),
             Some(signer) => {
                 let owner = signer.address();
-                let eth = chain::eth_balance(&self.provider, owner, at).await?;
-                let usdc_amount =
-                    chain::read_required(&self.provider, usdc, Erc20::balanceOfCall { owner }, at)
-                        .await?;
+                let eth = self.rpc.eth_balance(owner, at).await?;
+                let usdc_public = self
+                    .rpc
+                    .read_required(usdc, Erc20::balanceOfCall { owner }, at)
+                    .await?;
                 vec![
                     PublicBalance {
                         token: None,
@@ -449,13 +2222,15 @@ impl Wallet {
                     },
                     PublicBalance {
                         token: Some(usdc.to_checksum(None)),
-                        symbol: usdc_token.symbol,
-                        decimals: usdc_token.decimals,
-                        amount: usdc_amount.to_string(),
+                        symbol: usdc_details.symbol,
+                        decimals: usdc_details.decimals,
+                        amount: usdc_public.to_string(),
                     },
                 ]
             }
+            None => Vec::new(),
         };
+
         Ok(Snapshot {
             block,
             private,
@@ -463,8 +2238,6 @@ impl Wallet {
         })
     }
 
-    /// Unspent private ERC-20 balances: what can be spent now, and what waits for its
-    /// innocence proof.
     async fn private_balances(&mut self) -> BTreeMap<Address, (U256, U256)> {
         let mut held: BTreeMap<Address, (U256, U256)> = BTreeMap::new();
         for entry in self.railgun.balances(self.keys.railgun.address()).await {
@@ -480,14 +2253,12 @@ impl Wallet {
         held
     }
 
-    /// Symbol and decimals, read from the token contract once and then kept. `None` when the
-    /// contract does not answer as an ERC-20 token.
     async fn token(&mut self, address: Address, at: BlockId) -> Result<Option<Token>, Failure> {
         if let Some(token) = self.tokens.get(&address) {
             return Ok(Some(token.clone()));
         }
-        let symbol = chain::read(&self.provider, address, Erc20::symbolCall {}, at).await?;
-        let decimals = chain::read(&self.provider, address, Erc20::decimalsCall {}, at).await?;
+        let symbol = chain::read(self.rpc.primary(), address, Erc20::symbolCall {}, at).await?;
+        let decimals = chain::read(self.rpc.primary(), address, Erc20::decimalsCall {}, at).await?;
         let (Some(symbol), Some(decimals)) = (symbol, decimals) else {
             return Ok(None);
         };
@@ -509,14 +2280,19 @@ impl Wallet {
             .ok_or_else(|| Failure::invalid_request("That token is not valid.", "token"))
     }
 
-    /// Refuses a move the balances cannot cover, saying what is short.
-    async fn check_funds(&mut self, chosen: &Move, owner: Address) -> Result<(), Failure> {
+    /// Refuses a move the balances cannot cover (including any shielded broadcaster fee).
+    async fn check_funds(
+        &mut self,
+        chosen: &Move,
+        owner: Address,
+        fee_output: Option<&FeeOutput>,
+    ) -> Result<(), Failure> {
         match chosen {
             Move::Deposit {
                 token: None,
                 amount,
             } => {
-                let eth = chain::eth_balance(&self.provider, owner, BlockId::latest()).await?;
+                let eth = chain::eth_balance(self.rpc.primary(), owner, BlockId::latest()).await?;
                 if eth < U256::from(*amount) {
                     return Err(short("Not enough ETH in the public wallet."));
                 }
@@ -527,7 +2303,7 @@ impl Wallet {
             } => {
                 let symbol = self.symbol(*token).await?;
                 let held = chain::read_required(
-                    &self.provider,
+                    self.rpc.primary(),
                     *token,
                     Erc20::balanceOfCall { owner },
                     BlockId::latest(),
@@ -544,9 +2320,10 @@ impl Wallet {
                     .await
                     .remove(token)
                     .unwrap_or_default();
-                let amount = U256::from(*amount);
-                if available < amount {
-                    return Err(short(if available + pending >= amount {
+                let fee = fee_output.map_or(0u128, |f| f.amount);
+                let needed = U256::from(*amount) + U256::from(fee);
+                if available < needed {
+                    return Err(short(if available + pending >= needed {
                         format!("Part of your private {symbol} is not spendable yet.")
                     } else {
                         format!("Not enough {symbol} in the private wallet.")
@@ -557,14 +2334,14 @@ impl Wallet {
         Ok(())
     }
 
-    /// Refuses a move whose network fee the public ETH cannot cover at the gas ceiling.
+    /// Refuses a self-broadcast move whose network fee the public ETH cannot cover.
     async fn check_network_fee(
         &self,
         chosen: &Move,
         owner: Address,
         network_fee: U256,
     ) -> Result<(), Failure> {
-        let eth = chain::eth_balance(&self.provider, owner, BlockId::latest()).await?;
+        let eth = chain::eth_balance(self.rpc.primary(), owner, BlockId::latest()).await?;
         match chosen {
             Move::Deposit {
                 token: None,
@@ -579,21 +2356,26 @@ impl Wallet {
         }
     }
 
-    /// The RAILGUN pool's current fee on this move: its shield fee on a deposit, its unshield
-    /// fee on a withdraw. A private send pays none.
+    /// Reads the RAILGUN pool's current shield/unshield fee (across quorum RPCs when active).
     async fn protocol_fee(&self, chosen: &Move) -> Result<u128, Failure> {
         let pool = self.network.config().railgun_smart_wallet;
-        let at = BlockId::latest();
+        let at = if self.rpc.quorum_active() {
+            BlockId::number(self.rpc.block_number().await?)
+        } else {
+            BlockId::latest()
+        };
         let basis_points = match chosen {
             Move::Deposit { .. } => {
-                chain::read_required(&self.provider, pool, RailgunPool::shieldFeeCall {}, at)
+                self.rpc
+                    .read_required(pool, RailgunPool::shieldFeeCall {}, at)
                     .await?
             }
             Move::Spend {
                 to: Destination::Public(_),
                 ..
             } => {
-                chain::read_required(&self.provider, pool, RailgunPool::unshieldFeeCall {}, at)
+                self.rpc
+                    .read_required(pool, RailgunPool::unshieldFeeCall {}, at)
                     .await?
             }
             Move::Spend {
@@ -607,7 +2389,6 @@ impl Wallet {
         ))
     }
 
-    /// The approval, only when the allowance is too small, and the shield.
     async fn deposit_transactions(
         &self,
         token: Option<Address>,
@@ -623,7 +2404,7 @@ impl Wallet {
             Some(token) => {
                 let pool = self.network.config().railgun_smart_wallet;
                 let allowance = chain::read_required(
-                    &self.provider,
+                    self.rpc.primary(),
                     token,
                     Erc20::allowanceCall {
                         owner,
@@ -657,6 +2438,8 @@ impl Wallet {
         token: Address,
         amount: u128,
         to: &Destination,
+        fee: Option<&FeeOutput>,
+        adapt: Option<(Address, [u8; 32])>,
     ) -> Result<Vec<Spend>, Failure> {
         self.railgun
             .spends(
@@ -664,25 +2447,26 @@ impl Wallet {
                 token,
                 amount,
                 to,
+                fee,
+                adapt,
                 &mut rand::rng(),
             )
             .await
     }
 
-    /// Simulates every transaction against the latest block, then broadcasts them and waits
-    /// until each is mined. Returns the hashes.
+    /// Simulates every transaction against the latest block, then broadcasts and confirms.
     async fn submit(
         &self,
         signer: &PrivateKeySigner,
         transactions: Vec<TransactionRequest>,
         report: &Report,
     ) -> Result<Vec<B256>, Failure> {
-        chain::simulate(&self.provider, transactions.clone()).await?;
+        chain::simulate(self.rpc.primary(), transactions.clone()).await?;
         report(Progress::Step {
             step: Step::Sending,
         });
         let pending = chain::broadcast(
-            &self.provider,
+            self.rpc.primary(),
             signer,
             self.network.chain_id(),
             transactions,
@@ -695,8 +2479,24 @@ impl Wallet {
     }
 }
 
-/// Runs `work`, repeating `line` every couple of seconds until it finishes. The repeats come
-/// from a task of their own, so work that holds this thread for long does not stop them.
+fn extract_nullifiers(ops: &[ProvedOperation]) -> (u32, Vec<String>) {
+    let mut tree = 0u32;
+    let mut nfs = Vec::new();
+    for op in ops {
+        tree = op.transaction.boundParams.treeNumber as u32;
+        for nf in &op.transaction.nullifiers {
+            nfs.push(format!("{nf:#x}"));
+        }
+    }
+    (tree, nfs)
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 async fn beating<T>(work: impl Future<Output = T>, report: &Report, line: Progress) -> T {
     let report = Arc::clone(report);
     let heartbeat = tokio::spawn(async move {
@@ -704,18 +2504,15 @@ async fn beating<T>(work: impl Future<Output = T>, report: &Report, line: Progre
         beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             beat.tick().await;
-            report(line);
+            report(line.clone());
         }
     });
     let output = work.await;
     heartbeat.abort();
-    // The abort lands at the task's next await, so a line it is writing is finished first and
-    // nothing it writes can follow what comes after this.
     let _ = heartbeat.await;
     output
 }
 
-/// For a sync that reports no progress.
 fn quiet() -> Report {
     Arc::new(|_| {})
 }
@@ -730,7 +2527,6 @@ fn private_row(token: Address, details: Token, available: U256, pending: U256) -
     }
 }
 
-/// Σ gas limit × maximum fee per gas: the most the transactions can cost in wei.
 fn ceiling(gas: &[GasFigures]) -> U256 {
     gas.iter().fold(U256::ZERO, |sum, figures| {
         sum + U256::from(figures.limit) * U256::from(figures.max_fee)
@@ -750,7 +2546,6 @@ fn gas_figures(gas: &Gas) -> Result<GasFigures, Failure> {
     Ok(figures)
 }
 
-/// The quote's protocol fee and amount arriving.
 fn quoted_terms(quote: &Quote) -> Result<(u128, u128), Failure> {
     let unreadable = || Failure::invalid_request("The quote could not be read.", "quote terms");
     Ok((

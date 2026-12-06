@@ -1,4 +1,5 @@
 import CloakChat
+import CloakControl
 import CloakSupervisor
 import Foundation
 import Observation
@@ -31,9 +32,27 @@ final class ArcMode {
 
     struct PendingCCTPBurn: Equatable {
         let burnTxHash: String
+        let sourceDomain: UInt32
+        let destinationDomain: UInt32
         let recipient: String
         let amount: ArcUSDC
         var attestation: CircleCCTPAttestation?
+
+        init(
+            burnTxHash: String,
+            sourceDomain: UInt32 = PaymentNetwork.arc.circleDomain ?? 26,
+            destinationDomain: UInt32 = PaymentNetwork.base.circleDomain ?? 6,
+            recipient: String,
+            amount: ArcUSDC,
+            attestation: CircleCCTPAttestation? = nil
+        ) {
+            self.burnTxHash = burnTxHash
+            self.sourceDomain = sourceDomain
+            self.destinationDomain = destinationDomain
+            self.recipient = recipient
+            self.amount = amount
+            self.attestation = attestation
+        }
     }
 
     let supervisor: Supervisor
@@ -49,8 +68,11 @@ final class ArcMode {
     private(set) var queuedCCTPBurns: [ArcBridgeJournal.PendingCCTPBurn] = []
     private(set) var recentGatewayTransfers: [ArcBridgeJournal.GatewayTransferRecord] = []
     private(set) var recentTransfers: [ArcTransferReceipt] = []
+    private(set) var journalCorruption: CorruptLedgerState?
 
     @ObservationIgnored private let journal: ArcBridgeJournal?
+    @ObservationIgnored private let claimedBurnsFile: URL?
+    @ObservationIgnored private var claimedCCTPBurnHashes: Set<String> = []
     @ObservationIgnored private var deduplicator = ArcTransferDeduplicator()
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "arc")
@@ -59,11 +81,24 @@ final class ArcMode {
         self.supervisor = supervisor
         self.settings = settings
         self.journal = walletFolder.map { ArcBridgeJournal(file: $0.appending(path: "arc-bridge-journal.json")) }
-        if let saved = journal?.load() {
-            self.queuedCCTPBurns = saved.pendingCCTPBurns
-            if let firstBurn = saved.pendingCCTPBurns.first {
+        self.claimedBurnsFile = walletFolder.map { $0.appending(path: "arc-claimed-burns.json") }
+        if let claimedFile = self.claimedBurnsFile,
+            let data = try? Data(contentsOf: claimedFile),
+            let savedClaimed = try? JSONDecoder().decode([String].self, from: data)
+        {
+            self.claimedCCTPBurnHashes = Set(savedClaimed.map { $0.lowercased() })
+        }
+        if let loaded = journal?.loadChecked() {
+            self.journalCorruption = loaded.corruption
+            let saved = loaded.snapshot
+            self.queuedCCTPBurns = saved.pendingCCTPBurns.filter {
+                !self.claimedCCTPBurnHashes.contains($0.burnTxHash.lowercased())
+            }
+            if let firstBurn = self.queuedCCTPBurns.first {
                 self.pendingCCTPBurn = PendingCCTPBurn(
                     burnTxHash: firstBurn.burnTxHash,
+                    sourceDomain: firstBurn.sourceDomain,
+                    destinationDomain: firstBurn.destinationDomain,
                     recipient: firstBurn.recipient,
                     amount: firstBurn.amount,
                     attestation: nil)
@@ -106,24 +141,56 @@ final class ArcMode {
         lastNotice = nil
     }
 
-    private func persistJournal() {
+    /// Explicit user recovery after a corrupt Arc bridge journal has been quarantined.
+    /// Keeps the `0o600` `.corrupt-*` backup on disk and writes a fresh valid journal.
+    func acknowledgeAndResetCorruptJournal() {
         guard let journal else { return }
+        _ = journal.acknowledgeAndResetCorruptJournal()
+        let reloaded = journal.loadChecked()
+        journalCorruption = reloaded.corruption
+        queuedCCTPBurns = reloaded.snapshot.pendingCCTPBurns
+        recentGatewayTransfers = reloaded.snapshot.recentGatewayTransfers
+        if let firstBurn = queuedCCTPBurns.first {
+            pendingCCTPBurn = PendingCCTPBurn(
+                burnTxHash: firstBurn.burnTxHash,
+                sourceDomain: firstBurn.sourceDomain,
+                destinationDomain: firstBurn.destinationDomain,
+                recipient: firstBurn.recipient,
+                amount: firstBurn.amount,
+                attestation: nil)
+        } else {
+            pendingCCTPBurn = nil
+        }
+        stop = nil
+        lastNotice = "Arc bridge journal reset. The quarantined backup remains on disk."
+    }
+
+    private func persistJournal() {
+        guard let journal, journalCorruption == nil else { return }
         journal.save(ArcBridgeJournal.Snapshot(
             pendingCCTPBurns: queuedCCTPBurns,
             recentGatewayTransfers: recentGatewayTransfers))
+    }
+
+    private func persistClaimedBurns() {
+        guard let claimedBurnsFile else { return }
+        try? Places.makeOwnerOnly(claimedBurnsFile.deletingLastPathComponent())
+        guard let data = try? JSONEncoder().encode(Array(claimedCCTPBurnHashes).sorted()) else { return }
+        try? Places.writeOwnerOnlyAtomically(data, to: claimedBurnsFile)
     }
 
     private func recordPendingCCTPBurn(_ burn: PendingCCTPBurn) {
         pendingCCTPBurn = burn
         let record = ArcBridgeJournal.PendingCCTPBurn(
             burnTxHash: burn.burnTxHash,
+            sourceDomain: burn.sourceDomain,
+            destinationDomain: burn.destinationDomain,
             recipient: burn.recipient,
             amountMicroUnits: burn.amount.microUnits)
         queuedCCTPBurns.removeAll { $0.burnTxHash.lowercased() == record.burnTxHash.lowercased() }
         queuedCCTPBurns.insert(record, at: 0)
-        if queuedCCTPBurns.count > 10 {
-            queuedCCTPBurns = Array(queuedCCTPBurns.prefix(10))
-        }
+        // Never truncate active unminted burns: each entry represents real burned
+        // USDC on the source chain awaiting destination minting.
         persistJournal()
     }
 
@@ -134,6 +201,8 @@ final class ArcMode {
         if let next = queuedCCTPBurns.first {
             pendingCCTPBurn = PendingCCTPBurn(
                 burnTxHash: next.burnTxHash,
+                sourceDomain: next.sourceDomain,
+                destinationDomain: next.destinationDomain,
                 recipient: next.recipient,
                 amount: next.amount,
                 attestation: nil)
@@ -351,6 +420,12 @@ final class ArcMode {
     /// hash to `ArcBridgeJournal` so the user can poll IRIS v2 and mint even after restart.
     func bridgeArcToBaseViaCCTP(recipient: String, amount: ArcUSDC) async {
         guard canUseNetwork, activeAction == nil, presence.address != nil else { return }
+        guard journalCorruption == nil else {
+            stop = RemoteStop(
+                code: .failed,
+                detail: "Arc bridge journal is quarantined. Reset the corrupt journal before starting a new bridge.")
+            return
+        }
         guard checkSpendNetworks([.arc, .base]) else { return }
         stop = nil
         lastNotice = nil
@@ -365,7 +440,12 @@ final class ArcMode {
                 fastTransfer: true,
                 key: { try ArcWalletKeychain.key() },
                 exchange: directExchange)
-            recordPendingCCTPBurn(PendingCCTPBurn(burnTxHash: burn.burnTxHash, recipient: burn.recipient, amount: amount))
+            recordPendingCCTPBurn(PendingCCTPBurn(
+                burnTxHash: burn.burnTxHash,
+                sourceDomain: burn.sourceDomain,
+                destinationDomain: burn.destinationDomain,
+                recipient: burn.recipient,
+                amount: amount))
             lastNotice = "CCTP V2 burn confirmed on Arc · tx \(Self.shortHash(burn.burnTxHash)). Poll IRIS v2 attestation to mint on Base."
             await refresh()
         } catch {
@@ -382,6 +462,10 @@ final class ArcMode {
             stop = RemoteStop(code: .failed, detail: "Enter a valid 32-byte 0x Arc burn transaction hash (66 characters).")
             return
         }
+        guard !claimedCCTPBurnHashes.contains(cleaned.lowercased()) else {
+            stop = RemoteStop(code: .failed, detail: "This CCTP burn has already been minted.")
+            return
+        }
         recordPendingCCTPBurn(PendingCCTPBurn(
             burnTxHash: cleaned,
             recipient: presence.address ?? "",
@@ -396,12 +480,13 @@ final class ArcMode {
 
     func pollPendingCCTPAttestation() async {
         guard canUseNetwork, activeAction == nil, var pending = pendingCCTPBurn else { return }
+        let sourceNetwork = PaymentNetwork.network(circleDomain: pending.sourceDomain) ?? .arc
         stop = nil
         activeAction = .pollingAttestation
         defer { activeAction = nil }
         do throws(RemoteStop) {
             let att = try await ArcClient.cctpAttestation(
-                source: .arc,
+                source: sourceNetwork,
                 burnTxHash: pending.burnTxHash,
                 exchange: directExchange)
             pending.attestation = att
@@ -419,23 +504,34 @@ final class ArcMode {
     func completePendingCCTPMint() async {
         guard canUseNetwork, activeAction == nil,
             let pending = pendingCCTPBurn,
-            let message = pending.attestation?.message,
-            let attestation = pending.attestation?.attestation
+            let att = pending.attestation,
+            att.isReady,
+            let message = att.message,
+            let attestation = att.attestation
         else { return }
-        guard checkSpendNetworks([.base]) else { return }
+        let normalizedHash = pending.burnTxHash.lowercased()
+        guard !claimedCCTPBurnHashes.contains(normalizedHash) else {
+            removeActivePendingCCTPBurn()
+            stop = RemoteStop(code: .failed, detail: "This CCTP burn has already been minted.")
+            return
+        }
+        let destinationNetwork = PaymentNetwork.network(circleDomain: pending.destinationDomain) ?? .base
+        guard checkSpendNetworks([destinationNetwork.id]) else { return }
         stop = nil
         activeAction = .mintingCCTP
         defer { activeAction = nil }
         do throws(RemoteStop) {
             let receipt = try await ArcClient.cctpMint(
-                destination: .base,
+                destination: destinationNetwork,
                 message: message,
                 attestation: attestation,
                 key: { try ArcWalletKeychain.key() },
                 exchange: directExchange)
+            claimedCCTPBurnHashes.insert(normalizedHash)
+            persistClaimedBurns()
             removeActivePendingCCTPBurn()
             let amountLabel = pending.amount.microUnits > 0 ? "\(pending.amount.formattedUSD) " : ""
-            lastNotice = "Minted \(amountLabel)USDC on Base · tx \(Self.shortHash(receipt.mintTxHash))"
+            lastNotice = "Minted \(amountLabel)USDC on \(destinationNetwork.name) · tx \(Self.shortHash(receipt.mintTxHash))"
             await refresh()
         } catch {
             stop = error

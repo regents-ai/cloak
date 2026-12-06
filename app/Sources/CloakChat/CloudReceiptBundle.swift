@@ -331,7 +331,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 20
+    public static let tlaConfigCount = 61
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -395,6 +395,111 @@ public enum FormalVerificationCatalog {
                 "WrapperReadOnlyPreserved",
                 "PayDiskIsolatedFromSandbox",
                 "NoSymlinkEscapeToProtectedPath",
+            ]
+        ),
+        SpecItem(
+            id: "SpendLedger",
+            name: "SpendLedger.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "CloakChat/SpendGuard.swift · CloakDoor/Door.swift",
+            invariants: [
+                "NoSpendPastDailyCap",
+                "NoSpendWhileCorrupt",
+                "NoPostDispatchReleaseBypass",
+                "NoDoubleChargeOnIdempotencyReplay",
+                "EveryReservationTerminates",
+            ]
+        ),
+        SpecItem(
+            id: "ArcBridgeJournal",
+            name: "ArcBridgeJournal.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "CloakChat/ArcWallet.swift · CrossRailBridge.swift · ArcMode.swift",
+            invariants: [
+                "NoDoubleClaim",
+                "NoLostPendingBurnOnCorruptJournal",
+                "NoLostPendingBurnOnOverflow",
+                "NoMintWithoutReadyAttestation",
+                "PersistedBurnEventuallyClaimed",
+            ]
+        ),
+        SpecItem(
+            id: "SecurityProfileGate",
+            name: "SecurityProfileGate.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "SecurityProfile.swift · Supervisor.swift · DirectSender.swift · AppDelegate+Launch.swift",
+            invariants: [
+                "NoNewCloudStartUnderLocalOnly",
+                "NoDirectCloudOutsidePrivateCloud",
+                "LocalOnlyEventuallyStopsCloud",
+                "NonPrivateEventuallyStopsDirectSender",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWallet",
+            name: "ShieldedWallet.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{session,chain,state}.rs · ShieldedWallet.swift · ShieldedWalletActionSheet.swift",
+            invariants: [
+                "NoDoubleBroadcastPerQuote",
+                "NoBroadcastWhenFeeChanged",
+                "NoBroadcastWithoutFullSimulation",
+                "NoBroadcastWhenViewOnlyOrOffline",
+                "NoBroadcastOnDamagedState",
+                "NoLeakedPendingOpsOnFailure",
+                "ActiveActionEventuallyCompletes",
+            ]
+        ),
+        SpecItem(
+            id: "KeychainKeySafety",
+            name: "KeychainKeySafety.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "CloakControl/KeychainStore.swift · ConversationStore.swift · ShieldedWalletVault.swift",
+            invariants: [
+                "NoOverwriteOfExistingKey",
+                "NoKeyMintOverSealedData",
+                "NoLegacyKeychainTouchInIsolatedDev",
+                "KeyLookupEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletBroadcast",
+            name: "ShieldedWalletBroadcast.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{broadcast,artifacts,session}.rs · ShieldedWalletPhase1Core.swift",
+            invariants: [
+                "NoDoublePaymentOnBroadcasterRetry",
+                "BroadcasterFeeCapRespected",
+                "NoClearnetLeakUnderTorPolicy",
+                "NoUnverifiedArtifactInProver",
+                "BroadcastAttemptEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletPhase3SwapAndAIFund",
+            name: "ShieldedWalletPhase3SwapAndAIFund.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs · ShieldedWalletMultiChain.swift · ShieldedWalletPrivateAIFund.swift",
+            invariants: [
+                "NoReplayOrTamperedQuoteExecution",
+                "NoEphemeralReuseOrEOALinkage",
+                "NoExecutionOnStaleOracleOrExcessSlippage",
+                "NoClearnetSwapOrAIFundUnderAnon",
+                "NoEphemeralSweepToMainEOA",
+                "Phase3QuoteEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "SurplusPaymentAndPrivacy",
+            name: "SurplusPaymentAndPrivacy.tla",
+            engine: "Everystate TLA+",
+            mappedCode: "CloakChat/{Surplus,SurplusWallet}.swift · SurplusMode.swift · guest/sender/src/lib.rs",
+            invariants: [
+                "NoSurplusOutsidePrivateCloud",
+                "NoZdrSilentDowngrade",
+                "NoDoubleSignWhileUncertain",
+                "NeverExceedsTurnSpendCap",
+                "Permit2UptoRequiresAllowance",
             ]
         ),
     ]

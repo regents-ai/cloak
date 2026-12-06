@@ -1,0 +1,9 @@
+{"state":{"journalState":"healthy","burnA":"none","otherBurns":0,"mintCountA":0,"claimedSetHasA":false,"corruptHappened":false,"lostOnCorrupt":false,"lostOnOverflow":false,"unreadyMintAttempted":false}}
+{"action":"BurnOnArc","state":{"burnA":"pending"}}
+{"action":"AddNewerBurn","state":{"otherBurns":1,"burnA":"pending"}}
+{"action":"AddNewerBurn","state":{"otherBurns":2,"burnA":"pending","lostOnOverflow":false}}
+{"action":"CorruptJournalOnDisk","state":{"journalState":"corrupt_quarantined","corruptHappened":true,"burnA":"pending","lostOnCorrupt":false}}
+{"action":"RestoreQuarantinedJournal","state":{"journalState":"healthy"}}
+{"action":"PollAttestationPending","state":{"burnA":"attesting"}}
+{"action":"PollAttestationReady","state":{"burnA":"ready"}}
+{"action":"CompleteMint","state":{"burnA":"claimed","mintCountA":1,"claimedSetHasA":true,"unreadyMintAttempted":false}}

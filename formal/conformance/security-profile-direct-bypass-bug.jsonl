@@ -1,0 +1,2 @@
+{"state":{"profile":"anonCloud","phase":"paused","directSenderRunning":false,"cloudStartViolation":false,"directCloudViolation":false}}
+{"action":"SendDirectCloud","state":{"directSenderRunning":true,"directCloudViolation":true}}

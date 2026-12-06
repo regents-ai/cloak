@@ -1,0 +1,4 @@
+{"state":{"torRequired":true,"torUp":false,"artifactState":"verified","oracleState":"valid","feeWithinCap":true,"stage":"idle","primaryNullifier":0,"retryNullifier":0,"confirmedPayments":0,"feeCapViolated":false,"clearnetLeaked":false,"unverifiedArtifactUsed":false}}
+{"action":"QuoteBroadcaster","state":{"stage":"quoted"}}
+{"action":"ProveWithArtifacts","state":{"stage":"proved","primaryNullifier":1}}
+{"action":"SubmitToPrimary","state":{"stage":"inFlight","clearnetLeaked":true}}

@@ -1,0 +1,7 @@
+{"state":{"journalState":"healthy","burnA":"none","otherBurns":0,"mintCountA":0,"claimedSetHasA":false,"corruptHappened":false,"lostOnCorrupt":false,"lostOnOverflow":false,"unreadyMintAttempted":false}}
+{"action":"BurnOnArc","state":{"burnA":"pending"}}
+{"action":"PollAttestationReady","state":{"burnA":"ready"}}
+{"action":"CompleteMint","state":{"burnA":"claimed","mintCountA":1,"claimedSetHasA":false}}
+{"action":"RecoverBurnHash","state":{"burnA":"pending"}}
+{"action":"PollAttestationReady","state":{"burnA":"ready"}}
+{"action":"CompleteMint","state":{"burnA":"claimed","mintCountA":2}}

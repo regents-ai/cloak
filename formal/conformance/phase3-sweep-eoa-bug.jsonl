@@ -1,0 +1,4 @@
+{"state":{"anonRequired":true,"torIsolated":true,"oracleFresh":true,"slippageOk":true,"tampered":false,"round":0,"stage":"idle","activeQuoteId":0,"activeKind":"none","activeEphemeral":0,"consumedQuotes":[],"usedEphemerals":[],"sweptEphemerals":[],"nextEphemeralIdx":2,"quoteReplayed":false,"tamperedExecuted":false,"ephemeralReused":false,"mainEoaLinked":false,"staleOrSlippageViolated":false,"anonClearnetLeaked":false,"sweptToMainEoa":false}}
+{"action":"PrepareAIFundQuote","state":{"round":1,"stage":"quoted","activeQuoteId":1,"activeKind":"aiFund","activeEphemeral":2}}
+{"action":"ExecuteQuote","state":{"stage":"executed","consumedQuotes":[1],"usedEphemerals":[2],"nextEphemeralIdx":3}}
+{"action":"SweepEphemeral","state":{"sweptEphemerals":[2],"sweptToMainEoa":true}}
