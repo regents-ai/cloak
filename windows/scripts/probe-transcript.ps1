@@ -54,13 +54,7 @@ $said = Swap $script 'catch { exit 3 }' ($shown + '3 }') 2
 $said = Swap $said 'catch { exit 1 }' ($shown + '1 }') 1
 $said = Swap $said 'if ($event.SourceEventArgs.Error -or $event.SourceEventArgs.Cancelled) { exit 1 }' `
     'if ($event.SourceEventArgs.Error -or $event.SourceEventArgs.Cancelled) { [Console]::Error.WriteLine(''ENDED error='' + $event.SourceEventArgs.Error + '' cancelled='' + $event.SourceEventArgs.Cancelled); exit 1 }' 1
-$stream = '    $sound = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($wav)'
-$head = '; $head = New-Object byte[] 96; $read = $sound.Read($head, 0, 96); [Console]::Error.WriteLine(''HEAD size='' + $wav.Size + '' '' + [BitConverter]::ToString($head, 0, $read)); $sound.Position = 0'
-$direct = Swap $said $stream ($stream + $head) 1
-$copied = Swap $said $stream ('    $inner = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($wav); $sound = New-Object System.IO.MemoryStream; $inner.CopyTo($sound); $sound.Position = 0' + $head) 1
-
 foreach ($file in $winrt, $classic) {
     Run 'as shipped' $script $file
-    Run 'as shipped, errors shown' $direct $file
-    Run 'copied into memory first' $copied $file
+    Run 'as shipped, errors shown' $said $file
 }
