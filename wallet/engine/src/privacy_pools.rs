@@ -6,23 +6,27 @@
 //!    live exclusively inside the sandboxed worker (`wallet/privacy-pools-worker`).
 //!    Host orchestration talks strictly through the 6-operation
 //!    [`PrivacyPoolsBackend`] interface.
-//! 2. **Zero direct worker networking:** On macOS the worker executes under
-//!    `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)'`.
-//!    Every RPC, ASP, relayer, and artifact request travels over stdin/stdout IPC
-//!    through [`PrivacyPoolsBroker`], which dispatches strictly via
-//!    [`crate::http::build_client`] (`rustls::client::Resumption::disabled()`,
-//!    `pool_max_idle_per_host(0)`, `redirect::Policy::none()`, `referer(false)`,
-//!    and `Proxy::all(HTTPS_PROXY)` with per-role/per-operation `IsolateSOCKSAuth`).
+//! 2. **Zero direct worker networking & read-only filesystem:** On macOS the
+//!    worker executes under `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'`
+//!    with `HOME` stripped from its environment; non-macOS hosts fail closed
+//!    until OS-level sandbox parity lands. Every RPC, ASP, relayer, and artifact
+//!    request travels over bounded stdin/stdout IPC through
+//!    [`PrivacyPoolsBroker`], which requires `HTTPS_PROXY` (fail-closed) and
+//!    dispatches strictly via [`crate::http::build_client`]
+//!    (`rustls::client::Resumption::disabled()`, `pool_max_idle_per_host(0)`,
+//!    `redirect::Policy::none()`, `referer(false)`, and `Proxy::all(HTTPS_PROXY)`
+//!    with per-role/per-operation `IsolateSOCKSAuth`).
 //! 3. **Bulk-only ASP privacy firewall:** Individual note status lookups
-//!    (`/labels/*/status`) are hard-blocked inside the broker before any socket
-//!    or Tor proxy is touched.
+//!    (`/labels/...`, including percent-encoded variants) are hard-blocked and
+//!    ASP requests are restricted to an explicit bulk-only path allowlist before
+//!    any socket or Tor proxy is touched.
 //! 4. **Honest custody & log hygiene:** Derived protocol keys live strictly in
 //!    volatile worker RAM until lock/teardown and are never persisted in
 //!    plaintext or emitted in logs/errors.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     time::Duration,
@@ -511,9 +515,14 @@ pub struct BrokerPolicy {
     /// only for ephemeral local loopback mock servers.
     pub allow_loopback_http_for_tests: bool,
     pub timeout: Duration,
-    /// Optional SHA-256 integrity pin enforced on `pp_artifact` downloads keyed by URL path suffix.
+    /// Mandatory SHA-256 integrity pin enforced on `pp_artifact` downloads keyed by exact final URL path segment.
     pub expected_artifact_sha256: BTreeMap<String, String>,
 }
+
+const MAX_STANDARD_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ARTIFACT_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_IPC_LINE_BYTES: usize = 32 * 1024 * 1024;
+const MACOS_WORKER_SEATBELT_PROFILE: &str = "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal \"/dev/null\"))";
 
 impl BrokerPolicy {
     pub fn new(timeout: Duration) -> Self {
@@ -557,6 +566,14 @@ impl BrokerPolicy {
             )
         })?;
 
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Privacy Pools broker refuses URLs containing embedded userinfo credentials.",
+                "pp broker userinfo",
+            ));
+        }
+
         match url.scheme() {
             "https" => {}
             "http"
@@ -569,15 +586,6 @@ impl BrokerPolicy {
                     "pp broker scheme",
                 ));
             }
-        }
-
-        // Strict ASP bulk-only privacy firewall: block individual note `/labels/...` lookups!
-        if req.role == BrokerRole::PpAsp && url.path().to_ascii_lowercase().contains("/labels/") {
-            return Err(Failure::new(
-                Code::Rejected,
-                "Individual note ASP label lookups (/labels/...) are blocked to prevent deposit-to-caller linkage; use bulk association-set sync.",
-                "pp asp bulk-only",
-            ));
         }
 
         let authority = normalized_authority(&url)?;
@@ -593,8 +601,127 @@ impl BrokerPolicy {
             ));
         }
 
+        // Strict ASP bulk-only privacy firewall: normalize percent-encoding iteratively,
+        // reject `/labels` and path traversal, and enforce an explicit bulk-only path allowlist.
+        if req.role == BrokerRole::PpAsp {
+            let Some(normalized_path) = normalize_asp_path(url.path()) else {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Malformed or over-encoded ASP path blocked by bulk-only firewall.",
+                    "pp asp bulk-only",
+                ));
+            };
+            if normalized_path.contains("/labels")
+                || !is_allowed_bulk_asp_path(&normalized_path, self.allow_loopback_http_for_tests)
+            {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Non-bulk or individual note ASP lookups are blocked to prevent deposit-to-caller linkage; use bulk association-set sync.",
+                    "pp asp bulk-only",
+                ));
+            }
+        }
+
+        // Fail closed on unpinned circuit artifact downloads before touching the network.
+        if req.role == BrokerRole::PpArtifact {
+            let pinned = artifact_path_segment(&url)
+                .is_some_and(|seg| self.expected_artifact_sha256.contains_key(seg));
+            if !pinned {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Unpinned Privacy Pools circuit artifact download blocked; pin an exact SHA-256 first.",
+                    "artifact_unpinned",
+                ));
+            }
+        }
+
         Ok(url)
     }
+}
+
+fn percent_decode_once(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn normalize_asp_path(raw_path: &str) -> Option<String> {
+    let mut current = raw_path.to_owned();
+    for _ in 0..4 {
+        let decoded = percent_decode_once(&current)?;
+        if decoded == current {
+            break;
+        }
+        current = decoded;
+    }
+    if current.contains('%') || current.contains('\\') || current.contains('\0') {
+        return None;
+    }
+    if current.split('/').any(|seg| seg == ".." || seg == ".") {
+        return None;
+    }
+    Some(current.to_ascii_lowercase())
+}
+
+fn is_allowed_bulk_asp_path(path: &str, allow_loopback_http_for_tests: bool) -> bool {
+    path.starts_with("/association-set/")
+        || path == "/public-key"
+        || path == "/global/public/entrypoints"
+        || path.starts_with("/public/event-snapshot/")
+        || path == "/public/note-events"
+        || path.starts_with("/public/note-events/")
+        || (allow_loopback_http_for_tests && path.starts_with("/asp/"))
+}
+
+fn artifact_path_segment(url: &Url) -> Option<&str> {
+    url.path_segments()
+        .and_then(|mut segments| segments.rfind(|seg| !seg.is_empty()))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+fn is_stripped_worker_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "proxy-authorization"
+            | "referer"
+            | "cookie"
+            | "authorization"
+            | "x-forwarded-for"
+            | "x-real-ip"
+            | "origin"
+            | "user-agent"
+    )
 }
 
 fn normalized_authority(url: &Url) -> Result<String, Failure> {
@@ -678,6 +805,58 @@ impl PrivacyPoolsBroker {
             }
         };
 
+        // Enforce fail-closed Tor proxy requirement outside loopback unit tests:
+        // missing/empty `HTTPS_PROXY` or non-loopback/target-matching `CLOAK_WALLET_NO_PROXY`
+        // must fail closed before constructing any HTTP client.
+        if !self.policy.allow_loopback_http_for_tests {
+            let proxy_present = std::env::var("HTTPS_PROXY")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            if !proxy_present {
+                self.trace.push(BrokerTraceEntry {
+                    role: req.role,
+                    op_id: req.op_id.clone(),
+                    scope_tag,
+                    host,
+                    path,
+                    outcome: "blocked:pp broker proxy_required".to_owned(),
+                });
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Privacy Pools broker requires HTTPS_PROXY to be configured (fail-closed).",
+                    "pp broker proxy_required",
+                ));
+            }
+
+            if let Ok(bypass) = std::env::var("CLOAK_WALLET_NO_PROXY") {
+                let target_host_lower = host.to_ascii_lowercase();
+                let invalid_bypass = bypass
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .any(|entry| {
+                        let entry_host = entry.split(':').next().unwrap_or(entry);
+                        !is_loopback_host(entry_host)
+                            || entry_host.eq_ignore_ascii_case(&target_host_lower)
+                    });
+                if invalid_bypass {
+                    self.trace.push(BrokerTraceEntry {
+                        role: req.role,
+                        op_id: req.op_id.clone(),
+                        scope_tag,
+                        host,
+                        path,
+                        outcome: "blocked:pp broker no_proxy_bypass".to_owned(),
+                    });
+                    return Err(Failure::new(
+                        Code::Rejected,
+                        "Privacy Pools broker refuses CLOAK_WALLET_NO_PROXY bypass.",
+                        "pp broker no_proxy_bypass",
+                    ));
+                }
+            }
+        }
+
         // Build a fresh hardened client per (role, op_id):
         // - TLS session resumption disabled
         // - pool_max_idle_per_host(0)
@@ -686,8 +865,7 @@ impl PrivacyPoolsBroker {
         let client = http::build_client(&scope_tag, self.policy.timeout)?;
         let mut builder = client.request(method, url.clone());
         for (k, v) in &req.headers {
-            let lower = k.to_ascii_lowercase();
-            if lower == "host" || lower == "proxy-authorization" || lower == "referer" {
+            if is_stripped_worker_header(k) {
                 continue;
             }
             builder = builder.header(k.as_str(), v.as_str());
@@ -699,7 +877,7 @@ impl PrivacyPoolsBroker {
             builder = builder.body(decoded);
         }
 
-        let resp = match builder.send().await {
+        let mut resp = match builder.send().await {
             Ok(r) => r,
             Err(_) => {
                 self.trace.push(BrokerTraceEntry {
@@ -732,29 +910,88 @@ impl PrivacyPoolsBroker {
             ));
         }
 
-        let bytes = resp
-            .bytes()
+        let max_response_bytes = match req.role {
+            BrokerRole::PpArtifact => MAX_ARTIFACT_RESPONSE_BYTES,
+            BrokerRole::PpRpc | BrokerRole::PpAsp | BrokerRole::PpRelayer => {
+                MAX_STANDARD_RESPONSE_BYTES
+            }
+        };
+        if resp
+            .content_length()
+            .is_some_and(|len| len > max_response_bytes as u64)
+        {
+            self.trace.push(BrokerTraceEntry {
+                role: req.role,
+                op_id: req.op_id.clone(),
+                scope_tag,
+                host,
+                path,
+                outcome: "blocked:response_too_large".to_owned(),
+            });
+            return Err(Failure::new(
+                Code::Rejected,
+                "Privacy Pools broker response exceeded maximum allowed size.",
+                "response_too_large",
+            ));
+        }
+
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map_err(|_| Failure::network("pp broker read"))?;
+            .map_err(|_| Failure::network("pp broker read"))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > max_response_bytes {
+                self.trace.push(BrokerTraceEntry {
+                    role: req.role,
+                    op_id: req.op_id.clone(),
+                    scope_tag,
+                    host,
+                    path,
+                    outcome: "blocked:response_too_large".to_owned(),
+                });
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Privacy Pools broker response exceeded maximum allowed size.",
+                    "response_too_large",
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         let sha256_hex = hex::encode(Sha256::digest(&bytes));
 
         if req.role == BrokerRole::PpArtifact {
-            for (suffix, expected_sha) in &self.policy.expected_artifact_sha256 {
-                if path.ends_with(suffix) && !sha256_hex.eq_ignore_ascii_case(expected_sha) {
-                    self.trace.push(BrokerTraceEntry {
-                        role: req.role,
-                        op_id: req.op_id.clone(),
-                        scope_tag,
-                        host,
-                        path,
-                        outcome: "blocked:artifact_sha256_mismatch".to_owned(),
-                    });
-                    return Err(Failure::new(
-                        Code::Rejected,
-                        "Downloaded Privacy Pools circuit artifact failed SHA-256 verification.",
-                        "pp artifact sha256",
-                    ));
-                }
+            let Some(expected_sha) = artifact_path_segment(&url)
+                .and_then(|seg| self.policy.expected_artifact_sha256.get(seg))
+            else {
+                self.trace.push(BrokerTraceEntry {
+                    role: req.role,
+                    op_id: req.op_id.clone(),
+                    scope_tag,
+                    host,
+                    path,
+                    outcome: "blocked:artifact_unpinned".to_owned(),
+                });
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Unpinned Privacy Pools circuit artifact download blocked; pin an exact SHA-256 first.",
+                    "artifact_unpinned",
+                ));
+            };
+            if !sha256_hex.eq_ignore_ascii_case(expected_sha) {
+                self.trace.push(BrokerTraceEntry {
+                    role: req.role,
+                    op_id: req.op_id.clone(),
+                    scope_tag,
+                    host,
+                    path,
+                    outcome: "blocked:artifact_sha256_mismatch".to_owned(),
+                });
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Downloaded Privacy Pools circuit artifact failed SHA-256 verification.",
+                    "pp artifact sha256",
+                ));
             }
         }
 
@@ -801,34 +1038,32 @@ pub struct SandboxedPrivacyPoolsWorker {
 
 impl SandboxedPrivacyPoolsWorker {
     /// Spawns `worker_script` using `node_bin` inside macOS `sandbox-exec` with
-    /// `(version 1)(allow default)(deny network*)` so no TCP, UDP, or local DNS
-    /// socket can ever be opened by Node, `undici`, or any transitive npm package.
+    /// `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))`
+    /// so no TCP, UDP, local DNS socket, or disk write can ever be performed by
+    /// Node, `undici`, or any transitive npm package. Fails closed on non-macOS hosts.
     pub fn spawn(
         node_bin: &Path,
         worker_script: &Path,
         stderr_log: PathBuf,
     ) -> Result<Self, Failure> {
+        if !cfg!(target_os = "macos") {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Privacy Pools worker requires an OS-level network/filesystem sandbox (macOS Seatbelt).",
+                "pp worker sandbox_unsupported",
+            ));
+        }
         let stderr_file = std::fs::File::create(&stderr_log)
             .map_err(|_| Failure::internal("pp worker stderr log"))?;
-        let mut cmd = if cfg!(target_os = "macos") {
-            let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-p")
-                .arg("(version 1)(allow default)(deny network*)")
-                .arg(node_bin)
-                .arg(worker_script);
-            c
-        } else {
-            let mut c = Command::new(node_bin);
-            c.arg(worker_script);
-            c
-        };
-        // Strip proxy/secret env vars so worker has zero ambient network config.
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.arg("-p")
+            .arg(MACOS_WORKER_SEATBELT_PROFILE)
+            .arg(node_bin)
+            .arg(worker_script);
+        // Strip proxy/secret/HOME env vars so worker has zero ambient network or home-dir config.
         cmd.env_clear();
         if let Ok(path) = std::env::var("PATH") {
             cmd.env("PATH", path);
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            cmd.env("HOME", home);
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -884,15 +1119,26 @@ impl SandboxedPrivacyPoolsWorker {
             .map_err(|_| Failure::internal("pp worker flush"))?;
 
         loop {
-            let mut line = String::new();
+            let mut raw = Vec::new();
             let n = self
                 .stdout
-                .read_line(&mut line)
+                .by_ref()
+                .take((MAX_IPC_LINE_BYTES as u64) + 1)
+                .read_until(b'\n', &mut raw)
                 .map_err(|_| Failure::internal("pp worker read"))?;
             if n == 0 {
                 return Err(Failure::internal("pp worker exited unexpectedly"));
             }
-            let msg: Value = serde_json::from_str(&line)
+            if raw.len() > MAX_IPC_LINE_BYTES {
+                return Err(Failure::new(
+                    Code::Rejected,
+                    "Privacy Pools worker IPC line exceeded maximum allowed size.",
+                    "pp ipc line_too_large",
+                ));
+            }
+            let line = std::str::from_utf8(&raw)
+                .map_err(|_| Failure::internal("pp worker invalid utf8"))?;
+            let msg: Value = serde_json::from_str(line)
                 .map_err(|_| Failure::internal("pp worker invalid json"))?;
             match msg["type"].as_str() {
                 Some("broker_http") => {
@@ -1121,6 +1367,92 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.place, "pp broker scheme");
+
+        // Embedded userinfo MUST fail closed!
+        let err = policy
+            .validate(&BrokerHttpRequest {
+                role: BrokerRole::PpAsp,
+                op_id: "sync-001".to_owned(),
+                method: "GET".to_owned(),
+                url: "https://user:pass@api-v2.0xbow.io/public-key".to_owned(),
+                headers: BTreeMap::new(),
+                body_base64: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.place, "pp broker userinfo");
+
+        // Percent-encoded `/labels` bypasses, traversal, and non-bulk paths MUST fail closed!
+        for bad_path in [
+            "/%6cabels/123/status",
+            "/%256cabels/123/status",
+            "/association-set/../labels/123/status",
+            "/unknown-endpoint",
+        ] {
+            let err = policy
+                .validate(&BrokerHttpRequest {
+                    role: BrokerRole::PpAsp,
+                    op_id: "sync-001".to_owned(),
+                    method: "GET".to_owned(),
+                    url: format!("https://api-v2.0xbow.io{bad_path}"),
+                    headers: BTreeMap::new(),
+                    body_base64: None,
+                })
+                .unwrap_err();
+            assert_eq!(err.place, "pp asp bulk-only", "failed for {bad_path}");
+        }
+
+        // Unpinned and suffix-confused artifact downloads MUST fail closed!
+        policy
+            .allow_url(BrokerRole::PpArtifact, "https://ipfs.example")
+            .unwrap();
+        policy.expected_artifact_sha256.insert(
+            "good.wasm".to_owned(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        );
+        assert!(
+            policy
+                .validate(&BrokerHttpRequest {
+                    role: BrokerRole::PpArtifact,
+                    op_id: "art-1".to_owned(),
+                    method: "GET".to_owned(),
+                    url: "https://ipfs.example/ipfs/good.wasm".to_owned(),
+                    headers: BTreeMap::new(),
+                    body_base64: None,
+                })
+                .is_ok()
+        );
+        for unpinned_url in [
+            "https://ipfs.example/ipfs/unpinned.wasm",
+            "https://ipfs.example/ipfs/evil-good.wasm",
+        ] {
+            let err = policy
+                .validate(&BrokerHttpRequest {
+                    role: BrokerRole::PpArtifact,
+                    op_id: "art-2".to_owned(),
+                    method: "GET".to_owned(),
+                    url: unpinned_url.to_owned(),
+                    headers: BTreeMap::new(),
+                    body_base64: None,
+                })
+                .unwrap_err();
+            assert_eq!(err.place, "artifact_unpinned", "failed for {unpinned_url}");
+        }
+
+        // Sensitive worker-supplied headers MUST be stripped.
+        for hdr in [
+            "Cookie",
+            "Authorization",
+            "X-Forwarded-For",
+            "X-Real-IP",
+            "Origin",
+            "User-Agent",
+            "Host",
+            "Proxy-Authorization",
+            "Referer",
+        ] {
+            assert!(is_stripped_worker_header(hdr), "{hdr} must be stripped");
+        }
+        assert!(!is_stripped_worker_header("Content-Type"));
     }
 
     #[test]

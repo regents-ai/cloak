@@ -19,6 +19,7 @@ import {
   deriveAccountFromSignature,
   getSdkMetadata,
   probeDirectNetwork,
+  probeDiskWrite,
 } from "./adapter.mjs";
 
 const REDACT_HEX_RE = /0x[0-9a-fA-F]{64,}/g;
@@ -121,6 +122,10 @@ async function handleCommand(op, params) {
 
     case "probe_direct_network": {
       return await probeDirectNetwork(params.host, params.port);
+    }
+
+    case "probe_disk_write": {
+      return probeDiskWrite(params.path);
     }
 
     default:

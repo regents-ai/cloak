@@ -16,6 +16,7 @@
 
 import { createHash } from "node:crypto";
 import dns from "node:dns/promises";
+import fs from "node:fs";
 import net from "node:net";
 import {
   APP_IDENTIFIER,
@@ -296,4 +297,22 @@ export async function probeDirectNetwork(host, port) {
   }
 
   return results;
+}
+
+/**
+ * Negative-path filesystem probe: attempts to write a file from inside the
+ * sandboxed worker. Under macOS `sandbox-exec (deny file-write*)`, this MUST
+ * fail closed with `EPERM`.
+ */
+export function probeDiskWrite(targetPath) {
+  try {
+    fs.writeFileSync(targetPath, "sandbox-escape-attempt", "utf8");
+    return { blocked: false };
+  } catch (err) {
+    return {
+      blocked: true,
+      code: err?.code ?? null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

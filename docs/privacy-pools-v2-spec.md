@@ -159,28 +159,26 @@ All `@0xbow/privacy-pools-v2-sdk` types are confined strictly inside `wallet/pri
 
 ## 5. Transport Boundary Proof (Zero-Network Worker + Rust IPC Broker)
 
-Because Node/`undici` enables TLS session resumption and connection pooling by default, the worker runs with **zero network access** under macOS `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)'` and routes every request via `BrokerHttpClient` (`IHTTPClient`) and `BrokerRpcInteractor` (`IRPCInteractor`) over stdin/stdout IPC to `wallet/engine/src/privacy_pools.rs::PrivacyPoolsBroker` → `wallet/engine/src/http.rs::build_client`:
+Because Node/`undici` enables TLS session resumption and connection pooling by default, the worker runs with **zero network access and read-only filesystem** under macOS `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'` (with `HOME` stripped from env, and failing closed on platforms without an OS sandbox) and routes every request via `BrokerHttpClient` (`IHTTPClient`) and `BrokerRpcInteractor` (`IRPCInteractor`) over bounded stdin/stdout IPC (`<= 32 MiB` frame cap) to `wallet/engine/src/privacy_pools.rs::PrivacyPoolsBroker` → `wallet/engine/src/http.rs::build_client`:
 
 - `rustls::client::Resumption::disabled()` (no TLS session ticket linkage)
 - `pool_max_idle_per_host(0)` (no cross-op connection reuse)
 - `redirect::Policy::none()` + explicit 3xx rejection (no allowlist/Tor escape via HTTP redirects)
-- `Proxy::all(HTTPS_PROXY)` with fresh `Proxy-Authorization` (`IsolateSOCKSAuth`) scoped per `(role, op_id)` across four strict roles: `pp_rpc`, `pp_asp`, `pp_relayer`, `pp_artifact`.
+- Mandatory `HTTPS_PROXY` (fail-closed `pp broker proxy_required` when unset, userinfo URLs refused, non-loopback `CLOAK_WALLET_NO_PROXY` refused) with fresh `Proxy-Authorization` (`IsolateSOCKSAuth`) scoped per `(role, op_id)` across four strict roles: `pp_rpc`, `pp_asp`, `pp_relayer`, `pp_artifact`
+- Stripped tracking/auth headers (`cookie`, `authorization`, `x-forwarded-for`, `x-real-ip`, `origin`, `user-agent`, `host`, `proxy-authorization`, `referer`), percent-decoded ASP bulk-only path allowlist (blocking `/labels` and `/%6cabels`), strict pinned-only `pp_artifact` downloads (`artifact_unpinned` fail-closed), and bounded response caps (`16 MiB` API / `128 MiB` artifact).
 
 ### Verified Phase 0 Broken-Tunnel & Sandbox Trace (`wallet/engine/tests/privacy_pools_phase0.rs`)
 
 | Vector Tested | Mechanism | Observed Result | Clearnet Canary Hits |
 | --- | --- | --- | --- |
-| Worker direct `fetch(...)` | `sandbox-exec (deny network*)` | Blocked (`fetch failed`) | `0` |
-| Worker raw TCP `net.createConnection` | `sandbox-exec (deny network*)` | Blocked (`EPERM`) | `0` |
-| Worker local `dns.lookup` | `sandbox-exec (deny network*)` | Blocked (`ENOTFOUND` / `EAI_AGAIN`) | `0` |
-| `pp_rpc` over broken `HTTPS_PROXY` | Rust `PrivacyPoolsBroker` | Failed closed (`failed:network`), unique `Proxy-Authorization` | `0` |
-| `pp_asp` bulk sync over broken `HTTPS_PROXY` | Rust `PrivacyPoolsBroker` | Failed closed (`failed:network`), unique `Proxy-Authorization` | `0` |
-| `pp_asp` individual `/labels/999999/status` | Rust bulk-only firewall | Blocked before proxy (`blocked:pp asp bulk-only`), 0 proxy hits | `0` |
-| `pp_relayer` `/v1/details` over broken `HTTPS_PROXY` | Rust `PrivacyPoolsBroker` | Failed closed (`failed:network`), unique `Proxy-Authorization` | `0` |
-| `pp_artifact` download over broken `HTTPS_PROXY` | Rust `PrivacyPoolsBroker` | Failed closed (`failed:network`), unique `Proxy-Authorization` | `0` |
+| Worker direct `fetch(...)` / TCP / DNS | `sandbox-exec (deny network*)` | Blocked (`fetch failed` / `EPERM` / `ENOTFOUND`) | `0` |
+| Worker disk write (`fs.writeFileSync`) | `sandbox-exec (deny file-write*)` | Blocked (`EPERM`, file not created) | `0` |
+| Missing `HTTPS_PROXY` & userinfo URLs | Rust `PrivacyPoolsBroker` | Blocked (`blocked:pp broker proxy_required` / `userinfo`) | `0` |
+| `pp_rpc` / `pp_asp` / `pp_relayer` / `pp_artifact` over broken `HTTPS_PROXY` | Rust `PrivacyPoolsBroker` | Failed closed (`failed:network`), distinct `Proxy-Authorization` | `0` |
+| `pp_asp` `/labels/999999/status`, `/%6cabels/123/status`, `/%256cabels/123/status` | Percent-decoded ASP bulk-only firewall | Blocked before proxy (`blocked:pp asp bulk-only`), 0 proxy hits | `0` |
 | Retry across distinct `op_id` (`op-rpc-2`) | Rust `PrivacyPoolsBroker` | Failed closed with brand-new distinct `Proxy-Authorization` | `0` |
 | HTTP `302` redirect to canary host | Rust broker `redirect::Policy::none()` | Blocked (`blocked:redirect_302`) | `0` |
-| Tampered circuit `.wasm` artifact | Rust broker SHA-256 check | Blocked (`blocked:artifact_sha256_mismatch`) | `0` |
+| Tampered & unpinned circuit `.wasm` artifacts | Rust broker exact-pin + SHA-256 check | Blocked (`artifact_sha256_mismatch` & `artifact_unpinned`) | `0` |
 
 ---
 

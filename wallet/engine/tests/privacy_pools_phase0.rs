@@ -1,21 +1,23 @@
 //! Privacy Pools v2 Phase 0 Exit-Evidence Integration Suite.
 //!
 //! Runs the real pinned `@0xbow/privacy-pools-v2-sdk@1.1.0` Node worker inside
-//! macOS `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)'`
+//! macOS `/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal "/dev/null"))'`
 //! and proves:
 //! 1. Frozen SDK metadata & 27-circuit ceremony manifest match Rust pins.
 //! 2. Deterministic EIP-712 account derivation & cross-restart recovery from
 //!    the exact canonical `Standardized Secret Derivation` v1 payload, with
 //!    zero derivation signatures or derived private keys in logs.
-//! 3. OS-level `sandbox-exec (deny network*)` blocks direct `fetch`, raw TCP,
-//!    and local DNS resolution inside the worker (`clearnet_canary_hits == 0`).
-//! 4. Broken-tunnel (`HTTPS_PROXY` socket drop) fails closed across `pp_rpc`,
-//!    `pp_asp`, `pp_relayer`, `pp_artifact`, and retries with distinct per-role /
-//!    per-operation `Proxy-Authorization` `IsolateSOCKSAuth` tags and ZERO
-//!    clearnet bytes leaked.
-//! 5. Bulk-only ASP firewall hard-blocks `/labels/*/status`, HTTP `302`
-//!    redirects never escape allowlists (`canary_hits == 0`), and tampered
-//!    circuit artifacts fail closed on SHA-256 verification.
+//! 3. OS-level `sandbox-exec (deny network*)(deny file-write*)` blocks direct
+//!    `fetch`, raw TCP, local DNS resolution, and disk writes inside the worker
+//!    (`clearnet_canary_hits == 0`).
+//! 4. Unset `HTTPS_PROXY`, URL userinfo, and broken-tunnel (`HTTPS_PROXY` socket
+//!    drop) fail closed across `pp_rpc`, `pp_asp`, `pp_relayer`, `pp_artifact`,
+//!    and retries with distinct per-role / per-operation `Proxy-Authorization`
+//!    `IsolateSOCKSAuth` tags and ZERO clearnet bytes leaked.
+//! 5. Bulk-only ASP firewall hard-blocks `/labels/*/status` (including single-
+//!    and double-percent-encoded variants), HTTP `302` redirects never escape
+//!    allowlists (`canary_hits == 0`), and both unpinned and tampered circuit
+//!    artifacts fail closed on SHA-256 verification.
 
 use std::{
     io::{Read, Write},
@@ -47,11 +49,13 @@ fn worker_script_path() -> PathBuf {
 }
 
 fn find_node_bin() -> PathBuf {
-    for candidate in [
-        "/Users/sean/.local/bin/node",
-        "/opt/homebrew/bin/node",
-        "/usr/local/bin/node",
-    ] {
+    if let Some(home) = std::env::var_os("HOME") {
+        let local_node = PathBuf::from(home).join(".local/bin/node");
+        if local_node.is_file() {
+            return local_node;
+        }
+    }
+    for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node"] {
         let p = PathBuf::from(candidate);
         if p.is_file() {
             return p;
@@ -412,12 +416,17 @@ async fn phase0_sandbox_and_broken_tunnel_fail_closed_zero_clearnet_leak() {
     ] {
         policy.allow_url(role, &target_origin).unwrap();
     }
+    // Pin the exact ceremony CID so the broken-tunnel `pp_artifact` check reaches the dropping proxy.
+    policy.expected_artifact_sha256.insert(
+        "QmbFwUiZywpkCd9AYr3xiVJN2K99ma7raz5FvAS8A8j8DD".to_owned(),
+        "0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
+    );
     let mut broker = PrivacyPoolsBroker::new(policy);
 
     let log_path = temp_stderr_log("broken-tunnel");
     let mut worker = SandboxedPrivacyPoolsWorker::spawn(&node, &script, log_path.clone()).unwrap();
 
-    // 1. Prove macOS `sandbox-exec (deny network*)` blocks direct fetch, TCP, and DNS inside worker!
+    // 1. Prove macOS `sandbox-exec (deny network*)(deny file-write*)` blocks direct fetch, TCP, DNS, AND disk writes!
     let probe = worker
         .call(
             "probe_direct_network",
@@ -442,6 +451,78 @@ async fn phase0_sandbox_and_broken_tunnel_fail_closed_zero_clearnet_leak() {
         canary_hits.load(Ordering::SeqCst),
         0,
         "ZERO direct packets may escape sandbox-exec"
+    );
+
+    let forbidden_write_path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "ppv2-phase0-forbidden-write-{}.tmp",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&forbidden_write_path);
+    let write_probe = worker
+        .call(
+            "probe_disk_write",
+            json!({"path": forbidden_write_path.to_string_lossy()}),
+            &mut broker,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        write_probe["blocked"], true,
+        "worker disk writes must fail closed under Seatbelt (deny file-write*)"
+    );
+    assert!(
+        !forbidden_write_path.exists(),
+        "worker must not be able to create files on disk"
+    );
+
+    // 1b. Prove missing/unset `HTTPS_PROXY` fails closed with ZERO clearnet leaks!
+    // SAFETY: test runs single-threaded (`--test-threads=1`).
+    unsafe {
+        std::env::remove_var("HTTPS_PROXY");
+        std::env::remove_var("CLOAK_WALLET_NO_PROXY");
+    }
+    let r_no_proxy = worker
+        .call(
+            "broker_rpc_block_number",
+            json!({"rpcUrl": format!("{target_origin}/rpc"), "opId": "op-no-proxy"}),
+            &mut broker,
+        )
+        .await;
+    assert!(
+        r_no_proxy.is_err(),
+        "unset HTTPS_PROXY must fail closed in Rust broker"
+    );
+    assert_eq!(
+        canary_hits.load(Ordering::SeqCst),
+        0,
+        "unset HTTPS_PROXY must NEVER fall back to clearnet"
+    );
+    assert!(
+        broker
+            .trace()
+            .iter()
+            .any(|e| e.outcome == "blocked:pp broker proxy_required"),
+        "unset HTTPS_PROXY must record blocked:pp broker proxy_required"
+    );
+
+    // 1c. Prove embedded URL userinfo fails closed before touching proxy!
+    let r_userinfo = worker
+        .call(
+            "broker_http_get",
+            json!({"role": "pp_relayer", "opId": "op-userinfo", "url": format!("https://user:pass@127.0.0.1:{canary_port}/v1/details")}),
+            &mut broker,
+        )
+        .await;
+    assert!(
+        r_userinfo.is_err(),
+        "embedded URL userinfo must fail closed"
+    );
+    assert!(
+        broker
+            .trace()
+            .iter()
+            .any(|e| e.outcome == "blocked:pp broker userinfo"),
+        "embedded URL userinfo must record blocked:pp broker userinfo"
     );
 
     // 2. Point Rust broker's `HTTPS_PROXY` at the broken tunnel and test ALL 4 roles + retry!
@@ -470,23 +551,29 @@ async fn phase0_sandbox_and_broken_tunnel_fail_closed_zero_clearnet_leak() {
         .await;
     assert!(r_asp.is_err(), "broken tunnel on pp_asp must fail closed");
 
-    // 2c. ASP individual `/labels/*/status` -> MUST be blocked BEFORE hitting proxy!
+    // 2c. ASP individual `/labels/*/status` (raw + single/double percent-encoded) -> MUST be blocked BEFORE hitting proxy!
     let hits_before_label = proxy_hits.load(Ordering::SeqCst);
-    let r_label = worker
-        .call(
-            "broker_http_get",
-            json!({"role": "pp_asp", "opId": "op-asp-label", "url": format!("{target_origin}/labels/999999/status")}),
-            &mut broker,
-        )
-        .await;
-    assert!(
-        r_label.is_err(),
-        "individual /labels/ lookup must be blocked"
-    );
+    for (op_id, label_path) in [
+        ("op-asp-label", "/labels/999999/status"),
+        ("op-asp-label-enc1", "/%6cabels/123/status"),
+        ("op-asp-label-enc2", "/%256cabels/123/status"),
+    ] {
+        let r_label = worker
+            .call(
+                "broker_http_get",
+                json!({"role": "pp_asp", "opId": op_id, "url": format!("{target_origin}{label_path}")}),
+                &mut broker,
+            )
+            .await;
+        assert!(
+            r_label.is_err(),
+            "individual ASP label lookup {label_path} must be blocked"
+        );
+    }
     assert_eq!(
         proxy_hits.load(Ordering::SeqCst),
         hits_before_label,
-        "individual /labels/ lookup must be blocked before touching Tor proxy"
+        "individual /labels/ lookups (raw or encoded) must be blocked before touching Tor proxy"
     );
 
     // 2d. Relayer (`pp_relayer`)
@@ -656,6 +743,25 @@ async fn phase0_broker_enforces_no_redirects_and_artifact_sha256_pinning() {
             .trace()
             .iter()
             .any(|e| e.outcome == "blocked:artifact_sha256_mismatch")
+    );
+
+    // 6. Unpinned circuit artifact fails closed BEFORE hitting network!
+    let unpinned = worker
+        .call(
+            "broker_http_binary_sha256",
+            json!({"role": "pp_artifact", "opId": "op-art-unpinned", "url": format!("{base}/artifact/unpinned.wasm")}),
+            &mut broker,
+        )
+        .await;
+    assert!(
+        unpinned.is_err(),
+        "unpinned circuit artifact must fail closed"
+    );
+    assert!(
+        broker
+            .trace()
+            .iter()
+            .any(|e| e.outcome == "blocked:artifact_unpinned")
     );
     assert!(
         broker
