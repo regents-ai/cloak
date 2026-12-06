@@ -68,11 +68,12 @@ pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
 };
 pub use models::{
-    CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend, InstalledModelStatus,
-    ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole, default_models_dir,
-    delete_model_files, detect_gpu_backend, detect_system_memory_gib, download_model_files,
-    download_model_files_from_base, find_curated_model, inspect_model_on_disk, is_safe_model_id,
-    load_curated_catalog, parse_curated_catalog_json, scan_installed_models,
+    AdapterSpec, AdapterStatus, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, GpuBackend,
+    InstalledModelStatus, ModelDownloadProgress, ModelError, ModelFileSpec, ModelRole,
+    default_models_dir, delete_model_files, detect_gpu_backend, detect_system_memory_gib,
+    download_files, download_model_files, download_model_files_from_base, find_curated_model,
+    inspect_adapter_on_disk, inspect_model_on_disk, is_safe_model_id, load_curated_catalog,
+    parse_curated_catalog_json, scan_installed_models, verify_adapter,
 };
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,

@@ -33,9 +33,10 @@ import {
   type RagHitDto,
   type RagIndexSize,
   type ResponseEffort,
+  type UnfilteredAdapterDto,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
-import { Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
+import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
 interface LocalModelsViewProps {
   state: AppStateSnapshot;
@@ -125,6 +126,7 @@ export function LocalModelsView({
   >({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<GgufModelStatusDto | null>(null);
+  const [adapterDownloading, setAdapterDownloading] = useState(false);
 
   // RAG folder state
   const [addingFolder, setAddingFolder] = useState(false);
@@ -190,6 +192,8 @@ export function LocalModelsView({
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
   const specialistModels = allModels.filter((m) => m.role === "specialist");
   const activeExternalServer = localServers.find((s) => s.active) ?? null;
+  // The Inkling models share one Unfiltered adapter; this row shows it.
+  const unfilteredModel = allModels.find((m) => m.unfiltered) ?? null;
 
   const handleRescan = async () => {
     setScanning(true);
@@ -298,6 +302,112 @@ export function LocalModelsView({
     } catch (err) {
       setCatalogError(String(err));
     }
+  };
+
+  const handleDownloadAdapter = async (model: GgufModelStatusDto) => {
+    setAdapterDownloading(true);
+    setCatalogError(null);
+    try {
+      const adapter = await cloakIpc.downloadUnfilteredAdapter(model.id);
+      if (adapter.installed) onAnnounce("Downloaded and checked the Unfiltered adapter");
+    } catch (err) {
+      setCatalogError(String(err));
+    } finally {
+      setAdapterDownloading(false);
+      await refreshCatalogAndRuntime();
+    }
+  };
+
+  const handlePauseAdapter = async (adapter: UnfilteredAdapterDto) => {
+    try {
+      if (await cloakIpc.pauseGgufDownload(adapter.id)) onAnnounce("Paused the Unfiltered adapter");
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  // Turning Unfiltered on starts the adapter's download when it isn't on this PC yet (the Mac's toggle).
+  const handleUnfiltered = async (on: boolean, model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
+    try {
+      onStateUpdated(await cloakIpc.setUnfilteredLocal(on));
+    } catch (err) {
+      setCatalogError(String(err));
+      return;
+    }
+    if (on && !adapter.installed && !adapterDownloading) await handleDownloadAdapter(model);
+  };
+
+  const renderUnfiltered = (model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
+    const prog = adapterDownloading ? downloadProgress[adapter.id] : undefined;
+    const bytes = prog?.downloadedBytes ?? adapter.downloadedBytes;
+    const size = formatFileSize(adapter.totalBytes);
+    const status = adapterDownloading
+      ? `${downloadWord(prog?.phase)} · ${formatFileSize(bytes)} of ${size}`
+      : adapter.installed
+        ? `Adapter downloaded · ${size}`
+        : adapter.downloadedBytes > 0
+          ? `Paused · ${formatFileSize(bytes)} of ${size}`
+          : state.unfilteredLocal
+            ? `Adapter needed · ${size}`
+            : `${size} download`;
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-medium">Unfiltered</p>
+          <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            Removes refusals, about 1.5% less accurate. Applies from its next start.
+          </p>
+          {/* One line in every state, so the row keeps its height as the download goes. */}
+          <p className="mt-0.5 truncate text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            {status}
+            {" · "}
+            <a
+              href={`https://huggingface.co/${adapter.repo}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="View the Unfiltered adapter on Hugging Face"
+              className="inline-flex items-center gap-0.5 underline-offset-2 hover:underline"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              Hugging Face
+              <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+            </a>
+          </p>
+        </div>
+        <div className="flex w-[300px] max-w-full items-center justify-end gap-2">
+          {adapterDownloading ? (
+            <button
+              type="button"
+              aria-label="Pause the Unfiltered adapter"
+              onClick={() => void handlePauseAdapter(adapter)}
+              className="cloak-btn-secondary inline-flex items-center gap-1"
+            >
+              <Pause aria-hidden="true" className="h-3 w-3" />
+              Pause
+            </button>
+          ) : (
+            state.unfilteredLocal &&
+            !adapter.installed && (
+              <button
+                type="button"
+                aria-label={`${adapter.downloadedBytes > 0 ? "Continue" : "Download"} the Unfiltered adapter`}
+                onClick={() => void handleDownloadAdapter(model)}
+                className="cloak-btn-secondary inline-flex items-center gap-1.5"
+              >
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                {adapter.downloadedBytes > 0 ? "Continue" : "Download"}
+              </button>
+            )
+          )}
+          <Switch
+            label="Unfiltered"
+            checked={state.unfilteredLocal}
+            onChange={(on) => void handleUnfiltered(on, model, adapter)}
+          />
+        </div>
+      </div>
+    );
   };
 
   const handleDeleteModel = async (model: GgufModelStatusDto) => {
@@ -798,6 +908,8 @@ export function LocalModelsView({
             />
           </div>
         </div>
+
+        {unfilteredModel?.unfiltered && renderUnfiltered(unfilteredModel, unfilteredModel.unfiltered)}
 
         {catalogError && (
           <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>

@@ -28,7 +28,8 @@ use cloak_core::{
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
     TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
-    download_model_files, find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
+    download_files, find_curated_model, generate_app_api_key, inspect_adapter_on_disk,
+    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelFileSpec,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
@@ -65,7 +66,7 @@ use crate::contract::{
     ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize,
     ResponseEffort,
     ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
-    TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
+    TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
     VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
     takes_response_effort,
@@ -550,6 +551,7 @@ impl CloakRuntime {
             quick_bar_refusal: self.quick_bar_refusal.lock().ok().and_then(|r| r.clone()),
             check_updates_automatically: cfg.check_updates_automatically,
             update_available: self.update_found.lock().ok().and_then(|v| v.clone()),
+            unfiltered_local: cfg.unfiltered_local,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1890,6 +1892,23 @@ async fn set_free_memory(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.free_memory = free_memory;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Saves whether a built-in model that has an Unfiltered adapter starts with it; it applies
+/// from the model's next start.
+#[tauri::command]
+async fn set_unfiltered_local(
+    on: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.unfiltered_local = on;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -4364,46 +4383,82 @@ async fn download_gguf_model(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<GgufModelStatusDto, AppError> {
-    let trimmed = model_id.trim().to_string();
     let spec =
-        find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
     let models_dir = default_models_dir(&runtime.data_dir);
-    let initial_file = spec
-        .files
+    let on_disk = || {
+        GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes
+    };
+    run_download(&app, &runtime, &spec.id, &spec.display_name, &spec.files, on_disk).await?;
+    Ok(GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec)))
+}
+
+/// Downloads the Unfiltered adapter of `model_id` as Download does a model, so Pause and Cancel
+/// (commands 86 and 87) take the adapter's id (the Mac's `UnfilteredAdapterSection`).
+#[tauri::command]
+async fn download_unfiltered_adapter(
+    model_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<UnfilteredAdapterDto, AppError> {
+    let spec =
+        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+    let adapter = spec.unfiltered_lora.ok_or_else(|| {
+        AppError::InvalidInput(format!("{} has no Unfiltered adapter.", spec.display_name))
+    })?;
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let on_disk = || inspect_adapter_on_disk(&models_dir, adapter.clone()).downloaded_bytes;
+    let files = [adapter.file.clone()];
+    run_download(&app, &runtime, &adapter.id, "Unfiltered adapter", &files, on_disk).await?;
+    Ok(UnfilteredAdapterDto::from(&inspect_adapter_on_disk(&models_dir, adapter)))
+}
+
+/// Downloads `files` into the models folder under `id`, telling the window how it goes, until it
+/// ends or Pause or Cancel stops it; Cancel deletes what was downloaded. `on_disk` answers how
+/// much of it is on this PC.
+async fn run_download(
+    app: &AppHandle,
+    runtime: &CloakRuntime,
+    id: &str,
+    name: &str,
+    files: &[ModelFileSpec],
+    on_disk: impl Fn() -> u64,
+) -> Result<(), AppError> {
+    let models_dir = default_models_dir(&runtime.data_dir);
+    let total_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let initial_file = files
         .iter()
         .find(|f| f.is_weights_gguf())
-        .or_else(|| spec.files.first())
-        .map(|f| f.path.clone())
-        .unwrap_or_else(|| trimmed.clone());
+        .or_else(|| files.first())
+        .map_or_else(|| id.to_string(), |f| f.path.clone());
 
     let (stop_tx, stop_rx) = oneshot::channel();
     {
         let mut downloads = runtime.downloads.lock().map_err(|_| AppError::StateLock)?;
-        if downloads.contains_key(&spec.id) {
+        if downloads.contains_key(id) {
             return Err(AppError::InvalidInput(format!(
-                "{} is already downloading.",
-                spec.display_name
+                "{name} is already downloading."
             )));
         }
-        downloads.insert(spec.id.clone(), stop_tx);
+        downloads.insert(id.to_string(), stop_tx);
     }
 
-    let already = GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes;
+    let already = on_disk();
     let _ = app.emit(
         EVENT_MODEL_DOWNLOAD_PROGRESS,
         ModelDownloadProgressEvent {
-            model_id: spec.id.clone(),
+            model_id: id.to_string(),
             file_name: initial_file.clone(),
             downloaded_bytes: already,
-            total_bytes: spec.total_bytes,
-            percent: already as f64 / spec.total_bytes.max(1) as f64 * 100.0,
+            total_bytes,
+            percent: already as f64 / total_bytes.max(1) as f64 * 100.0,
             phase: "downloading".to_string(),
-            message: format!("Starting download of {}…", spec.display_name),
+            message: format!("Starting download of {name}…"),
         },
     );
 
     let app_for_progress = app.clone();
-    let model_name_for_progress = spec.display_name.clone();
+    let model_name_for_progress = name.to_string();
     let throttle_state = Arc::new(Mutex::new((
         Instant::now()
             .checked_sub(Duration::from_secs(1))
@@ -4412,7 +4467,7 @@ async fn download_gguf_model(
         usize::MAX,
     )));
 
-    let download = download_model_files(&models_dir, &spec, move |prog| {
+    let download = download_files(&models_dir, id, files, move |prog| {
         let total = prog.overall_total_bytes.max(1);
         let pct = ((prog.overall_bytes_downloaded as f64) / (total as f64) * 100.0).clamp(0.0, 99.9);
         let should_emit = if let Ok(mut st) = throttle_state.lock() {
@@ -4474,9 +4529,9 @@ async fn download_gguf_model(
     };
     // This download's receiver is gone now, so a closed sender under its id is its own.
     if let Ok(mut downloads) = runtime.downloads.lock()
-        && downloads.get(&spec.id).is_some_and(oneshot::Sender::is_closed)
+        && downloads.get(id).is_some_and(oneshot::Sender::is_closed)
     {
-        downloads.remove(&spec.id);
+        downloads.remove(id);
     }
 
     let result = match outcome {
@@ -4484,59 +4539,57 @@ async fn download_gguf_model(
         Err(stop) => {
             if stop == DownloadStop::Cancel {
                 let dir = models_dir.clone();
-                let id = spec.id.clone();
+                let id = id.to_string();
                 tokio::task::spawn_blocking(move || delete_model_files(&dir, &id))
                     .await
                     .map_err(|e| AppError::Model(format!("Cancel download worker failed: {e}")))?
                     .map_err(|e| AppError::Model(e.to_string()))?;
             }
-            let on_disk = GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone()));
-            let (phase, message) = match stop {
-                DownloadStop::Pause => ("paused", format!("Paused {}", spec.display_name)),
-                DownloadStop::Cancel => ("cancelled", format!("Cancelled {}", spec.display_name)),
+            let (phase, message, kept) = match stop {
+                DownloadStop::Pause => ("paused", format!("Paused {name}"), on_disk()),
+                DownloadStop::Cancel => ("cancelled", format!("Cancelled {name}"), 0),
             };
             let _ = app.emit(
                 EVENT_MODEL_DOWNLOAD_PROGRESS,
                 ModelDownloadProgressEvent {
-                    model_id: spec.id.clone(),
+                    model_id: id.to_string(),
                     file_name: initial_file,
-                    downloaded_bytes: on_disk.downloaded_bytes,
-                    total_bytes: spec.total_bytes,
-                    percent: on_disk.downloaded_bytes as f64 / spec.total_bytes.max(1) as f64 * 100.0,
+                    downloaded_bytes: kept,
+                    total_bytes,
+                    percent: kept as f64 / total_bytes.max(1) as f64 * 100.0,
                     phase: phase.to_string(),
                     message,
                 },
             );
-            return Ok(on_disk);
+            return Ok(());
         }
     };
 
     match result {
-        Ok(installed) => {
-            let dto = GgufModelStatusDto::from(&installed);
+        Ok(()) => {
             let _ = app.emit(
                 EVENT_MODEL_DOWNLOAD_PROGRESS,
                 ModelDownloadProgressEvent {
-                    model_id: spec.id.clone(),
-                    file_name: dto.filename.clone(),
-                    downloaded_bytes: spec.total_bytes,
-                    total_bytes: spec.total_bytes,
+                    model_id: id.to_string(),
+                    file_name: initial_file,
+                    downloaded_bytes: total_bytes,
+                    total_bytes,
                     percent: 100.0,
                     phase: "complete".to_string(),
-                    message: format!("SHA-256 verified · {} ready to run locally", spec.display_name),
+                    message: format!("SHA-256 verified · {name} ready to run locally"),
                 },
             );
-            Ok(dto)
+            Ok(())
         }
         Err(err) => {
             let msg = err.to_string();
             let _ = app.emit(
                 EVENT_MODEL_DOWNLOAD_PROGRESS,
                 ModelDownloadProgressEvent {
-                    model_id: spec.id.clone(),
+                    model_id: id.to_string(),
                     file_name: initial_file,
                     downloaded_bytes: 0,
-                    total_bytes: spec.total_bytes,
+                    total_bytes,
                     percent: 0.0,
                     phase: "failed".to_string(),
                     message: msg.clone(),
@@ -4612,13 +4665,28 @@ async fn start_managed_llama(
         }
     };
 
+    // With Unfiltered on, a model that has the adapter starts with it, as the Mac answers with it.
+    let adapter = inspected
+        .unfiltered
+        .filter(|_| runtime.door_state.config().unfiltered_local);
+    if adapter.as_ref().is_some_and(|a| !a.installed) {
+        return Err(AppError::Model(format!(
+            "Download the Unfiltered adapter to start {}, or turn Unfiltered off.",
+            spec.display_name
+        )));
+    }
+
     let verify_spec = spec.clone();
-    tokio::task::spawn_blocking(move || cloak_core::models::verify_installed_model(&models_dir, &verify_spec))
-        .await
-        .map_err(|e| AppError::Model(e.to_string()))?
-        .map_err(|e| AppError::Model(e.to_string()))?;
+    let lora_path = tokio::task::spawn_blocking(move || {
+        cloak_core::models::verify_installed_model(&models_dir, &verify_spec)?;
+        adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose()
+    })
+    .await
+    .map_err(|e| AppError::Model(e.to_string()))?
+    .map_err(|e| AppError::Model(e.to_string()))?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
+    cfg.lora_path = lora_path;
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
@@ -5449,6 +5517,8 @@ pub fn run() {
             set_free_memory,
             set_quick_bar_shortcut,
             set_check_updates_automatically,
+            set_unfiltered_local,
+            download_unfiltered_adapter,
             get_rag_index_size,
             clear_rag_index,
             delete_gguf_model,

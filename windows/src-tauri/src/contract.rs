@@ -8,7 +8,7 @@
 
 pub use cloak_core::{BridgeAsset, FreeMemory, RagIndexSize, ResponseEffort};
 use cloak_core::{
-    AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
+    AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
     PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
@@ -525,6 +525,8 @@ pub struct AppStateSnapshot {
     pub check_updates_automatically: bool,
     /// The version the last automatic check found, waiting to be installed.
     pub update_available: Option<String>,
+    /// The built-in model loads its Unfiltered adapter when it has one.
+    pub unfiltered_local: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,
@@ -1535,6 +1537,32 @@ pub struct GgufModelStatusDto {
     pub total_bytes: u64,
     pub local_path: Option<String>,
     pub sha256_prefix: Option<String>,
+    /// The model's optional Unfiltered adapter and how much of it is on this PC.
+    pub unfiltered: Option<UnfilteredAdapterDto>,
+}
+
+/// An Unfiltered adapter: the id its download goes by (in command 94's progress events and for
+/// Pause and Cancel), its size, what of it is on this PC and its Hugging Face repository.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfilteredAdapterDto {
+    pub id: String,
+    pub repo: String,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub installed: bool,
+}
+
+impl From<&AdapterStatus> for UnfilteredAdapterDto {
+    fn from(status: &AdapterStatus) -> Self {
+        Self {
+            id: status.spec.id.clone(),
+            repo: status.spec.repo.clone(),
+            total_bytes: status.spec.file.size,
+            downloaded_bytes: status.downloaded_bytes,
+            installed: status.installed,
+        }
+    }
 }
 
 impl From<&InstalledModelStatus> for GgufModelStatusDto {
@@ -1600,6 +1628,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             sha256_prefix,
+            unfiltered: status.unfiltered.as_ref().map(UnfilteredAdapterDto::from),
         }
     }
 }

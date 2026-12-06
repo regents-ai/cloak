@@ -319,6 +319,10 @@ pub struct CloakConfig {
     /// (the Mac's `checksAutomatically`).
     #[serde(default)]
     pub check_updates_automatically: bool,
+    /// The built-in model loads its Unfiltered adapter when it has one (the Mac's
+    /// `unfilteredLocal`); off until turned on.
+    #[serde(default)]
+    pub unfiltered_local: bool,
 }
 
 fn default_quick_bar_shortcut() -> Option<String> {
@@ -378,6 +382,7 @@ impl Default for CloakConfig {
             free_memory: FreeMemory::FifteenMinutes,
             quick_bar_shortcut: default_quick_bar_shortcut(),
             check_updates_automatically: false,
+            unfiltered_local: false,
         }
     }
 }

@@ -110,6 +110,8 @@ export interface AppStateSnapshot {
   checkUpdatesAutomatically: boolean;
   /** The version the last automatic check found, waiting to be installed. */
   updateAvailable: string | null;
+  /** A built-in model that has an Unfiltered adapter starts with it. */
+  unfilteredLocal: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -594,6 +596,17 @@ export interface GgufModelStatusDto {
   totalBytes: number;
   localPath: string | null;
   sha256Prefix: string | null;
+  /** The model's optional Unfiltered adapter and how much of it is on this PC. */
+  unfiltered: UnfilteredAdapterDto | null;
+}
+
+/** An Unfiltered adapter; its id is the download's id for Pause and progress events. */
+export interface UnfilteredAdapterDto {
+  id: string;
+  repo: string;
+  totalBytes: number;
+  downloadedBytes: number;
+  installed: boolean;
 }
 
 export interface GgufCatalogSnapshotDto {

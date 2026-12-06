@@ -45,6 +45,7 @@ import type {
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
+  UnfilteredAdapterDto,
   VaultExportResultDto,
   VaultImportResultDto,
   VaultInspectResultDto,
@@ -512,6 +513,7 @@ class BrowserMockBackend {
       quickBarRefusal: null,
       checkUpdatesAutomatically: false,
       updateAvailable: null,
+      unfilteredLocal: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -722,6 +724,14 @@ class BrowserMockBackend {
     ];
 
     const gib = (gb: number) => Math.round(gb * 1024 ** 3);
+    // One adapter object, so both Inkling models show the same download.
+    const unfiltered: UnfilteredAdapterDto = {
+      id: "inkling-mini-uncensored-lora",
+      repo: "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+      totalBytes: 43_805_184,
+      downloadedBytes: 0,
+      installed: false,
+    };
     this.ggufCatalog = {
       gpuBackend: "CUDA (NVIDIA RTX)",
       modelsDir: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models",
@@ -748,6 +758,7 @@ class BrowserMockBackend {
           totalBytes: gib(8.4),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Inkling-2-Mini-2.6bpw.gguf",
           sha256Prefix: "7e41c9a0b8f2",
+          unfiltered: unfiltered,
         },
         {
           id: "qwen35-4b-q4km",
@@ -768,6 +779,7 @@ class BrowserMockBackend {
           totalBytes: gib(3.1),
           localPath: "C:\\Users\\dev\\AppData\\Local\\RegentsCloak\\models\\Qwen3.5-4B-Q4_K_M.gguf",
           sha256Prefix: "a19d83f5e412",
+          unfiltered: null,
         },
         {
           id: "qwen38-27b-q4km",
@@ -788,6 +800,7 @@ class BrowserMockBackend {
           totalBytes: gib(16.1),
           localPath: null,
           sha256Prefix: "9c3f14d802a7",
+          unfiltered: null,
         },
         {
           id: "inkling-2-mini-2.4bpw",
@@ -808,6 +821,7 @@ class BrowserMockBackend {
           totalBytes: gib(7.8),
           localPath: null,
           sha256Prefix: "3b72f0a19e4c",
+          unfiltered: unfiltered,
         },
         {
           id: "inkling-2-mini-cyber-iq4nl",
@@ -828,6 +842,7 @@ class BrowserMockBackend {
           totalBytes: gib(13.6),
           localPath: null,
           sha256Prefix: "5f18e2b60c91",
+          unfiltered: null,
         },
         {
           id: "inkling-2-mini-cyber-q6k",
@@ -848,6 +863,7 @@ class BrowserMockBackend {
           totalBytes: gib(20.4),
           localPath: null,
           sha256Prefix: "8d24c7e13b05",
+          unfiltered: null,
         },
       ],
     };
@@ -1102,6 +1118,11 @@ class BrowserMockBackend {
 
   setCheckUpdatesAutomatically(on: boolean): AppStateSnapshot {
     this.state.checkUpdatesAutomatically = on;
+    return this.recompute();
+  }
+
+  setUnfilteredLocal(on: boolean): AppStateSnapshot {
+    this.state.unfilteredLocal = on;
     return this.recompute();
   }
 
@@ -2263,47 +2284,71 @@ class BrowserMockBackend {
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
-    if (this.downloadStops.has(modelId)) throw new Error(`${target.name} is already downloading.`);
-    this.downloadStops.set(modelId, null);
+    if (await this.runDownload(modelId, target.name, target.filename, target)) {
+      target.installed = true;
+      target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
+    }
+    return structuredClone(target);
+  }
+
+  async downloadUnfilteredAdapter(modelId: string): Promise<UnfilteredAdapterDto> {
+    const target = this.ggufCatalog.models.find((m) => m.id === modelId);
+    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    const adapter = target.unfiltered;
+    if (!adapter) throw new Error(`Invalid input: ${target.name} has no Unfiltered adapter.`);
+    const done = await this.runDownload(
+      adapter.id,
+      "Unfiltered adapter",
+      "Inkling-2-Mini-Uncensored-LoRA.gguf",
+      adapter
+    );
+    if (done) adapter.installed = true;
+    return structuredClone(adapter);
+  }
+
+  /** Downloads `item` under `id` until it ends (true) or Pause or Cancel stops it (false). */
+  private async runDownload(
+    id: string,
+    name: string,
+    fileName: string,
+    item: { downloadedBytes: number; totalBytes: number }
+  ): Promise<boolean> {
+    if (this.downloadStops.has(id)) throw new Error(`${name} is already downloading.`);
+    this.downloadStops.set(id, null);
     const emit = (phase: string, message: string) => {
       const ev: ModelDownloadProgressEvent = {
-        modelId,
-        fileName: target.filename,
-        downloadedBytes: target.downloadedBytes,
-        totalBytes: target.totalBytes,
-        percent: (target.downloadedBytes / target.totalBytes) * 100,
+        modelId: id,
+        fileName,
+        downloadedBytes: item.downloadedBytes,
+        totalBytes: item.totalBytes,
+        percent: (item.downloadedBytes / item.totalBytes) * 100,
         phase,
         message,
       };
       this.downloadListeners.forEach((cb) => cb(ev));
     };
     try {
-      emit("downloading", `Starting download of ${target.name}…`);
-      while (target.downloadedBytes < target.totalBytes) {
+      emit("downloading", `Starting download of ${name}…`);
+      while (item.downloadedBytes < item.totalBytes) {
         await new Promise((r) => window.setTimeout(r, 400));
-        const stop = this.downloadStops.get(modelId);
+        const stop = this.downloadStops.get(id);
         if (stop === "pause") {
-          emit("paused", `Paused ${target.name}`);
-          return structuredClone(target);
+          emit("paused", `Paused ${name}`);
+          return false;
         }
         if (stop === "cancel") {
-          target.downloadedBytes = 0;
-          emit("cancelled", `Cancelled ${target.name}`);
-          return structuredClone(target);
+          item.downloadedBytes = 0;
+          emit("cancelled", `Cancelled ${name}`);
+          return false;
         }
-        target.downloadedBytes = Math.min(target.totalBytes, target.downloadedBytes + target.totalBytes / 16);
-        emit(
-          target.downloadedBytes < target.totalBytes ? "downloading" : "verifying",
-          `Downloading ${target.name}`
-        );
+        item.downloadedBytes = Math.min(item.totalBytes, item.downloadedBytes + item.totalBytes / 16);
+        emit(item.downloadedBytes < item.totalBytes ? "downloading" : "verifying", `Downloading ${name}`);
       }
     } finally {
-      this.downloadStops.delete(modelId);
+      this.downloadStops.delete(id);
     }
-    target.installed = true;
-    target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
-    emit("complete", `SHA-256 verified · ${target.name} ready to run locally`);
-    return structuredClone(target);
+    emit("complete", `SHA-256 verified · ${name} ready to run locally`);
+    return true;
   }
 
   stopGgufDownload(modelId: string, stop: "pause" | "cancel"): boolean {
@@ -2333,6 +2378,11 @@ class BrowserMockBackend {
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
     if (!target.installed) {
       throw new Error(`Download ${target.name} before starting llama-server.`);
+    }
+    if (this.state.unfilteredLocal && target.unfiltered && !target.unfiltered.installed) {
+      throw new Error(
+        `Local model error: Download the Unfiltered adapter to start ${target.name}, or turn Unfiltered off.`
+      );
     }
     this.managedLlama = {
       running: true,
@@ -2475,6 +2525,11 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_check_updates_automatically", { on })
       : Promise.resolve(mock.setCheckUpdatesAutomatically(on)),
+
+  setUnfilteredLocal: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_unfiltered_local", { on })
+      : Promise.resolve(mock.setUnfilteredLocal(on)),
 
   setFreeMemory: (freeMemory: FreeMemory): Promise<AppStateSnapshot> =>
     isTauriRuntime()
@@ -2836,6 +2891,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("download_gguf_model", { modelId })
       : mock.downloadGgufModel(modelId),
+
+  /** Downloads the Unfiltered adapter of `modelId`; Pause takes the adapter's id. */
+  downloadUnfilteredAdapter: (modelId: string): Promise<UnfilteredAdapterDto> =>
+    isTauriRuntime()
+      ? invoke("download_unfiltered_adapter", { modelId })
+      : mock.downloadUnfilteredAdapter(modelId),
 
   /** Pauses a download under way; Download continues it. Answers whether one was under way. */
   pauseGgufDownload: (modelId: string): Promise<boolean> =>
