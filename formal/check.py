@@ -1,14 +1,19 @@
 """Run all Regents Cloak TLA+ models, trace conformance suites, and OpenShell Z3 policy checks.
 
-Checks the safety domains required by AGENTS.md (money, sandbox/mode
-isolation, and fail-closed proof before sending):
-  1. ModeIsolation           — turn-1 mode lock + zero Local Access leakage to cloud
-  2. CloakDoorFailClosed     — Secret Tripwire, Neural PII fail-closed, Rewriter REF04, tool-arg aliases
-  3. ZkApiExpiryGuard        — single-deposit escrow + gas-checked idle auto-withdraw
-  4. TempoChannel            — Boundless/Tempo cooperative close vs 15-min unilateral grace
-  5. SessionHistoryIsolation — admission-time redaction + Pi session store isolation (pi-admission)
-  6. GuestFilesystemIsolation — writable `/workspace` + `/tmp` mount isolation + symlink canonicalization
-  7. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
+Checks the safety and liveness domains required by AGENTS.md (money, keys,
+sandbox/mode isolation, and fail-closed proof before sending):
+  1.  ModeIsolation           — turn-1 mode lock + zero Local Access leakage to cloud
+  2.  CloakDoorFailClosed     — Secret Tripwire, Neural PII fail-closed, Rewriter REF04, tool-arg aliases
+  3.  ZkApiExpiryGuard        — single-deposit escrow + gas-checked idle auto-withdraw
+  4.  TempoChannel            — Boundless/Tempo cooperative close vs 15-min unilateral grace
+  5.  SessionHistoryIsolation — admission-time redaction + Pi session store isolation (pi-admission)
+  6.  GuestFilesystemIsolation — writable `/workspace` + `/tmp` mount isolation + symlink canonicalization
+  7.  SpendLedger             — monotonic clock cap enforcement, corrupt quarantine, post-dispatch stop ambiguity, liveness
+  8.  ArcBridgeJournal        — corrupt journal quarantine, non-eviction of unminted burns, IRIS readiness, single-claim, liveness
+  9.  SecurityProfileGate     — fail-closed Local/Anon profile gates on verify/direct/prepared/restart + downgrade liveness
+  10. ShieldedWallet          — single-use quote binding, live pool fee recheck, full simulation, view-only/offline gates, pending-op cleanup
+  11. KeychainKeySafety       — unique key non-overwrite, sealed-file lockout guard, isolated dev legacy-keychain block
+  12. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -48,6 +53,32 @@ MODEL_CHECKS = [
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafeWrapper", 12, "invariant", "WrapperReadOnlyPreserved"),
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafePaydisk", 12, "invariant", "PayDiskIsolatedFromSandbox"),
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafeSymlink", 12, "invariant", "NoSymlinkEscapeToProtectedPath"),
+    ("SpendLedger", "SpendLedger", 0, "ok", None),
+    ("SpendLedger", "SpendLedgerUnsafeClockRollback", 12, "invariant", "NoSpendPastDailyCap"),
+    ("SpendLedger", "SpendLedgerUnsafeCorruptReset", 12, "invariant", "NoSpendWhileCorrupt"),
+    ("SpendLedger", "SpendLedgerUnsafePostDispatchRelease", 12, "invariant", "NoPostDispatchReleaseBypass"),
+    ("SpendLedger", "SpendLedgerUnsafeLivenessStuck", 13, "liveness", "EveryReservationTerminates"),
+    ("ArcBridgeJournal", "ArcBridgeJournal", 0, "ok", None),
+    ("ArcBridgeJournal", "ArcBridgeUnsafeCorruptDrop", 12, "invariant", "NoLostPendingBurnOnCorruptJournal"),
+    ("ArcBridgeJournal", "ArcBridgeUnsafeOverflowEvict", 12, "invariant", "NoLostPendingBurnOnOverflow"),
+    ("ArcBridgeJournal", "ArcBridgeUnsafeUnreadyMint", 12, "invariant", "NoMintWithoutReadyAttestation"),
+    ("ArcBridgeJournal", "ArcBridgeUnsafeDoubleClaim", 12, "invariant", "NoDoubleClaim"),
+    ("ArcBridgeJournal", "ArcBridgeUnsafeLivenessStuck", 13, "liveness", "PersistedBurnEventuallyClaimed"),
+    ("SecurityProfileGate", "SecurityProfileGate", 0, "ok", None),
+    ("SecurityProfileGate", "SecurityProfileUnsafeVerifyBypass", 12, "invariant", "NoNewCloudStartUnderLocalOnly"),
+    ("SecurityProfileGate", "SecurityProfileUnsafeDirectBypass", 12, "invariant", "NoDirectCloudOutsidePrivateCloud"),
+    ("SecurityProfileGate", "SecurityProfileUnsafePreparedRace", 12, "invariant", "NoNewCloudStartUnderLocalOnly"),
+    ("SecurityProfileGate", "SecurityProfileUnsafeDowngradeStuck", 13, "liveness", "LocalOnlyEventuallyStopsCloud"),
+    ("ShieldedWallet", "ShieldedWallet", 0, "ok", None),
+    ("ShieldedWallet", "ShieldedWalletUnsafeDoubleSend", 12, "invariant", "NoDoubleBroadcastPerQuote"),
+    ("ShieldedWallet", "ShieldedWalletUnsafeFeeDrift", 12, "invariant", "NoBroadcastWhenFeeChanged"),
+    ("ShieldedWallet", "ShieldedWalletUnsafeTruncatedSim", 12, "invariant", "NoBroadcastWithoutFullSimulation"),
+    ("ShieldedWallet", "ShieldedWalletUnsafeViewOnlyOrOffline", 12, "invariant", "NoBroadcastWhenViewOnlyOrOffline"),
+    ("ShieldedWallet", "ShieldedWalletUnsafeLeakedOps", 12, "invariant", "NoLeakedPendingOpsOnFailure"),
+    ("KeychainKeySafety", "KeychainKeySafety", 0, "ok", None),
+    ("KeychainKeySafety", "KeychainKeyUnsafeOverwrite", 12, "invariant", "NoOverwriteOfExistingKey"),
+    ("KeychainKeySafety", "KeychainKeyUnsafeMintOverSealed", 12, "invariant", "NoKeyMintOverSealedData"),
+    ("KeychainKeySafety", "KeychainKeyUnsafeDevLegacyTouch", 12, "invariant", "NoLegacyKeychainTouchInIsolatedDev"),
 ]
 
 CONFORM_CHECKS = [
@@ -80,6 +111,83 @@ CONFORM_CHECKS = [
         "guest-fs-symlink-bug.jsonl",
         12,
         "NoSymlinkEscapeToProtectedPath",
+    ),
+    ("SpendLedger", "SpendLedger", "spend-ledger-valid.jsonl", 0, None),
+    ("SpendLedger", "SpendLedger", "spend-ledger-postdispatch-stop-bug.jsonl", 20, None),
+    (
+        "SpendLedger",
+        "SpendLedgerUnsafePostDispatchRelease",
+        "spend-ledger-postdispatch-stop-bug.jsonl",
+        12,
+        "NoPostDispatchReleaseBypass",
+    ),
+    ("SpendLedger", "SpendLedger", "spend-ledger-clock-rollback-bug.jsonl", 20, None),
+    (
+        "SpendLedger",
+        "SpendLedgerUnsafeClockRollback",
+        "spend-ledger-clock-rollback-bug.jsonl",
+        12,
+        "NoSpendPastDailyCap",
+    ),
+    ("ArcBridgeJournal", "ArcBridgeJournal", "arc-bridge-valid.jsonl", 0, None),
+    ("ArcBridgeJournal", "ArcBridgeJournal", "arc-bridge-double-claim-bug.jsonl", 20, None),
+    (
+        "ArcBridgeJournal",
+        "ArcBridgeUnsafeDoubleClaim",
+        "arc-bridge-double-claim-bug.jsonl",
+        12,
+        "NoDoubleClaim",
+    ),
+    ("ArcBridgeJournal", "ArcBridgeJournal", "arc-bridge-corrupt-drop-bug.jsonl", 20, None),
+    (
+        "ArcBridgeJournal",
+        "ArcBridgeUnsafeCorruptDrop",
+        "arc-bridge-corrupt-drop-bug.jsonl",
+        12,
+        "NoLostPendingBurnOnCorruptJournal",
+    ),
+    ("SecurityProfileGate", "SecurityProfileGate", "security-profile-valid.jsonl", 0, None),
+    ("SecurityProfileGate", "SecurityProfileGate", "security-profile-direct-bypass-bug.jsonl", 20, None),
+    (
+        "SecurityProfileGate",
+        "SecurityProfileUnsafeDirectBypass",
+        "security-profile-direct-bypass-bug.jsonl",
+        12,
+        "NoDirectCloudOutsidePrivateCloud",
+    ),
+    ("SecurityProfileGate", "SecurityProfileGate", "security-profile-restart-race-bug.jsonl", 20, None),
+    (
+        "SecurityProfileGate",
+        "SecurityProfileUnsafePreparedRace",
+        "security-profile-restart-race-bug.jsonl",
+        12,
+        "NoNewCloudStartUnderLocalOnly",
+    ),
+    ("ShieldedWallet", "ShieldedWallet", "shielded-wallet-valid.jsonl", 0, None),
+    ("ShieldedWallet", "ShieldedWallet", "shielded-wallet-double-send-bug.jsonl", 20, None),
+    (
+        "ShieldedWallet",
+        "ShieldedWalletUnsafeDoubleSend",
+        "shielded-wallet-double-send-bug.jsonl",
+        12,
+        "NoDoubleBroadcastPerQuote",
+    ),
+    ("ShieldedWallet", "ShieldedWallet", "shielded-wallet-fee-drift-bug.jsonl", 20, None),
+    (
+        "ShieldedWallet",
+        "ShieldedWalletUnsafeFeeDrift",
+        "shielded-wallet-fee-drift-bug.jsonl",
+        12,
+        "NoBroadcastWhenFeeChanged",
+    ),
+    ("KeychainKeySafety", "KeychainKeySafety", "keychain-safety-valid.jsonl", 0, None),
+    ("KeychainKeySafety", "KeychainKeySafety", "keychain-dev-legacy-bug.jsonl", 20, None),
+    (
+        "KeychainKeySafety",
+        "KeychainKeyUnsafeDevLegacyTouch",
+        "keychain-dev-legacy-bug.jsonl",
+        12,
+        "NoLegacyKeychainTouchInIsolatedDev",
     ),
 ]
 
@@ -163,9 +271,11 @@ def main() -> int:
             cwd=MODELS,
         )
         broken = res.get("name", "-") if res.get("status") != "ok" else "-"
+        if broken == "-" and res.get("status") == "liveness":
+            broken = "liveness"
         print(
-            f"  {cfg:<32} exit={code:<2} status={res.get('status'):<10} "
-            f"broken={broken:<29} distinct={res.get('distinct', '-'):<4} {dt:.3f}s"
+            f"  {cfg:<42} exit={code:<2} status={res.get('status'):<10} "
+            f"broken={broken:<35} distinct={res.get('distinct', '-'):<5} {dt:.3f}s"
         )
         if code != wanted_exit or res.get("status") != wanted_status:
             failures.append(f"{cfg}: expected {wanted_status} ({wanted_exit}), got {res} ({code})")

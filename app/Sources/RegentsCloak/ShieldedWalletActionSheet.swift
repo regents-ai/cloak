@@ -2,9 +2,9 @@
 import SwiftUI
 
 /// Deposit, Send or Withdraw: the person fills in the action, reviews the
-/// engine's quote, and only then sends it. Every press of Review and of the
-/// final button reaches the engine, which answers in order; the latest
-/// quote is the one shown, and every confirmed hash is listed.
+/// engine's quote, and only then sends it once. Both Review and the final
+/// confirm action are single-flight so a double-click or Return key repeat
+/// during proving cannot enqueue a duplicate on-chain broadcast.
 struct ShieldedWalletActionSheet: View {
     let wallet: ShieldedWallet
     let opened: ShieldedWalletOpened
@@ -135,7 +135,7 @@ struct ShieldedWalletActionSheet: View {
                         .keyboardShortcut(.cancelAction)
                     Button("Review") { requestQuote(for: selected) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!wallet.online)
+                        .disabled(!wallet.online || quotes > 0)
                 }
             }
             .padding(20)
@@ -180,7 +180,7 @@ struct ShieldedWalletActionSheet: View {
                     .disabled(sends > 0)
                     Button(kind.title) { confirm(review) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!wallet.online)
+                        .disabled(!wallet.online || sends > 0)
                 }
             }
             .padding(20)
@@ -237,6 +237,7 @@ struct ShieldedWalletActionSheet: View {
     }
 
     private func requestQuote(for token: Token?) {
+        guard wallet.online, quotes == 0, review == nil, transactions.isEmpty else { return }
         problem = nil
         guard let token else {
             problem = Problem(field: .action, message: tokens.isEmpty ? "Sync first to choose a token." : "Choose a token.")
@@ -270,6 +271,7 @@ struct ShieldedWalletActionSheet: View {
                     problem = Problem(field: .action, message: "The quote didn’t match your request. Review again.")
                     return
                 }
+                guard review == nil, transactions.isEmpty else { return }
                 review = Review(quote: quote, token: token)
             } catch {
                 show(error)
@@ -278,6 +280,7 @@ struct ShieldedWalletActionSheet: View {
     }
 
     private func confirm(_ review: Review) {
+        guard wallet.online, sends == 0, transactions.isEmpty else { return }
         problem = nil
         sends += 1
         Task {

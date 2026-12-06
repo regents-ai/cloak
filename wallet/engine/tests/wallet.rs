@@ -527,12 +527,19 @@ fn refusals_send_nothing() {
     let owner: Address = opened["publicAddress"].as_str().unwrap().parse().unwrap();
     let own_address = opened["privateAddress"].clone();
     engine.ok(json!({"op": "faucet"}));
-    let (_, deposited, _) = quote_and_send(
+    let (deposited_quote, deposited, _) = quote_and_send(
         &mut engine,
         json!({"kind": "deposit", "token": usdc, "amount": "10000000"}),
     );
     let all_eth = public_eth(&deposited["snapshot"]).to_string();
     let before = chain.transaction_count(owner);
+
+    // Replaying an already-sent quote must be refused without broadcasting a second transaction.
+    let (code, message) = engine.refused(json!({"op": "send", "quote": deposited_quote}));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("rejected", "This quote is out of date. Get a new quote.")
+    );
 
     let refusals = [
         (
@@ -584,6 +591,15 @@ fn refusals_send_nothing() {
     quote["protocolFee"] = json!("0");
     quote["arrives"] = json!("1000000");
     let (code, message) = engine.refused(json!({"op": "send", "quote": quote}));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("rejected", "This quote is out of date. Get a new quote.")
+    );
+
+    // A withdraw quote whose recipient was tampered after quoting is refused without broadcast.
+    let mut tampered = engine.ok(json!({"op": "quote", "action": {"kind": "withdraw", "token": usdc, "amount": "1000000", "to": THIRD.to_checksum(None)}}));
+    tampered["action"]["to"] = json!(owner.to_checksum(None));
+    let (code, message) = engine.refused(json!({"op": "send", "quote": tampered}));
     assert_eq!(
         (code.as_str(), message.as_str()),
         ("rejected", "This quote is out of date. Get a new quote.")

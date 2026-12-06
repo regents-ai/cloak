@@ -241,6 +241,7 @@ struct ShieldedWalletProblem: Error {
     static let testChainUnreadable = Self(message: "Cloak couldn’t read the test chain’s details.")
     static let testChainStart = Self(message: "The test chain couldn’t start.")
     static let testChainStopped = Self(message: "The test chain stopped.")
+    static let offline = Self(message: "Choose All modes in Settings to sync. Saved results stay available offline.")
 }
 
 /// Writes the engine's request lines and reads its answer lines. A value

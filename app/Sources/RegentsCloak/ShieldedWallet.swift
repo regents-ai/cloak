@@ -238,6 +238,10 @@ final class ShieldedWallet {
     }
 
     func sync() {
+        guard online else {
+            show(ShieldedWalletProblem.offline, at: .sync)
+            return
+        }
         syncs += 1
         problem = nil
         Task {
@@ -254,6 +258,10 @@ final class ShieldedWallet {
     }
 
     func addTestFunds() {
+        guard online else {
+            show(ShieldedWalletProblem.offline, at: .testFunds)
+            return
+        }
         faucets += 1
         problem = nil
         Task {
@@ -267,11 +275,13 @@ final class ShieldedWallet {
     }
 
     func quote(_ action: ShieldedWalletAction) async throws -> ShieldedQuote {
-        try await engine().quote(action)
+        guard online else { throw ShieldedWalletProblem.offline }
+        return try await engine().quote(action)
     }
 
     /// Sends a quote the person reviewed, and returns its transaction hashes.
     func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {
+        guard online else { throw ShieldedWalletProblem.offline }
         let sent = try await engine().send(quote, progress: progress)
         apply(sent.snapshot)
         return sent.transactions

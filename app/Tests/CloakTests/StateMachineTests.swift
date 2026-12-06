@@ -1,6 +1,6 @@
 @testable import CloakChat
 import CloakControl
-import CloakDoor
+@testable import CloakDoor
 import CloakHost
 @testable import CloakSupervisor
 import CryptoKit
@@ -1049,5 +1049,62 @@ struct StateMachineTests {
         #expect(parsed.summary.contains("EXC_BAD_ACCESS (SIGSEGV)"))
         #expect(parsed.summary.contains("Segmentation fault: 11"))
         #expect(parsed.summary.contains("Chat.send + 42"))
+    }
+
+    // MARK: - Formal Counterexample Regression Gates (`SecurityProfileGate` & `SpendLedger`)
+
+    @Test func supervisorRefusesVerifyAndDirectCloudOutsideAllowedSecurityProfile() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "cloak-sm-profile-\(UUID().uuidString.prefix(8))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let qwen = Manifest.Model(name: "qwen", label: "Qwen", memory: 6 << 30, files: [])
+        let manifest = Manifest(
+            release: "0.6.12", build: "test", cloakMemory: 10 << 30, model: qwen.name,
+            answerModels: [qwen], pins: [])
+        let layout = Layout(bundle: dir.appending(path: "bundle"), support: dir.appending(path: "support"))
+        let supervisor = try Supervisor(
+            manifest: manifest,
+            layout: layout,
+            cover: { true },
+            restAfter: { nil })
+
+        // Local only: `.start`, `.resume`, `.restart`, AND `.verify` must all fail closed.
+        supervisor.allowStart = { false }
+        supervisor.allowDirectCloud = { false }
+        #expect(supervisor.send(.verify) == .localOnly)
+        #expect(supervisor.send(.start) == .localOnly)
+        #expect(supervisor.phase == .paused)
+
+        // Direct non-Tor HTTPS (`exchangeDirect` / `veniceDirect`) must fail closed
+        // under both Local only (`allowStart == false`) and Anon only (`allowDirectCloud == false`).
+        for (startAllowed, directAllowed) in [(false, false), (true, false)] {
+            supervisor.allowStart = { startAllowed }
+            supervisor.allowDirectCloud = { directAllowed }
+            do {
+                _ = try await supervisor.exchangeDirect(request: { Data() }, keep: { _ in })
+                Issue.record("exchangeDirect must fail closed when allowStart=\(startAllowed), allowDirectCloud=\(directAllowed)")
+            } catch {
+                #expect(String(describing: error).contains("blocked by the current security profile"))
+            }
+            do {
+                _ = try await supervisor.veniceDirect(Data())
+                Issue.record("veniceDirect must fail closed when allowStart=\(startAllowed), allowDirectCloud=\(directAllowed)")
+            } catch {
+                #expect(String(describing: error).contains("blocked by the current security profile"))
+            }
+        }
+    }
+
+    @Test func doorPostDispatchStoppedIsNotDefinitePreChargeFailure() {
+        // Post-dispatch `"stopped"` must conservatively mark `.ambiguous`, never release
+        // a daily spend reservation after upstream payment submission.
+        #expect(!Door.isDefinitePreChargeFailure(Failure(503, "stopped", "Cloak stopped mid-request")))
+        #expect(!Door.isDefinitePreChargeFailure(Failure(502, "upstream_error", "Upstream dropped")))
+
+        // Genuine pre-charge refusals still release cleanly.
+        #expect(Door.isDefinitePreChargeFailure(Failure(402, "payment_required", "Insufficient balance")))
+        #expect(Door.isDefinitePreChargeFailure(Failure(500, "no_funds", "No funds")))
+        #expect(Door.isDefinitePreChargeFailure(Failure(500, "model_not_found", "Unknown model")))
     }
 }

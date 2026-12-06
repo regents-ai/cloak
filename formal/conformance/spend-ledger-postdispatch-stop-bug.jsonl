@@ -1,0 +1,4 @@
+{"state":{"ledgerState":"healthy","clockDay":2,"highWaterDay":2,"effectiveDay":2,"daySpent":0,"realDaySpent":0,"resStatus":"none","idempotencyUsed":false,"corruptSpendViolation":false,"postDispatchReleaseBug":false,"doubleChargeViolation":false}}
+{"action":"Reserve","state":{"resStatus":"reserved"}}
+{"action":"DispatchPaidRequest","state":{"resStatus":"dispatched"}}
+{"action":"PostDispatchStop","state":{"resStatus":"released","daySpent":0,"realDaySpent":1,"postDispatchReleaseBug":true}}

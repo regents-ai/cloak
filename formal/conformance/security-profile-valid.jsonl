@@ -1,0 +1,9 @@
+{"state":{"profile":"privateCloud","phase":"paused","directSenderRunning":false,"cloudStartViolation":false,"directCloudViolation":false}}
+{"action":"SendStart","state":{"phase":"preparing_run"}}
+{"action":"CompletePrepare","state":{"phase":"running"}}
+{"action":"SendDirectCloud","state":{"directSenderRunning":true,"directCloudViolation":false}}
+{"action":"SendRestart","state":{"phase":"stopping_restart"}}
+{"action":"SwitchProfile","state":{"profile":"localOnly"}}
+{"action":"ObserveLocalOnlyPause","state":{"phase":"stopping_paused"}}
+{"action":"StopDirectSenderOnDowngrade","state":{"directSenderRunning":false}}
+{"action":"FinishShutdown","state":{"phase":"paused","cloudStartViolation":false}}

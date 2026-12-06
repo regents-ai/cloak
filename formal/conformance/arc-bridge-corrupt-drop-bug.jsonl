@@ -1,0 +1,3 @@
+{"state":{"journalState":"healthy","burnA":"none","otherBurns":0,"mintCountA":0,"claimedSetHasA":false,"corruptHappened":false,"lostOnCorrupt":false,"lostOnOverflow":false,"unreadyMintAttempted":false}}
+{"action":"BurnOnArc","state":{"burnA":"pending"}}
+{"action":"CorruptJournalOnDisk","state":{"journalState":"healthy","corruptHappened":true,"burnA":"lost","lostOnCorrupt":true}}

@@ -108,6 +108,10 @@ struct Wallet {
     state: StateFile,
     railgun: Railgun,
     tokens: BTreeMap<Address, Token>,
+    /// The single unconsumed quote issued by `quote()`. Enforces exact binding
+    /// and single-use consumption so replaying or tampering a quote cannot
+    /// double-send or redirect funds.
+    pending_quote: Option<Quote>,
 }
 
 /// Gas figures of one transaction, read from a quote.
@@ -183,6 +187,7 @@ impl Wallet {
             state,
             railgun,
             tokens,
+            pending_quote: None,
         };
         Ok((wallet, opened))
     }
@@ -228,7 +233,7 @@ impl Wallet {
                 "protocol fee",
             )
         })?;
-        Ok(Quote {
+        let quote = Quote {
             action: chosen.action(),
             protocol_fee: protocol_fee.to_string(),
             arrives: arrives.to_string(),
@@ -241,7 +246,9 @@ impl Wallet {
                     max_priority_fee_per_gas: figures.priority_fee.to_string(),
                 })
                 .collect(),
-        })
+        };
+        self.pending_quote = Some(quote.clone());
+        Ok(quote)
     }
 
     /// Recomputes everything from the quote's action and uses its gas figures as the exact
@@ -272,6 +279,12 @@ impl Wallet {
         }
         self.check_network_fee(&chosen, owner, ceiling(&gas))
             .await?;
+        if self.pending_quote.as_ref() != Some(quote) {
+            return Err(out_of_date());
+        }
+        // Consume the quote before proving/submitting so a duplicate or
+        // replayed `send` for the same quote can never double-broadcast.
+        self.pending_quote = None;
         let (transactions, operations) = match &chosen {
             Move::Deposit { token, amount } => {
                 let transactions = self.deposit_transactions(*token, *amount, owner).await?;

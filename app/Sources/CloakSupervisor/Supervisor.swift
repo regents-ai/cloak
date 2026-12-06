@@ -288,11 +288,26 @@ public final class Supervisor {
         memoryPressureSource = source
     }
 
-    /// Policy gate enforced before starting, resuming, or restarting cloud/Tor routing.
-    /// Defaults to allowing start so headless tests work; the app wires this to
-    /// `AppSettings.standard.securityProfile.allowsAnyCloud` so CLI (`cloak start`),
-    /// AppleScript, widgets, and every UI button fail closed under Local only.
+    /// Policy gate enforced before starting, resuming, verifying, or restarting
+    /// cloud/Tor routing. Defaults to allowing start so headless tests work; the
+    /// app wires this to `AppSettings.standard.securityProfile.allowsAnyCloud`
+    /// so CLI (`cloak start` / `cloak verify`), AppleScript, widgets, and every
+    /// UI button fail closed under Local only.
     public var allowStart: () -> Bool = { true }
+
+    /// Policy gate enforced before direct non-Tor HTTPS traffic via the host
+    /// `cloak-sender` helper (`exchangeDirect`, `veniceDirect`). Defaults to
+    /// allowing direct cloud so headless tests work; the app wires this to
+    /// `AppSettings.standard.securityProfile == .privateCloud` so both Local only
+    /// and Anon only fail closed against direct non-Tor cloud egress.
+    public var allowDirectCloud: () -> Bool = { true }
+
+    /// Immediately stops the host direct-HTTPS `cloak-sender` helper (called when
+    /// switching away from `All modes` so no live direct helper outlives a
+    /// security-profile downgrade).
+    public func stopDirectSender() {
+        Task { await directSender.stop() }
+    }
 
     /// Applies `event`. A command that does not apply in this phase changes
     /// nothing and is refused; an event from work already being stopped is
@@ -300,7 +315,7 @@ public final class Supervisor {
     @discardableResult
     public func send(_ event: Phase.Event) -> Refusal? {
         switch event {
-        case .start, .resume, .restart:
+        case .start, .resume, .restart, .verify:
             if !allowStart() {
                 logger.notice("refused \(String(describing: event), privacy: .public): security profile is Local only")
                 return .localOnly
@@ -308,8 +323,21 @@ public final class Supervisor {
         default:
             break
         }
-        guard let next = phase.after(event) else { return phase.refusal(of: event) }
+        guard var next = phase.after(event) else { return phase.refusal(of: event) }
         let previous = phase
+        // Fail-closed profile-downgrade races:
+        // 1. If `Local only` became active while `.preparing(.run)` finished,
+        //    refuse entering `.running` and immediately tear down via `.pause`.
+        // 2. If `Local only` became active while `.stopping(.restart)` finished,
+        //    settle in `.paused` instead of starting a new `.preparing(.run)`.
+        if next == .running, !allowStart() {
+            logger.notice("diverted prepared -> stopping(.paused): security profile became Local only during prepare")
+            return send(.pause)
+        }
+        if case .stopping(.restart) = previous, event == .stopped, !allowStart() {
+            logger.notice("diverted stopping(.restart) -> paused: security profile became Local only during restart")
+            next = .paused
+        }
         phase = next
         // A notice, which the Mac's log keeps; `app/log.sh` reads it back.
         logger.notice("\(String(describing: previous), privacy: .public) --\(String(describing: event), privacy: .public)--> \(String(describing: next), privacy: .public)")
@@ -659,6 +687,9 @@ public final class Supervisor {
     public func exchangeDirect(
         request: @escaping @Sendable () throws -> Data, keep: @escaping @Sendable (Data) throws -> Void
     ) async throws -> Data {
+        guard allowStart(), allowDirectCloud() else {
+            throw Sender.Failure(description: "Direct cloud traffic is blocked by the current security profile")
+        }
         let started = ContinuousClock.now
         defer { logger.info("direct sender exchange ended after \(started.duration(to: .now), privacy: .public)") }
         let socket = try await directSender.connect()
@@ -677,7 +708,10 @@ public final class Supervisor {
     /// One Venice request through the pinned host `cloak-sender` helper over
     /// direct HTTPS (no Tor, no Linux VM) when Private Cloud's Tor toggle is off.
     public func veniceDirect(_ request: Data) async throws -> AsyncThrowingStream<Sender.Piece, any Error> {
-        Sender.stream(try await directSender.connect(), request: request)
+        guard allowStart(), allowDirectCloud() else {
+            throw Sender.Failure(description: "Direct cloud traffic is blocked by the current security profile")
+        }
+        return Sender.stream(try await directSender.connect(), request: request)
     }
 
     /// One exchange with the guest's payer while Running (`Pay.exchange`):
@@ -1042,6 +1076,9 @@ public final class Supervisor {
                 await directSender.stop()
                 quitting?()
             } else {
+                if !allowStart() || !allowDirectCloud() {
+                    await directSender.stop()
+                }
                 send(.stopped)
             }
         }

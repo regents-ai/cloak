@@ -1,0 +1,6 @@
+{"state":{"profile":"privateCloud","phase":"paused","directSenderRunning":false,"cloudStartViolation":false,"directCloudViolation":false}}
+{"action":"SendStart","state":{"phase":"preparing_run"}}
+{"action":"CompletePrepare","state":{"phase":"running"}}
+{"action":"SendRestart","state":{"phase":"stopping_restart"}}
+{"action":"SwitchProfile","state":{"profile":"localOnly"}}
+{"action":"FinishShutdown","state":{"phase":"preparing_run","cloudStartViolation":true}}

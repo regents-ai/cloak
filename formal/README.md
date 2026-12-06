@@ -1,20 +1,21 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
-Bounded TLA+ specifications and JSONL trace-conformance fixtures for Regents Cloak’s
-core privacy, isolation, filesystem, and payment state machines, checked with
+Bounded TLA+ specifications (safety invariants and temporal liveness properties) and
+JSONL trace-conformance fixtures for Regents Cloak’s money, key, privacy, isolation,
+and filesystem state machines, checked with
 [Everystate](https://github.com/mattzcarey/everystate) (`everystate@0.4.4`, MIT, native Rust, zero JVM),
 paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 
 > **Scope honesty (`spec A19`):** Bounded TLA+ model checking and Z3 SMT policy checks
-> verify the stated safety invariants inside each specification’s stated bounds and
-> check recorded traces against those models. They are verified in `formal/` during
-> development/CI, not executed inside the desktop apps at runtime, and do **not**
-> prove the entire Swift/Rust/Linux implementation bug-free or replace an independent
-> security audit.
+> verify the stated safety invariants and temporal liveness properties inside each
+> specification’s stated bounds and check recorded traces against those models. They are
+> verified in `formal/` during development/CI, not executed inside the desktop apps at
+> runtime, and do **not** prove the entire Swift/Rust/Linux implementation bug-free or
+> replace an independent security audit.
 
-## State-Machine Models (`Everystate TLA+`)
+## State-Machine Models (`Everystate TLA+` — 46 configs across 11 models)
 
-| Model | Code mapped | Invariants checked | Planted-bug configs |
+| Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
 | `ModeIsolation.tla` | `Conversation.swift`, `LocalContext.swift` | `ModeLockedAfterFirstTurn`, `NoLocalAccessToCloud` | `ModeIsolationUnsafeLeak`, `ModeIsolationUnsafeSwitch` |
 | `CloakDoorFailClosed.tla` | `CloakDoor/Door.swift`, `PrivacyShield.swift` | `NoSecretLeakOrSpend`, `NoRawFallbackOnRewriterError`, `NeuralPiiFailClosed`, `NoAliasRestoreInToolArgs` | `CloakDoorUnsafeFallback`, `CloakDoorUnsafeNeuralPii`, `CloakDoorUnsafeToolAlias` |
@@ -22,6 +23,11 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `TempoChannel.tla` | `guest/sender`, `mpp 0.20.0` | `WithinDeposit`, `SingleSettlement`, `GracePeriodRespected`, `NoSpendAfterClose` | `TempoChannelUnsafeGrace`, `TempoChannelUnsafeSpend` |
 | `SessionHistoryIsolation.tla` | `guest/runner`, `cloak-session-guard.ts` | `NoRawSecretInSessionStore`, `NoEncodedRedactionBypass` | `SessionHistoryUnsafeDiskWrite`, `SessionHistoryUnsafeToolRead` |
 | `GuestFilesystemIsolation.tla` | `reference/wrapper/sandbox`, `guest/image/init`, `guest/runner/main.go` | `WrapperReadOnlyPreserved`, `PayDiskIsolatedFromSandbox`, `NoSymlinkEscapeToProtectedPath` | `GuestFilesystemUnsafeWrapper`, `GuestFilesystemUnsafePaydisk`, `GuestFilesystemUnsafeSymlink` |
+| `SpendLedger.tla` | `CloakChat/SpendGuard.swift`, `CloakDoor/Door.swift` | `NoSpendPastDailyCap`, `NoSpendWhileCorrupt`, `NoPostDispatchReleaseBypass`, `NoDoubleChargeOnIdempotencyReplay`; liveness `EveryReservationTerminates`, `CorruptLedgerRecoverable` | `SpendLedgerUnsafeClockRollback`, `SpendLedgerUnsafeCorruptReset`, `SpendLedgerUnsafePostDispatchRelease`, `SpendLedgerUnsafeLivenessStuck` (`exit=13`) |
+| `ArcBridgeJournal.tla` | `CloakChat/ArcWallet.swift`, `CrossRailBridge.swift`, `RegentsCloak/ArcMode.swift` | `NoDoubleClaim`, `NoLostPendingBurnOnCorruptJournal`, `NoLostPendingBurnOnOverflow`, `NoMintWithoutReadyAttestation`; liveness `PersistedBurnEventuallyClaimed` | `ArcBridgeUnsafeCorruptDrop`, `ArcBridgeUnsafeOverflowEvict`, `ArcBridgeUnsafeUnreadyMint`, `ArcBridgeUnsafeDoubleClaim`, `ArcBridgeUnsafeLivenessStuck` (`exit=13`) |
+| `SecurityProfileGate.tla` | `CloakChat/SecurityProfile.swift`, `CloakSupervisor/Supervisor.swift`, `DirectSender.swift`, `AppDelegate+Launch.swift` | `NoNewCloudStartUnderLocalOnly`, `NoDirectCloudOutsidePrivateCloud`; liveness `LocalOnlyEventuallyStopsCloud`, `NonPrivateEventuallyStopsDirectSender` | `SecurityProfileUnsafeVerifyBypass`, `SecurityProfileUnsafeDirectBypass`, `SecurityProfileUnsafePreparedRace`, `SecurityProfileUnsafeDowngradeStuck` (`exit=13`) |
+| `ShieldedWallet.tla` | `wallet/engine/src/{session,chain,state}.rs`, `ShieldedWallet.swift`, `ShieldedWalletActionSheet.swift` | `NoDoubleBroadcastPerQuote`, `NoBroadcastWhenFeeChanged`, `NoBroadcastWithoutFullSimulation`, `NoBroadcastWhenViewOnlyOrOffline`, `NoBroadcastOnDamagedState`, `NoLeakedPendingOpsOnFailure`; liveness `ActiveActionEventuallyCompletes` | `ShieldedWalletUnsafeDoubleSend`, `ShieldedWalletUnsafeFeeDrift`, `ShieldedWalletUnsafeTruncatedSim`, `ShieldedWalletUnsafeViewOnlyOrOffline`, `ShieldedWalletUnsafeLeakedOps` |
+| `KeychainKeySafety.tla` | `CloakControl/KeychainStore.swift`, `ConversationStore.swift`, `ShieldedWalletVault.swift` | `NoOverwriteOfExistingKey`, `NoKeyMintOverSealedData`, `NoLegacyKeychainTouchInIsolatedDev`; liveness `KeyLookupEventuallyResolves` | `KeychainKeyUnsafeOverwrite`, `KeychainKeyUnsafeMintOverSealed`, `KeychainKeyUnsafeDevLegacyTouch` |
 
 ## Containment Policies (`OpenShell Z3`)
 
