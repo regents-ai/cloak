@@ -2289,13 +2289,14 @@ class BrowserMockBackend {
       hasVisionMmproj: target.hasVisionMmproj,
       summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
     };
-    this.state.defaultModel = target.name;
-    this.state.defaultRoute = "local";
-    this.recompute();
+    this.setLocalServer("http://127.0.0.1:8080", target.name);
     return structuredClone(this.managedLlama);
   }
 
   stopManagedLlama(): ManagedLlamaStatusDto {
+    if (this.managedLlama.baseUrl && this.credentialsStatus.activeLocalServerUrl === this.managedLlama.baseUrl) {
+      this.setLocalServer(null);
+    }
     this.managedLlama = {
       running: false,
       modelId: null,

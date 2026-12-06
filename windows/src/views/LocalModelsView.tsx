@@ -209,14 +209,25 @@ export function LocalModelsView({
     }
   };
 
-  const handleUseBuiltInModel = async (modelName: string) => {
-    setSelectingKey(`builtin::${modelName}`);
+  // Use Built-in goes back to the running built-in model, or starts the recommended downloaded one.
+  const builtInToStart =
+    allModels.find((m) => m.recommended && m.installed) ?? allModels.find((m) => m.installed) ?? null;
+  const canUseBuiltIn = Boolean(managedLlama?.running) || builtInToStart !== null;
+
+  const handleUseBuiltIn = async () => {
+    setSelectingKey("builtin");
     setServerError(null);
     try {
-      const next = await cloakIpc.setLocalServer(null, modelName);
-      onStateUpdated(next);
+      if (managedLlama?.running && managedLlama.baseUrl && managedLlama.modelName) {
+        onStateUpdated(await cloakIpc.setLocalServer(managedLlama.baseUrl, managedLlama.modelName));
+        onAnnounce(`Using built-in model ${managedLlama.modelName}`);
+      } else if (builtInToStart) {
+        const status = await cloakIpc.startManagedLlama(builtInToStart.id);
+        setManagedLlama(status);
+        onStateUpdated(await cloakIpc.getAppState());
+        onAnnounce(`Using built-in model ${builtInToStart.name}`);
+      }
       await onRefreshServers();
-      onAnnounce(`Using built-in model ${modelName}`);
     } catch (err) {
       setServerError(String(err));
     } finally {
@@ -804,15 +815,21 @@ export function LocalModelsView({
 
           <div className="flex items-center gap-2">
             {activeExternalServer && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleUseBuiltInModel("Inkling 2 Mini (2.6 bpw GGUF)")
-                }
-                className="cloak-btn-secondary"
-              >
-                Use Built-in
-              </button>
+              <>
+                {!canUseBuiltIn && (
+                  <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    Download a model first
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!canUseBuiltIn || selectingKey === "builtin" || llamaBusy}
+                  onClick={() => void handleUseBuiltIn()}
+                  className="cloak-btn-secondary"
+                >
+                  Use Built-in
+                </button>
+              </>
             )}
             <button
               type="button"
