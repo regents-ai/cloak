@@ -45,8 +45,27 @@ mod entry {
     }
 }
 
-/// Only Windows has startup apps Cloak can join.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod entry {
+    use std::path::PathBuf;
+
+    use cloak_core::storage;
+
+    pub fn is_on() -> bool {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        crate::linux_autostart_desktop_path(xdg.as_deref(), &home).is_file()
+    }
+
+    pub fn set(on: bool) {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("regents-cloak"));
+        let _ = crate::set_linux_autostart_in(xdg.as_deref(), &home, &exe, on);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod entry {
     pub fn is_on() -> bool {
         false

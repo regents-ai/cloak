@@ -44,10 +44,10 @@ pub fn locate_llama_server() -> Option<PathBuf> {
         }
     }
 
-    let name = if cfg!(windows) {
-        "llama-server.exe"
+    let names: &[&str] = if cfg!(windows) {
+        &["llama-server.exe"]
     } else {
-        "llama-server"
+        &["llama-server", "cloak-rewriter-llama"]
     };
 
     if let Ok(exe) = std::env::current_exe()

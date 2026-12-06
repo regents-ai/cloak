@@ -6245,35 +6245,6 @@ pub fn set_linux_autostart_in(
     }
 }
 
-#[tauri::command]
-fn get_launch_at_login() -> Result<bool, AppError> {
-    #[cfg(target_os = "linux")]
-    {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
-        Ok(linux_autostart_desktop_path(xdg.as_deref(), &home).is_file())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(false)
-    }
-}
-
-#[tauri::command]
-fn set_launch_at_login(enabled: bool) -> Result<bool, AppError> {
-    #[cfg(target_os = "linux")]
-    {
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("regents-cloak"));
-        set_linux_autostart_in(xdg.as_deref(), &home, &exe, enabled)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Ok(enabled)
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn notify_linux_tripwire(prompt: &TripwirePromptEvent) {
     let summary = format!("Cloak Secret Tripwire — {}", prompt.app_name);
@@ -7181,8 +7152,7 @@ pub fn run() {
             cancel_gguf_download,
             set_free_memory,
             set_quick_bar_shortcut,
-            get_launch_at_login,
-            set_launch_at_login,
+            // Linux quickbar & runtime commands registered in login_item above.
             set_check_updates_automatically,
             set_unfiltered_local,
             download_unfiltered_adapter,

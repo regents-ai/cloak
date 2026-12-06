@@ -4326,14 +4326,6 @@ export const cloakIpc = {
       ? invoke("stop_zkapi_vm")
       : Promise.resolve(mock.stopZkapiVm()),
 
-  getLaunchAtLogin: (): Promise<boolean> =>
-    isTauriRuntime() ? invoke("get_launch_at_login") : Promise.resolve(false),
-
-  setLaunchAtLogin: (enabled: boolean): Promise<boolean> =>
-    isTauriRuntime()
-      ? invoke("set_launch_at_login", { enabled })
-      : Promise.resolve(enabled),
-
   onModelDownloadProgress: async (
     handler: (event: ModelDownloadProgressEvent) => void
   ): Promise<UnlistenFn> => {

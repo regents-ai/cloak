@@ -1,0 +1,286 @@
+[
+  {
+    "category": "color-picker/color-picker",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/color-picker/color-picker.png",
+    "name": "000.png",
+    "sha256": "6bf1f5431f1d071744d41be5f6b82e60f34a2ad81e910c7239c448b602a77112"
+  },
+  {
+    "category": "clock_tick",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-21935-A-38.wav",
+    "original": "https://freesound.org/s/21935/",
+    "name": "001.wav",
+    "sha256": "4d7ad80cf2733e2d9260061afbbdb0bd3d64cfcbc3df5c8a0258639716a7329d"
+  },
+  {
+    "category": "hosts-file-editor/facade",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/hosts-file-editor/facade.png",
+    "name": "002.png",
+    "sha256": "c7ff81ea6a697fc83e35610a1bde64b5e74073de28864e091a3ad32a9ff5d28c"
+  },
+  {
+    "category": "clock_tick",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-21934-A-38.wav",
+    "original": "https://freesound.org/s/21934/",
+    "name": "003.wav",
+    "sha256": "8d26e40e0e382b0d2d7f6dafcb132cfe703ee3f7f32780e878fdb5a1aaffcc28"
+  },
+  {
+    "category": "screen-ruler/screen-ruler",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/screen-ruler/screen-ruler.png",
+    "name": "004.png",
+    "sha256": "55941c25727069c300dc5edb26fb3158a5d870d33fcffbd00a38a66f165ece5d"
+  },
+  {
+    "category": "helicopter",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-181071-A-40.wav",
+    "original": "https://freesound.org/s/181071/",
+    "name": "005.wav",
+    "sha256": "5faf5c216d7573ba4f0a07c5495d3666925c5287b97752341661614ea68d87dd"
+  },
+  {
+    "category": "command-palette/gallery",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/command-palette/gallery.png",
+    "name": "006.png",
+    "sha256": "ad7e6c23544973ec9ff61980f020689d3b8a5a0f9e8d54c70437dd5e9319f301"
+  },
+  {
+    "category": "text-extractor/image-to-text",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/text-extractor/image-to-text.png",
+    "name": "007.png",
+    "sha256": "85785926357c4033c90114396dbeb78c64afa71feae24bfd8355353dd80ee79c"
+  },
+  {
+    "category": "sea_waves",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-28135-A-11.wav",
+    "original": "https://freesound.org/s/28135/",
+    "name": "008.wav",
+    "sha256": "4d04b84d490c4d9ab28a52c4c96d1b14c2f8b132fc4be38166197ae814920742"
+  },
+  {
+    "category": "file-explorer/file-explorer",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/file-explorer/file-explorer.png",
+    "name": "009.png",
+    "sha256": "79b2cdcfd55bff8da06ddda83ae086f62680c43ce168e226029ca8c9fb86cedf"
+  },
+  {
+    "category": "peek/peek",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/peek/peek.png",
+    "name": "010.png",
+    "sha256": "79993c2d8e23f9523469a651f2f35dfaefa98bf348b3f00e43528cea16db4163"
+  },
+  {
+    "category": "mouse-utilities/crosshairs",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/mouse-utilities/crosshairs.png",
+    "name": "011.png",
+    "sha256": "ab0baf6ecea9afb6b80982c7563af0cf4f42423953cf15288f83bfddef89f00a"
+  },
+  {
+    "category": "keyboard-manager/keyboard-remap-a-b",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/keyboard-manager/keyboard-remap-a-b.png",
+    "name": "012.png",
+    "sha256": "f9b9b9ea3db5591ba24f9f82d0009bdb52cbbbf6ff53d8ed02e544f60212a487"
+  },
+  {
+    "category": "rooster",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-26806-A-1.wav",
+    "original": "https://freesound.org/s/26806/",
+    "name": "013.wav",
+    "sha256": "9021db2a8218814e1f90957a179589c7f3167fd1f235f58019890064e23ee5be"
+  },
+  {
+    "category": "rain",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-21189-A-10.wav",
+    "original": "https://freesound.org/s/21189/",
+    "name": "014.wav",
+    "sha256": "5f15ab2d8f6ef9932909b1b75c8ac254cbea46c93b4b2f0f3542abdf09b9abc0"
+  },
+  {
+    "category": "crop-and-lock/crop-and-lock",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/crop-and-lock/crop-and-lock.png",
+    "name": "015.png",
+    "sha256": "4c8c5b4607dd59e2ddce82c5969c4d03e340a8ec459a31ef2aea3e9a67ccd484"
+  },
+  {
+    "category": "workspaces/workspaces_editor",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/workspaces/workspaces_editor.png",
+    "name": "016.png",
+    "sha256": "1f7f246858701b316041cdd739fb177be02ace26751f83a07e39be8310c51e9d"
+  },
+  {
+    "category": "crackling_fire",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-17565-A-12.wav",
+    "original": "https://freesound.org/s/17565/",
+    "name": "017.wav",
+    "sha256": "bf16e25363a2d5824c07e96dc05defcb87e1d9dcd47bfd241a9d25e01b411209"
+  },
+  {
+    "category": "shortcut-guide/shortcut-guide",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/shortcut-guide/shortcut-guide.png",
+    "name": "018.png",
+    "sha256": "db5badb063d5d0d552c8bcb1b9f3fb4c8c122eddbd8183991fbaa43b2578a069"
+  },
+  {
+    "category": "power-display/profiles",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/power-display/profiles.png",
+    "name": "019.png",
+    "sha256": "9ca2e9603148724768f102d4b570b9ed2c65e4aca6ce5c31bca47df44a3774a1"
+  },
+  {
+    "category": "chainsaw",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-116765-A-41.wav",
+    "original": "https://freesound.org/s/116765/",
+    "name": "020.wav",
+    "sha256": "1199ff6d4f5040bf20f06a441276bcd6448b1e1de4f098ce3e47d856ee97ce33"
+  },
+  {
+    "category": "quick-accent/keyboard-accent",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/quick-accent/keyboard-accent.png",
+    "name": "021.png",
+    "sha256": "aa3ab32b92e4ed11d2efd0765c0b2025324205e6888d91c41c5e7107cb890957"
+  },
+  {
+    "category": "general/settings-home",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/general/settings-home.png",
+    "name": "022.png",
+    "sha256": "ba351be0aeea107beccdc7bac1a10b9e8f034754dfae196318a81d618cad8ead"
+  },
+  {
+    "category": "rooster",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-27724-A-1.wav",
+    "original": "https://freesound.org/s/27724/",
+    "name": "023.wav",
+    "sha256": "3bb615f722d94caa848f64bf4da365fde52dc93a732b0d017d38fe9e1474649f"
+  },
+  {
+    "category": "always-on-top/always-on-top",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/always-on-top/always-on-top.png",
+    "name": "024.png",
+    "sha256": "2efd5baa30e7864d6c504a232a7e0959e9419173e88028546a24f9904c0fd3ea"
+  },
+  {
+    "category": "crying_baby",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-187207-A-20.wav",
+    "original": "https://freesound.org/s/187207/",
+    "name": "025.wav",
+    "sha256": "ddf5bf45f73bc73d1838bf0cb6af530584f324aef513112ee15c210e83ecbd6b"
+  },
+  {
+    "category": "sneezing",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-29680-A-21.wav",
+    "original": "https://freesound.org/s/29680/",
+    "name": "026.wav",
+    "sha256": "4c1cdb30db5fd43eb62c17c051efaf7dde38938c0449e6bfcfb998dba92cc443"
+  },
+  {
+    "category": "chainsaw",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-19898-A-41.wav",
+    "original": "https://freesound.org/s/19898/",
+    "name": "027.wav",
+    "sha256": "02afa3102978b5fb16f9c6237d90231abb74318873309600f01caf4776746944"
+  },
+  {
+    "category": "dog",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-110389-A-0.wav",
+    "original": "https://freesound.org/s/110389/",
+    "name": "028.wav",
+    "sha256": "4a18f3f834eb184b9f02595ac74c7de37ef8048a3da92f58f27018fec580b36a"
+  },
+  {
+    "category": "dog",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-100032-A-0.wav",
+    "original": "https://freesound.org/s/100032/",
+    "name": "029.wav",
+    "sha256": "f40a849a2375c8c63312a73dd2dd6c74007301fcc21b4be2ece29a642831e3d8"
+  },
+  {
+    "category": "sea_waves",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-39901-A-11.wav",
+    "original": "https://freesound.org/s/39901/",
+    "name": "030.wav",
+    "sha256": "b1e33d5fe73bc31317fa9fa4e70d0fcaf761346f8a908c89cec50c6c23f41603"
+  },
+  {
+    "category": "environment-variables/environment-variables",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/environment-variables/environment-variables.png",
+    "name": "031.png",
+    "sha256": "0aeceb62f91437ebd1439a66045df619ece8b01b4fae95e9e6af0a853351f419"
+  },
+  {
+    "category": "registry-preview/registrypreview",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/registry-preview/registrypreview.png",
+    "name": "032.png",
+    "sha256": "cbc556fa893798ee407c9500a76845f420bc55c5f02f0a62b449f2147946159b"
+  },
+  {
+    "category": "crackling_fire",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-17150-A-12.wav",
+    "original": "https://freesound.org/s/17150/",
+    "name": "033.wav",
+    "sha256": "3d278bc2034dfb83881491a8eec97de6f1239f0a5b8a7c02be46b5aab0a51609"
+  },
+  {
+    "category": "rain",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-17367-A-10.wav",
+    "original": "https://freesound.org/s/17367/",
+    "name": "034.wav",
+    "sha256": "d732acd2e0c7c40405968010f49f250740c86998fc416eff2ed5330fc8c89dea"
+  },
+  {
+    "category": "fancyzones/grideditor",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/fancyzones/grideditor.png",
+    "name": "035.png",
+    "sha256": "67eabfe0331573192cab86be7bd49b2047e0561ac580aee5d45ab30a27fcdab1"
+  },
+  {
+    "category": "advanced-paste/advanced-paste",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/advanced-paste/advanced-paste.png",
+    "name": "036.png",
+    "sha256": "2959886d25be1d6f707de4f1b3b54618ff4225b13ebb8419f79737606eba81fc"
+  },
+  {
+    "category": "file-locksmith/file-locksmith",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/file-locksmith/file-locksmith.png",
+    "name": "037.png",
+    "sha256": "1e3839472d423a470a6ce1df23096dc7be15312ca1a46d9d957c878adfa45f1c"
+  },
+  {
+    "category": "powerrename/rename",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/powerrename/rename.png",
+    "name": "038.png",
+    "sha256": "6fc73192430cefaee40969536381b6053e7af841fd998289dc9fed9b2b1b6589"
+  },
+  {
+    "category": "crying_baby",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-211527-A-20.wav",
+    "original": "https://freesound.org/s/211527/",
+    "name": "039.wav",
+    "sha256": "3cbcd59a0db21f0ed8c252c74ea1bc193117d2c13ed99821885c46c564010b3e"
+  },
+  {
+    "category": "image-resizer/image-resizer",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/image-resizer/image-resizer.png",
+    "name": "040.png",
+    "sha256": "f1eb02d52e651113d04a6d561c836e61a4546f39641eec8761dce3aea48135ed"
+  },
+  {
+    "category": "sneezing",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-26143-A-21.wav",
+    "original": "https://freesound.org/s/26143/",
+    "name": "041.wav",
+    "sha256": "8e32762c8c48e5414dbecc2979833748cb838ba476bac75d2a512262ef842eb0"
+  },
+  {
+    "category": "awake/awake-menu",
+    "url": "https://raw.githubusercontent.com/MicrosoftDocs/windows-dev-docs/a3812316d9d6678be4e526ffb4b1c4f3958d956d/hub/powertoys/images/awake/awake-menu.png",
+    "name": "042.png",
+    "sha256": "c1073649f727b0a186e6d4ae7476f50e996ab7df9c51473a971149af381f932a"
+  },
+  {
+    "category": "helicopter",
+    "url": "https://raw.githubusercontent.com/karolpiczak/ESC-50/33c8ce9eb2cf0b1c2f8bcf322eb349b6be34dbb6/audio/1-172649-A-40.wav",
+    "original": "https://freesound.org/s/172649/",
+    "name": "043.wav",
+    "sha256": "23ad50d792907e1caa894e6e31bb623938ae0417606b830b433da11ca2ecb2f4"
+  }
+]

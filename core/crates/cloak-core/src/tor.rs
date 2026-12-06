@@ -582,7 +582,7 @@ impl TorManager {
         }
 
         // Fail closed: `start` terminates Tor at once so no partially bootstrapped process lingers.
-        Err(if eof {
+        let err = if eof {
             TorError::ExitedEarly(
                 last_notice.unwrap_or_else(|| "process exited without reaching 100%".to_string()),
             )
@@ -1072,7 +1072,9 @@ mod tests {
             .with_unix_socket_dir(&sock_dir)
             .with_binary_override(Some(script))
             .with_bootstrap_timeout(Duration::from_secs(5));
-        let started = mgr.start().expect("mock tor with unix socket should bootstrap");
+        let started = mgr
+            .start(|_| Ok(()))
+            .expect("mock tor with unix socket should bootstrap");
         assert_eq!(started.state, TorState::Bootstrapped);
         assert_eq!(
             started.unix_socks_path.as_deref(),
