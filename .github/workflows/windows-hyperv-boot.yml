@@ -234,6 +234,7 @@ jobs:
             /windows/scripts/verify-clean-install.ps1
             /windows/scripts/verify-installed-guest.py
             /windows/scripts/verify-installed-run.ps1
+            /windows/scripts/verify-win11-job-object.ps1
             /windows/scripts/verify-installed-websites.py
             /windows/scripts/verify-uninstall.ps1
       - uses: actions/download-artifact@v4
@@ -266,6 +267,11 @@ jobs:
         run: |
           $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
           ./windows/scripts/verify-installed-run.ps1 -InstalledExecutable $install.installedExecutable -ProofDirectory proof/run
+      - name: Prove Windows Job Object kills child helpers on abrupt Cloak termination
+        shell: pwsh
+        run: |
+          $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
+          ./windows/scripts/verify-win11-job-object.ps1 -InstalledExecutable $install.installedExecutable -ProofDirectory proof/job-object
       - name: Uninstall Cloak and check its PATH entry went with it
         shell: pwsh
         run: ./windows/scripts/verify-uninstall.ps1 -Installation proof/installation.json -ProofDirectory proof/uninstall

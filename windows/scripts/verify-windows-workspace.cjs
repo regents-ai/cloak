@@ -89,7 +89,7 @@ async function launchInstalled(exe) {
     assert.ok(page, "The installed WebView2 workspace window must open");
     page.setDefaultTimeout(35000);
     tours.push(await skipTour(page));
-    return { app, page, close };
+    return { app, browser, page, close };
   } catch (error) {
     await close();
     throw error;
@@ -534,8 +534,14 @@ async function run(exe, proofDir) {
       getPage: page, record,
       restart: async () => { await current.close(); current = await launchInstalled(exe); },
     });
-    if (toolsError) throw toolsError;
     await verifyTrustProofsAndCli({ page, cloak, proofDir, record });
+    await require("./verify-win11-runtime-subsystems.cjs").verifyRuntimeSubsystems({
+      getPage: page,
+      getBrowser: () => current.browser,
+      restart: async () => { await current.close(); current = await launchInstalled(exe); },
+      proofDir,
+      record,
+    });
     // `cloak start` opens a closed Cloak in the tray and returns its answer. Under Local PC only that
     // answer is a refusal, so nothing else starts.
     await page().evaluate(() => window.__TAURI_INTERNALS__.invoke("set_security_profile", { profile: "localOnly" }));
@@ -556,6 +562,7 @@ async function run(exe, proofDir) {
       }
     }
     record("cloak start opened a closed Cloak in the tray, returned its answer and left it open");
+    if (toolsError) throw toolsError;
     proof.passed = true;
   } catch (error) {
     proof.error = error.message;
