@@ -337,7 +337,7 @@ impl SecretStore {
 }
 
 #[cfg(windows)]
-pub(crate) use windows_impl::current_user_sid_string;
+pub(crate) use windows_impl::{current_user_sid_string, runs_as_this_account};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -366,7 +366,9 @@ mod windows_impl {
         FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         MoveFileExW,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     use zeroize::Zeroize;
 
     use super::StorageError;
@@ -405,21 +407,24 @@ mod windows_impl {
         }
     }
 
-    fn process_user() -> io::Result<ProcessUser> {
+    struct HandleGuard(HANDLE);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// The account `process` runs as.
+    fn process_user(process: HANDLE) -> io::Result<ProcessUser> {
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
                 return Err(io::Error::last_os_error());
-            }
-            struct HandleGuard(HANDLE);
-            impl Drop for HandleGuard {
-                fn drop(&mut self) {
-                    if !self.0.is_null() {
-                        unsafe {
-                            CloseHandle(self.0);
-                        }
-                    }
-                }
             }
             let _guard = HandleGuard(token);
 
@@ -443,8 +448,20 @@ mod windows_impl {
         }
     }
 
+    /// Whether the process `pid` runs as the same account as this one.
+    pub(crate) fn runs_as_this_account(pid: u32) -> io::Result<bool> {
+        let this = process_user(unsafe { GetCurrentProcess() })?;
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let _guard = HandleGuard(process);
+        let that = process_user(process)?;
+        Ok(unsafe { EqualSid(this.sid(), that.sid()) } != 0)
+    }
+
     pub(crate) fn current_user_sid_string() -> io::Result<String> {
-        let user = process_user()?;
+        let user = process_user(unsafe { GetCurrentProcess() })?;
         unsafe {
             let mut text = ptr::null_mut();
             if ConvertSidToStringSidA(user.sid(), &mut text) == 0 {
@@ -460,7 +477,7 @@ mod windows_impl {
     }
 
     pub(super) fn set_private_dacl(path: &Path, is_dir: bool, hyperv_boot: bool) -> io::Result<()> {
-        let user = process_user()?;
+        let user = process_user(unsafe { GetCurrentProcess() })?;
         let user_sid = user.sid();
         unsafe {
             let ea = EXPLICIT_ACCESS_W {

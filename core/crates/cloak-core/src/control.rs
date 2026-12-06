@@ -338,6 +338,7 @@ mod pipe {
     use std::future::Future;
     use std::io;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
 
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use windows_sys::Win32::Foundation::LocalFree;
@@ -346,21 +347,25 @@ mod pipe {
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
     use super::{Command, ControlError, Response, serve_connection};
-    use crate::storage::current_user_sid_string;
+    use crate::storage::{current_user_sid_string, runs_as_this_account};
 
     /// One pipe per account: the pipe namespace is shared by every account on the PC.
     fn name(sid: &str) -> String {
         format!(r"\\.\pipe\sh.regents.cloak.control.{sid}")
     }
 
+    /// Opens the pipe, then confirms the program answering runs as this
+    /// account before anything is sent: the pipe's name is open to every
+    /// account, so another could make it first.
     pub(super) fn open() -> Result<std::fs::File, ControlError> {
         let sid = current_user_sid_string()
             .map_err(|error| ControlError::Failed(format!("cannot read this account: {error}")))?;
         let name = name(&sid);
         // Identification only: the pipe's owner may learn who is asking, never act as them.
-        std::fs::OpenOptions::new()
+        let pipe = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .security_qos_flags(SECURITY_IDENTIFICATION)
@@ -368,7 +373,22 @@ mod pipe {
             .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => ControlError::NotRunning,
                 _ => ControlError::Failed(format!("cannot reach {name}: {error}")),
-            })
+            })?;
+        let unconfirmed = |error: io::Error| {
+            ControlError::Failed(format!("cannot confirm who answered for Cloak: {error}"))
+        };
+        let mut server = 0;
+        // SAFETY: `pipe` is the open client end of a named pipe, and `server` is a u32 to write.
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server) } == 0 {
+            return Err(unconfirmed(io::Error::last_os_error()));
+        }
+        if !runs_as_this_account(server).map_err(unconfirmed)? {
+            return Err(ControlError::Failed(
+                "A program from another account answered in place of Cloak, so nothing was sent."
+                    .to_string(),
+            ));
+        }
+        Ok(pipe)
     }
 
     /// Keeps one instance waiting at all times, so the name never falls free
