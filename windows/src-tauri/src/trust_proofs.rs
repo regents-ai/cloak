@@ -1,1323 +1,1353 @@
-//! Verifiable Privacy & Trust/Proofs backend for Regents Cloak on Windows:
-//! 1. Live Hardware TEE & Hybrid Post-Quantum TLS Attestation (NEAR AI Intel TDX + NVIDIA GPU)
-//! 2. Build & Release Verification (executable SHA-256, Windows Authenticode check, embedded
-//!    Tauri updater public key fingerprint, on-disk sidecar SHA-256 hashes, PowerShell commands)
-//! 3. Repo-Checked Formal Specs (6 Everystate TLA+ models / 20 configs + 6 OpenShell Z3 checks)
-//!    clearly separated from live safeguards on this PC
-//! 4. zkAPI 30-Day Expiry Inspection & Honest Windows Toast Alert Test
-//! 5. Canonical Cross-Platform (`CloudReceiptBundle` schemaVersion 1) Redacted Audit Receipt
-//!    Exporter & On-Disk SHA-256 Integrity Verifier
+//! Trust & Proofs on Windows: the NEAR hardware checks that passed in this
+//! session, this copy's release facts, the zkAPI deposit expiry, and the redacted
+//! receipt of each cloud Chat turn, saved and checked byte for byte in the Mac's
+//! receipt format (`app/Sources/CloakChat/CloudReceiptBundle.swift`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
+use std::process::{Output, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use cloak_core::{TorState, VmState, storage};
-use cloak_door::{
-    NearAttestationProof, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
+use cloak_core::{CloakConfig, ProofFreshness, write_owner_only_atomically};
+use cloak_door::{NearAttestationProof, locate_near_sidecar};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+use tokio::sync::OnceCell;
+use uuid::Uuid;
 
-use crate::contract::{NearSignatureDto, NearSignedDto, SentRequestDto};
+use crate::contract::{NearSignatureDto, NearSignedDto, SecurityProfile, SentRequestDto};
 use crate::{AppError, CloakRuntime, DEFAULT_NEAR_MODEL};
 
-const MAX_SESSION_RECEIPTS: usize = 200;
-const TAURI_CONF_JSON: &str = include_str!("../tauri.conf.json");
+/// The Mac's `CloudReceiptBundle.redactionPolicy`, word for word.
+const REDACTION_POLICY: &str =
+    "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted.";
+/// The receipt format both apps write.
+const SCHEMA_VERSION: i64 = 1;
+/// The largest receipt file Cloak reads.
+const MAX_RECEIPT_FILE_BYTES: u64 = 25 * 1024 * 1024;
+/// How long one Windows PowerShell check may run before Cloak ends it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const POWERSHELL_LIMIT: Duration = Duration::from_secs(20);
 
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/regents-ai/cloak/releases";
-pub const WEBSITE_INSTALL_URL: &str = "https://regents.sh/cloak";
+// ---------------------------------------------------------------------------
+// Session facts
+// ---------------------------------------------------------------------------
 
-/// In-memory Trust & Proofs session state held inside `CloakRuntime`.
-#[derive(Debug, Default)]
-pub struct TrustSessionState {
-    pub last_near_attestation: Option<NearAttestationRecordDto>,
-    pub session_receipts: Vec<SessionCloudReceiptDto>,
+/// A NEAR hardware check that passed, and whether it went through Tor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassedCheck {
+    proof: NearAttestationProof,
+    via_tor: bool,
 }
 
-impl TrustSessionState {
-    pub fn record_near_proof(
-        &mut self,
-        model: &str,
-        proof: &NearAttestationProof,
-        via_tor: bool,
-    ) {
-        let key_fp: String = proof.model_key.chars().take(16).collect();
-        let tls_fp: String = proof.gateway_tls_key_sha256.chars().take(16).collect();
-        self.last_near_attestation = Some(NearAttestationRecordDto {
-            model: model.to_string(),
-            checked_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-            model_servers: proof.model_servers,
-            gpus: proof.gpus,
-            model_key_fingerprint: format!("{key_fp}…"),
-            gateway_tls_sha256: format!("{tls_fp}…"),
-            tls_protocol: proof.tls_protocol.clone(),
-            tls_key_exchange: proof.tls_key_exchange.clone(),
-            hybrid_pqc: proof.hybrid_pqc,
-            route_label: if via_tor { "Tor" } else { "Direct" }.to_string(),
-            summary: proof.summary(),
-        });
+impl PassedCheck {
+    fn checked_at(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(i64::try_from(self.proof.passed_at).ok()?, 0)
     }
 
-    pub fn record_sent_receipt(
-        &mut self,
-        request: SentRequestDto,
-        near_signature: Option<NearSignatureDto>,
-        restored_count: u32,
-    ) {
-        self.session_receipts
-            .retain(|existing| existing.request.turn_id != request.turn_id);
-        self.session_receipts.insert(
-            0,
-            SessionCloudReceiptDto {
-                request,
-                near_signature,
-                restored_count,
+    /// The Mac's `teeAttestation` for `model`, dated when the check passed.
+    fn attestation(&self, model: &str) -> Option<AttestationSummary> {
+        Some(AttestationSummary {
+            checked_at: ReceiptTime::new(self.checked_at()?),
+            is_hybrid_post_quantum_tls: self.proof.hybrid_pqc,
+            model_id: model.to_string(),
+            tls_key_exchange: self.proof.tls_key_exchange.clone(),
+            tls_protocol: self.proof.tls_protocol.clone(),
+        })
+    }
+
+    fn details(&self) -> Option<HardwareCheckDto> {
+        Some(HardwareCheckDto {
+            checked_at: self.checked_at()?,
+            model_servers: self.proof.model_servers,
+            gpus: self.proof.gpus,
+            tls_protocol: self.proof.tls_protocol.clone(),
+            tls_cipher_suite: self.proof.tls_cipher_suite.clone(),
+            tls_key_exchange: self.proof.tls_key_exchange.clone(),
+            post_quantum: self.proof.hybrid_pqc,
+            via_tor: self.via_tor,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct TrustSession {
+    checks: HashMap<String, PassedCheck>,
+    check_stop: Option<&'static str>,
+    receipts: Vec<ReceiptEntry>,
+}
+
+/// What Trust & Proofs knows in this session, as the Mac's `NearMode` keeps it:
+/// the hardware check that passed for each NEAR model, why the last one stopped,
+/// and the redacted receipt of each cloud Chat turn. Never holds a message's text.
+#[derive(Debug, Default)]
+pub struct TrustState {
+    session: Mutex<TrustSession>,
+    release: OnceCell<ReleaseDto>,
+}
+
+impl TrustState {
+    /// The facts, even after a panic elsewhere while they were held, so a check
+    /// that passed is never lost to a failed lock.
+    fn session(&self) -> MutexGuard<'_, TrustSession> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn check_passed(&self, model: &str, proof: &NearAttestationProof, via_tor: bool) {
+        let mut session = self.session();
+        session.checks.insert(
+            model.to_string(),
+            PassedCheck {
+                proof: proof.clone(),
+                via_tor,
             },
         );
-        if self.session_receipts.len() > MAX_SESSION_RECEIPTS {
-            self.session_receipts.truncate(MAX_SESSION_RECEIPTS);
+        session.check_stop = None;
+    }
+
+    /// Forgets the check for `model`, keeping why it stopped from the stop's `code`.
+    pub fn check_stopped(&self, model: &str, code: &str) {
+        let mut session = self.session();
+        session.checks.remove(model);
+        session.check_stop = Some(stop_reason(code));
+    }
+
+    /// Forgets every check, as the Mac does once the Security Profile turns NEAR off.
+    pub fn clear_checks(&self) {
+        let mut session = self.session();
+        session.checks.clear();
+        session.check_stop = None;
+    }
+
+    /// Keeps `entry`, replacing an earlier receipt of the same turn.
+    pub fn record_receipt(&self, entry: ReceiptEntry) {
+        let mut session = self.session();
+        session
+            .receipts
+            .retain(|kept| kept.receipt_id != entry.receipt_id);
+        session.receipts.push(entry);
+    }
+
+    fn receipt(&self, id: ReceiptId) -> Option<ReceiptEntry> {
+        self.session()
+            .receipts
+            .iter()
+            .find(|kept| kept.receipt_id == id)
+            .cloned()
+    }
+
+    fn view(&self, model: &str) -> (Option<PassedCheck>, Option<&'static str>, Vec<ReceiptEntry>) {
+        let session = self.session();
+        (
+            session.checks.get(model).cloned(),
+            session.check_stop,
+            session.receipts.clone(),
+        )
+    }
+}
+
+/// Whether a NEAR stop with this code ends the check that passed. The Mac drops
+/// its proof when the check itself fails or its helper can't be reached or read
+/// (`NearMode.swift`, `.fetch, .refused, .pin, .helper, .ended`), and keeps it when
+/// NEAR or the model answered.
+pub fn stop_drops_check(code: &str) -> bool {
+    matches!(
+        code,
+        "attestation_failed"
+            | "near_unreachable"
+            | "near_sidecar_missing"
+            | "near_sidecar_spawn_failed"
+            | "near_sidecar_io"
+            | "near_sidecar_empty"
+            | "near_timed_out"
+            | "invalid_upstream_response"
+    )
+}
+
+/// Why a hardware check stopped, in plain words. The Mac shows the helper's own
+/// text, which names its parts; the screen here says what happened instead.
+fn stop_reason(code: &str) -> &'static str {
+    match code {
+        "attestation_failed" => "NEAR's hardware proof didn't pass Cloak's check.",
+        "near_unreachable" | "tor_down" => "Cloak couldn't reach NEAR to check its hardware.",
+        "near_timed_out" => "NEAR didn't answer the hardware check in time.",
+        "near_sidecar_missing" => "The part of Cloak that checks NEAR is missing. Reinstall Cloak.",
+        "near_sidecar_spawn_failed"
+        | "near_sidecar_io"
+        | "near_sidecar_empty"
+        | "invalid_upstream_response" => {
+            "The part of Cloak that checks NEAR stopped before it finished."
+        }
+        _ => "The last hardware check didn't finish.",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Receipts in the Mac's format
+// ---------------------------------------------------------------------------
+
+/// A moment in a receipt: whole seconds in UTC, as the Mac's `.iso8601` dates
+/// are written, so `2026-12-05T20:00:00Z`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReceiptTime(DateTime<Utc>);
+
+impl ReceiptTime {
+    fn new(at: DateTime<Utc>) -> Self {
+        Self(at.trunc_subsecs(0))
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let bytes = text.as_bytes();
+        let shaped = bytes.len() == 20
+            && bytes.iter().enumerate().all(|(at, byte)| match at {
+                4 | 7 => *byte == b'-',
+                10 => *byte == b'T',
+                13 | 16 => *byte == b':',
+                19 => *byte == b'Z',
+                _ => byte.is_ascii_digit(),
+            });
+        if !shaped {
+            return None;
+        }
+        NaiveDateTime::parse_from_str(&text[..19], "%Y-%m-%dT%H:%M:%S")
+            .ok()
+            .map(|at| Self(at.and_utc()))
+    }
+}
+
+impl Serialize for ReceiptTime {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0.format("%Y-%m-%dT%H:%M:%SZ"))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReceiptTime {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("not a receipt time"))
+    }
+}
+
+/// A turn's number, written in capitals as the Mac writes a `UUID`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptId(Uuid);
+
+impl ReceiptId {
+    fn parse(text: &str) -> Option<Self> {
+        if text.len() != 36 {
+            return None;
+        }
+        Uuid::try_parse(text).ok().map(Self)
+    }
+}
+
+impl Serialize for ReceiptId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.hyphenated().encode_upper(&mut Uuid::encode_buffer()))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReceiptId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("not a receipt number"))
+    }
+}
+
+// Every receipt struct lists its fields in the order the Mac's `.sortedKeys` writes them.
+
+/// The Mac's `CloudReceiptBundle.BuildPosture`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildPosture {
+    #[serde(rename = "appleCDHash", skip_serializing_if = "Option::is_none")]
+    apple_cd_hash: Option<String>,
+    #[serde(rename = "appleTeamID", skip_serializing_if = "Option::is_none")]
+    apple_team_id: Option<String>,
+    #[serde(rename = "binarySHA256", skip_serializing_if = "Option::is_none")]
+    binary_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pq_key_fingerprint: Option<String>,
+    release: String,
+    security_profile: String,
+}
+
+impl BuildPosture {
+    fn windows(release: String, security_profile: &str, binary_sha256: Option<String>) -> Self {
+        Self {
+            apple_cd_hash: None,
+            apple_team_id: None,
+            binary_sha256,
+            pq_key_fingerprint: None,
+            release,
+            security_profile: security_profile.to_string(),
         }
     }
+}
 
-    pub fn clear_sensitive_state(&mut self) {
-        self.last_near_attestation = None;
+/// The Mac's `CloudReceiptBundle.AttestationSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttestationSummary {
+    checked_at: ReceiptTime,
+    #[serde(rename = "isHybridPostQuantumTLS")]
+    is_hybrid_post_quantum_tls: bool,
+    #[serde(rename = "modelID")]
+    model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_key_exchange: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_protocol: Option<String>,
+}
+
+/// The Mac's `CloudReceiptBundle.SignatureSummary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signing_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signing_algo: Option<String>,
+    verified: bool,
+}
+
+impl From<&NearSignatureDto> for SignatureSummary {
+    fn from(signature: &NearSignatureDto) -> Self {
+        let verified = |kind: &str, signed: &NearSignedDto| Self {
+            chat_id: Some(signed.completion.clone()),
+            kind: kind.to_string(),
+            request_hash: Some(signed.request_hash.clone()),
+            response_hash: Some(signed.response_hash.clone()),
+            signing_address: Some(signed.signer_key.clone()),
+            signing_algo: Some(signed.algorithm.clone()),
+            verified: true,
+        };
+        let unverified = |chat_id: Option<String>| Self {
+            chat_id,
+            kind: "unverified".to_string(),
+            request_hash: None,
+            response_hash: None,
+            signing_address: None,
+            signing_algo: None,
+            verified: false,
+        };
+        match signature {
+            NearSignatureDto::ModelVerified(signed) => verified("provider_tee", signed),
+            NearSignatureDto::GatewayVerified(signed) => verified("gateway", signed),
+            NearSignatureDto::Unavailable { completion } => unverified(completion.clone()),
+            NearSignatureDto::InvalidBlocked | NearSignatureDto::UnavailableBlocked => {
+                unverified(None)
+            }
+        }
     }
 }
 
+/// The Mac's `CloudReceiptBundle.Entry`: what one cloud turn sent and where,
+/// with a digest of the message as sent, never its text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NearAttestationRecordDto {
-    pub model: String,
-    pub checked_at: String,
-    pub model_servers: usize,
-    pub gpus: usize,
-    pub model_key_fingerprint: String,
-    pub gateway_tls_sha256: String,
-    pub tls_protocol: Option<String>,
-    pub tls_key_exchange: Option<String>,
-    pub hybrid_pqc: bool,
-    pub route_label: String,
-    pub summary: String,
+pub struct ReceiptEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    degraded_notice: Option<String>,
+    destination: String,
+    model_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    near_signature: Option<SignatureSummary>,
+    #[serde(rename = "outgoingTextSHA256")]
+    outgoing_text_sha256: String,
+    prior_turn_count: i64,
+    provider_name: String,
+    #[serde(rename = "receiptID")]
+    receipt_id: ReceiptId,
+    replaced_kinds: Vec<String>,
+    replacement_count: i64,
+    restored_placeholder_count: i64,
+    rewritten_locally: bool,
+    sent_at: ReceiptTime,
+    spending_detail: String,
+    spending_method: String,
+    transport: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl ReceiptEntry {
+    /// The receipt of the cloud turn `sent` describes, with `restored` masked
+    /// details put back into its reply. Windows Chat has no local rewriter.
+    pub fn from_sent(
+        sent: &SentRequestDto,
+        signature: Option<&NearSignatureDto>,
+        restored: u32,
+    ) -> Result<Self, AppError> {
+        let unreadable =
+            || AppError::InvalidInput("Cloak couldn't read this turn's details.".to_string());
+        let receipt_id = ReceiptId::parse(&sent.turn_id).ok_or_else(unreadable)?;
+        let sent_at = ReceiptTime::parse(&sent.sent_at).ok_or_else(unreadable)?;
+        let mut replaced_kinds = sent.masked_kinds.clone();
+        replaced_kinds.sort();
+        replaced_kinds.dedup();
+        Ok(Self {
+            degraded_notice: None,
+            destination: sent.destination.clone(),
+            model_name: sent.model.clone(),
+            near_signature: signature.map(SignatureSummary::from),
+            outgoing_text_sha256: sha256_hex(sent.message.as_bytes()),
+            prior_turn_count: i64::from(sent.earlier_messages / 2),
+            provider_name: sent.route.display_name().to_string(),
+            receipt_id,
+            replaced_kinds,
+            replacement_count: i64::from(sent.masked_count),
+            restored_placeholder_count: i64::from(restored),
+            rewritten_locally: false,
+            sent_at,
+            spending_detail: sent.spending_detail.clone(),
+            spending_method: sent.spending_method.clone(),
+            transport: if sent.via_tor { "Tor" } else { "Direct HTTPS" }.to_string(),
+        })
+    }
+}
+
+/// The Mac's `CloudReceiptBundle` as a file holds it.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HardwareTrustDto {
-    pub allows_near: bool,
-    pub profile_title: String,
-    pub selected_model: String,
-    pub near_tor: bool,
-    pub tor_running: bool,
-    pub near_require_signature: bool,
-    pub near_sidecar_available: bool,
-    pub proof_age_secs: u64,
-    pub last_proof: Option<NearAttestationRecordDto>,
+struct ReceiptBundle {
+    build: BuildPosture,
+    #[serde(rename = "bundleSHA256")]
+    bundle_sha256: String,
+    entries: Vec<ReceiptEntry>,
+    exported_at: ReceiptTime,
+    redaction_policy: String,
+    schema_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tee_attestation: Option<AttestationSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl ReceiptBundle {
+    fn payload(&self) -> CanonicalPayload<'_> {
+        CanonicalPayload {
+            build: &self.build,
+            entries: &self.entries,
+            exported_at: self.exported_at,
+            schema_version: self.schema_version,
+            tee_attestation: self.tee_attestation.as_ref(),
+        }
+    }
+}
+
+/// What the Mac's `computeDigest` hashes: the bundle without its policy and
+/// digest, as compact JSON with sorted keys and unescaped slashes.
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CodeSignaturePostureDto {
-    /// One of `"signed_valid"`, `"unsigned"`, `"invalid"`, `"dev_unverified"`.
-    pub status: String,
-    pub pill_label: String,
-    pub signer: Option<String>,
-    pub thumbprint: Option<String>,
-    pub detail: String,
+struct CanonicalPayload<'a> {
+    build: &'a BuildPosture,
+    entries: &'a [ReceiptEntry],
+    exported_at: ReceiptTime,
+    schema_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tee_attestation: Option<&'a AttestationSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl CanonicalPayload<'_> {
+    fn digest(&self) -> serde_json::Result<String> {
+        Ok(sha256_hex(&serde_json::to_vec(self)?))
+    }
+}
+
+/// Writes JSON as the Mac's `JSONEncoder` `.prettyPrinted` does: two-space
+/// indents, `" : "` between a key and its value, and a blank line inside an
+/// empty list.
+#[derive(Default)]
+struct MacPretty {
+    depth: usize,
+    has_value: bool,
+}
+
+impl MacPretty {
+    fn open<W: ?Sized + io::Write>(&mut self, writer: &mut W, bracket: &[u8]) -> io::Result<()> {
+        self.depth += 1;
+        self.has_value = false;
+        writer.write_all(bracket)
+    }
+
+    fn close<W: ?Sized + io::Write>(&mut self, writer: &mut W, bracket: &[u8]) -> io::Result<()> {
+        self.depth -= 1;
+        if !self.has_value {
+            writer.write_all(b"\n")?;
+        }
+        writer.write_all(b"\n")?;
+        self.indent(writer)?;
+        writer.write_all(bracket)
+    }
+
+    fn item<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+        writer.write_all(if first { b"\n" } else { b",\n" })?;
+        self.indent(writer)
+    }
+
+    fn indent<W: ?Sized + io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        (0..self.depth).try_for_each(|_| writer.write_all(b"  "))
+    }
+}
+
+impl serde_json::ser::Formatter for MacPretty {
+    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.open(writer, b"[")
+    }
+
+    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.close(writer, b"]")
+    }
+
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.item(writer, first)
+    }
+
+    fn end_array_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
+    }
+
+    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.open(writer, b"{")
+    }
+
+    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.close(writer, b"}")
+    }
+
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.item(writer, first)
+    }
+
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        writer.write_all(b" : ")
+    }
+
+    fn end_object_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
+    }
+}
+
+fn mac_pretty(bundle: &ReceiptBundle) -> serde_json::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut bytes, MacPretty::default());
+    bundle.serialize(&mut serializer)?;
+    Ok(bytes)
+}
+
+/// A receipt file ready to save.
+#[derive(Debug)]
+struct SavedReceipts {
+    bytes: Vec<u8>,
+    digest: String,
+    entry_count: usize,
+}
+
+/// Builds a receipt file as the Mac's `CloudReceiptBundleExporter` does: entries
+/// newest first, the digest over the canonical payload, written `.prettyPrinted`.
+fn receipt_bundle(
+    mut entries: Vec<ReceiptEntry>,
+    build: BuildPosture,
+    tee_attestation: Option<AttestationSummary>,
+    exported_at: DateTime<Utc>,
+) -> serde_json::Result<SavedReceipts> {
+    entries.sort_by(|a, b| b.sent_at.cmp(&a.sent_at));
+    let exported_at = ReceiptTime::new(exported_at);
+    let digest = CanonicalPayload {
+        build: &build,
+        entries: &entries,
+        exported_at,
+        schema_version: SCHEMA_VERSION,
+        tee_attestation: tee_attestation.as_ref(),
+    }
+    .digest()?;
+    let bundle = ReceiptBundle {
+        build,
+        bundle_sha256: digest.clone(),
+        entries,
+        exported_at,
+        redaction_policy: REDACTION_POLICY.to_string(),
+        schema_version: SCHEMA_VERSION,
+        tee_attestation,
+    };
+    Ok(SavedReceipts {
+        bytes: mac_pretty(&bundle)?,
+        digest,
+        entry_count: bundle.entries.len(),
+    })
+}
+
+/// What checking a receipt file found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ReceiptCheck {
+    /// The digest matches what the file holds.
+    Intact {
+        entry_count: usize,
+        release: String,
+        bundle_sha256: String,
+    },
+    /// The file changed after it was saved.
+    Altered,
+    /// A receipt format this copy of Cloak doesn't know.
+    Unsupported,
+    /// Not a receipt file, or one Cloak couldn't open.
+    Unreadable,
+    TooLarge,
+}
+
+fn check_receipt_bytes(bytes: &[u8]) -> ReceiptCheck {
+    let Ok(bundle) = serde_json::from_slice::<ReceiptBundle>(bytes) else {
+        return ReceiptCheck::Unreadable;
+    };
+    if bundle.schema_version != SCHEMA_VERSION {
+        return ReceiptCheck::Unsupported;
+    }
+    let digest = bundle.payload().digest();
+    match digest {
+        Ok(digest) if digest == bundle.bundle_sha256 => ReceiptCheck::Intact {
+            entry_count: bundle.entries.len(),
+            release: bundle.build.release,
+            bundle_sha256: bundle.bundle_sha256,
+        },
+        _ => ReceiptCheck::Altered,
+    }
+}
+
+/// Reads at most `cap` bytes; `None` when there are more.
+fn read_capped(reader: impl Read, cap: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    reader.take(cap + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
+
+fn check_receipt_file(path: &Path) -> ReceiptCheck {
+    match File::open(path).and_then(|file| read_capped(file, MAX_RECEIPT_FILE_BYTES)) {
+        Ok(Some(bytes)) => check_receipt_bytes(&bytes),
+        Ok(None) => ReceiptCheck::TooLarge,
+        Err(_) => ReceiptCheck::Unreadable,
+    }
+}
+
+/// The receipt of one Chat turn: the one kept when it was sent, or one built
+/// from its details when nothing masked could have come back in the reply.
+fn chat_receipt(
+    state: &TrustState,
+    request: &SentRequestDto,
+    signature: Option<&NearSignatureDto>,
+) -> Result<ReceiptEntry, AppError> {
+    let id = ReceiptId::parse(&request.turn_id).ok_or_else(|| {
+        AppError::InvalidInput("Cloak couldn't read this turn's details.".to_string())
+    })?;
+    if let Some(kept) = state.receipt(id) {
+        return Ok(kept);
+    }
+    if request.masked_count > 0 {
+        return Err(AppError::NotFound(
+            "Cloak can't rebuild this receipt after a restart, because it no longer knows how many masked details came back in the reply."
+                .to_string(),
+        ));
+    }
+    ReceiptEntry::from_sent(request, signature, 0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+// ---------------------------------------------------------------------------
+// The screen
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BundledBinaryCheckDto {
-    pub name: String,
-    pub present: bool,
-    pub path: Option<String>,
-    pub sha256: Option<String>,
-    pub detail: String,
+pub struct HardwareCheckDto {
+    checked_at: DateTime<Utc>,
+    model_servers: usize,
+    gpus: usize,
+    tls_protocol: Option<String>,
+    tls_cipher_suite: Option<String>,
+    tls_key_exchange: Option<String>,
+    post_quantum: bool,
+    via_tor: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareDto {
+    allows_near: bool,
+    model: String,
+    near_tor: bool,
+    tor_running: bool,
+    helper_installed: bool,
+    require_signature: bool,
+    freshness: ProofFreshness,
+    /// The check that passed for `model` in this session.
+    check: Option<HardwareCheckDto>,
+    /// Why the last check stopped, until one passes.
+    check_stop: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignatureStatus {
+    Signed,
+    Unsigned,
+    Altered,
+    Untrusted,
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSignatureDto {
+    status: SignatureStatus,
+    detail: String,
+    signer: Option<String>,
+    thumbprint: Option<String>,
+}
+
+impl CodeSignatureDto {
+    fn unverified(detail: String) -> Self {
+        Self {
+            status: SignatureStatus::Unverified,
+            detail,
+            signer: None,
+            thumbprint: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerificationCommandDto {
-    pub label: String,
-    pub command: String,
+    label: &'static str,
+    command: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReleaseTrustDto {
-    pub version: String,
-    pub platform: String,
-    pub executable_path: String,
-    pub binary_sha256: Option<String>,
-    pub code_signature: CodeSignaturePostureDto,
-    pub updater_key_fingerprint: Option<String>,
-    pub pq_key_fingerprint: Option<String>,
-    pub bundled_binaries: Vec<BundledBinaryCheckDto>,
-    pub verification_commands: Vec<VerificationCommandDto>,
-    pub github_releases_url: String,
-    pub website_install_url: String,
+pub struct ReleaseDto {
+    version: String,
+    binary_sha256: Option<String>,
+    signature: CodeSignatureDto,
+    /// The minisign key ID updates must be signed with.
+    update_key_id: Option<String>,
+    commands: Vec<VerificationCommandDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FormalSpecDto {
-    pub id: String,
-    pub name: String,
-    pub engine: String,
-    pub mapped_code: String,
-    pub invariants: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ExpiryDto {
+    /// The Security Profile doesn't allow zkAPI.
+    Off,
+    /// The Sealed VM isn't running, so the deposit can't be read.
+    NotRunning,
+    NoDeposit,
+    Deposit {
+        expires_at: DateTime<Utc>,
+    },
+    Unreadable {
+        reason: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveSafeguardsDto {
-    pub firewall_level: String,
-    pub block_secrets: bool,
-    pub mask_entities: bool,
-    pub neural_pii: bool,
-    pub vm_state: String,
-    pub vm_summary: String,
-    pub tor_state: String,
-    pub tor_bootstrap_percent: u8,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FormalTrustDto {
-    pub tla_model_count: usize,
-    pub tla_config_count: usize,
-    pub conformance_check_count: usize,
-    pub z3_evaluated_count: usize,
-    pub z3_unsupported_count: usize,
-    pub z3_summary_note: String,
-    pub scope_disclaimer: String,
-    pub state_machines: Vec<FormalSpecDto>,
-    pub containment_policies: Vec<FormalSpecDto>,
-    pub live_safeguards: LiveSafeguardsDto,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExpiryReminderDto {
-    pub id: String,
-    pub label: String,
-    pub fire_at: String,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExpiryTrustDto {
-    pub allows_zkapi: bool,
-    pub vm_running: bool,
-    pub deposit_expires_at: Option<String>,
-    pub reminders: Vec<ExpiryReminderDto>,
-    pub background_alerts_supported: bool,
-    pub auto_withdraw_supported: bool,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionCloudReceiptDto {
-    pub request: SentRequestDto,
-    pub near_signature: Option<NearSignatureDto>,
-    pub restored_count: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustProofsSnapshotDto {
-    pub profile_title: String,
-    pub security_profile: String,
-    pub hardware: HardwareTrustDto,
-    pub release: ReleaseTrustDto,
-    pub formal: FormalTrustDto,
-    pub expiry: ExpiryTrustDto,
-    pub receipts: Vec<SessionCloudReceiptDto>,
+    profile: SecurityProfile,
+    hardware: HardwareDto,
+    release: ReleaseDto,
+    expiry: ExpiryDto,
+    /// Newest first.
+    receipts: Vec<ReceiptEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportTrustBundleResultDto {
-    pub file_name: String,
-    pub bundle_sha256: String,
-    pub entry_count: usize,
+    file_name: String,
+    bundle_sha256: String,
+    entry_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyReceiptBundleResultDto {
-    pub file_name: String,
-    pub valid: bool,
-    pub digest_matches: bool,
-    pub unsupported_schema_version: bool,
-    pub schema_version: Option<u64>,
-    pub release: Option<String>,
-    pub entry_count: usize,
-    pub verified_signature_count: usize,
-    pub bundle_sha256: Option<String>,
-    pub error: Option<String>,
+    file_name: String,
+    #[serde(flatten)]
+    check: ReceiptCheck,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExpiryTestAlertResultDto {
-    pub ok: bool,
-    pub message: String,
+    ok: bool,
+    message: String,
 }
 
-// ---------------------------------------------------------------------------
-// Formal Verification Catalog (mirrors `formal/check.py` & Mac `CloudReceiptBundle.swift`)
-// ---------------------------------------------------------------------------
+fn selected_near_model(cfg: &CloakConfig) -> String {
+    cfg.chat_models
+        .get(&cloak_core::DoorRoute::Near)
+        .filter(|model| !model.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string())
+}
 
-pub fn formal_catalog(live_safeguards: LiveSafeguardsDto) -> FormalTrustDto {
-    let state_machines = vec![
-        FormalSpecDto {
-            id: "ModeIsolation".to_string(),
-            name: "ModeIsolation.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "SecurityProfile · LocalContext".to_string(),
-            invariants: vec![
-                "ModeLockedAfterFirstTurn".to_string(),
-                "NoLocalAccessToCloud".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "CloakDoorFailClosed".to_string(),
-            name: "CloakDoorFailClosed.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "cloak-door · PrivacyShield".to_string(),
-            invariants: vec![
-                "NoSecretLeakOrSpend".to_string(),
-                "NoRawFallbackOnRewriterError".to_string(),
-                "NeuralPiiFailClosed".to_string(),
-                "NoAliasRestoreInToolArgs".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "ZkApiExpiryGuard".to_string(),
-            name: "ZkApiExpiryGuard.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "CloakChat/ExpiryGuard.swift · guest/pay".to_string(),
-            invariants: vec![
-                "NoGasShortfallFreeze".to_string(),
-                "NoWithdrawWhileTurnActive".to_string(),
-                "NoActiveEscrowWhenWithdrawn".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "TempoChannel".to_string(),
-            name: "TempoChannel.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "guest/sender · mpp 0.20.0".to_string(),
-            invariants: vec![
-                "WithinDeposit".to_string(),
-                "SingleSettlement".to_string(),
-                "GracePeriodRespected".to_string(),
-                "NoSpendAfterClose".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "SessionHistoryIsolation".to_string(),
-            name: "SessionHistoryIsolation.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "guest/runner · cloak-session-guard.ts".to_string(),
-            invariants: vec![
-                "NoRawSecretInSessionStore".to_string(),
-                "NoEncodedRedactionBypass".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "GuestFilesystemIsolation".to_string(),
-            name: "GuestFilesystemIsolation.tla".to_string(),
-            engine: "Everystate TLA+".to_string(),
-            mapped_code: "reference/wrapper/sandbox · guest/image/init · guest/runner/main.go"
-                .to_string(),
-            invariants: vec![
-                "WrapperReadOnlyPreserved".to_string(),
-                "PayDiskIsolatedFromSandbox".to_string(),
-                "NoSymlinkEscapeToProtectedPath".to_string(),
-            ],
-        },
-    ];
+#[derive(Deserialize)]
+struct DepositView {
+    wallet: WalletView,
+}
 
-    let containment_policies = vec![
-        FormalSpecDto {
-            id: "GuestBoundaryZ3".to_string(),
-            name: "cloak-guest-boundary.yaml (4 Z3 checks)".to_string(),
-            engine: "OpenShell Z3 SMT".to_string(),
-            mapped_code: "guest/image/init · guest/runner/main.go · reference/wrapper/sandbox"
-                .to_string(),
-            invariants: vec![
-                "ValidCandidateWithinBoundary".to_string(),
-                "UnsafeEgressExceedsBoundary".to_string(),
-                "UnsafeL4ExfilExceedsBoundary".to_string(),
-                "UnsafeRootExceedsBoundary".to_string(),
-            ],
-        },
-        FormalSpecDto {
-            id: "GuestReadOnlyBoundaryZ3".to_string(),
-            name: "cloak-guest-readonly-boundary.yaml (2 Z3 filesystem checks)".to_string(),
-            engine: "OpenShell Z3 SMT".to_string(),
-            mapped_code: "reference/wrapper/sandbox · guest/image/init (read_write: [])"
-                .to_string(),
-            invariants: vec![
-                "UnsafeWrapperWriteExceedsBoundary".to_string(),
-                "UnsafePayDiskWriteExceedsBoundary".to_string(),
-            ],
-        },
-    ];
+#[derive(Deserialize)]
+struct WalletView {
+    note: Option<WalletNote>,
+}
 
-    FormalTrustDto {
-        tla_model_count: state_machines.len(),
-        tla_config_count: 20,
-        conformance_check_count: 18,
-        z3_evaluated_count: 6,
-        z3_unsupported_count: 0,
-        z3_summary_note: "6 OpenShell Z3 checks pass in repo CI with zero unsupported outcomes: 4 against cloak-guest-boundary.yaml (valid candidate + network/L4/root rejections) and 2 read-only filesystem write-denial checks against cloak-guest-readonly-boundary.yaml (/opt/cloak/wrapper and /var/lib/cloak-pay). Writable /workspace + /tmp isolation with symlink canonicalization is modeled in GuestFilesystemIsolation.tla.".to_string(),
-        scope_disclaimer: "These Everystate TLA+ and OpenShell Z3 specs are verified in the repository's formal/ suite before release, not executed inside this app at runtime. Bounded checks verify stated invariants inside each spec's bounds; they do not prove the entire implementation bug-free or replace an independent security audit.".to_string(),
-        state_machines,
-        containment_policies,
-        live_safeguards,
+#[derive(Deserialize)]
+struct WalletNote {
+    expiry_ts: i64,
+}
+
+/// The expiry in the Sealed VM's deposit view (`guest/pay`, `{"wallet":{"note":{"expiry_ts":…}}}`).
+fn expiry_from_view(view: serde_json::Value) -> ExpiryDto {
+    let unreadable = || ExpiryDto::Unreadable {
+        reason: "Cloak couldn't read the deposit details.".to_string(),
+    };
+    match serde_json::from_value::<DepositView>(view) {
+        Ok(DepositView {
+            wallet: WalletView { note: None },
+        }) => ExpiryDto::NoDeposit,
+        Ok(DepositView {
+            wallet: WalletView { note: Some(note) },
+        }) => DateTime::from_timestamp(note.expiry_ts, 0)
+            .map_or_else(unreadable, |expires_at| ExpiryDto::Deposit { expires_at }),
+        Err(_) => unreadable(),
     }
 }
 
-// ---------------------------------------------------------------------------
-// On-Disk Build, Signature & Sidecar Inspection
-// ---------------------------------------------------------------------------
-
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+async fn deposit_expiry(runtime: &CloakRuntime, allows_zkapi: bool) -> ExpiryDto {
+    if !allows_zkapi {
+        return ExpiryDto::Off;
     }
-    Ok(hex_lower(&hasher.finalize()))
+    let Some(zkapi) = runtime.current_zkapi_client() else {
+        return ExpiryDto::NotRunning;
+    };
+    match zkapi.view_deposit(false).await {
+        Ok(view) => expiry_from_view(view),
+        Err(failure) => ExpiryDto::Unreadable {
+            reason: failure.message,
+        },
+    }
 }
 
-pub fn sha256_bytes(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
+/// This copy's release facts. They can't change while it runs, so they are read once.
+async fn release_facts(app: &AppHandle) -> ReleaseDto {
+    let version = app.package_info().version.to_string();
+    let update_key_id = update_key_id(app);
+    let Ok(exe) = std::env::current_exe() else {
+        return ReleaseDto {
+            version,
+            binary_sha256: None,
+            signature: CodeSignatureDto::unverified(
+                "Cloak couldn't find its own program file.".to_string(),
+            ),
+            update_key_id,
+            commands: Vec::new(),
+        };
+    };
+    let hashed = exe.clone();
+    let binary_sha256 = tokio::task::spawn_blocking(move || sha256_file(&hashed))
+        .await
+        .ok()
+        .and_then(Result::ok);
+    let signature = code_signature(&exe).await;
+    let commands = verification_commands(&version, &exe);
+    ReleaseDto {
+        version,
+        binary_sha256,
+        signature,
+        update_key_id,
+        commands,
+    }
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn embedded_updater_key_fingerprint() -> Option<String> {
-    let parsed: Value = serde_json::from_str(TAURI_CONF_JSON).ok()?;
-    let pubkey = parsed
-        .get("plugins")?
+fn update_key_id(app: &AppHandle) -> Option<String> {
+    let pubkey = app
+        .config()
+        .plugins
+        .0
         .get("updater")?
         .get("pubkey")?
-        .as_str()?
-        .trim();
-    if pubkey.is_empty() {
-        return None;
-    }
-    Some(sha256_bytes(pubkey.as_bytes()))
+        .as_str()?;
+    minisign_key_id(pubkey)
 }
 
-pub fn build_verification_commands(
-    version: &str,
-    exe_path: &str,
-    platform: &str,
-) -> Vec<VerificationCommandDto> {
-    if platform == "windows" {
-        let installer = format!("$HOME\\Downloads\\Regents Cloak_{version}_x64-setup.exe");
-        vec![
-            VerificationCommandDto {
-                label: "App fingerprint (PowerShell)".to_string(),
-                command: format!("Get-FileHash -Algorithm SHA256 \"{exe_path}\""),
-            },
-            VerificationCommandDto {
-                label: "Installer fingerprint".to_string(),
-                command: format!("Get-FileHash -Algorithm SHA256 \"{installer}\""),
-            },
-            VerificationCommandDto {
-                label: "Authenticode signature".to_string(),
-                command: format!(
-                    "Get-AuthenticodeSignature \"{exe_path}\" | Format-List Status, SignerCertificate, TimeStamperCertificate"
-                ),
-            },
-            VerificationCommandDto {
-                label: "Installer signature".to_string(),
-                command: format!(
-                    "Get-AuthenticodeSignature \"{installer}\" | Format-List Status, SignerCertificate"
-                ),
-            },
-        ]
-    } else {
-        vec![VerificationCommandDto {
-            label: "Binary fingerprint".to_string(),
-            command: format!("shasum -a 256 \"{exe_path}\""),
-        }]
+/// The key ID of a minisign public key as Tauri keeps it (the key file's text
+/// in base64): the eight bytes after `Ed` on the key line, as minisign prints them.
+fn minisign_key_id(pubkey: &str) -> Option<String> {
+    let text = String::from_utf8(base64_decode(pubkey)?).ok()?;
+    let key = base64_decode(text.lines().nth(1)?)?;
+    if key.len() != 42 || !key.starts_with(b"Ed") {
+        return None;
     }
+    Some(
+        key[2..10]
+            .iter()
+            .rev()
+            .map(|byte| format!("{byte:02X}"))
+            .collect(),
+    )
+}
+
+/// Standard base64 with optional padding.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for char in text.trim().trim_end_matches('=').bytes() {
+        let value = match char {
+            b'A'..=b'Z' => char - b'A',
+            b'a'..=b'z' => char - b'a' + 26,
+            b'0'..=b'9' => char - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(bytes)
+}
+
+/// Commands that check this copy, and the installer in Downloads, without Cloak.
+fn verification_commands(version: &str, exe: &Path) -> Vec<VerificationCommandDto> {
+    let app = powershell_literal(&exe.to_string_lossy());
+    let installer = format!("\"$HOME\\Downloads\\Regents Cloak_{version}_x64-setup.exe\"");
+    let fingerprint = |path: &str| format!("Get-FileHash -Algorithm SHA256 -LiteralPath {path}");
+    let signature = |path: &str| {
+        format!(
+            "Get-AuthenticodeSignature -LiteralPath {path} | Format-List Status, SignerCertificate"
+        )
+    };
+    vec![
+        VerificationCommandDto {
+            label: "App fingerprint",
+            command: fingerprint(&app),
+        },
+        VerificationCommandDto {
+            label: "App signature",
+            command: signature(&app),
+        },
+        VerificationCommandDto {
+            label: "Installer fingerprint",
+            command: fingerprint(&installer),
+        },
+        VerificationCommandDto {
+            label: "Installer signature",
+            command: signature(&installer),
+        },
+    ]
+}
+
+/// `text` as a PowerShell single-quoted string, which expands nothing.
+fn powershell_literal(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for char in text.chars() {
+        if matches!(
+            char,
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}'
+        ) {
+            quoted.push(char);
+        }
+        quoted.push(char);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+// ---------------------------------------------------------------------------
+// Windows checks
+// ---------------------------------------------------------------------------
+
+/// Runs `command` with no input, collecting what it writes, and ends it once
+/// `limit` passes.
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn run_bounded(
+    mut command: tokio::process::Command,
+    limit: Duration,
+) -> Result<Output, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|_| "Windows PowerShell didn't start.".to_string())?;
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(_)) => Err("Windows PowerShell stopped answering.".to_string()),
+        Err(_) => Err(format!(
+            "Windows PowerShell didn't answer within {} seconds.",
+            limit.as_secs()
+        )),
+    }
+}
+
+/// Runs a fixed `script` in a hidden Windows PowerShell. Nothing from outside is
+/// put into a script: the one file it may check arrives in `CLOAK_VERIFY_TARGET`.
+#[cfg(windows)]
+async fn run_powershell(script: &'static str, target: Option<&Path>) -> Result<String, String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = tokio::process::Command::new(crate::workspace_voice::system_powershell()?);
+    command
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(target) = target {
+        command.env("CLOAK_VERIFY_TARGET", target);
+    }
+    let output = run_bounded(command, POWERSHELL_LIMIT).await?;
+    if !output.status.success() {
+        return Err("Windows PowerShell stopped before it finished.".to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .trim_start_matches('\u{feff}')
+        .to_string())
 }
 
 #[cfg(windows)]
-pub fn inspect_code_signature(exe_path: &Path) -> CodeSignaturePostureDto {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let ps = match crate::workspace_voice::system_powershell() {
-        Ok(path) => path,
-        Err(err) => {
-            return CodeSignaturePostureDto {
-                status: "dev_unverified".to_string(),
-                pill_label: "Unavailable".to_string(),
-                signer: None,
-                thumbprint: None,
-                detail: err,
-            };
-        }
-    };
-
-    let script = "\
+const AUTHENTICODE_SCRIPT: &str = "\
 $ErrorActionPreference = 'Stop'; \
 $s = Get-AuthenticodeSignature -LiteralPath $env:CLOAK_VERIFY_TARGET; \
-$subj = $null; $thumb = $null; \
+$subject = $null; $thumbprint = $null; \
 if ($null -ne $s.SignerCertificate) { \
-  $subj = [string]$s.SignerCertificate.Subject; \
-  $thumb = [string]$s.SignerCertificate.Thumbprint \
+  $subject = [string]$s.SignerCertificate.Subject; \
+  $thumbprint = [string]$s.SignerCertificate.Thumbprint \
 }; \
 [PSCustomObject]@{ \
   status = [string]$s.Status; \
   message = [string]$s.StatusMessage; \
-  subject = $subj; \
-  thumbprint = $thumb \
+  subject = $subject; \
+  thumbprint = $thumbprint \
 } | ConvertTo-Json -Compress";
 
-    let output = Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .env("CLOAK_VERIFY_TARGET", exe_path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+/// Shows a test alert when Windows allows alerts from Cloak, and prints one line:
+/// `Accepted`, the Windows setting that stops alerts, or `Error: ` and the reason.
+#[cfg(windows)]
+const TOAST_SCRIPT: &str = "\
+$ErrorActionPreference = 'Stop'; \
+try { \
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
+  $setting = [string]$notifier.Setting; \
+  if ($setting -eq 'Enabled') { \
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+    $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text>Test alert</text><text>Windows can show alerts from Cloak.</text></binding></visual></toast>'); \
+    $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml)); \
+    'Accepted' \
+  } else { \
+    $setting \
+  } \
+} catch { \
+  'Error: ' + $_.Exception.Message \
+}";
 
-    match output {
-        Ok(out) if out.status.success() => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            parse_authenticode_json(stdout.trim())
-        }
-        Ok(out) => CodeSignaturePostureDto {
-            status: "dev_unverified".to_string(),
-            pill_label: "Check Failed".to_string(),
-            signer: None,
-            thumbprint: None,
-            detail: format!(
-                "Get-AuthenticodeSignature exited with {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        },
-        Err(err) => CodeSignaturePostureDto {
-            status: "dev_unverified".to_string(),
-            pill_label: "Unavailable".to_string(),
-            signer: None,
-            thumbprint: None,
-            detail: format!("Couldn't run Get-AuthenticodeSignature: {err}"),
-        },
+#[cfg(windows)]
+async fn code_signature(exe: &Path) -> CodeSignatureDto {
+    match run_powershell(AUTHENTICODE_SCRIPT, Some(exe)).await {
+        Ok(answer) => authenticode_signature(&answer),
+        Err(reason) => CodeSignatureDto::unverified(reason),
     }
 }
 
 #[cfg(not(windows))]
-pub fn inspect_code_signature(_exe_path: &Path) -> CodeSignaturePostureDto {
-    CodeSignaturePostureDto {
-        status: "dev_unverified".to_string(),
-        pill_label: "Dev (Non-Windows)".to_string(),
-        signer: None,
-        thumbprint: None,
-        detail: "Windows Authenticode verification runs only on Windows hosts.".to_string(),
-    }
+async fn code_signature(_exe: &Path) -> CodeSignatureDto {
+    CodeSignatureDto::unverified("Signature checks run on Windows.".to_string())
 }
 
+#[derive(Deserialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn parse_authenticode_json(raw: &str) -> CodeSignaturePostureDto {
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return CodeSignaturePostureDto {
-            status: "dev_unverified".to_string(),
-            pill_label: "Unparsed".to_string(),
-            signer: None,
-            thumbprint: None,
-            detail: "Could not parse Get-AuthenticodeSignature output.".to_string(),
-        };
+struct AuthenticodeAnswer {
+    status: String,
+    message: Option<String>,
+    subject: Option<String>,
+    thumbprint: Option<String>,
+}
+
+/// What `Get-AuthenticodeSignature` found, in plain words.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn authenticode_signature(answer: &str) -> CodeSignatureDto {
+    let Ok(answer) = serde_json::from_str::<AuthenticodeAnswer>(answer) else {
+        return CodeSignatureDto::unverified("Windows couldn't check the signature.".to_string());
     };
-
-    let raw_status = val
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("Unknown");
-    let message = val
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let signer = val
-        .get("subject")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let thumbprint = val
-        .get("thumbprint")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-
-    match raw_status {
-        "Valid" => CodeSignaturePostureDto {
-            status: "signed_valid".to_string(),
-            pill_label: "Authenticode Valid".to_string(),
-            signer,
-            thumbprint,
-            detail: if message.is_empty() {
-                "Windows verified the Authenticode signature on disk.".to_string()
-            } else {
-                message
-            },
-        },
-        "NotSigned" => CodeSignaturePostureDto {
-            status: "unsigned".to_string(),
-            pill_label: "Unsigned (Dev)".to_string(),
-            signer: None,
-            thumbprint: None,
-            detail: if message.is_empty() {
-                "Executable has no Authenticode signature (development build).".to_string()
-            } else {
-                message
-            },
-        },
-        other => CodeSignaturePostureDto {
-            status: "invalid".to_string(),
-            pill_label: format!("Invalid ({other})"),
-            signer,
-            thumbprint,
-            detail: if message.is_empty() {
-                format!("Authenticode verification reported '{other}'.")
-            } else {
-                message
-            },
-        },
-    }
-}
-
-fn inspect_sidecar(name: &str, path: Option<PathBuf>) -> BundledBinaryCheckDto {
-    match path {
-        Some(p) if p.is_file() => match sha256_file(&p) {
-            Ok(digest) => BundledBinaryCheckDto {
-                name: name.to_string(),
-                present: true,
-                path: Some(p.to_string_lossy().into_owned()),
-                sha256: Some(digest),
-                detail: "Present on disk; SHA-256 computed locally.".to_string(),
-            },
-            Err(err) => BundledBinaryCheckDto {
-                name: name.to_string(),
-                present: false,
-                path: Some(p.to_string_lossy().into_owned()),
-                sha256: None,
-                detail: format!("Found but unreadable: {err}"),
-            },
-        },
-        _ => BundledBinaryCheckDto {
-            name: name.to_string(),
-            present: false,
-            path: None,
-            sha256: None,
-            detail: "Not installed or not bundled in this dev run.".to_string(),
-        },
-    }
-}
-
-pub fn inspect_release(version: String, tor_binary: Option<String>) -> ReleaseTrustDto {
-    let platform = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
+    let filled =
+        |text: Option<String>| text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let (status, detail) = match answer.status.as_str() {
+        "Valid" => (
+            SignatureStatus::Signed,
+            "Windows checked the signature on this copy of Cloak.".to_string(),
+        ),
+        "NotSigned" => (
+            SignatureStatus::Unsigned,
+            "This copy of Cloak isn't signed.".to_string(),
+        ),
+        "HashMismatch" => (
+            SignatureStatus::Altered,
+            "This copy of Cloak changed after it was signed.".to_string(),
+        ),
+        "NotTrusted" => (
+            SignatureStatus::Untrusted,
+            "Windows doesn't trust the certificate that signed this copy.".to_string(),
+        ),
+        _ => (
+            SignatureStatus::Unverified,
+            filled(answer.message)
+                .unwrap_or_else(|| "Windows couldn't check the signature.".to_string()),
+        ),
     };
-    let exe_path_buf = std::env::current_exe().unwrap_or_default();
-    let executable_path = exe_path_buf.to_string_lossy().into_owned();
-    let binary_sha256 = sha256_file(&exe_path_buf).ok();
-    let code_signature = inspect_code_signature(&exe_path_buf);
-
-    let bundled_binaries = vec![
-        inspect_sidecar("cloak-near", locate_near_sidecar()),
-        inspect_sidecar("cloak-sender", locate_sender_sidecar()),
-        inspect_sidecar("llama-server", locate_llama_server()),
-        inspect_sidecar("tor", tor_binary.map(PathBuf::from)),
-    ];
-
-    let verification_commands = build_verification_commands(&version, &executable_path, platform);
-
-    ReleaseTrustDto {
-        version,
-        platform: platform.to_string(),
-        executable_path,
-        binary_sha256,
-        code_signature,
-        updater_key_fingerprint: embedded_updater_key_fingerprint(),
-        pq_key_fingerprint: None,
-        bundled_binaries,
-        verification_commands,
-        github_releases_url: GITHUB_RELEASES_URL.to_string(),
-        website_install_url: WEBSITE_INSTALL_URL.to_string(),
+    CodeSignatureDto {
+        status,
+        detail,
+        signer: filled(answer.subject),
+        thumbprint: filled(answer.thumbprint),
     }
 }
 
-// ---------------------------------------------------------------------------
-// zkAPI Expiry Parsing & Reminder Calculation (mirrors Mac `ExpiryGuard.swift`)
-// ---------------------------------------------------------------------------
-
-pub fn extract_zkapi_expiry_ts(view: &Value) -> Option<i64> {
-    let candidates = [
-        view.pointer("/wallet/note/expiry_ts"),
-        view.pointer("/wallet/note/expiryTs"),
-        view.pointer("/chain/note/expiry_ts"),
-        view.pointer("/chain/note/expiryTs"),
-        view.get("expiry_ts"),
-        view.get("expiryTs"),
-    ];
-    for candidate in candidates.into_iter().flatten() {
-        if let Some(ts) = candidate.as_i64()
-            && ts > 0
-        {
-            return Some(ts);
-        }
-        if let Some(ts) = candidate.as_u64()
-            && ts > 0
-            && let Ok(v) = i64::try_from(ts)
-        {
-            return Some(v);
-        }
-    }
-    None
-}
-
-pub fn compute_expiry_reminders(expiry: DateTime<Utc>, now: DateTime<Utc>) -> Vec<ExpiryReminderDto> {
-    let schedule: [(&str, &str, i64); 4] = [
-        ("sh.regents.cloak.expiry.10d", "10 days before", 10 * 24),
-        ("sh.regents.cloak.expiry.5d", "5 days before", 5 * 24),
-        ("sh.regents.cloak.expiry.2d", "2 days before", 2 * 24),
-        ("sh.regents.cloak.expiry.1d", "24 hours before", 24),
-    ];
-
-    schedule
-        .iter()
-        .map(|(id, label, hours_before)| {
-            let fire_at = expiry - ChronoDuration::hours(*hours_before);
-            let status = if now >= expiry {
-                "expired"
-            } else if now >= fire_at {
-                "passed"
-            } else {
-                "upcoming"
-            };
-            ExpiryReminderDto {
-                id: (*id).to_string(),
-                label: (*label).to_string(),
-                fire_at: fire_at.to_rfc3339_opts(SecondsFormat::Secs, true),
-                status: status.to_string(),
-            }
-        })
-        .collect()
-}
-
-pub async fn inspect_expiry_status(runtime: &CloakRuntime) -> ExpiryTrustDto {
-    let allows_zkapi = runtime.door_state.config().security_profile().allows_zkapi();
-    let vm_status = runtime.hyperv_supervisor.status();
-    let vm_running = vm_status.state == VmState::Running && vm_status.zkapi_ready;
-
-    if !allows_zkapi {
-        return ExpiryTrustDto {
-            allows_zkapi: false,
-            vm_running,
-            deposit_expires_at: None,
-            reminders: Vec::new(),
-            background_alerts_supported: false,
-            auto_withdraw_supported: false,
-            summary: "zkAPI is turned off by your current Allowed connections mode.".to_string(),
-        };
-    }
-
-    let expiry_ts = if let Some(zkapi) = runtime.current_zkapi_client() {
-        zkapi
-            .view_deposit(false)
-            .await
-            .ok()
-            .and_then(|view| extract_zkapi_expiry_ts(&view))
-    } else {
-        None
+/// What Windows did with the test alert, in plain words.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_outcome(answer: &str) -> ExpiryTestAlertResultDto {
+    let refused = |message: &str| ExpiryTestAlertResultDto {
+        ok: false,
+        message: message.to_string(),
     };
-
-    if let Some(ts) = expiry_ts
-        && let Some(expiry) = DateTime::<Utc>::from_timestamp(ts, 0)
-    {
-        let now = Utc::now();
-        let reminders = compute_expiry_reminders(expiry, now);
-        let upcoming = reminders.iter().filter(|r| r.status == "upcoming").count();
-        let summary = if now >= expiry {
-            format!(
-                "Deposit reached its 30-day limit on {}. Withdraw in Private Cloud immediately. Background closed-app alerts and auto-withdraw are not yet implemented on Windows.",
-                expiry.to_rfc3339_opts(SecondsFormat::Secs, true)
-            )
-        } else {
-            format!(
-                "Deposit expires {}. {upcoming} of 4 reminder milestones remain while Cloak is open. Background closed-app alerts and auto-withdraw are not yet implemented on Windows.",
-                expiry.to_rfc3339_opts(SecondsFormat::Secs, true)
-            )
-        };
-        return ExpiryTrustDto {
-            allows_zkapi: true,
-            vm_running,
-            deposit_expires_at: Some(expiry.to_rfc3339_opts(SecondsFormat::Secs, true)),
-            reminders,
-            background_alerts_supported: false,
-            auto_withdraw_supported: false,
-            summary,
-        };
-    }
-
-    let summary = if vm_running {
-        "No active zkAPI deposit found in the sealed VM. Cloak tracks the 10, 5, 2 day and 24 hour milestones once a deposit is funded; background closed-app Windows alerts are not yet implemented.".to_string()
-    } else {
-        "Sealed Linux VM is not running, so Cloak cannot read a zkAPI deposit expiry right now. Start the Hyper-V VM in Private Cloud to check your deposit.".to_string()
-    };
-
-    ExpiryTrustDto {
-        allows_zkapi: true,
-        vm_running,
-        deposit_expires_at: None,
-        reminders: Vec::new(),
-        background_alerts_supported: false,
-        auto_withdraw_supported: false,
-        summary,
+    match answer {
+        "Accepted" => ExpiryTestAlertResultDto {
+            ok: true,
+            message: "Windows accepted the test alert.".to_string(),
+        },
+        "DisabledForApplication" => refused("Alerts from Cloak are off in Windows Settings."),
+        "DisabledForUser" => refused("Alerts are off for this Windows account."),
+        "DisabledByGroupPolicy" => refused("Your organization turned off alerts on this PC."),
+        "DisabledByManifest" => refused("Windows doesn't allow alerts from this copy of Cloak."),
+        other => match other.strip_prefix("Error: ") {
+            Some(reason) => refused(&format!("Windows didn't show the test alert: {reason}")),
+            None => refused("Windows gave no clear answer about the test alert."),
+        },
     }
 }
 
 #[cfg(windows)]
-fn deliver_windows_toast_test() -> ExpiryTestAlertResultDto {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let ps = match crate::workspace_voice::system_powershell() {
-        Ok(path) => path,
-        Err(err) => {
-            return ExpiryTestAlertResultDto {
-                ok: false,
-                message: err,
-            };
-        }
-    };
-
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Cloak expiry alerts test</text><text>Windows toast notifications can reach this desktop while Cloak is open.</text></binding></visual></toast>')
-$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak').Show($toast)
-"#;
-
-    match Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        Ok(out) if out.status.success() => ExpiryTestAlertResultDto {
-            ok: true,
-            message: "Test notification sent to Windows Notification Center.".to_string(),
-        },
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            ExpiryTestAlertResultDto {
-                ok: false,
-                message: if err.is_empty() {
-                    format!("Windows refused the test notification (exit {}).", out.status)
-                } else {
-                    format!("Couldn't send Windows notification: {err}")
-                },
-            }
-        }
-        Err(err) => ExpiryTestAlertResultDto {
+async fn test_alert() -> ExpiryTestAlertResultDto {
+    match run_powershell(TOAST_SCRIPT, None).await {
+        Ok(answer) => toast_outcome(&answer),
+        Err(reason) => ExpiryTestAlertResultDto {
             ok: false,
-            message: format!("Couldn't invoke Windows notification host: {err}"),
+            message: reason,
         },
     }
 }
 
 #[cfg(not(windows))]
-fn deliver_windows_toast_test() -> ExpiryTestAlertResultDto {
+async fn test_alert() -> ExpiryTestAlertResultDto {
     ExpiryTestAlertResultDto {
         ok: false,
-        message: "Windows desktop toast alerts are only available on Windows.".to_string(),
+        message: "Test alerts run on Windows.".to_string(),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Canonical Cross-Platform CloudReceiptBundle Export & Verification
+// Commands
 // ---------------------------------------------------------------------------
 
-fn canonicalize_value(val: &Value) -> Value {
-    match val {
-        Value::Object(map) => {
-            let mut sorted: BTreeMap<String, Value> = BTreeMap::new();
-            for (k, v) in map {
-                sorted.insert(k.clone(), canonicalize_value(v));
-            }
-            let mut out = Map::new();
-            for (k, v) in sorted {
-                out.insert(k, v);
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
-        other => other.clone(),
-    }
-}
-
-pub fn entry_json_from_session_receipt(receipt: &SessionCloudReceiptDto) -> Value {
-    let request = &receipt.request;
-    let verified = |kind: &str, signed: &NearSignedDto| {
-        json!({
-            "kind": kind,
-            "verified": true,
-            "signingAlgo": signed.algorithm,
-            "signingAddress": signed.signer_key,
-            "requestHash": signed.request_hash,
-            "responseHash": signed.response_hash,
-            "chatId": signed.completion,
-        })
-    };
-
-    let mut replaced_kinds = request.masked_kinds.clone();
-    replaced_kinds.sort();
-    replaced_kinds.dedup();
-
-    let mut entry = json!({
-        "receiptID": request.turn_id,
-        "sentAt": request.sent_at,
-        "providerName": request.route.display_name(),
-        "modelName": request.model,
-        "destination": request.destination,
-        "transport": if request.via_tor { "Tor" } else { "Direct HTTPS" },
-        "rewrittenLocally": request.masked_count > 0 || request.secrets_scrubbed > 0,
-        "replacementCount": request.masked_count,
-        "replacedKinds": replaced_kinds,
-        "restoredPlaceholderCount": receipt.restored_count,
-        "outgoingTextSHA256": sha256_bytes(request.message.as_bytes()),
-        "priorTurnCount": request.earlier_messages / 2,
-        "spendingMethod": request.spending_method,
-        "spendingDetail": request.spending_detail,
-    });
-
-    if let Some(signature) = &receipt.near_signature {
-        entry["nearSignature"] = match signature {
-            NearSignatureDto::ModelVerified(signed) => verified("provider_tee", signed),
-            NearSignatureDto::GatewayVerified(signed) => verified("gateway", signed),
-            NearSignatureDto::Unavailable {
-                completion: Some(chat_id),
-            } => json!({ "kind": "unverified", "verified": false, "chatId": chat_id }),
-            NearSignatureDto::Unavailable { completion: None }
-            | NearSignatureDto::InvalidBlocked
-            | NearSignatureDto::UnavailableBlocked => {
-                json!({ "kind": "unverified", "verified": false })
-            }
+/// Asks where to save `bytes`, offering `file_name`, and writes them readable by
+/// this Windows account only. Returns the name saved, or `None` on cancel.
+async fn save_receipt_file(
+    app: AppHandle,
+    title: &'static str,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(file_name)
+            .add_filter("Receipt", &["json"])
+            .blocking_save_file()
+        else {
+            return Ok(None);
         };
-    }
-
-    entry
+        let path = path
+            .into_path()
+            .map_err(|_| AppError::Storage("Cloak can't save to that place.".to_string()))?;
+        write_owner_only_atomically(&path, &bytes)
+            .map_err(|err| AppError::Storage(format!("Cloak couldn't save the file: {err}")))?;
+        Ok(Some(
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ))
+    })
+    .await
+    .map_err(|_| AppError::Storage("Saving stopped before it finished.".to_string()))?
 }
 
-/// Builds a canonical `CloudReceiptBundle` (schemaVersion 1) whose `bundleSHA256`
-/// matches both Mac (`CloakChat/CloudReceiptBundle.swift`) and Windows verification.
-#[allow(clippy::too_many_arguments)]
-pub fn build_receipt_bundle_json(
-    receipts: &[SessionCloudReceiptDto],
-    release: &str,
-    security_profile: &str,
-    binary_sha256: Option<&str>,
-    updater_key_fingerprint: Option<&str>,
-    code_signature_status: Option<&str>,
-    tee_attestation: Option<&NearAttestationRecordDto>,
-    exported_at: &str,
-) -> Result<(Value, String, usize), AppError> {
-    let mut seen = HashSet::new();
-    let mut entries = Vec::new();
-    for item in receipts {
-        if seen.insert(item.request.turn_id.clone()) {
-            entries.push(entry_json_from_session_receipt(item));
-        }
-    }
-    let entry_count = entries.len();
-
-    let mut build = Map::new();
-    build.insert("release".to_string(), json!(release));
-    build.insert("securityProfile".to_string(), json!(security_profile));
-    if let Some(sha) = binary_sha256 {
-        build.insert("binarySHA256".to_string(), json!(sha));
-    }
-    if let Some(fp) = updater_key_fingerprint {
-        build.insert("updaterKeyFingerprint".to_string(), json!(fp));
-    }
-    if let Some(sig_status) = code_signature_status {
-        build.insert("authenticodeStatus".to_string(), json!(sig_status));
-    }
-
-    let mut canonical = Map::new();
-    canonical.insert("schemaVersion".to_string(), json!(1));
-    canonical.insert("exportedAt".to_string(), json!(exported_at));
-    canonical.insert("build".to_string(), Value::Object(build));
-    if let Some(att) = tee_attestation {
-        let mut att_obj = Map::new();
-        att_obj.insert("modelID".to_string(), json!(att.model));
-        att_obj.insert("checkedAt".to_string(), json!(att.checked_at));
-        if let Some(proto) = &att.tls_protocol {
-            att_obj.insert("tlsProtocol".to_string(), json!(proto));
-        }
-        if let Some(kex) = &att.tls_key_exchange {
-            att_obj.insert("tlsKeyExchange".to_string(), json!(kex));
-        }
-        att_obj.insert("isHybridPostQuantumTLS".to_string(), json!(att.hybrid_pqc));
-        canonical.insert("teeAttestation".to_string(), Value::Object(att_obj));
-    }
-    canonical.insert("entries".to_string(), Value::Array(entries));
-
-    let canonical_value = canonicalize_value(&Value::Object(canonical));
-    let canonical_bytes =
-        serde_json::to_vec(&canonical_value).map_err(|e| AppError::Storage(e.to_string()))?;
-    let digest = sha256_bytes(&canonical_bytes);
-
-    let mut full = match canonical_value {
-        Value::Object(map) => map,
-        _ => unreachable!("canonical root is always an object"),
-    };
-    full.insert(
-        "redactionPolicy".to_string(),
-        json!("Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted."),
-    );
-    full.insert("bundleSHA256".to_string(), json!(digest));
-
-    Ok((canonicalize_value(&Value::Object(full)), digest, entry_count))
+fn unwritable(_: serde_json::Error) -> AppError {
+    AppError::Storage("Cloak couldn't write the receipt.".to_string())
 }
-
-/// Verifies any exported Cloak receipt bundle JSON (Mac or Windows schemaVersion 1).
-pub fn verify_trust_receipt_bytes(file_name: &str, bytes: &[u8]) -> VerifyReceiptBundleResultDto {
-    let parsed: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return VerifyReceiptBundleResultDto {
-                file_name: file_name.to_string(),
-                valid: false,
-                digest_matches: false,
-                unsupported_schema_version: false,
-                schema_version: None,
-                release: None,
-                entry_count: 0,
-                verified_signature_count: 0,
-                bundle_sha256: None,
-                error: Some(format!("Not a valid JSON receipt bundle: {err}")),
-            };
-        }
-    };
-
-    let Some(obj) = parsed.as_object() else {
-        return VerifyReceiptBundleResultDto {
-            file_name: file_name.to_string(),
-            valid: false,
-            digest_matches: false,
-            unsupported_schema_version: false,
-            schema_version: None,
-            release: None,
-            entry_count: 0,
-            verified_signature_count: 0,
-            bundle_sha256: None,
-            error: Some("Receipt bundle root must be a JSON object.".to_string()),
-        };
-    };
-
-    let schema_version = obj.get("schemaVersion").and_then(Value::as_u64);
-    let exported_at = obj.get("exportedAt");
-    let build = obj.get("build");
-    let entries = obj.get("entries").and_then(Value::as_array);
-    let claimed_digest = obj
-        .get("bundleSHA256")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    let (Some(schema_ver), Some(exported_at_val), Some(build_val), Some(entries_arr), Some(claimed)) =
-        (schema_version, exported_at, build, entries, claimed_digest.clone())
-    else {
-        return VerifyReceiptBundleResultDto {
-            file_name: file_name.to_string(),
-            valid: false,
-            digest_matches: false,
-            unsupported_schema_version: false,
-            schema_version,
-            release: build
-                .and_then(|b| b.get("release"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            entry_count: entries.map(|e| e.len()).unwrap_or(0),
-            verified_signature_count: 0,
-            bundle_sha256: claimed_digest,
-            error: Some(
-                "Missing required fields (schemaVersion, exportedAt, build, entries, bundleSHA256)."
-                    .to_string(),
-            ),
-        };
-    };
-
-    let mut canonical = Map::new();
-    canonical.insert("schemaVersion".to_string(), json!(schema_ver));
-    canonical.insert("exportedAt".to_string(), exported_at_val.clone());
-    canonical.insert("build".to_string(), build_val.clone());
-    if let Some(att) = obj.get("teeAttestation")
-        && !att.is_null()
-    {
-        canonical.insert("teeAttestation".to_string(), att.clone());
-    }
-    canonical.insert("entries".to_string(), Value::Array(entries_arr.clone()));
-
-    let canonical_value = canonicalize_value(&Value::Object(canonical));
-    let expected = serde_json::to_vec(&canonical_value)
-        .map(|b| sha256_bytes(&b))
-        .unwrap_or_default();
-
-    let digest_matches = !claimed.is_empty() && expected == claimed;
-    let unsupported_schema_version = schema_ver != 1;
-    let valid = digest_matches && !unsupported_schema_version;
-
-    let verified_signature_count = entries_arr
-        .iter()
-        .filter(|e| {
-            e.get("nearSignature")
-                .and_then(|s| s.get("verified"))
-                .and_then(Value::as_bool)
-                == Some(true)
-        })
-        .count();
-
-    let release = build_val
-        .get("release")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    VerifyReceiptBundleResultDto {
-        file_name: file_name.to_string(),
-        valid,
-        digest_matches,
-        unsupported_schema_version,
-        schema_version: Some(schema_ver),
-        release,
-        entry_count: entries_arr.len(),
-        verified_signature_count,
-        bundle_sha256: Some(claimed),
-        error: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tauri Commands
-// ---------------------------------------------------------------------------
 
 #[tauri::command]
 pub async fn get_trust_proofs_snapshot(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<TrustProofsSnapshotDto, AppError> {
-    let version = app.package_info().version.to_string();
     let cfg = runtime.door_state.config();
     let profile = cfg.security_profile();
-    let fw = cfg.firewall_snapshot.clone();
-    let tor_status = runtime.tor_manager.status();
-    let vm_status = runtime.hyperv_supervisor.status();
-
-    let selected_model = cfg
-        .chat_models
-        .get(&cloak_core::DoorRoute::Near)
-        .cloned()
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
-
-    let (last_proof, receipts) = {
-        let guard = runtime
-            .trust_state
-            .lock()
-            .map_err(|_| AppError::StateLock)?;
-        (
-            guard.last_near_attestation.clone(),
-            guard.session_receipts.clone(),
-        )
-    };
-
-    let tor_running = runtime.tor_manager.socks_addr().is_some();
-    let tor_binary = tor_status.binary_path.clone();
-
-    let release = tokio::task::spawn_blocking(move || inspect_release(version, tor_binary))
-        .await
-        .map_err(|e| AppError::Runtime(format!("Release check worker failed: {e}")))?;
-
-    let hardware = HardwareTrustDto {
+    let model = selected_near_model(&cfg);
+    let (check, check_stop, mut receipts) = runtime.trust_state.view(&model);
+    receipts.sort_by(|a, b| b.sent_at.cmp(&a.sent_at));
+    let hardware = HardwareDto {
         allows_near: profile.allows_near(),
-        profile_title: profile.title().to_string(),
-        selected_model,
-        near_tor: fw.near_tor,
-        tor_running,
-        near_require_signature: fw.near_require_signature,
-        near_sidecar_available: release
-            .bundled_binaries
-            .iter()
-            .any(|b| b.name == "cloak-near" && b.present),
-        proof_age_secs: 600,
-        last_proof,
+        model,
+        near_tor: cfg.firewall_snapshot.near_tor,
+        tor_running: runtime.tor_manager.socks_addr().is_some(),
+        helper_installed: locate_near_sidecar().is_some(),
+        require_signature: cfg.firewall_snapshot.near_require_signature,
+        freshness: cfg.proof_freshness,
+        check: check.as_ref().and_then(PassedCheck::details),
+        check_stop,
     };
-
-    let tor_state = match tor_status.state {
-        TorState::Bootstrapped => "running",
-        TorState::Starting => "bootstrapping",
-        TorState::Failed => "error",
-        TorState::Unavailable => "unavailable",
-        TorState::Stopped => "stopped",
-    }
-    .to_string();
-
-    let vm_state = match vm_status.state {
-        VmState::Running => "running",
-        VmState::Starting => "starting",
-        VmState::Unavailable => "unavailable",
-        VmState::Stopped => "stopped",
-    }
-    .to_string();
-
-    let formal = formal_catalog(LiveSafeguardsDto {
-        firewall_level: cloak_core::FirewallLevel::detect(&fw).title().to_string(),
-        block_secrets: fw.block_secrets,
-        mask_entities: fw.mask_entities,
-        neural_pii: false,
-        vm_state,
-        vm_summary: vm_status.summary,
-        tor_state,
-        tor_bootstrap_percent: tor_status.bootstrap_percent,
-    });
-
-    let expiry = inspect_expiry_status(runtime.inner()).await;
-
+    let release = runtime
+        .trust_state
+        .release
+        .get_or_init(|| release_facts(&app))
+        .await
+        .clone();
+    let expiry = deposit_expiry(&runtime, profile.allows_zkapi()).await;
     Ok(TrustProofsSnapshotDto {
-        profile_title: profile.title().to_string(),
-        security_profile: format!("{profile:?}"),
+        profile: profile.into(),
         hardware,
         release,
-        formal,
         expiry,
         receipts,
     })
 }
 
+/// Saves every receipt of this session as the Mac's Trust & Proofs export does,
+/// with the check that passed for the selected NEAR model.
 #[tauri::command]
 pub async fn export_trust_receipt_bundle(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<Option<ExportTrustBundleResultDto>, AppError> {
-    let version = app.package_info().version.to_string();
     let cfg = runtime.door_state.config();
-    let profile_title = cfg.security_profile().title().to_string();
-    let tor_binary = runtime.tor_manager.status().binary_path;
+    let model = selected_near_model(&cfg);
+    let (check, _, receipts) = runtime.trust_state.view(&model);
+    let release = runtime
+        .trust_state
+        .release
+        .get_or_init(|| release_facts(&app))
+        .await;
+    let build = BuildPosture::windows(
+        release.version.clone(),
+        cfg.security_profile().title(),
+        release.binary_sha256.clone(),
+    );
+    let exported_at = Utc::now();
+    let saved = receipt_bundle(
+        receipts,
+        build,
+        check.and_then(|check| check.attestation(&model)),
+        exported_at,
+    )
+    .map_err(unwritable)?;
+    let file_name = format!(
+        "cloak-trust-receipts-{}.json",
+        exported_at.format("%Y-%m-%dT%H-%M-%SZ")
+    );
+    let saved_name = save_receipt_file(app, "Export Receipts", file_name, saved.bytes).await?;
+    Ok(saved_name.map(|file_name| ExportTrustBundleResultDto {
+        file_name,
+        bundle_sha256: saved.digest,
+        entry_count: saved.entry_count,
+    }))
+}
 
-    let (receipts, last_proof) = {
-        let guard = runtime
-            .trust_state
-            .lock()
-            .map_err(|_| AppError::StateLock)?;
-        (
-            guard.session_receipts.clone(),
-            guard.last_near_attestation.clone(),
-        )
-    };
-
-    let release_info =
-        tokio::task::spawn_blocking(move || inspect_release(version, tor_binary))
-            .await
-            .map_err(|e| AppError::Runtime(format!("Release check worker failed: {e}")))?;
-
-    let now = Utc::now();
-    let exported_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let stamp = exported_at.replace(':', "-");
-    let file_name = format!("cloak-trust-receipts-{stamp}.json");
-
-    let (bundle, digest, entry_count) = build_receipt_bundle_json(
-        &receipts,
-        &release_info.version,
-        &profile_title,
-        release_info.binary_sha256.as_deref(),
-        release_info.updater_key_fingerprint.as_deref(),
-        Some(&release_info.code_signature.status),
-        last_proof.as_ref(),
-        &exported_at,
-    )?;
-
-    let bytes = serde_json::to_vec_pretty(&bundle).map_err(|e| AppError::Storage(e.to_string()))?;
-
-    tokio::task::spawn_blocking(move || {
-        let dialog = app
-            .dialog()
-            .file()
-            .set_title("Export Trust Receipts")
-            .set_file_name(file_name)
-            .add_filter("Receipt Bundle", &["json"]);
-        let Some(path) = dialog.blocking_save_file() else {
-            return Ok(None);
-        };
-        let path = path
-            .into_path()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        storage::write_owner_only_atomically(&path, &bytes)
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        let saved_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("receipts.json")
-            .to_string();
-        Ok(Some(ExportTrustBundleResultDto {
-            file_name: saved_name,
-            bundle_sha256: digest,
-            entry_count,
-        }))
-    })
-    .await
-    .map_err(|_| AppError::Storage("Saving the receipt bundle was interrupted.".to_string()))?
+/// Saves one Chat turn's receipt as the Mac's single receipt export does.
+/// Returns the start of its digest, or `None` on cancel.
+#[tauri::command]
+pub async fn export_chat_receipt(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    request: SentRequestDto,
+    signature: Option<NearSignatureDto>,
+) -> Result<Option<String>, AppError> {
+    let entry = chat_receipt(&runtime.trust_state, &request, signature.as_ref())?;
+    let file_name = format!(
+        "cloak-receipt-{}.json",
+        &entry.receipt_id.0.to_string()[..8]
+    );
+    let build = BuildPosture::windows(
+        app.package_info().version.to_string(),
+        runtime.door_state.config().security_profile().title(),
+        None,
+    );
+    let saved = receipt_bundle(vec![entry], build, None, Utc::now()).map_err(unwritable)?;
+    let digest_start = saved.digest[..10].to_string();
+    let saved_name = save_receipt_file(app, "Export Receipt", file_name, saved.bytes).await?;
+    Ok(saved_name.map(|_| digest_start))
 }
 
 #[tauri::command]
@@ -1325,34 +1355,33 @@ pub async fn verify_trust_receipt_file(
     app: AppHandle,
 ) -> Result<Option<VerifyReceiptBundleResultDto>, AppError> {
     tokio::task::spawn_blocking(move || {
-        let dialog = app
+        let Some(path) = app
             .dialog()
             .file()
-            .set_title("Verify Receipt Bundle")
-            .add_filter("Receipt Bundle", &["json"]);
-        let Some(path) = dialog.blocking_pick_file() else {
+            .set_title("Verify Receipt")
+            .add_filter("Receipt", &["json"])
+            .blocking_pick_file()
+        else {
             return Ok(None);
         };
-        let path = path
-            .into_path()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("receipts.json")
-            .to_string();
-        let bytes = std::fs::read(&path).map_err(|e| AppError::Storage(e.to_string()))?;
-        Ok(Some(verify_trust_receipt_bytes(&file_name, &bytes)))
+        let path = path.into_path().map_err(|_| {
+            AppError::Storage("Cloak can't open files from that place.".to_string())
+        })?;
+        Ok(Some(VerifyReceiptBundleResultDto {
+            file_name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            check: check_receipt_file(&path),
+        }))
     })
     .await
-    .map_err(|_| AppError::Storage("Verifying the receipt bundle was interrupted.".to_string()))?
+    .map_err(|_| AppError::Storage("Checking stopped before it finished.".to_string()))?
 }
 
 #[tauri::command]
-pub async fn send_expiry_test_alert() -> Result<ExpiryTestAlertResultDto, AppError> {
-    tokio::task::spawn_blocking(deliver_windows_toast_test)
-        .await
-        .map_err(|e| AppError::Runtime(format!("Notification test worker failed: {e}")))
+pub async fn send_expiry_test_alert() -> ExpiryTestAlertResultDto {
+    test_alert().await
 }
 
 #[cfg(test)]
@@ -1360,229 +1389,675 @@ mod tests {
     use super::*;
     use crate::contract::DoorRoute;
 
-    fn sample_receipt(raw_secret: &str) -> SessionCloudReceiptDto {
-        SessionCloudReceiptDto {
-            request: SentRequestDto {
-                turn_id: "11111111-2222-3333-4444-555555555555".to_string(),
-                sent_at: "2026-12-05T20:00:00Z".to_string(),
-                route: DoorRoute::Near,
-                model: "Qwen/Qwen3.8-27B".to_string(),
-                destination: "cloud-api.near.ai".to_string(),
-                via_tor: true,
-                message: "Email [EMAIL 1] about project".to_string(),
-                masked_count: 1,
-                masked_kinds: vec!["EMAIL".to_string()],
-                secrets_scrubbed: 0,
-                secret_kinds: Vec::new(),
-                earlier_messages: 2,
-                note_files: Vec::new(),
-                spending_method: "NEAR API key".to_string(),
-                spending_detail: format!("Billed to NEAR (not {raw_secret})"),
-            },
-            near_signature: Some(NearSignatureDto::ModelVerified(NearSignedDto {
-                completion: "chatcmpl-123".to_string(),
-                algorithm: "ed25519".to_string(),
-                signer_key: "ed25519:abc".to_string(),
-                request_hash: "reqhash".to_string(),
-                response_hash: "resphash".to_string(),
-            })),
-            restored_count: 1,
+    fn sent(turn_id: &str, sent_at: &str, masked_count: u32) -> SentRequestDto {
+        SentRequestDto {
+            turn_id: turn_id.to_string(),
+            sent_at: sent_at.to_string(),
+            route: DoorRoute::Near,
+            model: "Qwen/Qwen3.8-27B".to_string(),
+            destination: "cloud-api.near.ai (Intel TDX + GPU TEE)".to_string(),
+            via_tor: true,
+            message: "Email [EMAIL 1] about [PERSON 1]".to_string(),
+            masked_count,
+            masked_kinds: vec![
+                "PERSON".to_string(),
+                "EMAIL".to_string(),
+                "EMAIL".to_string(),
+            ],
+            secrets_scrubbed: 0,
+            secret_kinds: Vec::new(),
+            earlier_messages: 2,
+            note_files: Vec::new(),
+            spending_method: "NEAR API key".to_string(),
+            spending_detail: "Billed to your NEAR AI account.".to_string(),
         }
     }
 
-    #[test]
-    fn canonical_bundle_roundtrip_and_tamper_detection() {
-        let mut receipt = sample_receipt("clean");
-        receipt.request.spending_detail = "Billed to NEAR API key".to_string();
-        let proof = NearAttestationRecordDto {
-            model: "Qwen/Qwen3.8-27B".to_string(),
-            checked_at: "2026-12-05T19:59:00Z".to_string(),
-            model_servers: 1,
-            gpus: 8,
-            model_key_fingerprint: "abcdef0123456789…".to_string(),
-            gateway_tls_sha256: "0123456789abcdef…".to_string(),
-            tls_protocol: Some("TLS 1.3".to_string()),
-            tls_key_exchange: Some("X25519MLKEM768".to_string()),
-            hybrid_pqc: true,
-            route_label: "Tor".to_string(),
-            summary: "Verified".to_string(),
-        };
-
-        let (bundle, digest, count) = build_receipt_bundle_json(
-            &[receipt.clone(), receipt],
-            "0.6.4",
-            "Cloud allowed",
-            Some("deadbeef"),
-            Some("feedface"),
-            Some("signed_valid"),
-            Some(&proof),
-            "2026-12-05T20:01:00Z",
-        )
-        .expect("build bundle");
-
-        assert_eq!(count, 1, "duplicate turn_id must deduplicate");
-        let pretty = serde_json::to_vec_pretty(&bundle).expect("serialize");
-        let raw_text = String::from_utf8(pretty.clone()).unwrap();
-        assert!(!raw_text.contains("Email [EMAIL 1]"), "never exports plaintext wire prompt");
-
-        let ok = verify_trust_receipt_bytes("receipts.json", &pretty);
-        assert!(ok.valid);
-        assert!(ok.digest_matches);
-        assert!(!ok.unsupported_schema_version);
-        assert_eq!(ok.entry_count, 1);
-        assert_eq!(ok.verified_signature_count, 1);
-        assert_eq!(ok.bundle_sha256.as_deref(), Some(digest.as_str()));
-
-        // Modify 1 field and verify SHA-256 tamper detection fails cleanly.
-        let tampered = raw_text.replace("\"replacementCount\": 1", "\"replacementCount\": 0");
-        assert_ne!(tampered, raw_text);
-        let bad = verify_trust_receipt_bytes("tampered.json", tampered.as_bytes());
-        assert!(!bad.valid);
-        assert!(!bad.digest_matches);
+    fn model_signature() -> NearSignatureDto {
+        NearSignatureDto::ModelVerified(NearSignedDto {
+            completion: "chatcmpl-123".to_string(),
+            algorithm: "ecdsa".to_string(),
+            signer_key: "0xAbC".to_string(),
+            request_hash: "reqhash".to_string(),
+            response_hash: "resphash".to_string(),
+        })
     }
 
-    #[test]
-    fn verifies_mac_exported_bundle_format() {
-        // Exact canonical shape produced by Swift `CloudReceiptBundleExporter`.
-        let canonical = json!({
-            "build": {
-                "appleCDHash": "e8d1d885569167f2fcd6e93217f4d66f3e9cf35d",
-                "binarySHA256": "6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed",
-                "release": "0.6.11",
-                "securityProfile": "All modes"
-            },
-            "entries": [],
-            "exportedAt": "2026-12-05T23:48:14Z",
-            "schemaVersion": 1,
-            "teeAttestation": {
-                "checkedAt": "2026-12-05T23:46:56Z",
-                "isHybridPostQuantumTLS": true,
-                "modelID": "Qwen/Qwen3.8-27B",
-                "tlsKeyExchange": "X25519MLKEM768",
-                "tlsProtocol": "TLS 1.3"
-            }
-        });
-        let digest = sha256_bytes(&serde_json::to_vec(&canonicalize_value(&canonical)).unwrap());
-        let mut full = canonical.as_object().unwrap().clone();
-        full.insert("bundleSHA256".to_string(), json!(digest));
-        full.insert("redactionPolicy".to_string(), json!("Redacted"));
-        let bytes = serde_json::to_vec_pretty(&Value::Object(full)).unwrap();
-
-        let res = verify_trust_receipt_bytes("mac-export.json", &bytes);
-        assert!(res.valid, "Mac-exported bundle must verify identically on Windows");
-        assert_eq!(res.release.as_deref(), Some("0.6.11"));
-    }
-
-    #[test]
-    fn parses_authenticode_statuses_honestly() {
-        let valid = parse_authenticode_json(
-            r#"{"status":"Valid","message":"Signature verified.","subject":"CN=Regents AI","thumbprint":"AABB"}"#,
-        );
-        assert_eq!(valid.status, "signed_valid");
-        assert_eq!(valid.thumbprint.as_deref(), Some("aabb"));
-
-        let unsigned = parse_authenticode_json(
-            r#"{"status":"NotSigned","message":"The file is not digitally signed.","subject":null,"thumbprint":null}"#,
-        );
-        assert_eq!(unsigned.status, "unsigned");
-        assert_eq!(unsigned.pill_label, "Unsigned (Dev)");
-
-        let tampered = parse_authenticode_json(
-            r#"{"status":"HashMismatch","message":"Hash mismatch.","subject":"CN=Regents AI","thumbprint":"AABB"}"#,
-        );
-        assert_eq!(tampered.status, "invalid");
-        assert!(tampered.pill_label.contains("HashMismatch"));
-    }
-
-    #[test]
-    fn formal_catalog_matches_resolved_formal_suite() {
-        let catalog = formal_catalog(LiveSafeguardsDto {
-            firewall_level: "Standard".to_string(),
-            block_secrets: true,
-            mask_entities: true,
-            neural_pii: false,
-            vm_state: "stopped".to_string(),
-            vm_summary: "Stopped".to_string(),
-            tor_state: "stopped".to_string(),
-            tor_bootstrap_percent: 0,
-        });
-        assert_eq!(catalog.tla_model_count, 6);
-        assert_eq!(catalog.tla_config_count, 20);
-        assert_eq!(catalog.conformance_check_count, 18);
-        assert_eq!(catalog.z3_evaluated_count, 6);
-        assert_eq!(catalog.z3_unsupported_count, 0);
-        assert!(catalog.state_machines.iter().any(|m| m.id == "GuestFilesystemIsolation"));
-        assert!(catalog.scope_disclaimer.contains("not executed inside this app"));
-    }
-
-    #[test]
-    fn extracts_zkapi_expiry_and_computes_four_milestones() {
-        let view = json!({
-            "wallet": { "has_note": true, "note": { "note_id": 1, "expiry_ts": 1_800_000_000 } }
-        });
-        let ts = extract_zkapi_expiry_ts(&view).expect("extract expiry_ts");
-        assert_eq!(ts, 1_800_000_000);
-        let expiry = DateTime::<Utc>::from_timestamp(ts, 0).unwrap();
-        let now = expiry - ChronoDuration::days(12);
-        let reminders = compute_expiry_reminders(expiry, now);
-        assert_eq!(reminders.len(), 4);
-        assert!(reminders.iter().all(|r| r.status == "upcoming"));
-
-        let near = expiry - ChronoDuration::days(3);
-        let reminders_near = compute_expiry_reminders(expiry, near);
-        assert_eq!(reminders_near.iter().filter(|r| r.status == "upcoming").count(), 2);
-    }
-
-    #[test]
-    fn embedded_updater_key_fingerprint_is_computed_from_tauri_conf() {
-        let fp = embedded_updater_key_fingerprint().expect("tauri.conf.json updater pubkey");
-        assert_eq!(fp.len(), 64);
-    }
-
-    #[test]
-    fn windows_verification_commands_use_powershell_and_version() {
-        let cmds = build_verification_commands("0.6.4", r"C:\Program Files\Regents Cloak\regents-cloak.exe", "windows");
-        assert_eq!(cmds.len(), 4);
-        assert!(cmds[0].command.contains("Get-FileHash -Algorithm SHA256"));
-        assert!(cmds[1].command.contains("Regents Cloak_0.6.4_x64-setup.exe"));
-        assert!(cmds[2].command.contains("Get-AuthenticodeSignature"));
-    }
-
-    #[test]
-    fn trust_session_state_records_deduplicates_and_clears_sensitive_attestation() {
-        let mut state = TrustSessionState::default();
-        let proof = NearAttestationProof {
-            passed_at: 1_800_000_000,
+    fn proof(passed_at: u64) -> NearAttestationProof {
+        NearAttestationProof {
+            passed_at,
             model_servers: 2,
             gpus: 8,
-            model_key: "0123456789abcdef0123456789abcdef".to_string(),
-            gateway_tls_key_sha256: "fedcba9876543210fedcba9876543210".to_string(),
+            model_key: "key".to_string(),
+            gateway_tls_key_sha256: "tls".to_string(),
             tls_protocol: Some("TLSv1.3".to_string()),
             tls_cipher_suite: Some("TLS_AES_256_GCM_SHA384".to_string()),
             tls_key_exchange: Some("X25519MLKEM768".to_string()),
             hybrid_pqc: true,
+        }
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        ReceiptTime::parse(text).unwrap().0
+    }
+
+    fn fixture_bundle() -> SavedReceipts {
+        let entry = ReceiptEntry::from_sent(
+            &sent(
+                "11111111-2222-3333-4444-55555555aaaa",
+                "2026-12-05T20:00:00Z",
+                2,
+            ),
+            Some(&model_signature()),
+            2,
+        )
+        .unwrap();
+        let build = BuildPosture::windows(
+            "0.6.4".to_string(),
+            "Private Cloud",
+            Some("6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed".to_string()),
+        );
+        let check = PassedCheck {
+            proof: proof(1_796_500_740),
+            via_tor: true,
         };
-        state.record_near_proof("Qwen/Qwen3.8-27B", &proof, true);
-        let rec = state
-            .last_near_attestation
-            .as_ref()
-            .expect("near attestation recorded");
-        assert_eq!(rec.route_label, "Tor");
-        assert_eq!(rec.model_key_fingerprint, "0123456789abcdef…");
-        assert_eq!(rec.gateway_tls_sha256, "fedcba9876543210…");
-        assert!(rec.hybrid_pqc);
+        let exported_at = at("2026-12-05T20:01:00Z") + chrono::Duration::milliseconds(750);
+        receipt_bundle(
+            vec![entry],
+            build,
+            check.attestation("Qwen/Qwen3.8-27B"),
+            exported_at,
+        )
+        .unwrap()
+    }
 
-        let r1 = sample_receipt("clean");
-        state.record_sent_receipt(r1.request.clone(), r1.near_signature.clone(), 1);
-        assert_eq!(state.session_receipts.len(), 1);
-        // Same turn_id updates in place rather than duplicating.
-        state.record_sent_receipt(r1.request.clone(), r1.near_signature.clone(), 2);
-        assert_eq!(state.session_receipts.len(), 1);
-        assert_eq!(state.session_receipts[0].restored_count, 2);
+    /// The canonical bytes of the fixture, derived by hand from the Mac's rules
+    /// (`CloudReceiptBundle.swift` `computeDigest`):
+    /// - keys sorted by byte, compact, `/` unescaped; `redactionPolicy` and
+    ///   `bundleSHA256` left out; absent optionals (`appleCDHash`, `appleTeamID`,
+    ///   `pqKeyFingerprint`, `degradedNotice`) left out;
+    /// - dates in whole seconds: 20:01:00.750 is written 20:01:00, and the check
+    ///   that passed at 1796500740 is 19:59:00;
+    /// - the receipt number in capitals; `replacedKinds` distinct and sorted;
+    ///   `priorTurnCount` 2 earlier messages / 2; `outgoingTextSHA256` the SHA-256
+    ///   of "Email [EMAIL 1] about [PERSON 1]".
+    ///
+    /// The Mac's own encoder, given the same input, wrote these bytes too.
+    const FIXTURE_CANONICAL: &str = concat!(
+        r#"{"build":{"binarySHA256":"6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed","release":"0.6.4","securityProfile":"Private Cloud"},"#,
+        r#""entries":[{"destination":"cloud-api.near.ai (Intel TDX + GPU TEE)","modelName":"Qwen/Qwen3.8-27B","#,
+        r#""nearSignature":{"chatId":"chatcmpl-123","kind":"provider_tee","requestHash":"reqhash","responseHash":"resphash","signingAddress":"0xAbC","signingAlgo":"ecdsa","verified":true},"#,
+        r#""outgoingTextSHA256":"448775f3c2fe7a47976d2aa422de1fee9db0fd3fe2c7507c3e7f010d858ff4e4","priorTurnCount":1,"providerName":"NEAR TEE","#,
+        r#""receiptID":"11111111-2222-3333-4444-55555555AAAA","replacedKinds":["EMAIL","PERSON"],"replacementCount":2,"restoredPlaceholderCount":2,"#,
+        r#""rewrittenLocally":false,"sentAt":"2026-12-05T20:00:00Z","spendingDetail":"Billed to your NEAR AI account.","spendingMethod":"NEAR API key","transport":"Tor"}],"#,
+        r#""exportedAt":"2026-12-05T20:01:00Z","schemaVersion":1,"#,
+        r#""teeAttestation":{"checkedAt":"2026-12-05T19:59:00Z","isHybridPostQuantumTLS":true,"modelID":"Qwen/Qwen3.8-27B","tlsKeyExchange":"X25519MLKEM768","tlsProtocol":"TLSv1.3"}}"#,
+    );
+    const FIXTURE_DIGEST: &str = "8bd3c3aa843e53c8a692a3e0174e1849060517d20a2166dc340e03a6f8799c29";
 
-        // Switching to Local Only clears last NEAR attestation without losing already-recorded audit receipts.
-        state.clear_sensitive_state();
-        assert!(state.last_near_attestation.is_none());
-        assert_eq!(state.session_receipts.len(), 1);
+    #[test]
+    fn receipt_digest_matches_the_hand_derived_canonical_bytes() {
+        assert_eq!(
+            sha256_hex(b"Email [EMAIL 1] about [PERSON 1]"),
+            "448775f3c2fe7a47976d2aa422de1fee9db0fd3fe2c7507c3e7f010d858ff4e4"
+        );
+        assert_eq!(sha256_hex(FIXTURE_CANONICAL.as_bytes()), FIXTURE_DIGEST);
+
+        let saved = fixture_bundle();
+        assert_eq!(saved.digest, FIXTURE_DIGEST);
+        assert_eq!(saved.entry_count, 1);
+        let bundle: ReceiptBundle = serde_json::from_slice(&saved.bytes).unwrap();
+        assert_eq!(bundle.bundle_sha256, FIXTURE_DIGEST);
+        assert_eq!(bundle.redaction_policy, REDACTION_POLICY);
+        assert_eq!(
+            String::from_utf8(serde_json::to_vec(&bundle.payload()).unwrap()).unwrap(),
+            FIXTURE_CANONICAL
+        );
+        assert_eq!(
+            check_receipt_bytes(&saved.bytes),
+            ReceiptCheck::Intact {
+                entry_count: 1,
+                release: "0.6.4".to_string(),
+                bundle_sha256: FIXTURE_DIGEST.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn receipt_file_never_holds_the_message() {
+        let saved = fixture_bundle();
+        let text = String::from_utf8(saved.bytes).unwrap();
+        assert!(!text.contains("Email [EMAIL 1]"));
+        assert!(!text.contains("[PERSON 1]"));
+    }
+
+    #[test]
+    fn receipts_are_saved_newest_first() {
+        let older = ReceiptEntry::from_sent(
+            &sent(
+                "11111111-2222-3333-4444-555555555555",
+                "2026-12-05T19:00:00Z",
+                0,
+            ),
+            None,
+            0,
+        )
+        .unwrap();
+        let newer = ReceiptEntry::from_sent(
+            &sent(
+                "22222222-2222-3333-4444-555555555555",
+                "2026-12-05T20:00:00Z",
+                0,
+            ),
+            None,
+            0,
+        )
+        .unwrap();
+        let build = BuildPosture::windows("0.6.4".to_string(), "Private Cloud", None);
+        let saved =
+            receipt_bundle(vec![older.clone(), newer.clone()], build, None, Utc::now()).unwrap();
+        let bundle: ReceiptBundle = serde_json::from_slice(&saved.bytes).unwrap();
+        assert_eq!(bundle.entries, vec![newer, older]);
+    }
+
+    #[test]
+    fn a_changed_receipt_file_is_refused() {
+        let saved = fixture_bundle();
+        let text = String::from_utf8(saved.bytes).unwrap();
+        for (from, to) in [
+            ("\"replacementCount\" : 2", "\"replacementCount\" : 1"),
+            (
+                "\"transport\" : \"Tor\"",
+                "\"transport\" : \"Direct HTTPS\"",
+            ),
+            (
+                "\"exportedAt\" : \"2026-12-05T20:01:00Z\"",
+                "\"exportedAt\" : \"2026-12-05T20:01:01Z\"",
+            ),
+            (
+                "\"isHybridPostQuantumTLS\" : true",
+                "\"isHybridPostQuantumTLS\" : false",
+            ),
+            (
+                FIXTURE_DIGEST,
+                "0bd3c3aa843e53c8a692a3e0174e1849060517d20a2166dc340e03a6f8799c29",
+            ),
+        ] {
+            assert!(text.contains(from), "{from}");
+            assert_eq!(
+                check_receipt_bytes(text.replace(from, to).as_bytes()),
+                ReceiptCheck::Altered,
+                "{from}"
+            );
+        }
+    }
+
+    /// A bundle written by the Mac's own encoder (`JSONEncoder` `.prettyPrinted`,
+    /// `.sortedKeys`, `.withoutEscapingSlashes`), with every optional key, an
+    /// empty list, and a string holding each kind of character the encoders escape
+    /// or leave alone. `{DEL}` and `{LS}` stand for U+007F and U+2028.
+    const MAC_FILE: &str = r##"{
+  "build" : {
+    "appleCDHash" : "e8d1d885569167f2fcd6e93217f4d66f3e9cf35d",
+    "appleTeamID" : "367G3Z7G3J",
+    "binarySHA256" : "6c83abc132644423c307d9a2da938e8e21603067083ee83351ce4f78268cc8ed",
+    "pqKeyFingerprint" : "f00d",
+    "release" : "0.6.11",
+    "securityProfile" : "All modes"
+  },
+  "bundleSHA256" : "4ae8493b16e0d5e159e180c061d5dcfb6d61879df0e998e4f0a4c201791da108",
+  "entries" : [
+    {
+      "degradedNotice" : "Neural PII detector unavailable; pattern masking only.",
+      "destination" : "NEAR AI · deepseek-ai/DeepSeek-V3.1",
+      "modelName" : "deepseek-ai/DeepSeek-V3.1",
+      "nearSignature" : {
+        "chatId" : "chatcmpl-9",
+        "kind" : "gateway",
+        "requestHash" : "aa",
+        "responseHash" : "bb",
+        "signingAddress" : "0x1234abcd",
+        "signingAlgo" : "ecdsa",
+        "verified" : true
+      },
+      "outgoingTextSHA256" : "b68919aff001d8366249403a2544fba2d833084f1ad22839b6310aadacb6a138",
+      "priorTurnCount" : 4,
+      "providerName" : "NEAR AI",
+      "receiptID" : "C0FFEE00-1234-4ABC-8DEF-001122334455",
+      "replacedKinds" : [
+        "EMAIL",
+        "PERSON"
+      ],
+      "replacementCount" : 3,
+      "restoredPlaceholderCount" : 1,
+      "rewrittenLocally" : true,
+      "sentAt" : "2026-12-05T23:40:12Z",
+      "spendingDetail" : "Billed to your configured NEAR AI account.",
+      "spendingMethod" : "NEAR API key",
+      "transport" : "Tor · hardware-attested NEAR enclave · \"E2EE\" \\ v4/x\nline\ttab \u0001 \b\f\r\u000b\u001b\u001f{DEL}{LS} é 🔒"
+    },
+    {
+      "destination" : "Venice AI · venice-uncensored",
+      "modelName" : "venice-uncensored",
+      "outgoingTextSHA256" : "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "priorTurnCount" : 0,
+      "providerName" : "Venice AI",
+      "receiptID" : "0BADF00D-0000-4000-8000-00000000BEEF",
+      "replacedKinds" : [
+
+      ],
+      "replacementCount" : 0,
+      "restoredPlaceholderCount" : 0,
+      "rewrittenLocally" : false,
+      "sentAt" : "2026-12-05T23:01:00Z",
+      "spendingDetail" : "Billed to your configured Venice key.",
+      "spendingMethod" : "Venice API key",
+      "transport" : "Direct HTTPS · Venice AI"
+    }
+  ],
+  "exportedAt" : "2026-12-05T23:48:14Z",
+  "redactionPolicy" : "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted.",
+  "schemaVersion" : 1,
+  "teeAttestation" : {
+    "checkedAt" : "2026-12-05T23:39:00Z",
+    "isHybridPostQuantumTLS" : true,
+    "modelID" : "deepseek-ai/DeepSeek-V3.1",
+    "tlsKeyExchange" : "X25519MLKEM768",
+    "tlsProtocol" : "TLSv1.3"
+  }
+}"##;
+
+    fn mac_file() -> String {
+        MAC_FILE
+            .replace("{DEL}", "\u{7f}")
+            .replace("{LS}", "\u{2028}")
+    }
+
+    #[test]
+    fn a_mac_receipt_file_checks_intact_and_writes_back_byte_for_byte() {
+        let file = mac_file();
+        assert_eq!(
+            check_receipt_bytes(file.as_bytes()),
+            ReceiptCheck::Intact {
+                entry_count: 2,
+                release: "0.6.11".to_string(),
+                bundle_sha256: "4ae8493b16e0d5e159e180c061d5dcfb6d61879df0e998e4f0a4c201791da108"
+                    .to_string(),
+            }
+        );
+        let bundle: ReceiptBundle = serde_json::from_str(&file).unwrap();
+        assert_eq!(mac_pretty(&bundle).unwrap(), file.as_bytes());
+    }
+
+    #[test]
+    fn hostile_receipt_files_are_refused_without_a_panic() {
+        let file = mac_file();
+        let deep = "[".repeat(10_000) + &"]".repeat(10_000);
+        let cases: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            b"null".to_vec(),
+            b"[]".to_vec(),
+            b"\"receipt\"".to_vec(),
+            vec![0xff, 0xfe, 0x7b],
+            file.replacen(
+                "\"build\" : {",
+                &format!("\"build\" : {deep}, \"was\" : {{"),
+                1,
+            )
+            .into_bytes(),
+            file.replace(
+                "\"priorTurnCount\" : 4",
+                "\"priorTurnCount\" : 99999999999999999999",
+            )
+            .into_bytes(),
+            file.replace("\"priorTurnCount\" : 4", "\"priorTurnCount\" : 4.5")
+                .into_bytes(),
+            file.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : \"1\"")
+                .into_bytes(),
+            file.replace("\"verified\" : true", "\"verified\" : \"yes\"")
+                .into_bytes(),
+            file.replace(
+                "\"sentAt\" : \"2026-12-05T23:01:00Z\"",
+                "\"sentAt\" : \"2026-12-05T23:01:00.5Z\"",
+            )
+            .into_bytes(),
+            file.replace(
+                "\"sentAt\" : \"2026-12-05T23:01:00Z\"",
+                "\"sentAt\" : \"2026-13-05T23:01:00Z\"",
+            )
+            .into_bytes(),
+            file.replace(
+                "\"receiptID\" : \"0BADF00D-0000-4000-8000-00000000BEEF\"",
+                "\"receiptID\" : \"0BADF00D000040008000-00000000BEEF\"",
+            )
+            .into_bytes(),
+            file.replace(
+                "\"release\" : \"0.6.11\",",
+                "\"release\" : \"0.6.11\", \"release\" : \"9\",",
+            )
+            .into_bytes(),
+            file.replace(
+                "\"bundleSHA256\" : \"4ae8",
+                "\"bundleSHA256\" : null, \"x\" : \"",
+            )
+            .into_bytes(),
+        ];
+        for case in cases {
+            assert_eq!(check_receipt_bytes(&case), ReceiptCheck::Unreadable);
+        }
+        assert_eq!(
+            check_receipt_bytes(
+                file.replace("\"schemaVersion\" : 1", "\"schemaVersion\" : 2")
+                    .as_bytes()
+            ),
+            ReceiptCheck::Unsupported
+        );
+        // A key neither app knows is outside the digest, so it is passed over,
+        // however deep it nests.
+        let extra = file.replacen("{\n", &format!("{{\n  \"extra\" : {deep},\n"), 1);
+        assert!(matches!(
+            check_receipt_bytes(extra.as_bytes()),
+            ReceiptCheck::Intact { .. }
+        ));
+    }
+
+    #[test]
+    fn a_receipt_number_is_read_back_in_capitals() {
+        // A file whose digest covers a lowercase receipt number: the Mac writes
+        // capitals, so both apps find it altered.
+        let lowercase = mac_file().replace(
+            "C0FFEE00-1234-4ABC-8DEF-001122334455",
+            "c0ffee00-1234-4abc-8def-001122334455",
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&lowercase).unwrap();
+        let mut payload = value.as_object().unwrap().clone();
+        payload.remove("redactionPolicy");
+        payload.remove("bundleSHA256");
+        let digest = sha256_hex(&serde_json::to_vec(&payload).unwrap());
+        value["bundleSHA256"] = serde_json::Value::String(digest);
+        assert_eq!(
+            check_receipt_bytes(&serde_json::to_vec(&value).unwrap()),
+            ReceiptCheck::Altered
+        );
+    }
+
+    #[test]
+    fn receipt_files_over_the_cap_are_not_read() {
+        assert_eq!(
+            read_capped(&[7u8; 10][..], 10).unwrap(),
+            Some(vec![7u8; 10])
+        );
+        assert_eq!(read_capped(&[7u8; 11][..], 10).unwrap(), None);
+    }
+
+    #[test]
+    fn checks_pass_stop_and_clear_as_on_the_mac() {
+        let state = TrustState::default();
+        state.check_passed("a", &proof(1_796_500_740), true);
+        state.check_passed("b", &proof(1_796_500_000), false);
+        assert_eq!(state.view("a").0.map(|check| check.via_tor), Some(true));
+
+        state.check_stopped("a", "attestation_failed");
+        let (check, stop, _) = state.view("a");
+        assert_eq!(
+            (check, stop),
+            (None, Some(stop_reason("attestation_failed")))
+        );
+        assert!(state.view("b").0.is_some());
+
+        state.check_passed("a", &proof(1_796_500_800), true);
+        assert_eq!(state.view("a").1, None);
+
+        state.check_stopped("a", "near_unreachable");
+        state.clear_checks();
+        let (a, stop, _) = state.view("a");
+        assert_eq!((a, stop, state.view("b").0), (None, None, None));
+    }
+
+    #[test]
+    fn a_failed_lock_keeps_the_check_that_passed() {
+        let state = TrustState::default();
+        state.check_passed("a", &proof(1_796_500_740), true);
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = state.session();
+            panic!("a panic while the facts are held");
+        }));
+        assert!(poisoned.is_err());
+        assert!(state.session.is_poisoned());
+        assert!(state.view("a").0.is_some());
+        state.check_passed("b", &proof(1_796_500_740), false);
+        assert!(state.view("b").0.is_some());
+    }
+
+    #[test]
+    fn a_turn_keeps_one_receipt() {
+        let state = TrustState::default();
+        let request = sent(
+            "11111111-2222-3333-4444-55555555aaaa",
+            "2026-12-05T20:00:00Z",
+            2,
+        );
+        state.record_receipt(ReceiptEntry::from_sent(&request, None, 0).unwrap());
+        state.record_receipt(ReceiptEntry::from_sent(&request, None, 2).unwrap());
+        let receipts = state.view("a").2;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].restored_placeholder_count, 2);
+    }
+
+    #[test]
+    fn a_chat_receipt_is_rebuilt_only_when_exact() {
+        let state = TrustState::default();
+        let masked = sent(
+            "11111111-2222-3333-4444-55555555aaaa",
+            "2026-12-05T20:00:00Z",
+            2,
+        );
+        assert!(matches!(
+            chat_receipt(&state, &masked, None),
+            Err(AppError::NotFound(_))
+        ));
+
+        state
+            .record_receipt(ReceiptEntry::from_sent(&masked, Some(&model_signature()), 2).unwrap());
+        let kept = chat_receipt(&state, &masked, None).unwrap();
+        assert_eq!(kept.restored_placeholder_count, 2);
+        assert!(kept.near_signature.is_some());
+
+        let plain = sent(
+            "22222222-2222-3333-4444-55555555aaaa",
+            "2026-12-05T20:00:00Z",
+            0,
+        );
+        assert_eq!(
+            chat_receipt(&state, &plain, None)
+                .unwrap()
+                .restored_placeholder_count,
+            0
+        );
+
+        let unreadable = sent("not-a-turn", "2026-12-05T20:00:00Z", 0);
+        assert!(matches!(
+            chat_receipt(&state, &unreadable, None),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn signatures_map_to_the_mac_kinds() {
+        let summary = SignatureSummary::from(&model_signature());
+        assert_eq!(
+            (summary.kind.as_str(), summary.verified),
+            ("provider_tee", true)
+        );
+        let NearSignatureDto::ModelVerified(signed) = model_signature() else {
+            unreachable!()
+        };
+        let gateway = SignatureSummary::from(&NearSignatureDto::GatewayVerified(signed));
+        assert_eq!((gateway.kind.as_str(), gateway.verified), ("gateway", true));
+        let unavailable = SignatureSummary::from(&NearSignatureDto::Unavailable {
+            completion: Some("chatcmpl-1".to_string()),
+        });
+        assert_eq!(
+            (
+                unavailable.kind.as_str(),
+                unavailable.verified,
+                unavailable.chat_id.as_deref()
+            ),
+            ("unverified", false, Some("chatcmpl-1"))
+        );
+        for blocked in [
+            NearSignatureDto::InvalidBlocked,
+            NearSignatureDto::UnavailableBlocked,
+        ] {
+            let summary = SignatureSummary::from(&blocked);
+            assert_eq!((summary.verified, summary.chat_id), (false, None));
+        }
+    }
+
+    #[test]
+    fn stops_that_end_a_check() {
+        for code in [
+            "attestation_failed",
+            "near_unreachable",
+            "near_sidecar_missing",
+            "near_sidecar_io",
+            "invalid_upstream_response",
+        ] {
+            assert!(stop_drops_check(code), "{code}");
+        }
+        for code in [
+            "near_failed",
+            "near_unauthorized",
+            "insufficient_funds",
+            "rate_limited",
+            "tor_down",
+            "invalid_request_error",
+        ] {
+            assert!(!stop_drops_check(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn deposit_expiry_is_read_from_the_wallet_note() {
+        use serde_json::json;
+        assert_eq!(
+            expiry_from_view(json!({"wallet": {"has_note": false, "pending_request": false}})),
+            ExpiryDto::NoDeposit
+        );
+        assert_eq!(
+            expiry_from_view(
+                json!({"wallet": {"has_note": true, "note": {"note_id": 1, "expiry_ts": 1_795_000_000}}})
+            ),
+            ExpiryDto::Deposit {
+                expires_at: DateTime::from_timestamp(1_795_000_000, 0).unwrap()
+            }
+        );
+        for unreadable in [
+            json!({}),
+            json!({"wallet": "x"}),
+            json!({"wallet": {"note": {"expiry_ts": "soon"}}}),
+            json!({"wallet": {"note": {"expiry_ts": i64::MAX}}}),
+        ] {
+            assert!(matches!(
+                expiry_from_view(unreadable),
+                ExpiryDto::Unreadable { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn authenticode_statuses_map_to_signature_states() {
+        let read = |status: &str| {
+            authenticode_signature(&format!(
+                r#"{{"status":"{status}","message":"","subject":" CN=Regents ","thumbprint":"AB12"}}"#
+            ))
+        };
+        assert_eq!(read("Valid").status, SignatureStatus::Signed);
+        assert_eq!(read("Valid").signer.as_deref(), Some("CN=Regents"));
+        assert_eq!(read("NotSigned").status, SignatureStatus::Unsigned);
+        assert_eq!(read("HashMismatch").status, SignatureStatus::Altered);
+        assert_eq!(read("NotTrusted").status, SignatureStatus::Untrusted);
+        assert_eq!(read("UnknownError").status, SignatureStatus::Unverified);
+        assert_eq!(
+            authenticode_signature("not json").status,
+            SignatureStatus::Unverified
+        );
+        let nulls = authenticode_signature(
+            r#"{"status":"NotSigned","message":null,"subject":null,"thumbprint":null}"#,
+        );
+        assert_eq!((nulls.signer, nulls.thumbprint), (None, None));
+    }
+
+    #[test]
+    fn the_update_key_id_comes_from_the_key_itself() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let pubkey = config["plugins"]["updater"]["pubkey"].as_str().unwrap();
+        let text = String::from_utf8(base64_decode(pubkey).unwrap()).unwrap();
+        let commented = text.lines().next().unwrap().rsplit(' ').next().unwrap();
+        assert_eq!(minisign_key_id(pubkey).as_deref(), Some(commented));
+        assert_eq!(minisign_key_id("bm90IGEga2V5"), None);
+        assert_eq!(base64_decode("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(base64_decode("a$"), None);
+    }
+
+    #[test]
+    fn powershell_literals_expand_nothing() {
+        assert_eq!(
+            powershell_literal("C:\\Users\\O'Brien\u{2019}s $HOME\\Cloak.exe"),
+            "'C:\\Users\\O''Brien\u{2019}\u{2019}s $HOME\\Cloak.exe'"
+        );
+    }
+
+    #[test]
+    fn test_alert_answers_map_to_outcomes() {
+        assert!(toast_outcome("Accepted").ok);
+        for refused in [
+            "DisabledForApplication",
+            "DisabledForUser",
+            "DisabledByGroupPolicy",
+            "DisabledByManifest",
+            "Error: Element not found.",
+            "",
+        ] {
+            assert!(!toast_outcome(refused).ok, "{refused}");
+        }
+    }
+
+    #[test]
+    fn hardware_details_carry_the_check_time() {
+        let check = PassedCheck {
+            proof: proof(1_796_500_740),
+            via_tor: true,
+        };
+        assert_eq!(
+            check.details().map(|details| details.checked_at),
+            Some(at("2026-12-05T19:59:00Z"))
+        );
+        let far = PassedCheck {
+            proof: proof(u64::MAX),
+            via_tor: true,
+        };
+        assert!(far.details().is_none());
+        assert!(far.attestation("m").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bounded_runs_end_at_the_limit() {
+        let started = std::time::Instant::now();
+        let mut sleep = tokio::process::Command::new("sleep");
+        sleep.arg("5");
+        assert!(
+            run_bounded(sleep, Duration::from_millis(200))
+                .await
+                .is_err()
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let mut echo = tokio::process::Command::new("echo");
+        echo.arg("hi");
+        let output = run_bounded(echo, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(output.stdout, b"hi\n");
     }
 }

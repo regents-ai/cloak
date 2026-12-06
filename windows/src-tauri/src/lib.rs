@@ -53,7 +53,6 @@ use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
-use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -191,8 +190,9 @@ pub struct CloakRuntime {
     quick_bar_refusal: Mutex<Option<String>>,
     /// The version the last automatic update check found.
     update_found: Mutex<Option<String>>,
-    /// In-memory Trust & Proofs state (last live NEAR attestation and sent cloud receipts).
-    trust_state: Mutex<trust_proofs::TrustSessionState>,
+    /// What Trust & Proofs knows in this session: the NEAR checks that passed and the
+    /// redacted receipt of each cloud turn.
+    trust_state: trust_proofs::TrustState,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -346,7 +346,7 @@ impl CloakRuntime {
             downloads: Mutex::new(HashMap::new()),
             quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None),
-            trust_state: Mutex::new(trust_proofs::TrustSessionState::default()),
+            trust_state: trust_proofs::TrustState::default(),
         }
     }
 
@@ -1836,10 +1836,8 @@ async fn set_security_profile(
         cfg.set_security_profile(profile.into());
         enforce_core_profile_invariants(cfg);
     });
-    if !updated_cfg.security_profile().allows_near()
-        && let Ok(mut guard) = runtime.trust_state.lock()
-    {
-        guard.clear_sensitive_state();
+    if !updated_cfg.security_profile().allows_near() {
+        runtime.trust_state.clear_checks();
     }
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -3253,9 +3251,11 @@ async fn answer_chat_turn(
                     match asked.await {
                         None => stopped_reply("NEAR TEE", g),
                         Some(Ok(res)) => {
-                            if let Ok(mut guard) = runtime.trust_state.lock() {
-                                guard.record_near_proof(&requested_model, &res.proof, fw.near_tor);
-                            }
+                            runtime.trust_state.check_passed(
+                                &requested_model,
+                                &res.proof,
+                                fw.near_tor,
+                            );
                             let tokens = completion_tokens(&res.reply_bytes);
                             let (restored_bytes, restored_count) = if restores {
                                 PrivacyShield::restore_completion_json(
@@ -3282,6 +3282,11 @@ async fn answer_chat_turn(
                             }
                         }
                         Some(Err(stop)) => {
+                            if trust_proofs::stop_drops_check(stop.failure.code) {
+                                runtime
+                                    .trust_state
+                                    .check_stopped(&requested_model, stop.failure.code);
+                            }
                             let failure = if stop.sent {
                                 ChatTurnFailure::MayHaveSent
                             } else {
@@ -3320,15 +3325,18 @@ async fn answer_chat_turn(
                     g,
                     "NEAR API key required".to_string(),
                 ),
-                (Some(_), Err(err)) => CloudReply::failed(
-                    ChatTurnFailure::NotSent,
-                    format!(
-                        "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v4 TEE chats.",
-                        err.message
-                    ),
-                    g,
-                    "cloak-near sidecar missing".to_string(),
-                ),
+                (Some(_), Err(err)) => {
+                    runtime.trust_state.check_stopped(&requested_model, err.code);
+                    CloudReply::failed(
+                        ChatTurnFailure::NotSent,
+                        format!(
+                            "NEAR sidecar unavailable: {}\n\nBuild `guest/near` or set `CLOAK_NEAR_BIN` to enable live E2EE v4 TEE chats.",
+                            err.message
+                        ),
+                        g,
+                        "cloak-near sidecar missing".to_string(),
+                    )
+                }
             }
         }
         DoorRoute::Venice => {
@@ -3640,14 +3648,14 @@ async fn answer_chat_turn(
 
     let sent_request_out =
         (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request);
-    if let Some(ref sent_record) = sent_request_out
-        && let Ok(mut guard) = runtime.trust_state.lock()
-    {
-        guard.record_sent_receipt(
-            sent_record.clone(),
-            cloud.near_signature.clone(),
-            cloud.restored_count,
-        );
+    if let Some(ref sent_record) = sent_request_out {
+        runtime
+            .trust_state
+            .record_receipt(trust_proofs::ReceiptEntry::from_sent(
+                sent_record,
+                cloud.near_signature.as_ref(),
+                cloud.restored_count,
+            )?);
     }
 
     Ok(ChatTurnResponse {
@@ -3783,83 +3791,6 @@ impl LocalReply {
             stopped: true,
         }
     }
-}
-
-/// Saves a redacted receipt of one cloud Chat turn where the person picks, in the
-/// Mac's receipt layout: a digest of the outgoing message, never its text.
-/// Returns the start of the receipt's digest, or `None` when the person cancels.
-#[tauri::command]
-async fn export_chat_receipt(
-    app: AppHandle,
-    runtime: State<'_, Arc<CloakRuntime>>,
-    request: SentRequestDto,
-    signature: Option<NearSignatureDto>,
-) -> Result<Option<String>, AppError> {
-    let version = app.package_info().version.to_string();
-    let profile_title = runtime.door_state.config().security_profile().title().to_string();
-    let binary_sha256 = std::env::current_exe()
-        .ok()
-        .and_then(|p| trust_proofs::sha256_file(&p).ok());
-    let updater_fp = trust_proofs::embedded_updater_key_fingerprint();
-    let exported_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let (tee_attestation, restored_count) = runtime
-        .trust_state
-        .lock()
-        .map(|guard| {
-            let restored = guard
-                .session_receipts
-                .iter()
-                .find(|r| r.request.turn_id == request.turn_id)
-                .map(|r| r.restored_count)
-                .unwrap_or(0);
-            let proof = if request.route == DoorRoute::Near {
-                guard.last_near_attestation.clone()
-            } else {
-                None
-            };
-            (proof, restored)
-        })
-        .unwrap_or((None, 0));
-    let session_receipt = trust_proofs::SessionCloudReceiptDto {
-        request: request.clone(),
-        near_signature: signature,
-        restored_count,
-    };
-    let (bundle, digest, _) = trust_proofs::build_receipt_bundle_json(
-        &[session_receipt],
-        &version,
-        &profile_title,
-        binary_sha256.as_deref(),
-        updater_fp.as_deref(),
-        None,
-        tee_attestation.as_ref(),
-        &exported_at,
-    )?;
-    let bytes = serde_json::to_vec_pretty(&bundle).map_err(|e| AppError::Storage(e.to_string()))?;
-    let file_name = format!(
-        "cloak-receipt-{}.json",
-        request.turn_id.chars().take(8).collect::<String>().to_lowercase()
-    );
-
-    tokio::task::spawn_blocking(move || {
-        let dialog = app
-            .dialog()
-            .file()
-            .set_title("Export receipt")
-            .set_file_name(file_name)
-            .add_filter("Receipt", &["json"]);
-        let Some(path) = dialog.blocking_save_file() else {
-            return Ok(None);
-        };
-        let path = path
-            .into_path()
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        storage::write_owner_only_atomically(&path, &bytes)
-            .map_err(|e| AppError::Storage(e.to_string()))?;
-        Ok(Some(digest.chars().take(10).collect()))
-    })
-    .await
-    .map_err(|_| AppError::Storage("Saving the receipt was interrupted.".to_string()))?
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -4467,6 +4398,7 @@ async fn verify_near_tee(
     let client = match NearSidecarClient::discover() {
         Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
         Err(err) => {
+            runtime.trust_state.check_stopped(&target_model, err.code);
             return Ok(NearAttestationResultDto {
                 ok: false,
                 model: target_model,
@@ -4492,9 +4424,9 @@ async fn verify_near_tee(
         .await
     {
         Ok(proof) => {
-            if let Ok(mut guard) = runtime.trust_state.lock() {
-                guard.record_near_proof(&target_model, &proof, cfg.firewall_snapshot.near_tor);
-            }
+            runtime
+                .trust_state
+                .check_passed(&target_model, &proof, cfg.firewall_snapshot.near_tor);
             let summary = proof.summary();
             let key_fp: String = proof.model_key.chars().take(16).collect();
             let tls_fp: String = proof.gateway_tls_key_sha256.chars().take(16).collect();
@@ -4511,18 +4443,21 @@ async fn verify_near_tee(
                 summary,
             })
         }
-        Err(err) => Ok(NearAttestationResultDto {
-            ok: false,
-            model: target_model,
-            model_servers: 0,
-            gpus: 0,
-            model_key_fingerprint: None,
-            gateway_tls_sha256: None,
-            tls_protocol: None,
-            tls_key_exchange: None,
-            hybrid_pqc: false,
-            summary: err.message,
-        }),
+        Err(err) => {
+            runtime.trust_state.check_stopped(&target_model, err.code);
+            Ok(NearAttestationResultDto {
+                ok: false,
+                model: target_model,
+                model_servers: 0,
+                gpus: 0,
+                model_key_fingerprint: None,
+                gateway_tls_sha256: None,
+                tls_protocol: None,
+                tls_key_exchange: None,
+                hybrid_pqc: false,
+                summary: err.message,
+            })
+        }
     }
 }
 
@@ -5983,7 +5918,7 @@ pub fn run() {
             send_chat_turn,
             review_chat_turn,
             stop_chat_turn,
-            export_chat_receipt,
+            trust_proofs::export_chat_receipt,
             discover_local_servers,
             set_local_server,
             workspace_voice::list_voice_notes,
