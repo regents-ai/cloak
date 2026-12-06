@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows now reminds you 10, 5, 2 and 1 days before your Private Cloud deposit expires, and if you turn on **Auto-withdraw** it returns what is left to your own wallet 3 days before.
+- On Windows, the built-in model you chose for Local AI now starts by itself when you send a message, so Chat works right after a restart, and a server you picked yourself, such as Ollama, stays your choice.
 - On Windows, `cloak start` now opens Cloak in the tray when it is closed, then starts it, as on the Mac.
 - On Windows, the Start and Stop buttons for Tor and the Sealed VM and the `cloak` command now agree on what Cloak is doing, and when Tor or the Sealed VM stops by itself Cloak notices straight away, stops the rest and says why.
 - On Windows, the `cloak` command checks that the Cloak answering belongs to your Windows account before it sends anything.

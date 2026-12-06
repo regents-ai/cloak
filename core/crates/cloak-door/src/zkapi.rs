@@ -593,11 +593,17 @@ impl ZkApiClient {
         let body = Some(json!({ "quote_id": quote_id }));
         Ok(match route {
             PayRoute::Funding => self.call_as::<FundingStatus>("POST", &path, body).await?.transaction_hash,
-            PayRoute::Withdrawal => {
-                self.call_as::<WithdrawalStatus>("POST", &path, body).await?.transaction_hash
-            }
+            PayRoute::Withdrawal => self.approve_withdrawal(quote_id).await?.transaction_hash,
             PayRoute::Return => self.call_as::<ReturnStatus>("POST", &path, body).await?.transaction_hash,
         })
+    }
+
+    /// Approves a withdrawal quote; the answer is the withdrawal's status as
+    /// the approve gives it, which the Mac reads for `waiting_funds` after an
+    /// automatic withdrawal (`Payer.confirm`, `ExpiryGuard`).
+    pub async fn approve_withdrawal(&self, quote_id: &str) -> Result<WithdrawalStatus, DoorFailure> {
+        self.call_as("POST", "/admin/withdrawal/approve", Some(json!({ "quote_id": quote_id })))
+            .await
     }
 
     /// One frame's exchange on its own connection. The exchange starts only

@@ -1,4 +1,4 @@
-//! Windows Funds IPC commands (plan rows 69, 71, 72, 73, 74, 77, 78, 79, 80, 81, 82).
+//! Windows Funds IPC commands (plan rows 69, 71, 72, 73, 74, 77, 78, 79, 80, 81, 82, 130).
 //!
 //! Every wallet-reading or value-moving command fails closed until local wallet terms
 //! are accepted (`wallet_terms_accepted`) and `SecurityProfile` + `SpendPolicy` allow
@@ -257,19 +257,43 @@ pub async fn reveal_wallet_private_key(
     }))
 }
 
-/// The zkAPI client, once the wallet terms are accepted and the security
-/// profile allows zkAPI: what the Mac asks of every zkAPI wallet read and press.
-fn zkapi_client(runtime: &CloakRuntime) -> Result<Arc<ZkApiClient>, AppError> {
-    let cfg = runtime.door_state.config();
-    ensure_wallet_terms(&cfg)?;
+/// Wallet terms accepted and a security profile that allows zkAPI: what the
+/// Mac asks of every zkAPI wallet read and press.
+pub(crate) fn ensure_zkapi_wallet(cfg: &CloakConfig) -> Result<(), AppError> {
+    ensure_wallet_terms(cfg)?;
     if !cfg.security_profile().allows_route(DoorRoute::Zkapi) {
         return Err(AppError::SecurityProfileBlocked(
             "Set Allowed connections to Cloud allowed or zkAPI only to use this wallet.".to_string(),
         ));
     }
+    Ok(())
+}
+
+/// The zkAPI client, once `ensure_zkapi_wallet` allows it and the Sealed VM runs.
+pub(crate) fn zkapi_client(runtime: &CloakRuntime) -> Result<Arc<ZkApiClient>, AppError> {
+    ensure_zkapi_wallet(&runtime.door_state.config())?;
     runtime
         .current_zkapi_client()
         .ok_or_else(|| AppError::Runtime("Start Tor and the Sealed VM first.".to_string()))
+}
+
+/// Keeps the deposit's expiry as `wallet` reads it, none once the chain shows the
+/// deposit taken, for its reminders and the automatic withdrawal (`Payer.refresh`'s
+/// `keep`). A new expiry wakes the guard, which schedules its reminders.
+pub(crate) fn keep_deposit_expiry(runtime: &CloakRuntime, wallet: &ZkApiWallet) -> Result<(), AppError> {
+    let expiry = match wallet.state() {
+        ZkApiState::Taken => None,
+        _ => wallet.view.wallet.note.as_ref().map(|note| note.expiry_ts),
+    };
+    if runtime.door_state.config().deposit_expires == expiry {
+        return Ok(());
+    }
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.deposit_expires = expiry;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    runtime.expiry_nudge.notify_one();
+    Ok(())
 }
 
 fn press_stop(press: PayPress, failure: DoorFailure) -> AppError {
@@ -285,6 +309,7 @@ pub async fn get_zkapi_wallet_status(
         .follow_wallet(retry)
         .await
         .map_err(|failure| AppError::Runtime(read_stop_words(&failure)))?;
+    keep_deposit_expiry(&runtime, &wallet)?;
     Ok(ZkApiWalletStatusDto {
         state: wallet.state(),
         wallet,

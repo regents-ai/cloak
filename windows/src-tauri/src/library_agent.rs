@@ -68,7 +68,7 @@ pub async fn library_ask_local(
         .model_name
         .as_deref()
         .ok_or("Choose a local model first.")?;
-    if policy.local_server_url.as_deref() != Some(endpoint) {
+    if policy.local_server_url.is_some() {
         return Err("Select the bundled model in Local Models first.".into());
     }
     let resources = app.path().resource_dir().map_err(|e| e.to_string())?;

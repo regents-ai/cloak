@@ -596,6 +596,8 @@ pub struct AppStateSnapshot {
     pub door_paused: bool,
     pub default_route: DoorRoute,
     pub default_model: String,
+    /// The server on this PC the person chose for Local AI, or none for Cloak's built-in model.
+    pub local_server_url: Option<String>,
     /// The model every connected app is given when its own rules name none; empty is Auto.
     pub door_model: String,
     pub smart_auto_failover: bool,
@@ -638,6 +640,8 @@ pub struct AppStateSnapshot {
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,
+    /// The person opted into withdrawing the zkAPI deposit 3 days before it expires (row 130).
+    pub auto_withdraw_before_expiry: bool,
 }
 
 /// Coding agent CLI/IDE detected locally or inside WSL2.

@@ -367,6 +367,14 @@ pub struct CloakConfig {
     /// `OfflineDataManager.selectedLevel`, plan row 62).
     #[serde(default)]
     pub offline_data_levels: BTreeMap<String, u8>,
+    /// The person opted into withdrawing an untouched zkAPI deposit to their own funding
+    /// wallet 3 days before it expires (the Mac's `autoWithdrawBeforeExpiry`, plan row 130).
+    #[serde(default)]
+    pub auto_withdraw_before_expiry: bool,
+    /// The zkAPI deposit's expiry as the last read gave it, in seconds since 1970, kept
+    /// for its reminders and the automatic withdrawal (the Mac's `depositExpires`).
+    #[serde(default)]
+    pub deposit_expires: Option<u64>,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -473,6 +481,8 @@ impl Default for CloakConfig {
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
             offline_data_levels: BTreeMap::new(),
+            auto_withdraw_before_expiry: false,
+            deposit_expires: None,
         }
     }
 }

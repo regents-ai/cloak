@@ -14,6 +14,7 @@ import {
   zkapiBand,
   zkapiConfirmBlock,
   zkapiQuoteDollars,
+  type AppStateSnapshot,
   type Stop,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
@@ -24,7 +25,7 @@ import {
 } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
 import { generateQrMatrix } from "../lib/qr";
-import { Disclosure, Modal, SegmentedControl, StatusPill } from "./Controls";
+import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "./Controls";
 
 // ---------------------------------------------------------------------------
 // Row 70: Wallet QR Code Modal (sharp SVG with 4-module white quiet zone)
@@ -297,6 +298,8 @@ export function ZkApiFundsSection({
   stop,
   starting,
   onStartAgain,
+  autoWithdraw,
+  onStateUpdated,
   onBalancesChanged,
   onShowQr,
   onAnnounce,
@@ -306,6 +309,9 @@ export function ZkApiFundsSection({
   stop: Stop | null;
   starting: boolean;
   onStartAgain: () => void;
+  /** The automatic withdrawal 3 days before expiry is on (`autoWithdrawBeforeExpiry`, row 130). */
+  autoWithdraw: boolean;
+  onStateUpdated: (next: AppStateSnapshot) => void;
   onBalancesChanged: () => Promise<unknown>;
   onShowQr: (title: string, address: string, assetHint: string) => void;
   onAnnounce: (msg: string) => void;
@@ -464,6 +470,15 @@ export function ZkApiFundsSection({
   const cancelReview = () => {
     setReview(null);
     setPreview(null);
+  };
+
+  const setAutoWithdraw = async (on: boolean) => {
+    setDepositNote(null);
+    try {
+      onStateUpdated(await cloakIpc.setAutoWithdrawBeforeExpiry(on));
+    } catch (err) {
+      setDepositNote({ tone: "error", text: fundsErrorText(err) });
+    }
   };
 
   const pressDeposit = () => {
@@ -787,6 +802,17 @@ export function ZkApiFundsSection({
                 "Expires",
                 new Date(expiryTs * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
               )}
+            {expiryTs !== null && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[12.5px] font-medium">Auto-withdraw</p>
+                  <p className="text-[11.5px] leading-4" style={{ color: "var(--text-secondary)" }}>
+                    Automatically withdraws unspent ETH back to your wallet 3 days before expiry while Cloak is open and running.
+                  </p>
+                </div>
+                <Switch label="Auto-withdraw" checked={autoWithdraw} onChange={(on) => void setAutoWithdraw(on)} />
+              </div>
+            )}
             <p
               className="min-h-4 text-[12px] leading-4"
               style={{ color: band === "due" ? "var(--status-red)" : "var(--status-amber)" }}

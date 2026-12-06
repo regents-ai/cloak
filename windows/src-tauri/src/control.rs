@@ -321,7 +321,7 @@ impl Control {
     /// it starts nothing more.
     async fn prepare(self: Arc<Self>) {
         let _parts = self.parts.write().await;
-        let _ = stop_managed_llama(self.app.clone(), self.app.state()).await;
+        let _ = stop_managed_llama(self.app.state()).await;
         if !self.preparing() {
             return;
         }
@@ -366,7 +366,7 @@ impl Control {
         for watch in watches.into_iter().flatten() {
             watch.abort();
         }
-        let _ = stop_managed_llama(self.app.clone(), self.app.state()).await;
+        let _ = stop_managed_llama(self.app.state()).await;
         let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.apply(Event::Stopped, None);
