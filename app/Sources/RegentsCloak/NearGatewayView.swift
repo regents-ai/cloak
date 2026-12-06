@@ -30,7 +30,7 @@ struct NearGatewayTabBar: View {
 
     private var answeredNearChats: [Conversation] {
         chat.conversations.filter {
-            !chat.unsaved.contains($0.id) && !NearTraceExporter.eligibleTurns(in: $0).isEmpty
+            $0.isNear && !chat.unsaved.contains($0.id) && !NearTraceExporter.eligibleTurns(in: $0).isEmpty
         }
     }
 

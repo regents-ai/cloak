@@ -24,6 +24,7 @@ struct DarkbloomView: View {
     let mode: DarkbloomMode
     @Bindable var settings: AppSettings = .standard
     var embedded = false
+    var isVisible = true
     @State private var confirmingStart = false
     /// Target serving mode waiting on the existing-setup confirmation dialog;
     /// nil when confirming a model switch.
@@ -102,8 +103,14 @@ struct DarkbloomView: View {
         }
         .frame(minWidth: embedded ? nil : 500, minHeight: embedded ? nil : 520)
         .textSelection(.enabled)
-        .onAppear {
-            if embedded { mode.open() }
+        .onChange(of: isVisible, initial: true) { _, visible in
+            guard embedded else { return }
+            if visible {
+                mode.open()
+            } else {
+                flashTask?.cancel()
+                mode.close()
+            }
         }
         .onDisappear {
             flashTask?.cancel()

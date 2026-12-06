@@ -2,6 +2,55 @@ import CloakChat
 import CloakSupervisor
 import Foundation
 import os
+import Synchronization
+
+/// Coalesces rapid local-model token bursts onto the main actor at 120Hz (~8ms)
+/// so streaming never queues redundant full-view re-renders faster than display refresh.
+private final class PartialTokenCoalescer: Sendable {
+    private struct State {
+        var latest: String?
+        var scheduled = false
+        var cancelled = false
+    }
+
+    private let state = Mutex(State())
+    private let deliver: @MainActor @Sendable (String) -> Void
+
+    init(deliver: @escaping @MainActor @Sendable (String) -> Void) {
+        self.deliver = deliver
+    }
+
+    func push(_ text: String) {
+        let shouldSchedule = state.withLock { s -> Bool in
+            guard !s.cancelled else { return false }
+            s.latest = text
+            if s.scheduled { return false }
+            s.scheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        Task { @MainActor [self] in
+            try? await Task.sleep(for: .milliseconds(8))
+            let next: String? = self.state.withLock { s in
+                s.scheduled = false
+                guard !s.cancelled else { return nil }
+                let value = s.latest
+                s.latest = nil
+                return value
+            }
+            if let next {
+                self.deliver(next)
+            }
+        }
+    }
+
+    func cancel() {
+        state.withLock { s in
+            s.cancelled = true
+            s.latest = nil
+        }
+    }
+}
 
 /// Local answers from the model on this Mac.
 extension Chat {
@@ -106,6 +155,12 @@ extension Chat {
                     result = .failure(.failed(.workerUnavailable))
                 }
             } else if let model = builtInModel {
+                let partialCoalescer = PartialTokenCoalescer { [weak self] partial in
+                    guard let self, var current = self.answering[id], current.turn == turn else { return }
+                    current.stage = .answering
+                    current.partial = partial
+                    self.answering[id] = current
+                }
                 do throws(AnswerStop) {
                     result = .success(try await self.supervisor.answer(
                         messages, with: model, lora: lora, reasoningEffort: reasoningEffort,
@@ -117,17 +172,13 @@ extension Chat {
                                 self.answering[id] = current
                             }
                         },
-                        onPartial: { [weak self] partial in
-                            Task { @MainActor [weak self] in
-                                guard let self, var current = self.answering[id], current.turn == turn else { return }
-                                current.stage = .answering
-                                current.partial = partial
-                                self.answering[id] = current
-                            }
+                        onPartial: { partial in
+                            partialCoalescer.push(partial)
                         }))
                 } catch {
                     result = .failure(error)
                 }
+                partialCoalescer.cancel()
             } else {
                 result = .failure(.failed(.modelMissing))
             }

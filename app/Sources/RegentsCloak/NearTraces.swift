@@ -28,7 +28,19 @@ final class NearTraces {
     init(folder: URL = Places.support.appending(path: "Traces"), settings: AppSettings = .standard) {
         self.folder = folder
         self.settings = settings
-        refresh()
+        refreshAsync()
+    }
+
+    /// Reloads the exported trace index off the main thread so opening Chat
+    /// never stalls on directory enumeration.
+    func refreshAsync() {
+        let folder = self.folder
+        Task { [weak self] in
+            let scanned = await Task.detached(priority: .utility) {
+                NearTraceExporter.scan(in: folder)
+            }.value
+            self?.exported = scanned
+        }
     }
 
     /// Reloads the exported trace index from disk.

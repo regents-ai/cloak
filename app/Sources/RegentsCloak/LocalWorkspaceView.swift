@@ -36,8 +36,8 @@ struct LocalWorkspaceView: View {
     }
 
     @State private var page: Page? = .overview
-    @State private var profileSummary = PortableAIProfileStore.shared.load()
-    @State private var snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+    @State private var profileSummary = PortableAIProfile()
+    @State private var snapshotCount = 0
 
     var body: some View {
         NavigationSplitView {
@@ -58,58 +58,10 @@ struct LocalWorkspaceView: View {
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 175, ideal: 195, max: 235)
         } detail: {
-            switch page ?? .overview {
-            case .overview:
-                overview
-            case .library:
-                LibraryAnswersView(chat: chat) {
-                    AppDelegate.current?.showLocalModelsSettings(.models)
-                }
-            case .aiProfile:
-                AIProfileView(chat: chat) {
-                    AppDelegate.current?.showLocalModelsSettings(.models)
-                }
-            case .memoryProjects:
-                MemoryProjectsView(settings: chat.settings)
-            case .voice:
-                VoiceNotesView(
-                    supervisor: chat.supervisor,
-                    downloads: chat.downloads,
-                    openInChat: { draft in
-                        AppDelegate.current?.openLocalChatWithDraft(draft)
-                    },
-                    openModels: {
-                        AppDelegate.current?.showLocalModelsSettings(.models)
-                    }
-                ).formStyle(.grouped)
-            case .recipes:
-                RecipesWorkspaceView(
-                    chat: chat,
-                    showChat: showChat,
-                    openLibrary: { page = .library },
-                    openModels: { AppDelegate.current?.showLocalModelsSettings(.models) },
-                    runWithAgent: { folder, question in
-                        try await runApprovedRecipe(folder: folder, question: question) { hits in
-                            try await WorkspaceAnswer.cited(question, hits: hits, chat: chat)
-                        }
-                    },
-                    compareWithAgent: { folder, question, existingHits, onStage, onPartial in
-                        try await runApprovedRecipeComparison(
-                            folder: folder,
-                            question: question,
-                            existingHits: existingHits,
-                            onStage: onStage,
-                            onPartial: onPartial
-                        )
-                    }
-                )
-            case .media:
-                MediaLibraryView()
-            case .datasets:
-                OfflineDataPane(settings: chat.settings, manager: .shared).formStyle(.grouped)
-            case .archive:
-                LibraryArchiveView(settings: chat.settings)
+            AppKitPaneDeck(selection: page ?? .overview) { active in
+                AnyView(pageContent(for: active))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 820, minHeight: 520)
         .onAppear { refreshCounts() }
@@ -118,9 +70,72 @@ struct LocalWorkspaceView: View {
         }
     }
 
+    @ViewBuilder
+    private func pageContent(for active: Page) -> some View {
+        switch active {
+        case .overview:
+            overview
+        case .library:
+            LibraryAnswersView(chat: chat) {
+                AppDelegate.current?.showLocalModelsSettings(.models)
+            }
+        case .aiProfile:
+            AIProfileView(chat: chat) {
+                AppDelegate.current?.showLocalModelsSettings(.models)
+            }
+        case .memoryProjects:
+            MemoryProjectsView(settings: chat.settings)
+        case .voice:
+            VoiceNotesView(
+                supervisor: chat.supervisor,
+                downloads: chat.downloads,
+                openInChat: { draft in
+                    AppDelegate.current?.openLocalChatWithDraft(draft)
+                },
+                openModels: {
+                    AppDelegate.current?.showLocalModelsSettings(.models)
+                }
+            )
+            .formStyle(.grouped)
+        case .recipes:
+            RecipesWorkspaceView(
+                chat: chat,
+                showChat: showChat,
+                openLibrary: { page = .library },
+                openModels: { AppDelegate.current?.showLocalModelsSettings(.models) },
+                runWithAgent: { folder, question in
+                    try await runApprovedRecipe(folder: folder, question: question) { hits in
+                        try await WorkspaceAnswer.cited(question, hits: hits, chat: chat)
+                    }
+                },
+                compareWithAgent: { folder, question, existingHits, onStage, onPartial in
+                    try await runApprovedRecipeComparison(
+                        folder: folder,
+                        question: question,
+                        existingHits: existingHits,
+                        onStage: onStage,
+                        onPartial: onPartial
+                    )
+                }
+            )
+        case .media:
+            MediaLibraryView()
+        case .datasets:
+            OfflineDataPane(settings: chat.settings, manager: .shared)
+                .formStyle(.grouped)
+        case .archive:
+            LibraryArchiveView(settings: chat.settings)
+        }
+    }
+
     private func refreshCounts() {
-        profileSummary = PortableAIProfileStore.shared.load()
-        snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+        Task {
+            let (summary, count) = await Task.detached(priority: .userInitiated) {
+                (PortableAIProfileStore.shared.load(), LocalKnowledgeHistoryStore.shared.list().count)
+            }.value
+            profileSummary = summary
+            snapshotCount = count
+        }
     }
 
     private func runApprovedRecipe(

@@ -28,14 +28,14 @@ enum Checks {
         var memory: UInt64
         var graphicsLimit: UInt64?
 
-        static var current: Hardware {
+        static let current: Hardware = {
             var arm: Int32 = 0
             var size = MemoryLayout<Int32>.size
             let found = sysctlbyname("hw.optional.arm64", &arm, &size, nil, 0) == 0
             return Hardware(
                 appleSilicon: found && arm == 1, memory: ProcessInfo.processInfo.physicalMemory,
                 graphicsLimit: MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize)
-        }
+        }()
     }
 
     /// Kept spare within the graphics limit, for what the model's figure

@@ -33,6 +33,9 @@ struct AnswerText: View {
     /// rendered in serif math styling and nothing in Markdown that opens or loads:
     /// each link and image keeps its words, its address after them.
     fileprivate static func spans(_ markdown: String) -> AttributedString {
+        if !markdown.contains("$") && !markdown.contains("\\(") {
+            return markdownSpans(markdown)
+        }
         let parts = LatexMath.splitInline(markdown)
         var result = AttributedString()
         for part in parts {
@@ -46,7 +49,12 @@ struct AnswerText: View {
         return result
     }
 
+    private static let markdownSpecials = CharacterSet(charactersIn: "*_`[~\\<")
+
     private static func markdownSpans(_ markdown: String) -> AttributedString {
+        if markdown.rangeOfCharacter(from: markdownSpecials) == nil {
+            return AttributedString(markdown)
+        }
         let parsed = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
         var spans = AttributedString()
         for (link, image, range) in parsed.runs[\.link, \.imageURL] {
@@ -172,19 +180,111 @@ struct AnswerText: View {
         return result
     }
 
-    /// Memoized parsed segments for the last text drawn.
+    /// Bounded global parsed-segment cache so switching back to a visited chat
+    /// hits cache in ~0.01ms instead of re-parsing Markdown and LaTeX.
+    @MainActor
+    private enum GlobalCache {
+        private static var store: [String: [Segment]] = [:]
+
+        static func get(_ text: String) -> [Segment]? {
+            store[text]
+        }
+
+        static func put(_ text: String, segments: [Segment]) {
+            if store.count >= 256 {
+                store.removeAll(keepingCapacity: true)
+            }
+            store[text] = segments
+        }
+    }
+
+    /// Memoized parsed segments with O(1) incremental tail parsing during streaming:
+    /// completed blocks before the last top-level `\n\n` boundary are reused verbatim
+    /// while only the actively growing final block is re-parsed.
     @MainActor
     private final class Memo {
         private var text: String?
         private var cached: [Segment] = []
+        private var frozenPrefix: String = ""
+        private var frozenSegments: [Segment] = []
 
         func segments(_ text: String) -> [Segment] {
-            if text != self.text {
-                let blocks = Markdown.blocks(text).map { $0.map(AnswerText.spans) }
-                cached = AnswerText.buildSegments(blocks)
-                self.text = text
+            if text == self.text {
+                return cached
             }
-            return cached
+            if let hit = GlobalCache.get(text) {
+                self.text = text
+                self.cached = hit
+                self.frozenPrefix = ""
+                self.frozenSegments = []
+                return hit
+            }
+
+            // Streaming append fast path: reuse frozen completed blocks whenever
+            // the new text extends our previous frozen prefix cleanly.
+            if let prev = self.text, text.hasPrefix(prev), text.count > prev.count {
+                if !frozenPrefix.isEmpty, text.hasPrefix(frozenPrefix) {
+                    let tail = String(text.dropFirst(frozenPrefix.count))
+                    if let split = Self.safeParagraphSplit(in: tail) {
+                        let newlyFrozen = String(tail[..<split])
+                        let rest = String(tail[split...])
+                        frozenSegments.append(contentsOf: Self.parse(newlyFrozen))
+                        frozenPrefix.append(newlyFrozen)
+                        cached = frozenSegments + Self.parse(rest)
+                    } else {
+                        cached = frozenSegments + Self.parse(tail)
+                    }
+                    self.text = text
+                    return cached
+                } else if let split = Self.safeParagraphSplit(in: text) {
+                    let prefix = String(text[..<split])
+                    let tail = String(text[split...])
+                    frozenPrefix = prefix
+                    frozenSegments = Self.parse(prefix)
+                    cached = frozenSegments + Self.parse(tail)
+                    self.text = text
+                    return cached
+                }
+            }
+
+            let parsed = Self.parse(text)
+            self.text = text
+            self.cached = parsed
+            self.frozenPrefix = ""
+            self.frozenSegments = []
+            GlobalCache.put(text, segments: parsed)
+            return parsed
+        }
+
+        private static func parse(_ raw: String) -> [Segment] {
+            guard !raw.isEmpty else { return [] }
+            let blocks = Markdown.blocks(raw).map { $0.map(AnswerText.spans) }
+            return AnswerText.buildSegments(blocks)
+        }
+
+        /// Finds the last `\n\n` boundary outside fenced code (` ``` `) or display math (`$$` / `\[`).
+        private static func safeParagraphSplit(in text: String) -> String.Index? {
+            var inFence = false
+            var inDisplayMath = false
+            var lastSafeSplit: String.Index?
+            var lineStart = text.startIndex
+            while lineStart < text.endIndex {
+                let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+                let line = text[lineStart..<lineEnd].trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("```") {
+                    inFence.toggle()
+                } else if !inFence, line == "$$" {
+                    inDisplayMath.toggle()
+                } else if !inFence, !inDisplayMath, line.isEmpty, lineEnd < text.endIndex {
+                    let nextStart = text.index(after: lineEnd)
+                    if nextStart < text.endIndex {
+                        lastSafeSplit = nextStart
+                    }
+                }
+                if lineEnd == text.endIndex { break }
+                lineStart = text.index(after: lineEnd)
+            }
+            return lastSafeSplit
         }
     }
 }

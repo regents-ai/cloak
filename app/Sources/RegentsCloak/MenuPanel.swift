@@ -67,8 +67,10 @@ final class MenuPanelController: NSObject {
     private let indicator: MenuBarIndicator
     private let actions: Actions
     private let state = PanelState()
-    private let panel: MenuBarPanel
-    private let hosting: NSHostingController<MenuPanelView>
+    private var madePanel: MenuBarPanel?
+    private var madeHosting: NSHostingController<MenuPanelView>?
+    private var panel: MenuBarPanel { ensurePanel().0 }
+    private var hosting: NSHostingController<MenuPanelView> { ensurePanel().1 }
     private var cancelSession: (() -> Void)?
     private weak var anchorButtonWindow: NSWindow?
     private var globalClickMonitor: Any?
@@ -92,8 +94,15 @@ final class MenuPanelController: NSObject {
         self.door = door
         self.indicator = indicator
         self.actions = actions
-        self.panel = MenuBarPanel()
-        self.hosting = NSHostingController(
+        super.init()
+    }
+
+    private func ensurePanel() -> (MenuBarPanel, NSHostingController<MenuPanelView>) {
+        if let madePanel, let madeHosting {
+            return (madePanel, madeHosting)
+        }
+        let panel = MenuBarPanel()
+        let hosting = NSHostingController(
             rootView: MenuPanelView(
                 supervisor: supervisor,
                 download: download,
@@ -102,20 +111,8 @@ final class MenuPanelController: NSObject {
                 indicator: indicator,
                 state: state,
                 actions: actions,
-                dismiss: {}
+                dismiss: { [weak self] in self?.requestDismiss() }
             )
-        )
-        super.init()
-
-        hosting.rootView = MenuPanelView(
-            supervisor: supervisor,
-            download: download,
-            settings: settings,
-            door: door,
-            indicator: indicator,
-            state: state,
-            actions: actions,
-            dismiss: { [weak self] in self?.requestDismiss() }
         )
         hosting.sizingOptions = [.preferredContentSize]
         hosting.view.wantsLayer = true
@@ -135,6 +132,9 @@ final class MenuPanelController: NSObject {
         panel.onEscape = { [weak self] in
             self?.requestDismiss()
         }
+        self.madePanel = panel
+        self.madeHosting = hosting
+        return (panel, hosting)
     }
 
     func show(below statusItem: NSStatusItem, cancelSession: @escaping () -> Void) {
@@ -176,7 +176,7 @@ final class MenuPanelController: NSObject {
     }
 
     func hide(animated: Bool) {
-        guard isShowing || panel.isVisible else { return }
+        guard isShowing || madePanel?.isVisible == true else { return }
         hideGeneration &+= 1
         let generation = hideGeneration
         isShowing = false

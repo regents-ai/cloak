@@ -48,7 +48,16 @@ final class OfflineDataManager {
     ) {
         self.rootFolder = rootFolder
         self.defaults = defaults
-        refreshFromDisk()
+        for dataset in OfflineDataset.all {
+            let savedDownloaded = defaults.integer(forKey: downloadedKey(for: dataset.id))
+            downloadedLevel[dataset.id] = savedDownloaded
+            let savedSelected = defaults.integer(forKey: selectedKey(for: dataset.id))
+            if savedSelected >= dataset.minLevel && savedSelected <= dataset.maxLevel {
+                selectedLevel[dataset.id] = savedSelected
+            } else {
+                selectedLevel[dataset.id] = max(savedDownloaded, dataset.minLevel)
+            }
+        }
     }
 
     static var defaultRootFolder: URL {
@@ -63,6 +72,36 @@ final class OfflineDataManager {
         let clamped = min(max(level, dataset.minLevel), dataset.maxLevel)
         selectedLevel[dataset.id] = clamped
         defaults.set(clamped, forKey: selectedKey(for: dataset.id))
+    }
+
+    func refreshFromDiskAsync() {
+        let root = rootFolder
+        Task { [weak self] in
+            let snapshots: [(OfflineDatasetID, Set<String>, Int)] = await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                return OfflineDataset.all.map { dataset in
+                    let dir = root.appending(path: dataset.id.rawValue, directoryHint: .isDirectory)
+                    let entries = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+                    let installed = Set(entries.filter { !$0.hasSuffix(".part") && !$0.hasPrefix(".") })
+                    let completeLevel = dataset.highestCompleteLevel(installed: installed)
+                    return (dataset.id, installed, completeLevel)
+                }
+            }.value
+            guard let self else { return }
+            for (id, installed, completeLevel) in snapshots {
+                self.installedFiles[id] = installed
+                self.downloadedLevel[id] = completeLevel
+                self.defaults.set(completeLevel, forKey: self.downloadedKey(for: id))
+                if let dataset = OfflineDataset.all.first(where: { $0.id == id }) {
+                    let savedSelected = self.defaults.integer(forKey: self.selectedKey(for: id))
+                    if savedSelected >= dataset.minLevel && savedSelected <= dataset.maxLevel {
+                        self.selectedLevel[id] = savedSelected
+                    } else {
+                        self.selectedLevel[id] = max(completeLevel, dataset.minLevel)
+                    }
+                }
+            }
+        }
     }
 
     func refreshFromDisk() {

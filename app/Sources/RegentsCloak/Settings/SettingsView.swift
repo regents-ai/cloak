@@ -139,7 +139,7 @@ struct SettingsView: View {
     let showFunds: () -> Void
     let showTour: () -> Void
     #if DARKBLOOM
-    let darkbloom: DarkbloomMode
+    let darkbloom: @MainActor () -> DarkbloomMode
     #endif
     @Bindable var selection: Selection
 
@@ -163,7 +163,7 @@ struct SettingsView: View {
         _ settings: AppSettings, prompt: QuickPrompt, supervisor: Supervisor, door: Door, updates: Updates, near: NearMode,
         wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer,
         download: ModelDownload, downloads: [ModelDownload], adapterDownloads: [String: ModelDownload] = [:],
-        darkbloom: DarkbloomMode,
+        darkbloom: @escaping @MainActor () -> DarkbloomMode,
         openDoor: @escaping () -> Void, showChat: @escaping () -> Void, showFunds: @escaping () -> Void, showTour: @escaping () -> Void,
         selection: Selection
     ) -> NSWindow {
@@ -264,143 +264,249 @@ struct SettingsView: View {
             }
             .navigationSplitViewColumnWidth(min: 195, ideal: 210, max: 250)
         } detail: {
-            Group {
-                switch shown {
-                case .general:
-                    VStack(spacing: 0) {
-                        SettingsSubTabBar(
-                            tabs: GeneralSubTab.allCases,
-                            selection: $selection.generalTab,
-                            title: \.title
-                        )
-                        Group {
-                            switch selection.generalTab {
-                            case .preferences:
-                                GeneralPane(
-                                    settings: settings,
-                                    prompt: prompt,
-                                    updates: updates,
-                                    openFirewall: { selection.pane = .connectedApps }
-                                )
-                            case .status:
-                                DetailsView(
-                                    supervisor: supervisor,
-                                    download: download,
-                                    near: near,
-                                    door: door,
-                                    payer: payer,
-                                    settings: settings,
-                                    showTour: showTour)
-                            case .advanced:
-                                AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
-                            case .feedback:
-                                FeedbackPane(supervisor: supervisor, near: near)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                case .llama:
-                    VStack(spacing: 0) {
-                        SettingsSubTabBar(
-                            tabs: LocalSubTab.allCases,
-                            selection: $selection.localTab,
-                            title: \.title
-                        )
-                        Group {
-                            switch selection.localTab {
-                            case .models:
-                                LlamaPane(
-                                    settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
-                                    rewording: supervisor.manifest.rewordingModel)
-                            case .voiceNotes:
-                                VoiceNotesView(
-                                    supervisor: supervisor,
-                                    downloads: downloads,
-                                    openInChat: { draft in
-                                        AppDelegate.current?.openLocalChatWithDraft(draft)
-                                    },
-                                    openModels: { selection.localTab = .models }
-                                )
-                            case .localAccess:
-                                LocalAccessPane(settings: settings)
-                            case .projects:
-                                ProjectsPane(settings: settings)
-                            case .offlineData:
-                                OfflineDataPane(settings: settings, manager: OfflineDataManager.shared)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                case .privateCloud:
-                    if !settings.securityProfile.allowsAnyCloud {
-                        PrivateCloudDisabledPane(
-                            profile: settings.securityProfile,
-                            showGeneral: { openGeneral(.preferences) }
-                        )
-                    } else {
-                        VStack(spacing: 0) {
-                            SettingsSubTabBar(
-                                tabs: allowedCloudTabs,
-                                selection: Binding(
-                                    get: { activeCloudTab },
-                                    set: { selection.cloudProvider = $0 }
-                                ),
-                                title: \.title
-                            )
-                            Group {
-                                if activeCloudTab == .wallets {
-                                    WalletsPane(
-                                        wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
-                                        nearMode: near, supervisor: supervisor, download: download,
-                                        showFunds: showFunds,
-                                        showGeneral: { openGeneral(.preferences) },
-                                        showStatus: { openGeneral(.status) },
-                                        openCloudProvider: { provider in
-                                            selection.cloudProvider = provider
-                                            selection.pane = .privateCloud
-                                        })
-                                } else {
-                                    PrivateCloudPane(
-                                        selectedProvider: Binding(
-                                            get: { activeCloudTab },
-                                            set: { selection.cloudProvider = $0 }
-                                        ),
-                                        settings: settings,
-                                        wallet: wallet,
-                                        veniceMode: veniceMode,
-                                        payer: payer,
-                                        nearMode: near,
-                                        supervisor: supervisor,
-                                        download: download,
-                                        showFunds: showFunds,
-                                        showGeneral: { openGeneral(.preferences) },
-                                        showStatus: { openGeneral(.status) })
-                                }
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            AppKitPaneDeck(
+                selection: shown,
+                onVisibilityChange: { pane, visible in
+                    #if DARKBLOOM
+                    if pane == .serving {
+                        if visible {
+                            darkbloom().open()
+                        } else {
+                            AppDelegate.current?.madeDarkbloomMode?.close()
                         }
                     }
-                case .connectedApps:
-                    AgentsView(
-                        door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
-                        showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds,
-                        pendingInspectRequestID: $selection.pendingInspectRequestID)
-                #if DARKBLOOM
-                case .serving:
-                    DarkbloomView(mode: darkbloom, settings: settings, embedded: true)
-                #endif
+                    #else
+                    _ = (pane, visible)
+                    #endif
                 }
+            ) { pane in
+                AnyView(paneContent(for: pane))
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.top, 8, for: .scrollContent)
-            .textSelection(.enabled)
             .navigationTitle(shown.pageTitle)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 780, minHeight: 480)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func paneContent(for pane: Pane) -> some View {
+        Group {
+            switch pane {
+            case .general:
+                GeneralPaneHost(selection: selection) { tab in
+                    AnyView(generalTabContent(tab))
+                }
+            case .llama:
+                LocalPaneHost(selection: selection) { tab in
+                    AnyView(localTabContent(tab))
+                }
+            case .privateCloud:
+                CloudPaneHost(
+                    settings: settings,
+                    selection: selection,
+                    openGeneralPreferences: { openGeneral(.preferences) },
+                    makeCloudContent: { isWallets in
+                        AnyView(cloudTabContent(isWallets: isWallets))
+                    }
+                )
+            case .connectedApps:
+                AgentsView(
+                    door: door, supervisor: supervisor, settings: settings, download: download, openDoor: openDoor,
+                    showDetails: { openGeneral(.status) }, showDoorSettings: { openGeneral(.advanced) }, showFunds: showFunds,
+                    pendingInspectRequestID: $selection.pendingInspectRequestID)
+            #if DARKBLOOM
+            case .serving:
+                DarkbloomView(mode: darkbloom(), settings: settings, embedded: true, isVisible: true)
+            #endif
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func generalTabContent(_ tab: GeneralSubTab) -> some View {
+        Group {
+            switch tab {
+            case .preferences:
+                GeneralPane(
+                    settings: settings,
+                    prompt: prompt,
+                    updates: updates,
+                    openFirewall: { selection.pane = .connectedApps }
+                )
+            case .status:
+                DetailsView(
+                    supervisor: supervisor,
+                    download: download,
+                    near: near,
+                    door: door,
+                    payer: payer,
+                    settings: settings,
+                    showTour: showTour)
+            case .advanced:
+                AdvancedPane(settings: settings, prompt: prompt, supervisor: supervisor, door: door, updates: updates)
+            case .feedback:
+                FeedbackPane(supervisor: supervisor, near: near)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func localTabContent(_ tab: LocalSubTab) -> some View {
+        Group {
+            switch tab {
+            case .models:
+                LlamaPane(
+                    settings: settings, downloads: downloads, adapterDownloads: adapterDownloads,
+                    rewording: supervisor.manifest.rewordingModel)
+            case .voiceNotes:
+                VoiceNotesView(
+                    supervisor: supervisor,
+                    downloads: downloads,
+                    openInChat: { draft in
+                        AppDelegate.current?.openLocalChatWithDraft(draft)
+                    },
+                    openModels: { selection.localTab = .models }
+                )
+            case .localAccess:
+                LocalAccessPane(settings: settings)
+            case .projects:
+                ProjectsPane(settings: settings)
+            case .offlineData:
+                OfflineDataPane(settings: settings, manager: OfflineDataManager.shared)
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func cloudTabContent(isWallets: Bool) -> some View {
+        Group {
+            if isWallets {
+                WalletsPane(
+                    wallet: wallet, veniceMode: veniceMode, arcMode: arcMode, payer: payer, settings: settings,
+                    nearMode: near, supervisor: supervisor, download: download,
+                    showFunds: showFunds,
+                    showGeneral: { openGeneral(.preferences) },
+                    showStatus: { openGeneral(.status) },
+                    openCloudProvider: { provider in
+                        selection.cloudProvider = provider
+                        selection.pane = .privateCloud
+                    })
+            } else {
+                PrivateCloudPane(
+                    selectedProvider: Binding(
+                        get: { activeCloudTab },
+                        set: { selection.cloudProvider = $0 }
+                    ),
+                    settings: settings,
+                    wallet: wallet,
+                    veniceMode: veniceMode,
+                    payer: payer,
+                    nearMode: near,
+                    supervisor: supervisor,
+                    download: download,
+                    showFunds: showFunds,
+                    showGeneral: { openGeneral(.preferences) },
+                    showStatus: { openGeneral(.status) })
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Dedicated `@Observable` sub-tab host wrappers so each top-level pane's
+/// `NSHostingView` tracks its own sub-tab selection independently.
+private struct GeneralPaneHost: View {
+    @Bindable var selection: SettingsView.Selection
+    let makeContent: (SettingsView.GeneralSubTab) -> AnyView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsSubTabBar(
+                tabs: SettingsView.GeneralSubTab.allCases,
+                selection: $selection.generalTab,
+                title: \.title
+            )
+            AppKitPaneDeck(selection: selection.generalTab, makeContent: makeContent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct LocalPaneHost: View {
+    @Bindable var selection: SettingsView.Selection
+    let makeContent: (SettingsView.LocalSubTab) -> AnyView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsSubTabBar(
+                tabs: SettingsView.LocalSubTab.allCases,
+                selection: $selection.localTab,
+                title: \.title
+            )
+            AppKitPaneDeck(selection: selection.localTab, makeContent: makeContent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct CloudPaneHost: View {
+    let settings: AppSettings
+    @Bindable var selection: SettingsView.Selection
+    let openGeneralPreferences: () -> Void
+    let makeCloudContent: (Bool) -> AnyView
+
+    private var allowedTabs: [SettingsView.CloudProviderTab] {
+        SettingsView.CloudProviderTab.allCases.filter { $0.isAllowed(in: settings.securityProfile) }
+    }
+
+    private var activeTab: SettingsView.CloudProviderTab {
+        if allowedTabs.contains(selection.cloudProvider) {
+            return selection.cloudProvider
+        }
+        return allowedTabs.first ?? .zkapi
+    }
+
+    var body: some View {
+        if !settings.securityProfile.allowsAnyCloud {
+            PrivateCloudDisabledPane(
+                profile: settings.securityProfile,
+                showGeneral: openGeneralPreferences
+            )
+        } else {
+            VStack(spacing: 0) {
+                SettingsSubTabBar(
+                    tabs: allowedTabs,
+                    selection: Binding(
+                        get: { activeTab },
+                        set: { selection.cloudProvider = $0 }
+                    ),
+                    title: \.title
+                )
+                AppKitPaneDeck(selection: activeTab == .wallets, makeContent: makeCloudContent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
     }
 }
 
@@ -423,5 +529,18 @@ private struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
             .padding(.vertical, 10)
             Divider()
         }
+    }
+}
+
+/// Keeps a visited SwiftUI pane/tab warm in a `ZStack` so switching back
+/// repaints in a single frame (<16ms, 0 layout shift) while preventing hidden
+/// views from taking hits or VoiceOver focus.
+extension View {
+    func keepAliveActive(_ active: Bool) -> some View {
+        self
+            .opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .zIndex(active ? 1 : 0)
     }
 }

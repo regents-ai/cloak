@@ -55,15 +55,17 @@ public struct MacHardwareProfile: Sendable, Equatable {
         self.graphicsLimitBytes = graphicsLimitBytes
     }
 
-    /// Reads the live Mac's `machdep.cpu.brand_string`, physical memory, and Metal working set.
-    public static var current: MacHardwareProfile {
+    /// Cached live Mac `machdep.cpu.brand_string`, physical memory, and Metal working set.
+    /// Hardware characteristics never change at runtime, so caching avoids repeating
+    /// `sysctl` + `MTLCreateSystemDefaultDevice()` on main-thread SwiftUI renders.
+    public static let current: MacHardwareProfile = {
         let brand = readSysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
         return MacHardwareProfile(
             brandString: brand,
             memoryBytes: ProcessInfo.processInfo.physicalMemory,
             graphicsLimitBytes: MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize
         )
-    }
+    }()
 
     /// Rounded unified memory size in GiB (e.g. `16`, `32`, `64`, `128`, `192`, `256`, `512`).
     public var memoryGiB: Int {

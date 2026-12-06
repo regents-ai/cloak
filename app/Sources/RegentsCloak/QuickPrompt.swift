@@ -72,7 +72,9 @@ final class QuickPrompt {
     private(set) var refusal: String?
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let hotKey = HotKey()
-    @ObservationIgnored private let panel: QuickBarPanel
+    @ObservationIgnored private var madePanel: QuickBarPanel?
+    @ObservationIgnored private var madeHosting: NSHostingController<QuickBarView>?
+    @ObservationIgnored private var lastRestingSize: NSSize?
     @ObservationIgnored private let state = QuickBarState()
     @ObservationIgnored private let voice = LocalVoice()
     @ObservationIgnored private let capabilities: @MainActor () -> QuickBarCapabilities
@@ -80,28 +82,24 @@ final class QuickPrompt {
     @ObservationIgnored private let openLocalModels: @MainActor () -> Void
     @ObservationIgnored private let hand: (String) -> Void
     @ObservationIgnored private let instantAnswer: InstantAnswerHandler?
-    @ObservationIgnored private var hosting: NSHostingController<QuickBarView>!
     @ObservationIgnored private var answerTask: Task<Void, Never>?
     @ObservationIgnored private var resizeTask: Task<Void, Never>?
     @ObservationIgnored private var presentedAt: ContinuousClock.Instant?
 
-    init(
-        settings: AppSettings,
-        capabilities: @escaping @MainActor () -> QuickBarCapabilities,
-        startRecommendedDownload: @escaping @MainActor () -> Void,
-        openLocalModels: @escaping @MainActor () -> Void,
-        instantAnswer: InstantAnswerHandler?,
-        hand: @escaping (String) -> Void
-    ) {
-        self.settings = settings
-        self.capabilities = capabilities
-        self.startRecommendedDownload = startRecommendedDownload
-        self.openLocalModels = openLocalModels
-        self.instantAnswer = instantAnswer
-        self.hand = hand
-        self.panel = QuickBarPanel()
+    private var panel: QuickBarPanel {
+        ensurePanel().0
+    }
 
-        self.hosting = NSHostingController(
+    private var hosting: NSHostingController<QuickBarView> {
+        ensurePanel().1
+    }
+
+    private func ensurePanel() -> (QuickBarPanel, NSHostingController<QuickBarView>) {
+        if let madePanel, let madeHosting {
+            return (madePanel, madeHosting)
+        }
+        let panel = QuickBarPanel()
+        let hosting = NSHostingController(
             rootView: QuickBarView(
                 state: state,
                 voice: voice,
@@ -144,6 +142,25 @@ final class QuickPrompt {
         panel.onEscape = { [weak self] in
             self?.dismiss()
         }
+        self.madePanel = panel
+        self.madeHosting = hosting
+        return (panel, hosting)
+    }
+
+    init(
+        settings: AppSettings,
+        capabilities: @escaping @MainActor () -> QuickBarCapabilities,
+        startRecommendedDownload: @escaping @MainActor () -> Void,
+        openLocalModels: @escaping @MainActor () -> Void,
+        instantAnswer: InstantAnswerHandler?,
+        hand: @escaping (String) -> Void
+    ) {
+        self.settings = settings
+        self.capabilities = capabilities
+        self.startRecommendedDownload = startRecommendedDownload
+        self.openLocalModels = openLocalModels
+        self.instantAnswer = instantAnswer
+        self.hand = hand
 
         hotKey.pressed = { [unowned self] in toggle() }
         if let shortcut = settings.shortcut, !hotKey.register(shortcut) {
@@ -174,8 +191,14 @@ final class QuickPrompt {
         settings.shortcut = shortcut
     }
 
+    /// Warms the glass panel asynchronously after menu bar ready so the first
+    /// hotkey press renders in a single frame without penalizing cold launch.
+    func warmPanel() {
+        _ = ensurePanel()
+    }
+
     func toggle() {
-        if panel.isVisible { dismiss() } else { present() }
+        if madePanel?.isVisible == true { dismiss() } else { present() }
     }
 
     func present() {
@@ -208,12 +231,22 @@ final class QuickPrompt {
         } else {
             state.attachedLabel = "Clipboard"
         }
-        state.clipboardAvailable = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        state.clipboardAvailable = NSPasteboard.general.types?.contains(.string) == true
         state.focusRequestID &+= 1
 
-        let size = measuredSize()
-        panel.setContentSize(size)
+        let isResting = state.draft.isEmpty && state.attachedClipboard == nil && state.answerText.isEmpty
+            && state.notice == nil && state.errorText == nil
+        let size: NSSize
+        if isResting, let cached = lastRestingSize {
+            size = cached
+        } else {
+            size = measuredSize()
+            if isResting { lastRestingSize = size }
+        }
+        let panel = self.panel
+        if panel.contentLayoutRect.size != size {
+            panel.setContentSize(size)
+        }
         let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
         let screen = mouseScreen ?? NSScreen.main
         if let area = screen?.visibleFrame {
@@ -239,7 +272,7 @@ final class QuickPrompt {
         if voice.isListening {
             voice.stopDictation()
         }
-        panel.orderOut(nil)
+        madePanel?.orderOut(nil)
         state.reset()
     }
 

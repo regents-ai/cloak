@@ -1980,9 +1980,9 @@ enum LoginItem {
 
     /// As macOS had it when last asked. Asking takes macOS about a tenth of
     /// a second, too long for the main thread each time a view is made, so
-    /// Cloak asks as it opens (`fresh`), and a view shows this at once and
-    /// asks again as it appears and as its window comes back.
-    static var stage: Stage { known ?? read() }
+    /// Cloak asks off the main thread (`fresh`), and a view shows the cached
+    /// value immediately without ever blocking on `SMAppService.mainApp.status`.
+    static var stage: Stage { known ?? .off }
 
     private static var known: Stage?
 

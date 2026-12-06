@@ -52,17 +52,16 @@ public enum KeychainStore {
         if environment["CLOAK_DEV_NO_KEYCHAIN"] == "1" {
             return true
         }
-        let isolatedHome: String? = {
+        let effectiveHome: String? = {
             if let fixed = environment["CFFIXED_USER_HOME"], !fixed.isEmpty {
                 return fixed
             }
-            if let home = environment["HOME"],
-               home.hasPrefix("/tmp/") || home.hasPrefix("/private/tmp/") || home.hasPrefix("/var/folders/") {
+            if let home = environment["HOME"], !home.isEmpty {
                 return home
             }
             return nil
         }()
-        guard let home = isolatedHome else { return false }
+        guard let home = effectiveHome else { return false }
         let keychains = URL(fileURLWithPath: home).appending(path: "Library/Keychains")
         let hasLoginDB = fileManager.fileExists(atPath: keychains.appending(path: "login.keychain-db").path)
         let hasLegacyLogin = fileManager.fileExists(atPath: keychains.appending(path: "login.keychain").path)

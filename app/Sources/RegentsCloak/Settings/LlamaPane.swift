@@ -274,6 +274,7 @@ struct LlamaPane: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(minHeight: 26, alignment: .leading)
                 } else if discovered.isEmpty {
                     HStack(spacing: 4) {
                         Text("No server apps running on this Mac.")
@@ -284,6 +285,7 @@ struct LlamaPane: View {
                             note: "Splash on port 8000, TensorFold on 8080, mlx-serve on 11234, LM Studio on 1234, Ollama on 11434, and Darkbloom Local."
                         )
                     }
+                    .frame(minHeight: 26, alignment: .leading)
                 } else {
                     ForEach(discovered) { model in
                         let selected = externalSelection?.baseURL == model.baseURL && externalSelection?.modelID == model.modelID

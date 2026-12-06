@@ -6,11 +6,8 @@ import SwiftUI
 /// sent where it was added. One unsent message is open at a time, to be
 /// edited, reworded again and sent; pressing another opens it instead.
 struct Turns: View {
-    private struct ScrollBounds: Equatable {
-        var contentHeight: CGFloat
-        var containerHeight: CGFloat
-        var atBottom: Bool
-    }
+    private static let initialTailTurns = 8
+    private static let loadEarlierBatch = 16
 
     let chat: Chat
     let conversation: Conversation
@@ -18,15 +15,37 @@ struct Turns: View {
     let showNearSettings: () -> Void
     let showLlamaSettings: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visibleTailCount = Turns.initialTailTurns
+    @State private var windowedConversationID: UUID?
 
     var body: some View {
         let rewording = chat.rewording?.conversation == conversation.id ? chat.rewording : nil
         let agent = chat.isAgent(conversation)
         let mode = chat.kind(of: conversation)
         let run = chat.agent.runs[conversation.id]
+        let effectiveTail = windowedConversationID == conversation.id ? visibleTailCount : Self.initialTailTurns
+        let totalTurns = conversation.turns.count
+        let hiddenCount = max(0, totalTurns - effectiveTail)
+        let displayedTurns = hiddenCount > 0 ? Array(conversation.turns.suffix(effectiveTail)) : conversation.turns
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if hiddenCount > 0 {
+                        HStack {
+                            Spacer()
+                            Button {
+                                windowedConversationID = conversation.id
+                                visibleTailCount = effectiveTail + Self.loadEarlierBatch
+                            } label: {
+                                Label("Show earlier messages (\(hiddenCount))", systemImage: "arrow.up.circle")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                        .padding(.bottom, 4)
+                    }
                     if let sourceID = conversation.continuedFromLocalID {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.branch")
@@ -62,7 +81,7 @@ struct Turns: View {
                             chat: chat, conversation: conversation, mode: mode, agent: agent,
                             showNearSettings: showNearSettings, showLlamaSettings: showLlamaSettings)
                     }
-                    ForEach(conversation.turns) { turn in
+                    ForEach(displayedTurns) { turn in
                         if agent {
                             let running = run?.turn.id == turn.id ? run : nil
                             TaskCard(
@@ -102,29 +121,20 @@ struct Turns: View {
                 .animation(reduceMotion ? nil : Motion.settle, value: chat.quickBarOffer?.turn)
             }
             // Reads from the top; a long chat opens at its newest message.
-            // While the end is in view it stays in view as messages are added
-            // or the window changes size. Defer scrolling out of the geometry
-            // callback so SwiftUI never flags multiple updates per frame.
+            // While the end is in view it stays anchored as messages stream or
+            // the window changes size, without forcing an extra layout+scrollTo
+            // pass per token.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: ScrollBounds.self) { geo in
-                ScrollBounds(
-                    contentHeight: geo.contentSize.height.rounded(),
-                    containerHeight: geo.containerSize.height.rounded(),
-                    atBottom: geo.visibleRect.maxY >= geo.contentSize.height - 4
-                )
-            } action: { old, new in
-                let resized = new.contentHeight != old.contentHeight || new.containerHeight != old.containerHeight
-                if resized, old.atBottom, new.contentHeight > new.containerHeight {
-                    DispatchQueue.main.async {
-                        proxy.scrollTo("chat-bottom", anchor: .bottom)
-                    }
-                }
+            .onChange(of: conversation.id) { _, newID in
+                windowedConversationID = newID
+                visibleTailCount = Self.initialTailTurns
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
+            }
+            .onChange(of: conversation.turns.count) { _, _ in
+                proxy.scrollTo("chat-bottom", anchor: .bottom)
             }
         }
-        // A scroll view of its own for each chat, so one read part way up
-        // leaves the next opening at its newest message too.
-        .id(conversation.id)
     }
 
 }
@@ -206,7 +216,7 @@ private struct TurnCard: View {
         // The accent edge says a press opens it.
         Card(highlighted: hovering && opens) {
             if let reworded = turn.reworded {
-                let diff = WordDiff(original: turn.original, reworded: reworded)
+                let diff = WordDiffCache.diff(original: turn.original, reworded: reworded)
                 HStack(alignment: .top, spacing: 12) {
                     Pane(title: "Original", count: diff.removed.count, mark: .removed) {
                         TextBox(text: .constant(turn.original), label: "Original", editable: false, marks: diff.removed, mark: .removed)
@@ -559,9 +569,6 @@ private struct Progress: View {
     }
 }
 
-/// What NEAR counted for an answer: a small mark at the end of its title's
-/// line, the counts in its help and for VoiceOver, as "1,204 tokens in, 356
-/// out", the numbers as this Mac writes them.
 private struct CloudUsageMark: View {
     let usage: CloudUsageReceipt
 
@@ -578,6 +585,32 @@ private struct CloudUsageMark: View {
     }
 }
 
+/// Bounded main-actor cache for `WordDiff` results so scrolling and switching
+/// rewritten conversations never recomputes diffs on every SwiftUI body pass.
+@MainActor
+enum WordDiffCache {
+    private struct Key: Hashable {
+        let original: String
+        let reworded: String
+    }
+
+    private static var store: [Key: WordDiff] = [:]
+
+    static func diff(original: String, reworded: String) -> WordDiff {
+        let key = Key(original: original, reworded: reworded)
+        if let hit = store[key] { return hit }
+        let computed = WordDiff(original: original, reworded: reworded)
+        if store.count >= 256 {
+            store.removeAll(keepingCapacity: true)
+        }
+        store[key] = computed
+        return computed
+    }
+}
+
+/// What NEAR counted for an answer: a small mark at the end of its title's
+/// line, the counts in its help and for VoiceOver, as "1,204 tokens in, 356
+/// out", the numbers as this Mac writes them.
 private struct TokenMark: View {
     let tokens: Tokens
 
