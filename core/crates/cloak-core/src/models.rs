@@ -519,7 +519,8 @@ pub fn scan_installed_models(
         .collect())
 }
 
-fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf {
+/// The folder `spec`'s files sit in under `models_dir`.
+pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf {
     let primary_dir = models_dir.join(&spec.id);
     let fallback_dir = models_dir.join(&spec.manifest_name);
     if !primary_dir.is_dir() && fallback_dir.is_dir() {

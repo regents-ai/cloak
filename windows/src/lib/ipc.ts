@@ -43,6 +43,8 @@ import type {
   GgufModelStatusDto,
   LocalMemorySnapshotDto,
   ManagedLlamaStatusDto,
+  MemoryDto,
+  MemoryPart,
   ModelDownloadProgressEvent,
   NearAttestationResultDto,
   NearSignature,
@@ -1103,6 +1105,7 @@ class BrowserMockBackend {
       gpuBackend: "CUDA (NVIDIA RTX)",
       hasVisionMmproj: false,
       summary: "Managed llama-server stopped (loads on demand on 127.0.0.1).",
+      stop: null,
     };
 
     this.phase3Status = {
@@ -2650,10 +2653,8 @@ class BrowserMockBackend {
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
-    if (await this.runDownload(modelId, target.name, target.filename, target)) {
-      target.installed = true;
-      target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
-    }
+    await this.runDownload(modelId, target.name, target.filename, target);
+    if (target.installed) target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
     return structuredClone(target);
   }
 
@@ -2662,23 +2663,20 @@ class BrowserMockBackend {
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
     const adapter = target.unfiltered;
     if (!adapter) throw new Error(`${target.name} has no Unfiltered adapter.`);
-    const done = await this.runDownload(
-      adapter.id,
-      "Unfiltered adapter",
-      "Inkling-2-Mini-Uncensored-LoRA.gguf",
-      adapter
-    );
-    if (done) adapter.installed = true;
+    await this.runDownload(adapter.id, "Unfiltered adapter", "Inkling-2-Mini-Uncensored-LoRA.gguf", adapter);
     return structuredClone(adapter);
   }
 
-  /** Downloads `item` under `id` until it ends (true) or Pause or Cancel stops it (false). */
+  /**
+   * Downloads `item` under `id` until it ends, installed, or Pause or Cancel stops it. The window
+   * hears of the ending last, so what it reads next is already so.
+   */
   private async runDownload(
     id: string,
     name: string,
     fileName: string,
-    item: { downloadedBytes: number; totalBytes: number }
-  ): Promise<boolean> {
+    item: { downloadedBytes: number; totalBytes: number; installed: boolean }
+  ): Promise<void> {
     if (this.downloadStops.has(id)) throw new Error(`${name} is already downloading.`);
     this.downloadStops.set(id, null);
     const emit = (phase: string, message: string) => {
@@ -2700,12 +2698,12 @@ class BrowserMockBackend {
         const stop = this.downloadStops.get(id);
         if (stop === "pause") {
           emit("paused", `Paused ${name}`);
-          return false;
+          return;
         }
         if (stop === "cancel") {
           item.downloadedBytes = 0;
           emit("cancelled", `Cancelled ${name}`);
-          return false;
+          return;
         }
         item.downloadedBytes = Math.min(item.totalBytes, item.downloadedBytes + item.totalBytes / 16);
         emit(item.downloadedBytes < item.totalBytes ? "downloading" : "verifying", `Downloading ${name}`);
@@ -2713,8 +2711,9 @@ class BrowserMockBackend {
     } finally {
       this.downloadStops.delete(id);
     }
+    item.installed = true;
+    this.clearModelStop(id);
     emit("complete", `SHA-256 verified · ${name} ready to run locally`);
-    return true;
   }
 
   stopGgufDownload(modelId: string, stop: "pause" | "cancel"): boolean {
@@ -2732,7 +2731,39 @@ class BrowserMockBackend {
     if (this.managedLlama.running && this.managedLlama.modelId === modelId) {
       this.stopManagedLlama();
     }
+    this.clearModelStop(modelId);
     return true;
+  }
+
+  /** Forgets the stop of `modelId`, once its files are downloaded again or deleted. */
+  private clearModelStop(modelId: string) {
+    if (this.managedLlama.stop?.modelId === modelId) this.managedLlama.stop = null;
+  }
+
+  showGgufModel(modelId: string): void {
+    if (!this.ggufCatalog.models.some((m) => m.id === modelId)) {
+      throw new Error(`model '${modelId}' not found in catalog`);
+    }
+    this.note("model", `showed the folder of ${modelId}`);
+  }
+
+  /** Cloak with its window and helpers, plus Tor, the local model and the Sealed VM while each runs. */
+  readMemory(): MemoryDto {
+    const mib = 1024 * 1024;
+    const parts: MemoryPart[] = [
+      { name: "Cloak", bytes: Math.round((38 + Math.random() * 4) * mib) },
+      { name: "Window and helpers", bytes: Math.round((258 + Math.random() * 20) * mib) },
+    ];
+    if (this.phase3Status.torState === "running") {
+      parts.push({ name: "Tor", bytes: Math.round((38 + Math.random() * 6) * mib) });
+    }
+    if (this.managedLlama.running) {
+      parts.push({ name: "Local model", bytes: Math.round((5120 + Math.random() * 160) * mib) });
+    }
+    if (this.phase3Status.vmState === "running") {
+      parts.push({ name: "Sealed VM", bytes: 2048 * mib });
+    }
+    return { parts, total: parts.reduce((total, part) => total + (part.bytes ?? 0), 0) };
   }
 
   getManagedLlamaStatus(): ManagedLlamaStatusDto {
@@ -2740,9 +2771,16 @@ class BrowserMockBackend {
   }
 
   startManagedLlama(modelId: string): ManagedLlamaStatusDto {
+    this.managedLlama.stop = null;
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
     if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
     if (!target.installed) {
+      this.managedLlama.stop = {
+        modelId: target.id,
+        title: `${target.name} isn't installed.`,
+        remedy: "Its download may not have finished. Download the model, then start again.",
+        fix: "download",
+      };
       throw new Error(`Download ${target.name} before starting llama-server.`);
     }
     if (this.state.unfilteredLocal && target.unfiltered && !target.unfiltered.installed) {
@@ -2758,6 +2796,7 @@ class BrowserMockBackend {
       gpuBackend: this.ggufCatalog.gpuBackend,
       hasVisionMmproj: target.hasVisionMmproj,
       summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
+      stop: null,
     };
     this.setLocalServer(null, target.name);
     this.note("model", `started ${target.name}`);
@@ -2781,6 +2820,7 @@ class BrowserMockBackend {
       gpuBackend: this.ggufCatalog.gpuBackend,
       hasVisionMmproj: false,
       summary: "Managed llama-server stopped.",
+      stop: this.managedLlama.stop,
     };
     this.credentialsStatus.activeLocalServerUrl = this.state.localServerUrl;
     return structuredClone(this.managedLlama);
@@ -3877,6 +3917,12 @@ export const cloakIpc = {
       ? invoke("delete_gguf_model", { modelId })
       : Promise.resolve(mock.deleteGgufModel(modelId)),
 
+  /** Shows the model's folder in File Explorer, beside Repair Model. */
+  showGgufModel: (modelId: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("show_gguf_model", { modelId })
+      : Promise.resolve(mock.showGgufModel(modelId)),
+
   getManagedLlamaStatus: (): Promise<ManagedLlamaStatusDto> =>
     isTauriRuntime()
       ? invoke("get_managed_llama_status")
@@ -3895,6 +3941,10 @@ export const cloakIpc = {
   /** The programs Cloak started, each with its arguments: Tor, then the local model server. */
   startedCommands: (): Promise<string[][]> =>
     isTauriRuntime() ? invoke("started_commands") : Promise.resolve(mock.startedCommands()),
+
+  /** What Cloak, and the Tor, local model and Sealed VM it started, hold in memory now. */
+  readMemory: (): Promise<MemoryDto> =>
+    isTauriRuntime() ? invoke("read_memory") : Promise.resolve(mock.readMemory()),
 
   getPhase3RuntimeStatus: (): Promise<Phase3RuntimeStatusDto> =>
     isTauriRuntime()

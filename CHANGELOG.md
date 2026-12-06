@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, Private Cloud now shows how much memory Cloak is using, with its window, Tor, the built-in model and the Sealed VM counted in, and updates it every few seconds.
+- On Windows, when the built-in model can't start because its files are missing or were changed, Cloak says so and offers **Download Model**, or **Repair Model** and **Show in File Explorer**, in Local Models, Chat and the tray. A question you sent stays with **Ask Again**.
+- On Windows, Trust & Proofs now links to GitHub Releases and regents.sh/cloak under **Compare Against**, so you can check your copy against the published release.
 - Windows now reminds you 10, 5, 2 and 1 days before your Private Cloud deposit expires, and if you turn on **Auto-withdraw** it returns what is left to your own wallet 3 days before.
 - On Windows, the built-in model you chose for Local AI now starts by itself when you send a message, so Chat works right after a restart, and a server you picked yourself, such as Ollama, stays your choice.
 - On Windows, the Quick Bar and questions about a saved page also start your built-in model when it is not running, and connected apps are only sent to the model or server you chose.

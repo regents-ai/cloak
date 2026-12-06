@@ -366,9 +366,9 @@ function ReleaseCard({ release, onAnnounce }: { release: ReleaseTrust; onAnnounc
             <StatusPill tone="neutral">Unavailable</StatusPill>
           )}
         </KvRow>
-        <KvRow label="Compare">
-          <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="Releases" name="Cloak releases" />
-          <OutsideLink href="https://regents.sh/cloak" label="Website" name="Cloak website" />
+        <KvRow label="Compare Against">
+          <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="GitHub Releases" />
+          <OutsideLink href="https://regents.sh/cloak" label="regents.sh/cloak" />
         </KvRow>
         {release.commands.length > 0 && (
           <Disclosure

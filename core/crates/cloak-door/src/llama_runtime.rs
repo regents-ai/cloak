@@ -458,6 +458,16 @@ impl ManagedLlamaRuntime {
             .clone()
     }
 
+    /// The process id of the server Cloak started, while it has one.
+    pub fn pid(&self) -> Option<u32> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .child
+            .as_ref()
+            .map(Child::id)
+    }
+
     /// Returns the active loopback `http://127.0.0.1:<port>` base URL when running.
     pub fn base_url(&self) -> Option<String> {
         let st = self.status();

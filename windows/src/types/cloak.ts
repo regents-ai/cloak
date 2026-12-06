@@ -719,6 +719,38 @@ export interface ManagedLlamaStatusDto {
   gpuBackend: string;
   hasVisionMmproj: boolean;
   summary: string;
+  /** Why the last start of a downloaded model stopped, until a start, download or delete of it. */
+  stop: ModelStop | null;
+}
+
+/** Both run the model's download, which fetches again only files missing or changed. */
+export type ModelFix = "download" | "repair";
+
+/** A downloaded model that could not start, with its one fix (the Mac's `Fix`). */
+export interface ModelStop {
+  modelId: string;
+  title: string;
+  remedy: string;
+  fix: ModelFix;
+}
+
+/** The fix's button words (the Mac's `Fix.title`); either reads Downloading Model… while the model downloads. */
+export function modelFixTitle(fix: ModelFix, downloading: boolean): string {
+  if (downloading) return "Downloading Model…";
+  return fix === "repair" ? "Repair Model" : "Download Model";
+}
+
+/** One part of what Cloak holds in memory; `bytes` is null when it cannot be read. */
+export interface MemoryPart {
+  name: string;
+  bytes: number | null;
+}
+
+/** What Cloak holds in memory now, part by part (the Mac's `Memory`). */
+export interface MemoryDto {
+  parts: MemoryPart[];
+  /** Every part together; null unless each one was read. */
+  total: number | null;
 }
 
 export interface HyperVPreflightCheckItemDto {

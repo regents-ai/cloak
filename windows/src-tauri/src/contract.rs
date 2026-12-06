@@ -1822,10 +1822,13 @@ pub struct ManagedLlamaStatusDto {
     pub gpu_backend: String,
     pub has_vision_mmproj: bool,
     pub summary: String,
+    /// Why the last start of a downloaded model stopped before it ran, until a start, a
+    /// download or a delete of that model.
+    pub stop: Option<ModelStopDto>,
 }
 
-impl From<cloak_door::ManagedLlamaStatus> for ManagedLlamaStatusDto {
-    fn from(s: cloak_door::ManagedLlamaStatus) -> Self {
+impl ManagedLlamaStatusDto {
+    pub fn new(s: cloak_door::ManagedLlamaStatus, stop: Option<ModelStopDto>) -> Self {
         Self {
             running: s.running,
             model_id: s.model_id,
@@ -1834,6 +1837,56 @@ impl From<cloak_door::ManagedLlamaStatus> for ManagedLlamaStatusDto {
             gpu_backend: s.gpu_backend.label().to_string(),
             has_vision_mmproj: s.has_vision_mmproj,
             summary: s.summary,
+            stop,
+        }
+    }
+}
+
+/// The one fix beside a model stop (the Mac's `Fix`, `RegentsCloak/Fix.swift`). Both run the
+/// model's download (command 42), which checks each file already on this PC against its
+/// fingerprint and fetches again only those missing or changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelFix {
+    /// **Download Model**.
+    Download,
+    /// **Repair Model**, with **Show in File Explorer** beside it on Local Models.
+    Repair,
+}
+
+/// A downloaded model that could not start, in the Mac's words for its rewording model, with
+/// the fix for it. Only these two failures have one; every other start failure is said as it
+/// came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelStopDto {
+    pub model_id: String,
+    pub title: String,
+    pub remedy: String,
+    pub fix: ModelFix,
+}
+
+impl ModelStopDto {
+    /// A file of the model is not on this PC (the Mac's `modelMissing`).
+    pub fn missing(model_id: &str, model_name: &str) -> Self {
+        Self {
+            model_id: model_id.to_string(),
+            title: format!("{model_name} isn't installed."),
+            remedy: "Its download may not have finished. Download the model, then start again."
+                .to_string(),
+            fix: ModelFix::Download,
+        }
+    }
+
+    /// A file of the model no longer matches its fingerprint (the Mac's `modelChanged`).
+    pub fn changed(model_id: &str, model_name: &str) -> Self {
+        Self {
+            model_id: model_id.to_string(),
+            title: format!("{model_name} has changed."),
+            remedy: "A file in its folder may have been added or edited. Delete the model's \
+                     folder, download it again, then start again."
+                .to_string(),
+            fix: ModelFix::Repair,
         }
     }
 }

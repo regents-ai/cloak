@@ -483,6 +483,16 @@ impl TorManager {
             .clone()
     }
 
+    /// The process id of the Tor Cloak started, while it has one.
+    pub fn pid(&self) -> Option<u32> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .child
+            .as_ref()
+            .map(Child::id)
+    }
+
     /// Returns the active loopback SOCKS5 address ONLY when Tor is bootstrapped and alive.
     pub fn socks_addr(&self) -> Option<SocketAddr> {
         let status = self.status();
