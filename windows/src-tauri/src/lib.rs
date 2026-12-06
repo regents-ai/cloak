@@ -14,6 +14,7 @@ mod workspace_media;
 mod read_aloud;
 mod attachments;
 pub mod contract;
+mod trust_proofs;
 mod websites;
 
 use std::collections::{HashMap, HashSet};
@@ -68,7 +69,7 @@ use crate::contract::{
     DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
     GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
-    NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
+    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto,
     ProjectProfileDto, ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto,
     RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto,
     ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch,
@@ -190,6 +191,8 @@ pub struct CloakRuntime {
     quick_bar_refusal: Mutex<Option<String>>,
     /// The version the last automatic update check found.
     update_found: Mutex<Option<String>>,
+    /// In-memory Trust & Proofs state (last live NEAR attestation and sent cloud receipts).
+    trust_state: Mutex<trust_proofs::TrustSessionState>,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -343,6 +346,7 @@ impl CloakRuntime {
             downloads: Mutex::new(HashMap::new()),
             quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None),
+            trust_state: Mutex::new(trust_proofs::TrustSessionState::default()),
         }
     }
 
@@ -1832,6 +1836,11 @@ async fn set_security_profile(
         cfg.set_security_profile(profile.into());
         enforce_core_profile_invariants(cfg);
     });
+    if !updated_cfg.security_profile().allows_near()
+        && let Ok(mut guard) = runtime.trust_state.lock()
+    {
+        guard.clear_sensitive_state();
+    }
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -3244,6 +3253,9 @@ async fn answer_chat_turn(
                     match asked.await {
                         None => stopped_reply("NEAR TEE", g),
                         Some(Ok(res)) => {
+                            if let Ok(mut guard) = runtime.trust_state.lock() {
+                                guard.record_near_proof(&requested_model, &res.proof, fw.near_tor);
+                            }
                             let tokens = completion_tokens(&res.reply_bytes);
                             let (restored_bytes, restored_count) = if restores {
                                 PrivacyShield::restore_completion_json(
@@ -3626,6 +3638,18 @@ async fn answer_chat_turn(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(app, &snapshot);
 
+    let sent_request_out =
+        (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request);
+    if let Some(ref sent_record) = sent_request_out
+        && let Ok(mut guard) = runtime.trust_state.lock()
+    {
+        guard.record_sent_receipt(
+            sent_record.clone(),
+            cloud.near_signature.clone(),
+            cloud.restored_count,
+        );
+    }
+
     Ok(ChatTurnResponse {
         id: turn_id,
         route: request.route,
@@ -3642,7 +3666,7 @@ async fn answer_chat_turn(
         tokens: cloud.tokens,
         restored_count: cloud.restored_count,
         near_signature: cloud.near_signature,
-        sent_request: (cloud.failure != Some(ChatTurnFailure::NotSent)).then_some(sent_request),
+        sent_request: sent_request_out,
         guarantees: cloud.guarantees,
         timestamp: now,
         citations,
@@ -3771,60 +3795,46 @@ async fn export_chat_receipt(
     request: SentRequestDto,
     signature: Option<NearSignatureDto>,
 ) -> Result<Option<String>, AppError> {
-    let verified = |kind: &str, signed: NearSignedDto| {
-        json!({
-            "kind": kind,
-            "verified": true,
-            "signingAlgo": signed.algorithm,
-            "signingAddress": signed.signer_key,
-            "requestHash": signed.request_hash,
-            "responseHash": signed.response_hash,
-            "chatId": signed.completion,
+    let version = app.package_info().version.to_string();
+    let profile_title = runtime.door_state.config().security_profile().title().to_string();
+    let binary_sha256 = std::env::current_exe()
+        .ok()
+        .and_then(|p| trust_proofs::sha256_file(&p).ok());
+    let updater_fp = trust_proofs::embedded_updater_key_fingerprint();
+    let exported_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (tee_attestation, restored_count) = runtime
+        .trust_state
+        .lock()
+        .map(|guard| {
+            let restored = guard
+                .session_receipts
+                .iter()
+                .find(|r| r.request.turn_id == request.turn_id)
+                .map(|r| r.restored_count)
+                .unwrap_or(0);
+            let proof = if request.route == DoorRoute::Near {
+                guard.last_near_attestation.clone()
+            } else {
+                None
+            };
+            (proof, restored)
         })
+        .unwrap_or((None, 0));
+    let session_receipt = trust_proofs::SessionCloudReceiptDto {
+        request: request.clone(),
+        near_signature: signature,
+        restored_count,
     };
-    let mut entry = json!({
-        "receiptID": request.turn_id,
-        "sentAt": request.sent_at,
-        "providerName": request.route.display_name(),
-        "modelName": request.model,
-        "destination": request.destination,
-        "transport": if request.via_tor { "Tor" } else { "Direct HTTPS" },
-        "replacementCount": request.masked_count,
-        "replacedKinds": request.masked_kinds,
-        "outgoingTextSHA256": sha256_hex(request.message.as_bytes()),
-        "priorTurnCount": request.earlier_messages / 2,
-        "spendingMethod": request.spending_method,
-        "spendingDetail": request.spending_detail,
-    });
-    if let Some(signature) = signature {
-        entry["nearSignature"] = match signature {
-            NearSignatureDto::ModelVerified(signed) => verified("provider_tee", signed),
-            NearSignatureDto::GatewayVerified(signed) => verified("gateway", signed),
-            NearSignatureDto::Unavailable {
-                completion: Some(chat_id),
-            } => json!({ "kind": "unverified", "verified": false, "chatId": chat_id }),
-            NearSignatureDto::Unavailable { completion: None }
-            | NearSignatureDto::InvalidBlocked
-            | NearSignatureDto::UnavailableBlocked => {
-                json!({ "kind": "unverified", "verified": false })
-            }
-        };
-    }
-    // serde_json keeps object keys sorted, so this is the Mac's canonical payload.
-    let mut bundle = json!({
-        "schemaVersion": 1,
-        "exportedAt": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "build": {
-            "release": app.package_info().version.to_string(),
-            "securityProfile": runtime.door_state.config().security_profile().title(),
-        },
-        "entries": [entry],
-    });
-    let digest = sha256_hex(&serde_json::to_vec(&bundle).map_err(|e| AppError::Storage(e.to_string()))?);
-    bundle["redactionPolicy"] = json!(
-        "Redacted audit metadata only: raw PII originals, secrets, and plaintext prompts are omitted."
-    );
-    bundle["bundleSHA256"] = json!(digest);
+    let (bundle, digest, _) = trust_proofs::build_receipt_bundle_json(
+        &[session_receipt],
+        &version,
+        &profile_title,
+        binary_sha256.as_deref(),
+        updater_fp.as_deref(),
+        None,
+        tee_attestation.as_ref(),
+        &exported_at,
+    )?;
     let bytes = serde_json::to_vec_pretty(&bundle).map_err(|e| AppError::Storage(e.to_string()))?;
     let file_name = format!(
         "cloak-receipt-{}.json",
@@ -4439,6 +4449,21 @@ async fn verify_near_tee(
         .filter(|m| !m.is_empty() && m != "cloak-local")
         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
 
+    if cfg.firewall_snapshot.near_tor && runtime.tor_manager.socks_addr().is_none() {
+        return Ok(NearAttestationResultDto {
+            ok: false,
+            model: target_model,
+            model_servers: 0,
+            gpus: 0,
+            model_key_fingerprint: None,
+            gateway_tls_sha256: None,
+            tls_protocol: None,
+            tls_key_exchange: None,
+            hybrid_pqc: false,
+            summary: "Tor is stopped. Start Tor to check NEAR hardware through Tor, or turn off Tor for NEAR AI.".to_string(),
+        });
+    }
+
     let client = match NearSidecarClient::discover() {
         Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
         Err(err) => {
@@ -4467,6 +4492,9 @@ async fn verify_near_tee(
         .await
     {
         Ok(proof) => {
+            if let Ok(mut guard) = runtime.trust_state.lock() {
+                guard.record_near_proof(&target_model, &proof, cfg.firewall_snapshot.near_tor);
+            }
             let summary = proof.summary();
             let key_fp: String = proof.model_key.chars().take(16).collect();
             let tls_fp: String = proof.gateway_tls_key_sha256.chars().take(16).collect();
@@ -6049,6 +6077,10 @@ pub fn run() {
             open_chat_with_draft,
             preview_tripwire_hud,
             resolve_tripwire_decision,
+            trust_proofs::get_trust_proofs_snapshot,
+            trust_proofs::export_trust_receipt_bundle,
+            trust_proofs::verify_trust_receipt_file,
+            trust_proofs::send_expiry_test_alert,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Regents Cloak");

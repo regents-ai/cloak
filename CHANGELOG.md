@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows **General → About → Trust & Proofs** adds the five-part verification screen: live NEAR hardware attestation with one-click Tor startup, running binary SHA-256 and Windows Authenticode checks with updater key fingerprint and PowerShell verification commands, repo-checked formal verification specs separated from live PC safeguards, zkAPI deposit expiry milestone inspection with a Windows Notification Center test alert, and cross-platform SHA-256 receipt bundle export and verification.
+
 - NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply.
 
 - In the internal Windows build, download **Qwen3 4B** in Local Models to use **Library → Ask local model**. Cloak returns original passages from the approved folder. With the SmolLM2 starter, Library shows text matches. The bundled Nanocode session uses memory and ends when access changes.

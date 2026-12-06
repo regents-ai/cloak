@@ -31,6 +31,8 @@ import type {
   DiscoveredLocalServerDto,
   DoorConnectionCheck,
   DoorRoute,
+  ExpiryTestAlertResultDto,
+  ExportTrustBundleResultDto,
   FirewallLevel,
   FirewallPreset,
   FirewallRulePatch,
@@ -64,11 +66,13 @@ import type {
   TripwireDecision,
   TripwirePromptEvent,
   UnfilteredAdapterDto,
+  TrustProofsSnapshotDto,
   VaultExportResultDto,
   VaultImportResultDto,
   VaultInspectResultDto,
   VaultWalletDto,
   VaultWalletKind,
+  VerifyReceiptBundleResultDto,
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
   VeniceTopUpReceipt,
@@ -3386,6 +3390,32 @@ export const cloakIpc = {
   /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
   onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_QUICKBAR_HIDDEN, handler) : () => {},
+  /** Live Trust & Proofs snapshot covering hardware, build, formal specs, expiry, and receipts. */
+  getTrustProofsSnapshot: (): Promise<TrustProofsSnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("get_trust_proofs_snapshot")
+      : Promise.reject(new Error("Trust & Proofs requires the desktop Tauri runtime.")),
+
+  /** Exports all in-memory session cloud receipts as a canonical SHA-256 JSON bundle. */
+  exportTrustReceiptBundle: (): Promise<ExportTrustBundleResultDto | null> =>
+    isTauriRuntime()
+      ? invoke("export_trust_receipt_bundle")
+      : Promise.reject(new Error("Exporting trust receipt bundles requires the desktop runtime.")),
+
+  /** Opens a file picker and verifies an exported Cloak receipt bundle's SHA-256 integrity. */
+  verifyTrustReceiptFile: (): Promise<VerifyReceiptBundleResultDto | null> =>
+    isTauriRuntime()
+      ? invoke("verify_trust_receipt_file")
+      : Promise.reject(new Error("Verifying receipt files requires the desktop runtime.")),
+
+  /** Sends a live Windows Notification Center test alert and reports actual OS delivery outcome. */
+  sendExpiryTestAlert: (): Promise<ExpiryTestAlertResultDto> =>
+    isTauriRuntime()
+      ? invoke("send_expiry_test_alert")
+      : Promise.resolve({
+          ok: false,
+          message: "Desktop notification tests require the Windows Tauri runtime.",
+        }),
 
   onTripwirePrompt: async (
     handler: (prompt: TripwirePromptEvent) => void
