@@ -1,3 +1,4 @@
+import AppKit
 import CloakChat
 import SwiftUI
 
@@ -353,6 +354,43 @@ struct ArcFundsSections: View {
                             || !ArcClient.isValidEVMAddress(bridgeRecipient)
                             || (ArcUSDC.parseUSD(bridgeAmountText)?.microUnits ?? 0) == 0
                     )
+                }
+
+                if let corruption = arc.journalCorruption {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Arc Bridge Journal Quarantined")
+                                    .font(.caption.weight(.semibold))
+                                Text(
+                                    "Cloak couldn't read your saved Arc bridge journal (\(corruption.reason)). "
+                                        + (corruption.quarantinedFile.map { "The unreadable file was kept as \($0.lastPathComponent). " } ?? "")
+                                        + "New CCTP burns stay blocked until you reset the journal."
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            if let backup = corruption.quarantinedFile {
+                                Button("Reveal Backup") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([backup])
+                                }
+                                .controlSize(.small)
+                            }
+                            Button("Reset Journal & Resume") {
+                                arc.acknowledgeAndResetCorruptJournal()
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .padding(10)
+                    .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 if let pending = arc.pendingCCTPBurn {

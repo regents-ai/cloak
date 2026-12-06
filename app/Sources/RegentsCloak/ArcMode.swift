@@ -68,6 +68,7 @@ final class ArcMode {
     private(set) var queuedCCTPBurns: [ArcBridgeJournal.PendingCCTPBurn] = []
     private(set) var recentGatewayTransfers: [ArcBridgeJournal.GatewayTransferRecord] = []
     private(set) var recentTransfers: [ArcTransferReceipt] = []
+    private(set) var journalCorruption: CorruptLedgerState?
 
     @ObservationIgnored private let journal: ArcBridgeJournal?
     @ObservationIgnored private let claimedBurnsFile: URL?
@@ -87,7 +88,9 @@ final class ArcMode {
         {
             self.claimedCCTPBurnHashes = Set(savedClaimed.map { $0.lowercased() })
         }
-        if let saved = journal?.load() {
+        if let loaded = journal?.loadChecked() {
+            self.journalCorruption = loaded.corruption
+            let saved = loaded.snapshot
             self.queuedCCTPBurns = saved.pendingCCTPBurns.filter {
                 !self.claimedCCTPBurnHashes.contains($0.burnTxHash.lowercased())
             }
@@ -138,8 +141,32 @@ final class ArcMode {
         lastNotice = nil
     }
 
-    private func persistJournal() {
+    /// Explicit user recovery after a corrupt Arc bridge journal has been quarantined.
+    /// Keeps the `0o600` `.corrupt-*` backup on disk and writes a fresh valid journal.
+    func acknowledgeAndResetCorruptJournal() {
         guard let journal else { return }
+        _ = journal.acknowledgeAndResetCorruptJournal()
+        let reloaded = journal.loadChecked()
+        journalCorruption = reloaded.corruption
+        queuedCCTPBurns = reloaded.snapshot.pendingCCTPBurns
+        recentGatewayTransfers = reloaded.snapshot.recentGatewayTransfers
+        if let firstBurn = queuedCCTPBurns.first {
+            pendingCCTPBurn = PendingCCTPBurn(
+                burnTxHash: firstBurn.burnTxHash,
+                sourceDomain: firstBurn.sourceDomain,
+                destinationDomain: firstBurn.destinationDomain,
+                recipient: firstBurn.recipient,
+                amount: firstBurn.amount,
+                attestation: nil)
+        } else {
+            pendingCCTPBurn = nil
+        }
+        stop = nil
+        lastNotice = "Arc bridge journal reset. The quarantined backup remains on disk."
+    }
+
+    private func persistJournal() {
+        guard let journal, journalCorruption == nil else { return }
         journal.save(ArcBridgeJournal.Snapshot(
             pendingCCTPBurns: queuedCCTPBurns,
             recentGatewayTransfers: recentGatewayTransfers))
@@ -393,6 +420,12 @@ final class ArcMode {
     /// hash to `ArcBridgeJournal` so the user can poll IRIS v2 and mint even after restart.
     func bridgeArcToBaseViaCCTP(recipient: String, amount: ArcUSDC) async {
         guard canUseNetwork, activeAction == nil, presence.address != nil else { return }
+        guard journalCorruption == nil else {
+            stop = RemoteStop(
+                code: .failed,
+                detail: "Arc bridge journal is quarantined. Reset the corrupt journal before starting a new bridge.")
+            return
+        }
         guard checkSpendNetworks([.arc, .base]) else { return }
         stop = nil
         lastNotice = nil
