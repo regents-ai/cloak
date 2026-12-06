@@ -521,6 +521,10 @@ pub struct AppStateSnapshot {
     pub quick_bar_shortcut: Option<String>,
     /// Why the shortcut last chosen is not the one working, naming what still is.
     pub quick_bar_refusal: Option<String>,
+    /// Cloak looks for a Windows update once a day and offers it.
+    pub check_updates_automatically: bool,
+    /// The version the last automatic check found, waiting to be installed.
+    pub update_available: Option<String>,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

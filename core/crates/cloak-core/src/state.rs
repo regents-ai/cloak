@@ -315,6 +315,10 @@ pub struct CloakConfig {
     /// The Quick Bar's shortcut, as "Alt+Space", or none (the Mac's `shortcut`).
     #[serde(default = "default_quick_bar_shortcut")]
     pub quick_bar_shortcut: Option<String>,
+    /// Cloak looks for a Windows update once a day and offers it, off until turned on
+    /// (the Mac's `checksAutomatically`).
+    #[serde(default)]
+    pub check_updates_automatically: bool,
 }
 
 fn default_quick_bar_shortcut() -> Option<String> {
@@ -373,6 +377,7 @@ impl Default for CloakConfig {
             door_model: String::new(),
             free_memory: FreeMemory::FifteenMinutes,
             quick_bar_shortcut: default_quick_bar_shortcut(),
+            check_updates_automatically: false,
         }
     }
 }

@@ -81,6 +81,7 @@ All notable changes to Cloak are documented in this file.
 - Windows **Local Models** shows this PC's memory, and a model that needs more carries an orange **Needs N GB RAM** label, as on the Mac.
 - Windows **Local Folders** shows how many files and passages the folder index holds and its size, with **Clear Index** to empty it, as on the Mac. Your folders stay; **Reindex** fills each one again.
 - Choose the Windows Quick Bar's shortcut in **General**: record your own keys, pick **Alt+Space** or **Ctrl+Shift+K**, or clear it. When Windows refuses a shortcut, the old one keeps working and Cloak says so. The tray menu, the Quick Bar and the welcome tour name the shortcut you chose.
+- Turn on **Check automatically** in Windows **General → Windows updates** and Cloak looks for a new version once a day, as on the Mac. When one is out, the tray menu reads **Update Available…** and General offers **Install and restart**; nothing installs until you press it.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

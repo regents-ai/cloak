@@ -510,6 +510,8 @@ class BrowserMockBackend {
       freeMemory: "fifteenMinutes",
       quickBarShortcut: "Alt+Space",
       quickBarRefusal: null,
+      checkUpdatesAutomatically: false,
+      updateAvailable: null,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1095,6 +1097,11 @@ class BrowserMockBackend {
     }
     this.state.quickBarShortcut = shortcut;
     this.state.quickBarRefusal = null;
+    return this.recompute();
+  }
+
+  setCheckUpdatesAutomatically(on: boolean): AppStateSnapshot {
+    this.state.checkUpdatesAutomatically = on;
     return this.recompute();
   }
 
@@ -2462,6 +2469,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_quick_bar_shortcut", { shortcut })
       : Promise.resolve(mock.setQuickBarShortcut(shortcut)),
+
+  /** Turns the daily update check on or off; turned on, it looks at once. */
+  setCheckUpdatesAutomatically: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_check_updates_automatically", { on })
+      : Promise.resolve(mock.setCheckUpdatesAutomatically(on)),
 
   setFreeMemory: (freeMemory: FreeMemory): Promise<AppStateSnapshot> =>
     isTauriRuntime()

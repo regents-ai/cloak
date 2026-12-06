@@ -501,7 +501,12 @@ export function GeneralView({
           />
         </div>
       </section>
-      <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} />
+      <WindowsUpdates
+        checkNow={checkUpdates}
+        onCheckStarted={onUpdatesChecked}
+        checksAutomatically={state.checkUpdatesAutomatically}
+        updateAvailable={state.updateAvailable}
+      />
 
       <section aria-labelledby="about-heading" className="cloak-card">
         <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">

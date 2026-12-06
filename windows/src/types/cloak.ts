@@ -106,6 +106,10 @@ export interface AppStateSnapshot {
   quickBarShortcut: string | null;
   /** Why the shortcut last chosen is not the one working, naming what still is. */
   quickBarRefusal: string | null;
+  /** Cloak looks for a Windows update once a day and offers it. */
+  checkUpdatesAutomatically: boolean;
+  /** The version the last automatic check found, waiting to be installed. */
+  updateAvailable: string | null;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";

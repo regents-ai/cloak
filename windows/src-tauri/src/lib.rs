@@ -48,6 +48,7 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_updater::UpdaterExt;
 use thiserror::Error;
 use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
@@ -178,6 +179,8 @@ pub struct CloakRuntime {
     /// Why the Quick Bar shortcut last chosen is not the one working, naming what still is
     /// (the Mac's `QuickPrompt.refusal`).
     quick_bar_refusal: Mutex<Option<String>>,
+    /// The version the last automatic update check found.
+    update_found: Mutex<Option<String>>,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -330,6 +333,7 @@ impl CloakRuntime {
             chat_turns: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
             quick_bar_refusal: Mutex::new(None),
+            update_found: Mutex::new(None),
         }
     }
 
@@ -544,6 +548,8 @@ impl CloakRuntime {
             free_memory: cfg.free_memory,
             quick_bar_shortcut: cfg.quick_bar_shortcut.clone(),
             quick_bar_refusal: self.quick_bar_refusal.lock().ok().and_then(|r| r.clone()),
+            check_updates_automatically: cfg.check_updates_automatically,
+            update_available: self.update_found.lock().ok().and_then(|v| v.clone()),
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1946,6 +1952,45 @@ async fn set_quick_bar_shortcut(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Turns the daily update check on or off. Turned on, it looks at once, as Sparkle does when
+/// its own setting is turned on (the Mac's `Updates.checksAutomatically`).
+#[tauri::command]
+async fn set_check_updates_automatically(
+    on: bool,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.check_updates_automatically = on;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    if on {
+        tauri::async_runtime::spawn(look_for_update(app.clone()));
+    }
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Asks the update server whether a newer Windows build is out, as Check for updates does, and
+/// keeps the version it names for General and the tray to offer. It installs nothing.
+async fn look_for_update(app: AppHandle) {
+    let found = match app.updater_builder().timeout(Duration::from_secs(15)).build() {
+        Ok(updater) => updater.check().await,
+        Err(err) => Err(err),
+    };
+    let Ok(update) = found else {
+        eprintln!("Regents Cloak: the automatic update check failed.");
+        return;
+    };
+    let runtime = app.state::<Arc<CloakRuntime>>();
+    if let Ok(mut slot) = runtime.update_found.lock() {
+        *slot = update.map(|update| update.version);
+    }
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
 }
 
 /// Moves the door for connected apps to another port on 127.0.0.1.
@@ -4970,6 +5015,8 @@ struct TrayContents {
     /// Tor is starting or running, so the menu offers Stop Tor.
     tor_on: bool,
     quick_bar_shortcut: Option<String>,
+    /// The daily check found an update, so Check for Updates… reads Update Available….
+    update_available: bool,
 }
 
 #[derive(PartialEq)]
@@ -5003,6 +5050,7 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
         ),
         door_paused: snapshot.door_paused,
         quick_bar_shortcut: snapshot.quick_bar_shortcut.clone(),
+        update_available: snapshot.update_available.is_some(),
         allows_cloud: cfg.security_profile().allows_any_cloud(),
         tor_on: matches!(
             runtime.tor_manager.status().state,
@@ -5090,11 +5138,16 @@ fn tray_menu<M: Manager<tauri::Wry>>(
         };
         menu.append_items(&[&separator()?, &tor])?;
     }
+    let updates = if contents.update_available {
+        "Update Available…"
+    } else {
+        "Check for Updates…"
+    };
     menu.append_items(&[
         &separator()?,
         &item("improve_skill", "Improve a Skill")?,
         &item("tour", "Take a Tour…")?,
-        &item("updates", "Check for Updates…")?,
+        &item("updates", updates)?,
         &item("quit", "Quit")?,
         &MenuItem::new(
             manager,
@@ -5268,6 +5321,20 @@ pub fn run() {
                 }
             }
 
+            // Looks for an update at launch and once a day after, while Check automatically is on.
+            let daily_runtime = Arc::clone(&runtime);
+            let daily_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut daily = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+                daily.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    daily.tick().await;
+                    if daily_runtime.door_state.config().check_updates_automatically {
+                        look_for_update(daily_app.clone()).await;
+                    }
+                }
+            });
+
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
             let rt_bg = Arc::clone(&runtime);
             let app_handle = app.handle().clone();
@@ -5381,6 +5448,7 @@ pub fn run() {
             cancel_gguf_download,
             set_free_memory,
             set_quick_bar_shortcut,
+            set_check_updates_automatically,
             get_rag_index_size,
             clear_rag_index,
             delete_gguf_model,
