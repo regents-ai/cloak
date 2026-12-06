@@ -62,9 +62,13 @@ where
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cloak_core::configure_child_death_signal(command.as_std_mut());
     let mut child = command
         .spawn()
         .map_err(|_| "The local source-selection helper is unavailable.")?;
+    let _job = child
+        .id()
+        .and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
     let mut input = child.stdin.take().ok_or("The local helper has no input.")?;
     let output = child
         .stdout

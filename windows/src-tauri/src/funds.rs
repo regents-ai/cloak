@@ -278,11 +278,103 @@ async fn confirm_owner(app: &AppHandle) -> Result<bool, AppError> {
     hello_answer(code)
 }
 
-/// Only Windows Hello may confirm the person before a key is shown.
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", test))]
+const POLKIT_ACTION_REVEAL_KEY: &str = "sh.regents.cloak.reveal-key";
+#[cfg(target_os = "linux")]
+const POLKIT_ACTION_FALLBACK: &str = "org.freedesktop.policykit.exec";
+
+/// Parses `/proc/self/stat` field 22 (`starttime`) for Polkit's race-free
+/// `--process pid,start-time` subject argument.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat_start_time(stat_line: &str) -> Option<&str> {
+    let after_comm = stat_line.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)
+}
+
+/// Classifies `pkcheck` exit code and stderr output into verified (`Ok(true)`),
+/// user-canceled (`Ok(false)`), or plain-English error (`Err`).
+#[cfg(any(target_os = "linux", test))]
+fn classify_pkcheck_result(code: Option<i32>, stderr: &str) -> Result<bool, AppError> {
+    if code == Some(0) {
+        return Ok(true);
+    }
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("dismissed") || lower.contains("canceled") || lower.contains("cancelled") {
+        return Ok(false);
+    }
+    if lower.contains("no authentication agent") || lower.contains("not authorized") {
+        return Err(AppError::Vault(
+            "Your Linux desktop couldn't show an authentication prompt, so the key stays hidden. Make sure a Polkit authentication agent is running and try again."
+                .to_string(),
+        ));
+    }
+    Err(AppError::Vault(
+        "Linux couldn't confirm it's you, so the key stays hidden. Try again.".to_string(),
+    ))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_unregistered_polkit_action(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("not registered") || lower.contains("unknown action")
+}
+
+/// Asks Linux Polkit (`pkcheck --allow-user-interaction`) to re-authenticate the
+/// signed-in desktop user before revealing a wallet private key.
+#[cfg(target_os = "linux")]
+async fn confirm_owner(_app: &AppHandle) -> Result<bool, AppError> {
+    let pid = std::process::id();
+    let subject = std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|line| parse_proc_stat_start_time(&line).map(|st| format!("{pid},{st}")))
+        .unwrap_or_else(|| pid.to_string());
+
+    async fn run_pkcheck(action_id: &str, subject: &str) -> Result<std::process::Output, AppError> {
+        let mut cmd = tokio::process::Command::new("pkcheck");
+        cmd.args([
+            "--action-id",
+            action_id,
+            "--process",
+            subject,
+            "--allow-user-interaction",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+        cloak_core::configure_child_death_signal(cmd.as_std_mut());
+        cmd.output().await.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                AppError::Vault(
+                    "Linux Polkit (pkcheck) isn't installed on this PC, so the key stays hidden. Install polkitd and try again."
+                        .to_string(),
+                )
+            } else {
+                AppError::Vault(
+                    "Linux couldn't start the authentication prompt, so the key stays hidden. Try again."
+                        .to_string(),
+                )
+            }
+        })
+    }
+
+    let first = run_pkcheck(POLKIT_ACTION_REVEAL_KEY, &subject).await?;
+    let first_err = String::from_utf8_lossy(&first.stderr);
+    if !first.status.success() && is_unregistered_polkit_action(&first_err) {
+        // Portable bundles (e.g. AppImage without /usr/share/polkit-1/actions installed) fall
+        // back to the standard system Polkit exec action so owner re-auth still works.
+        let fallback = run_pkcheck(POLKIT_ACTION_FALLBACK, &subject).await?;
+        let fallback_err = String::from_utf8_lossy(&fallback.stderr);
+        return classify_pkcheck_result(fallback.status.code(), &fallback_err);
+    }
+    classify_pkcheck_result(first.status.code(), &first_err)
+}
+
+/// Only Windows Hello (Windows) or Polkit (Linux) may confirm the person before a key is shown.
+#[cfg(not(any(windows, target_os = "linux")))]
 async fn confirm_owner(_app: &AppHandle) -> Result<bool, AppError> {
     Err(AppError::Vault(
-        "Showing a private key needs Windows Hello, which only Windows has.".to_string(),
+        "Showing a private key requires OS owner re-authentication.".to_string(),
     ))
 }
 
@@ -1217,6 +1309,31 @@ mod tests {
             VeniceTopUpOutcome::new(Ok(VeniceTopUp { credited: 5.0, balance: 7.5 }), true),
             VeniceTopUpOutcome::Added { credited: 5.0, balance: 7.5 }
         );
+    }
+
+    #[test]
+    fn linux_polkit_pkcheck_answers_map_authorized_cancel_and_errors() {
+        assert_eq!(POLKIT_ACTION_REVEAL_KEY, "sh.regents.cloak.reveal-key");
+        assert!(matches!(classify_pkcheck_result(Some(0), ""), Ok(true)));
+        assert!(matches!(
+            classify_pkcheck_result(Some(1), "Error checking for authorization: dismissed"),
+            Ok(false)
+        ));
+        assert!(matches!(
+            classify_pkcheck_result(Some(2), "Authentication dialog was cancelled by user"),
+            Ok(false)
+        ));
+        assert!(matches!(
+            classify_pkcheck_result(Some(1), "Not authorized. No authentication agent found."),
+            Err(AppError::Vault(_))
+        ));
+        assert!(is_unregistered_polkit_action(
+            "Action sh.regents.cloak.reveal-key is not registered"
+        ));
+        assert!(!is_unregistered_polkit_action("dismissed"));
+
+        let stat_sample = "4242 (regents (cloak)) S 1 4242 4242 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 4 0 987654 123456 10";
+        assert_eq!(parse_proc_stat_start_time(stat_sample), Some("987654"));
     }
 
     #[test]

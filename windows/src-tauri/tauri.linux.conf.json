@@ -18,8 +18,10 @@
           "bubblewrap"
         ],
         "section": "utils",
+        "postInstallScript": "../../scripts/linux/deb-postinst.sh",
         "files": {
-          "/etc/apparmor.d/regents-cloak": "../../scripts/linux/apparmor-regents-cloak"
+          "/etc/apparmor.d/regents-cloak": "../../scripts/linux/apparmor-regents-cloak",
+          "/usr/share/polkit-1/actions/sh.regents.cloak.policy": "../../scripts/linux/sh.regents.cloak.policy"
         }
       },
       "rpm": {
@@ -27,7 +29,10 @@
           "webkit2gtk4.1",
           "libayatana-appindicator-gtk3",
           "bubblewrap"
-        ]
+        ],
+        "files": {
+          "/usr/share/polkit-1/actions/sh.regents.cloak.policy": "../../scripts/linux/sh.regents.cloak.policy"
+        }
       },
       "appimage": {
         "bundleMediaFramework": false

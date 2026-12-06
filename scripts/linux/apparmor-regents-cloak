@@ -9,7 +9,7 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile regents-cloak /usr/bin/regents-cloak flags=(unconfined) {
+profile regents-cloak /usr/bin/{regents-cloak,cloak} flags=(unconfined) {
   userns,
 
   # Site-specific additions and overrides.

@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", test))]
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
@@ -131,9 +133,12 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
         ];
         #[cfg(target_os = "linux")]
         {
-            rels.push(PathBuf::from("../lib/regents-cloak").join(bin_name));
+            rels.push(PathBuf::from("../lib/Regents Cloak/binaries").join(bin_name));
+            rels.push(PathBuf::from("../lib/Regents Cloak/tor").join(bin_name));
+            rels.push(PathBuf::from("../lib/Regents Cloak").join(bin_name));
             rels.push(PathBuf::from("../lib/regents-cloak/binaries").join(bin_name));
             rels.push(PathBuf::from("../lib/regents-cloak/tor").join(bin_name));
+            rels.push(PathBuf::from("../lib/regents-cloak").join(bin_name));
         }
         for rel in rels {
             let candidate = parent.join(rel);
@@ -149,6 +154,15 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
             let dev_host = dir.join("host").join(".build").join("tor").join(bin_name);
             if dev_host.is_file() {
                 return Some(dev_host);
+            }
+            let dev_staged = dir
+                .join("windows")
+                .join("src-tauri")
+                .join("target")
+                .join("cloud-binaries")
+                .join(bin_name);
+            if dev_staged.is_file() {
+                return Some(dev_staged);
             }
             let dev_win = dir
                 .join("windows")
@@ -168,8 +182,10 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         for standard in [
-            "/usr/lib/regents-cloak/tor",
+            "/usr/lib/Regents Cloak/binaries/tor",
+            "/usr/lib/Regents Cloak/tor",
             "/usr/lib/regents-cloak/binaries/tor",
+            "/usr/lib/regents-cloak/tor",
             "/usr/bin/tor",
             "/usr/sbin/tor",
         ] {
@@ -474,6 +490,13 @@ impl TorManager {
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let existing = std::env::var_os("LD_LIBRARY_PATH");
+            if let Some(ld_path) = build_tor_ld_library_path(&binary, existing.as_deref()) {
+                cmd.env("LD_LIBRARY_PATH", ld_path);
+            }
         }
         configure_child_death_signal(&mut cmd);
 
@@ -797,6 +820,28 @@ impl Drop for TorManager {
     }
 }
 
+/// Composes a clean `LD_LIBRARY_PATH` prepending `binary`'s parent directory ahead of any
+/// existing entries so the standalone Tor Expert Bundle's `.so*` libraries always resolve
+/// cleanly regardless of the host Linux distribution's OpenSSL/libevent versions.
+#[cfg(any(target_os = "linux", test))]
+pub fn build_tor_ld_library_path(binary: &Path, existing: Option<&OsStr>) -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Some(prev) = existing {
+        for entry in std::env::split_paths(prev) {
+            if !entry.as_os_str().is_empty() && !dirs.iter().any(|d| d == &entry) {
+                dirs.push(entry);
+            }
+        }
+    }
+    if dirs.is_empty() {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 fn allocate_loopback_port() -> Result<u16, TorError> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         .map_err(|e| TorError::PortAllocation(e.to_string()))?;
@@ -1097,5 +1142,24 @@ mod tests {
         let stopped = mgr.stop();
         assert_eq!(stopped.state, TorState::Stopped);
         assert!(mgr.unix_socks_path().is_none());
+    }
+
+    #[test]
+    fn builds_linux_tor_ld_library_path_without_duplicates() {
+        let bin = Path::new("/usr/lib/Regents Cloak/binaries/tor");
+        let existing = std::env::join_paths([
+            Path::new("/usr/local/lib"),
+            Path::new("/usr/lib/Regents Cloak/binaries"),
+        ])
+        .unwrap();
+        let combined = build_tor_ld_library_path(bin, Some(&existing)).unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&combined).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/usr/lib/Regents Cloak/binaries"),
+                PathBuf::from("/usr/local/lib"),
+            ]
+        );
     }
 }

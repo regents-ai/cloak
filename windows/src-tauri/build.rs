@@ -4,16 +4,16 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 /// The staged folders whose parts are pinned, each with the folder the installer puts it in
-/// (`tauri.windows.conf.json`).
+/// (`tauri.windows.conf.json` / `tauri.linux.release.conf.json`).
 const PINNED: [(&str, &str); 3] = [
     ("target/installer-guest", "guest"),
     ("target/cloud-binaries", "binaries"),
     ("target/llama-runtime", "llama-runtime"),
 ];
 
-/// The programs Cloak starts, as the Mac's `app/manifest.py` pins its parts. Each is pinned
-/// with every library in its folder; `src/pins.rs` names the part each program is.
-const PROGRAMS: [&str; 6] = [
+/// The Windows programs Cloak starts, as the Mac's `app/manifest.py` pins its parts. Each is
+/// pinned with every `.dll` library in its folder; `src/pins.rs` names the part each program is.
+const WINDOWS_PROGRAMS: [&str; 6] = [
     "Image",
     "initrd.gz",
     "tor.exe",
@@ -22,21 +22,65 @@ const PROGRAMS: [&str; 6] = [
     "llama-server.exe",
 ];
 
+/// The Linux ELF programs and guest images Cloak starts. Each is pinned with every `.so` /
+/// `.so.*` shared library in its folder (`src/pins.rs`).
+const LINUX_PROGRAMS: [&str; 8] = [
+    "Image",
+    "vmlinux",
+    "initrd.gz",
+    "tor",
+    "cloak-near",
+    "cloak-sender",
+    "llama-server",
+    "firecracker",
+];
+
+fn is_shared_library(file: &str, target_os: &str) -> bool {
+    let path = Path::new(file);
+    if target_os == "windows" {
+        return path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".sig")
+        || lower.ends_with(".sha256")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".json")
+        || lower.ends_with(".debug")
+    {
+        return false;
+    }
+    lower.ends_with(".so") || lower.contains(".so.")
+}
+
 /// Writes the SHA-256 of each staged program and library, which the app checks before it
 /// starts one (`src/pins.rs`). The staging step fills the folders before Cargo runs, only
 /// when making an installer, so any other build has no pins.
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if matches!(target_os.as_str(), "windows" | "linux") {
         for dir in ["target/workspace-agent", "target/web-tools", "target/cloak-cli"] {
-            std::fs::create_dir_all(dir).expect("create Windows helper resource directory");
+            std::fs::create_dir_all(dir).expect("create helper resource directory");
         }
     }
+    let programs: &[&str] = if target_os == "windows" {
+        &WINDOWS_PROGRAMS
+    } else {
+        &LINUX_PROGRAMS
+    };
     let mut pins = String::from("&[\n");
     for (staged, folder) in PINNED {
         // Tauri also reads these during ordinary Cargo builds.
         std::fs::create_dir_all(staged).expect("create a staged parts directory");
         println!("cargo:rerun-if-changed={staged}");
         for path in files(Path::new(staged)) {
+            if !path.is_file() {
+                continue;
+            }
             let file = path
                 .strip_prefix(staged)
                 .expect("a staged file is inside its folder")
@@ -44,12 +88,11 @@ fn main() {
                 .map(|part| part.as_os_str().to_str().expect("a staged file name is text"))
                 .collect::<Vec<_>>()
                 .join("/");
-            let library = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("dll"));
-            if !library && !PROGRAMS.contains(&file.as_str()) {
+            let library = is_shared_library(&file, &target_os);
+            if !library && !programs.contains(&file.as_str()) {
                 continue;
             }
+            println!("cargo:rerun-if-changed={}", path.display());
             let mut hasher = Sha256::new();
             let mut bytes = std::fs::File::open(&path).expect("open a staged part");
             std::io::copy(&mut bytes, &mut hasher).expect("read a staged part");

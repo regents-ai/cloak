@@ -585,40 +585,113 @@ async fn checked(runtime: &Arc<CloakRuntime>) -> Vec<(Finding, Option<Failure>)>
 /// part (`Checks.swift:58`), each with the failure it gives. `cloak doctor`
 /// shows them all.
 fn checks(runtime: &CloakRuntime) -> Vec<(Finding, Option<Failure>)> {
-    let preflight = runtime.hyperv_supervisor.preflight();
-    let pc_passed = preflight.supported_os && preflight.vm_platform_enabled;
-    let pc_detail = if !preflight.supported_os {
-        format!(
-            "{}: Cloak needs Windows 10 build 19041 or later",
-            preflight.os_version
-        )
-    } else if !preflight.vm_platform_enabled {
-        format!("{}: Virtual Machine Platform is off", preflight.os_version)
-    } else {
-        format!("{}: Virtual Machine Platform is on", preflight.os_version)
-    };
-    let pc = (
-        Finding {
-            detail: pc_detail.clone(),
-            name: "PC".to_string(),
-            passed: pc_passed,
-        },
-        (!pc_passed).then_some((Reason::UnsupportedHardware, pc_detail)),
-    );
-    // Each where the start that runs it finds it.
-    let guest = HyperVGuestConfig::for_data_dir(&runtime.data_dir);
-    let parts = [
-        (pins::TOR, runtime.tor_manager.resolve_binary()),
-        (pins::KERNEL, Some(guest.kernel_path)),
-        (pins::INITRD, Some(guest.initrd_path)),
-        (pins::NEAR, locate_near_sidecar()),
-        (pins::SENDER, locate_sender_sidecar()),
-        (pins::WORKER, locate_llama_server()),
-    ];
-    let parts = parts
-        .into_iter()
-        .map(|(part, program)| pins::finding(pins::PINS, part, program.as_deref()));
-    std::iter::once(pc).chain(parts).collect()
+    #[cfg(windows)]
+    {
+        let preflight = runtime.hyperv_supervisor.preflight();
+        let pc_passed = preflight.supported_os && preflight.vm_platform_enabled;
+        let pc_detail = if !preflight.supported_os {
+            format!(
+                "{}: Cloak needs Windows 10 build 19041 or later",
+                preflight.os_version
+            )
+        } else if !preflight.vm_platform_enabled {
+            format!("{}: Virtual Machine Platform is off", preflight.os_version)
+        } else {
+            format!("{}: Virtual Machine Platform is on", preflight.os_version)
+        };
+        let pc = (
+            Finding {
+                detail: pc_detail.clone(),
+                name: "PC".to_string(),
+                passed: pc_passed,
+            },
+            (!pc_passed).then_some((Reason::UnsupportedHardware, pc_detail)),
+        );
+        // Each where the start that runs it finds it.
+        let guest = HyperVGuestConfig::for_data_dir(&runtime.data_dir);
+        let parts = [
+            (pins::TOR, runtime.tor_manager.resolve_binary()),
+            (pins::KERNEL, Some(guest.kernel_path)),
+            (pins::INITRD, Some(guest.initrd_path)),
+            (pins::NEAR, locate_near_sidecar()),
+            (pins::SENDER, locate_sender_sidecar()),
+            (pins::WORKER, locate_llama_server()),
+        ];
+        let parts = parts
+            .into_iter()
+            .map(|(part, program)| pins::finding(pins::PINS, part, program.as_deref()));
+        std::iter::once(pc).chain(parts).collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let os_label = std::fs::read_to_string("/etc/os-release")
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix("PRETTY_NAME="))
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+            .unwrap_or_else(|| format!("Linux ({})", std::env::consts::ARCH));
+        let kvm_note = if std::path::Path::new("/dev/kvm").exists() {
+            "/dev/kvm present"
+        } else {
+            "/dev/kvm unavailable (Firecracker Sealed VM requires KVM)"
+        };
+        let sandbox_caps = cloak_core::linux_sandbox::probe_linux_sandbox_capabilities();
+        let pc_detail = format!(
+            "{os_label} ({}): {kvm_note}; {}",
+            std::env::consts::ARCH,
+            sandbox_caps.summary
+        );
+        let pc = (
+            Finding {
+                detail: pc_detail,
+                name: "PC".to_string(),
+                passed: true,
+            },
+            None,
+        );
+        let mut parts: Vec<(pins::Part, Option<std::path::PathBuf>)> = vec![
+            (pins::TOR, runtime.tor_manager.resolve_binary()),
+            (pins::NEAR, locate_near_sidecar()),
+            (pins::SENDER, locate_sender_sidecar()),
+            (pins::WORKER, locate_llama_server()),
+        ];
+        // Include guest kernel/initrd findings only when this Linux bundle pinned them.
+        let guest = HyperVGuestConfig::for_data_dir(&runtime.data_dir);
+        if pins::PINS.iter().any(|p| p.folder == "guest") {
+            parts.push((pins::KERNEL, Some(guest.kernel_path)));
+            parts.push((pins::INITRD, Some(guest.initrd_path)));
+        }
+        let parts = parts
+            .into_iter()
+            .map(|(part, program)| pins::finding(pins::PINS, part, program.as_deref()));
+        std::iter::once(pc).chain(parts).collect()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let pc = (
+            Finding {
+                detail: format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH),
+                name: "PC".to_string(),
+                passed: true,
+            },
+            None,
+        );
+        let guest = HyperVGuestConfig::for_data_dir(&runtime.data_dir);
+        let parts = [
+            (pins::TOR, runtime.tor_manager.resolve_binary()),
+            (pins::KERNEL, Some(guest.kernel_path)),
+            (pins::INITRD, Some(guest.initrd_path)),
+            (pins::NEAR, locate_near_sidecar()),
+            (pins::SENDER, locate_sender_sidecar()),
+            (pins::WORKER, locate_llama_server()),
+        ];
+        let parts = parts
+            .into_iter()
+            .map(|(part, program)| pins::finding(pins::PINS, part, program.as_deref()));
+        std::iter::once(pc).chain(parts).collect()
+    }
 }
 
 #[cfg(test)]

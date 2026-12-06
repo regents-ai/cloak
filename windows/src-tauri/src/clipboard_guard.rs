@@ -128,12 +128,6 @@ fn clipboard_change_count() -> u32 {
     unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
 
-/// Only Windows keeps the count.
-#[cfg(not(windows))]
-fn clipboard_change_count() -> u32 {
-    0
-}
-
 /// Puts a wallet key on the clipboard marked as not for clipboard history, the cloud
 /// clipboard or clipboard monitors, as the Mac marks its copy concealed, transient and for
 /// this Mac only. Cloak's own Clipboard Secret Guard skips a copy with that mark.
@@ -153,16 +147,42 @@ fn write_key(app: &AppHandle, key: String) -> Result<(), AppError> {
         .map_err(clipboard_failed("copy the key"))
 }
 
+/// On non-Windows targets without a clipboard sequence counter, verifies by SHA-256 hash
+/// that the clipboard still holds the exact private key we copied before clearing it.
+#[cfg(any(not(windows), test))]
+fn should_clear_clipboard_by_hash(current_text: Option<&str>, expected_hash: [u8; 32]) -> bool {
+    current_text.is_some_and(|text| ClipboardGuardState::hash_text(text) == expected_hash)
+}
+
 /// Copies a wallet's private key, then clears it after 60 seconds if the
 /// clipboard still holds that copy (the Mac's `ExportPrivateKeyButton`). The
-/// wait keeps only the change count, never the key.
+/// wait keeps only the change count (Windows) or SHA-256 hash (Unix), never the key.
 #[tauri::command]
-pub async fn copy_private_key(private_key_hex: String, app: AppHandle) -> Result<(), AppError> {
+pub async fn copy_private_key(
+    private_key_hex: String,
+    app: AppHandle,
+    guard_state: State<'_, Arc<ClipboardGuardState>>,
+) -> Result<(), AppError> {
+    // Mark the key hash seen so Cloak's own Clipboard Secret Guard does not raise a false
+    // self-alert on Linux/macOS where there is no ExcludeClipboardContentFromMonitorProcessing mark.
+    guard_state.mark_seen(&private_key_hex);
+    #[cfg(not(windows))]
+    let expected_hash = ClipboardGuardState::hash_text(&private_key_hex);
     write_key(&app, private_key_hex)?;
+    #[cfg(windows)]
     let copied = clipboard_change_count();
+    let guard_after = Arc::clone(&guard_state);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        if clipboard_change_count() == copied {
+        #[cfg(windows)]
+        let should_clear = clipboard_change_count() == copied;
+        #[cfg(not(windows))]
+        let should_clear = {
+            let current = app.clipboard().read_text().ok();
+            should_clear_clipboard_by_hash(current.as_deref(), expected_hash)
+        };
+        if should_clear {
+            guard_after.mark_seen("");
             let _ = app.clipboard().clear();
         }
     });
@@ -282,5 +302,23 @@ mod tests {
             assert!(!text.contains(secret.as_str()), "{secret} reached the alert: {text}");
             assert!(!text.contains(&secret[secret.len() - 8..]));
         }
+    }
+
+    #[test]
+    fn linux_private_key_auto_clear_only_clears_matching_hash_and_suppresses_self_alert() {
+        let key_hex = format!("0x{}", "ab".repeat(32));
+        let expected_hash = ClipboardGuardState::hash_text(&key_hex);
+
+        assert!(should_clear_clipboard_by_hash(Some(&key_hex), expected_hash));
+        assert!(!should_clear_clipboard_by_hash(
+            Some("user copied something else within 60 seconds"),
+            expected_hash
+        ));
+        assert!(!should_clear_clipboard_by_hash(None, expected_hash));
+
+        // Marking the key seen prevents Clipboard Secret Guard from raising a false self-alert.
+        let guard = ClipboardGuardState::default();
+        guard.mark_seen(&key_hex);
+        assert!(!guard.is_new(&key_hex));
     }
 }
