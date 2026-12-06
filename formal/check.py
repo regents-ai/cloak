@@ -13,7 +13,8 @@ sandbox/mode isolation, and fail-closed proof before sending):
   9.  SecurityProfileGate     — fail-closed Local/Anon profile gates on verify/direct/prepared/restart + downgrade liveness
   10. ShieldedWallet          — single-use quote binding, live pool fee recheck, full simulation, view-only/offline gates, pending-op cleanup
   11. KeychainKeySafety       — unique key non-overwrite, sealed-file lockout guard, isolated dev legacy-keychain block
-  12. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
+  12. ShieldedWalletBroadcast — gasless broadcaster fee-cap/oracle pinning, shared-nullifier retry mutual exclusion, Tor fail-closed, SHA-256 artifact integrity
+  13. OpenShell Z3 Policies   — formal containment checks on Cloak's Pi guest & read-only boundary YAML
 """
 
 from __future__ import annotations
@@ -79,6 +80,11 @@ MODEL_CHECKS = [
     ("KeychainKeySafety", "KeychainKeyUnsafeOverwrite", 12, "invariant", "NoOverwriteOfExistingKey"),
     ("KeychainKeySafety", "KeychainKeyUnsafeMintOverSealed", 12, "invariant", "NoKeyMintOverSealedData"),
     ("KeychainKeySafety", "KeychainKeyUnsafeDevLegacyTouch", 12, "invariant", "NoLegacyKeychainTouchInIsolatedDev"),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcast", 0, "ok", None),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeDoublePay", 12, "invariant", "NoDoublePaymentOnBroadcasterRetry"),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeFeeCap", 12, "invariant", "BroadcasterFeeCapRespected"),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeClearnetLeak", 12, "invariant", "NoClearnetLeakUnderTorPolicy"),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcastUnsafeArtifact", 12, "invariant", "NoUnverifiedArtifactInProver"),
 ]
 
 CONFORM_CHECKS = [
@@ -188,6 +194,23 @@ CONFORM_CHECKS = [
         "keychain-dev-legacy-bug.jsonl",
         12,
         "NoLegacyKeychainTouchInIsolatedDev",
+    ),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcast", "shielded-broadcast-valid.jsonl", 0, None),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcast", "shielded-broadcast-doublepay-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletBroadcast",
+        "ShieldedWalletBroadcastUnsafeDoublePay",
+        "shielded-broadcast-doublepay-bug.jsonl",
+        12,
+        "NoDoublePaymentOnBroadcasterRetry",
+    ),
+    ("ShieldedWalletBroadcast", "ShieldedWalletBroadcast", "shielded-broadcast-clearnet-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletBroadcast",
+        "ShieldedWalletBroadcastUnsafeClearnetLeak",
+        "shielded-broadcast-clearnet-bug.jsonl",
+        12,
+        "NoClearnetLeakUnderTorPolicy",
     ),
 ]
 

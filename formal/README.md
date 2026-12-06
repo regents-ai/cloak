@@ -13,7 +13,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 > runtime, and do **not** prove the entire Swift/Rust/Linux implementation bug-free or
 > replace an independent security audit.
 
-## State-Machine Models (`Everystate TLA+` — 46 configs across 11 models)
+## State-Machine Models (`Everystate TLA+` — 51 configs across 12 models)
 
 | Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
@@ -28,6 +28,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `SecurityProfileGate.tla` | `CloakChat/SecurityProfile.swift`, `CloakSupervisor/Supervisor.swift`, `DirectSender.swift`, `AppDelegate+Launch.swift` | `NoNewCloudStartUnderLocalOnly`, `NoDirectCloudOutsidePrivateCloud`; liveness `LocalOnlyEventuallyStopsCloud`, `NonPrivateEventuallyStopsDirectSender` | `SecurityProfileUnsafeVerifyBypass`, `SecurityProfileUnsafeDirectBypass`, `SecurityProfileUnsafePreparedRace`, `SecurityProfileUnsafeDowngradeStuck` (`exit=13`) |
 | `ShieldedWallet.tla` | `wallet/engine/src/{session,chain,state}.rs`, `ShieldedWallet.swift`, `ShieldedWalletActionSheet.swift` | `NoDoubleBroadcastPerQuote`, `NoBroadcastWhenFeeChanged`, `NoBroadcastWithoutFullSimulation`, `NoBroadcastWhenViewOnlyOrOffline`, `NoBroadcastOnDamagedState`, `NoLeakedPendingOpsOnFailure`; liveness `ActiveActionEventuallyCompletes` | `ShieldedWalletUnsafeDoubleSend`, `ShieldedWalletUnsafeFeeDrift`, `ShieldedWalletUnsafeTruncatedSim`, `ShieldedWalletUnsafeViewOnlyOrOffline`, `ShieldedWalletUnsafeLeakedOps` |
 | `KeychainKeySafety.tla` | `CloakControl/KeychainStore.swift`, `ConversationStore.swift`, `ShieldedWalletVault.swift` | `NoOverwriteOfExistingKey`, `NoKeyMintOverSealedData`, `NoLegacyKeychainTouchInIsolatedDev`; liveness `KeyLookupEventuallyResolves` | `KeychainKeyUnsafeOverwrite`, `KeychainKeyUnsafeMintOverSealed`, `KeychainKeyUnsafeDevLegacyTouch` |
+| `ShieldedWalletBroadcast.tla` | `wallet/engine/src/{broadcast,artifacts,session}.rs`, `CloakChat/ShieldedWalletPhase1Core.swift` | `NoDoublePaymentOnBroadcasterRetry`, `BroadcasterFeeCapRespected`, `NoClearnetLeakUnderTorPolicy`, `NoUnverifiedArtifactInProver`; liveness `BroadcastAttemptEventuallyResolves` | `ShieldedWalletBroadcastUnsafeDoublePay`, `ShieldedWalletBroadcastUnsafeFeeCap`, `ShieldedWalletBroadcastUnsafeClearnetLeak`, `ShieldedWalletBroadcastUnsafeArtifact` |
 
 ## Containment Policies (`OpenShell Z3`)
 

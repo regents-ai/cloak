@@ -1,4 +1,5 @@
 #if CLOAK_SHIELDED_WALLET_DEV
+import CloakChat
 import CloakControl
 import Darwin
 import Foundation
@@ -17,49 +18,98 @@ enum ShieldedWalletNetwork: String, CaseIterable, Identifiable {
         }
     }
 
-    /// What `open` takes for this network, with the only hosts the tunnel
-    /// lets through: the contract's list, fixed here so the engine never
-    /// chooses them.
-    func config(testChain file: URL) throws -> ShieldedWalletNetworkConfig {
+    var defaultRPCURL: String {
+        switch self {
+        case .ethereum: "https://ethereum-rpc.publicnode.com"
+        case .sepolia: "https://ethereum-sepolia-rpc.publicnode.com"
+        case .testChain: ""
+        }
+    }
+
+    /// What `open` takes for this network, with the exact set of HTTPS hosts
+    /// the tunnel allowlists (default services + user-configured quorum RPCs +
+    /// optional broadcaster/builder hosts).
+    func config(
+        testChain file: URL,
+        customRPCs: [String] = [],
+        extraAllowedHosts: Set<String> = []
+    ) throws -> ShieldedWalletNetworkConfig {
         let services: Set = ["rail-squid.squids.live", "ppoi.fdi.network", "raw.githubusercontent.com"]
         switch self {
         case .ethereum:
-            return try .init(chainID: 1, rpcHost: "ethereum-rpc.publicnode.com", services: services)
+            return try .init(
+                chainID: 1,
+                defaultRPC: defaultRPCURL,
+                customRPCs: customRPCs,
+                services: services.union(extraAllowedHosts))
         case .sepolia:
-            return try .init(chainID: 11_155_111, rpcHost: "ethereum-sepolia-rpc.publicnode.com", services: services)
+            return try .init(
+                chainID: 11_155_111,
+                defaultRPC: defaultRPCURL,
+                customRPCs: customRPCs,
+                services: services.union(extraAllowedHosts))
         case .testChain:
-            return try .init(testChain: file)
+            return try .init(testChain: file, extraAllowedHosts: extraAllowedHosts)
         }
     }
+}
+
+struct ShieldedTestChainMetadata: Equatable, Sendable {
+    let broadcasterURL: String?
+    let broadcasterAddress: String?
 }
 
 struct ShieldedWalletNetworkConfig {
     /// The `network` value of `open`.
     let json: Data
     let hosts: Set<String>
-    /// The test chain's port on this Mac, reached without the tunnel.
-    let testChainPort: UInt16?
-    /// Ends this network's state file name after the wallet's ID, as the
-    /// contract names it.
-    let stateSuffix: String
+    /// Loopback TCP ports on `127.0.0.1` reachable directly on the local test chain
+    /// (Anvil RPC + optional local test broadcaster).
+    let localPorts: [UInt16]
+    let rpcCount: Int
+    let testChainMetadata: ShieldedTestChainMetadata?
 
-    init(chainID: UInt64, rpcHost: String, services: Set<String>) throws {
-        json = ShieldedWalletJSON.object([
+    init(
+        chainID: UInt64,
+        defaultRPC: String,
+        customRPCs: [String],
+        services: Set<String>
+    ) throws {
+        let validCustom = Self.validatedHTTPSRPCs(customRPCs)
+        let allRPCs = validCustom.isEmpty ? [defaultRPC] : validCustom
+        let primary = allRPCs[0]
+        let extras = Array(allRPCs.dropFirst())
+
+        var fields: [(key: String, value: Data)] = [
             ("chainID", try ShieldedWalletJSON.value(chainID)),
-            ("rpc", try ShieldedWalletJSON.value("https://\(rpcHost)")),
-        ])
-        hosts = services.union([rpcHost])
-        testChainPort = nil
-        stateSuffix = "-\(chainID)"
+            ("rpc", try ShieldedWalletJSON.value(primary)),
+        ]
+        if !extras.isEmpty {
+            fields.append(("rpcs", try ShieldedWalletJSON.value(extras)))
+        }
+        json = ShieldedWalletJSON.object(fields)
+
+        var allowed = services
+        for rpc in allRPCs {
+            if let host = URLComponents(string: rpc)?.host?.lowercased(), !host.isEmpty {
+                allowed.insert(host)
+            }
+        }
+        hosts = allowed
+        localPorts = []
+        rpcCount = allRPCs.count
+        testChainMetadata = nil
     }
 
     /// Reads the file the test chain writes once it is ready. Its own bytes
     /// go to the engine as `testChain`, on one line.
-    init(testChain file: URL) throws {
+    init(testChain file: URL, extraAllowedHosts: Set<String> = []) throws {
         struct TestChain: Decodable {
             let chainID: UInt64
             let rpc: String
             let instance: String
+            let broadcasterUrl: String?
+            let broadcasterAddress: String?
         }
         let data: Data
         do {
@@ -74,22 +124,52 @@ struct ShieldedWalletNetworkConfig {
               let port = rpc.port.flatMap({ UInt16(exactly: $0) }) else {
             throw ShieldedWalletProblem.testChainUnreadable
         }
+        var ports = [port]
+        if let broadcasterUrl = chain.broadcasterUrl,
+           let comps = URLComponents(string: broadcasterUrl),
+           comps.scheme == "http",
+           comps.host == "127.0.0.1",
+           let broadcasterPort = comps.port.flatMap({ UInt16(exactly: $0) }),
+           !ports.contains(broadcasterPort)
+        {
+            ports.append(broadcasterPort)
+        }
         json = ShieldedWalletJSON.object([
             ("chainID", try ShieldedWalletJSON.value(chain.chainID)),
             ("rpc", try ShieldedWalletJSON.value(chain.rpc)),
             ("testChain", Data(data.map { $0 == 0x0A || $0 == 0x0D ? 0x20 : $0 })),
         ])
-        hosts = ["raw.githubusercontent.com"]
-        testChainPort = port
-        stateSuffix = "-\(chain.chainID)-\(chain.instance)"
+        hosts = Set(["raw.githubusercontent.com"]).union(extraAllowedHosts)
+        localPorts = ports
+        rpcCount = 1
+        testChainMetadata = ShieldedTestChainMetadata(
+            broadcasterURL: chain.broadcasterUrl,
+            broadcasterAddress: chain.broadcasterAddress)
+    }
+
+    /// Filters user-entered RPC strings to valid deduplicated `https://` URLs.
+    static func validatedHTTPSRPCs(_ entries: [String]) -> [String] {
+        var result: [String] = []
+        for raw in entries {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let comps = URLComponents(string: trimmed),
+                  comps.scheme?.lowercased() == "https",
+                  let host = comps.host, !host.isEmpty,
+                  !result.contains(trimmed)
+            else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 }
 
-/// The Shielded Wallet: its Keychain secret, its engine, and what the window
-/// shows. Opening the window opens the saved wallet and shows its last saved
-/// snapshot without the network; nothing syncs until the person asks, except
-/// that a confirmed deposit, send or withdrawal brings a fresh snapshot.
-/// Closing the window ends the engine.
+/// The Shielded Wallet: its Keychain secret, its Tor-routed sandboxed engine,
+/// and what the window shows. Opening the window opens the saved wallet and
+/// shows its last saved snapshot without the network; nothing syncs until the
+/// person asks, except that a confirmed deposit, send or withdrawal brings a
+/// fresh snapshot. Closing the window ends the engine, tears down Tor, and
+/// wipes any Cloak-owned clipboard copy.
 @MainActor
 @Observable
 final class ShieldedWallet {
@@ -105,9 +185,17 @@ final class ShieldedWallet {
         case failed(String)
     }
 
+    enum TorPosture: Equatable {
+        case offline
+        case bootstrapping
+        case connected
+        case directClearnet
+        case failed(String)
+    }
+
     /// The control a problem shows beside.
     enum Place {
-        case sync, testFunds, testChain, recoveryPhrase, forget
+        case sync, testFunds, testChain, recoveryPhrase, forget, artifacts
     }
 
     struct Problem {
@@ -123,6 +211,11 @@ final class ShieldedWallet {
     private(set) var syncs = 0
     private(set) var syncProgress: ShieldedWalletSyncProgress?
     private(set) var faucets = 0
+    private(set) var prewarming = false
+    private(set) var artifactProgress: ShieldedArtifactProgress?
+    private(set) var artifactStatus: ShieldedArtifactStatus?
+    private(set) var torPosture: TorPosture = .offline
+    private(set) var testChainMetadata: ShieldedTestChainMetadata?
     private(set) var problem: Problem?
     private(set) var startingTestChain = false
     /// Counts the window's closings, so each opening starts with fresh screens.
@@ -131,7 +224,8 @@ final class ShieldedWallet {
     @ObservationIgnored private var showing = false
     @ObservationIgnored private var session: Task<ShieldedWalletEngine, any Error>?
     @ObservationIgnored private var live: ShieldedWalletEngine?
-    @ObservationIgnored private var stateFile: URL?
+    @ObservationIgnored private var tor: ShieldedWalletTor?
+    @ObservationIgnored private var torStartTask: Task<ShieldedWalletTor, any Error>?
     @ObservationIgnored private var testChain: Process?
     /// Kept for Cloak's life: the test chain stops when this closes.
     @ObservationIgnored private var testChainInput: FileHandle?
@@ -139,8 +233,17 @@ final class ShieldedWallet {
     @ObservationIgnored private var testChainBytes: Data?
 
     private let folder = Places.support.appending(path: "Shielded Wallet")
+    private var torDataDirectory: URL { folder.appending(path: "tor") }
     private var testChainFile: URL { folder.appending(path: "test-chain.json") }
+
     private static let networkKey = "shieldedWalletNetwork"
+    private static let directOptInKey = "shieldedWalletAllowDirectWithoutTor"
+    private static let requirePrewarmedKey = "shieldedWalletRequirePrewarmedArtifacts"
+    private static let customRPCsPrefix = "shieldedWalletCustomRPCs."
+    private static let broadcasterURLKey = "shieldedWalletBroadcasterURL"
+    private static let broadcasterAddressKey = "shieldedWalletBroadcasterAddress"
+    private static let relayAdapt7702ContractKey = "shieldedWalletRelayAdapt7702Contract"
+    private static let relayAdapt7702BuilderKey = "shieldedWalletRelayAdapt7702BuilderRPC"
 
     private init() {}
 
@@ -158,8 +261,136 @@ final class ShieldedWallet {
         }
     }
 
-    /// The engine reaches the network only while the security profile allows the cloud.
-    var online: Bool { AppSettings.standard.securityProfile == .privateCloud }
+    /// Explicit degraded clearnet opt-in (honored ONLY under `All modes`;
+    /// ignored under `Anon only`, where Tor stays locked ON).
+    var allowDirectWithoutTor: Bool {
+        get {
+            access(keyPath: \.allowDirectWithoutTor)
+            return UserDefaults.standard.bool(forKey: Self.directOptInKey)
+        }
+        set {
+            withMutation(keyPath: \.allowDirectWithoutTor) {
+                UserDefaults.standard.set(newValue, forKey: Self.directOptInKey)
+            }
+            if transportDecision != .torRequired {
+                stopTor()
+            }
+            endSession()
+            reopen()
+        }
+    }
+
+    var requirePrewarmedArtifacts: Bool {
+        get {
+            access(keyPath: \.requirePrewarmedArtifacts)
+            return UserDefaults.standard.bool(forKey: Self.requirePrewarmedKey)
+        }
+        set {
+            withMutation(keyPath: \.requirePrewarmedArtifacts) {
+                UserDefaults.standard.set(newValue, forKey: Self.requirePrewarmedKey)
+            }
+            endSession()
+            reopen()
+        }
+    }
+
+    /// User-configured HTTPS RPC endpoints for the selected network (one per line).
+    /// When `>= 2` endpoints are configured, the engine requires quorum agreement
+    /// across at least 2 independent RPCs for critical chain reads.
+    var customRPCsText: String {
+        get {
+            access(keyPath: \.customRPCsText)
+            return UserDefaults.standard.string(forKey: Self.customRPCsPrefix + network.rawValue) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.customRPCsText) {
+                UserDefaults.standard.set(newValue, forKey: Self.customRPCsPrefix + network.rawValue)
+            }
+            endSession()
+            reopen()
+        }
+    }
+
+    var configuredCustomRPCs: [String] {
+        let lines = customRPCsText
+            .components(separatedBy: CharacterSet.newlines.union(CharacterSet(charactersIn: ",")))
+        return ShieldedWalletNetworkConfig.validatedHTTPSRPCs(lines)
+    }
+
+    /// Pinned Public Broadcaster endpoint & 0zk fee address (HTTPS on Ethereum/Sepolia;
+    /// auto-populated from `test-chain.json` on Test chain).
+    var configuredBroadcasterURL: String {
+        get {
+            access(keyPath: \.configuredBroadcasterURL)
+            if network == .testChain, let local = testChainMetadata?.broadcasterURL {
+                return local
+            }
+            return UserDefaults.standard.string(forKey: Self.broadcasterURLKey) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.configuredBroadcasterURL) {
+                UserDefaults.standard.set(newValue, forKey: Self.broadcasterURLKey)
+            }
+            endSession()
+        }
+    }
+
+    var configuredBroadcasterAddress: String {
+        get {
+            access(keyPath: \.configuredBroadcasterAddress)
+            if network == .testChain, let local = testChainMetadata?.broadcasterAddress {
+                return local
+            }
+            return UserDefaults.standard.string(forKey: Self.broadcasterAddressKey) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.configuredBroadcasterAddress) {
+                UserDefaults.standard.set(newValue, forKey: Self.broadcasterAddressKey)
+            }
+        }
+    }
+
+    var configured7702Contract: String {
+        get {
+            access(keyPath: \.configured7702Contract)
+            return UserDefaults.standard.string(forKey: Self.relayAdapt7702ContractKey) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.configured7702Contract) {
+                UserDefaults.standard.set(newValue, forKey: Self.relayAdapt7702ContractKey)
+            }
+        }
+    }
+
+    var configured7702BuilderRPC: String {
+        get {
+            access(keyPath: \.configured7702BuilderRPC)
+            return UserDefaults.standard.string(forKey: Self.relayAdapt7702BuilderKey) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.configured7702BuilderRPC) {
+                UserDefaults.standard.set(newValue, forKey: Self.relayAdapt7702BuilderKey)
+            }
+            endSession()
+        }
+    }
+
+    var securityProfile: SecurityProfile {
+        AppSettings.standard.securityProfile
+    }
+
+    var transportDecision: ShieldedWalletTransportDecision {
+        ShieldedWalletTransportPolicy.decide(
+            profile: securityProfile,
+            allowDirectWithoutTor: allowDirectWithoutTor)
+    }
+
+    /// True whenever the active SecurityProfile permits network access
+    /// (`Anon only` over mandatory Tor, or `All modes` over default Tor / opt-in direct).
+    var online: Bool { transportDecision != .offline }
+
+    /// True when `Anon only` locks Tor ON and hides/disables clearnet opt-in.
+    var isTorLocked: Bool { securityProfile == .anonCloud }
 
     /// The window opened.
     func open() {
@@ -171,16 +402,20 @@ final class ShieldedWallet {
     /// The window closed.
     func close() {
         showing = false
+        ShieldedWalletClipboard.shared.clearNowIfOwned()
         stopEngine()
+        stopTor()
         stopWatching()
         phase = .closed
         snapshot = nil
         savedAt = nil
+        artifactStatus = nil
+        artifactProgress = nil
         problem = nil
         visit += 1
     }
 
-    /// Stops the window session and any local test chain before the app quits
+    /// Stops the window session, Tor, and any local test chain before the app quits
     /// so `test-chain.json` and `anvil` are removed cleanly before exit.
     func stopForQuit() {
         close()
@@ -205,13 +440,17 @@ final class ShieldedWallet {
     /// security profile. The next request starts a new engine, so the new
     /// profile applies at once; a wallet still opening opens again under it.
     func endSession() {
+        ShieldedWalletClipboard.shared.clearNowIfOwned()
         stopEngine()
+        if transportDecision != .torRequired {
+            stopTor()
+        }
         if case .opening = phase { reopen() }
     }
 
     /// A new recovery phrase from an engine that opens no wallet.
     func newPhrase() async throws -> String {
-        let engine = try await ShieldedWalletEngine.start(network: nil)
+        let engine = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: false)
         defer { engine.end() }
         return try await engine.phrase()
     }
@@ -228,9 +467,9 @@ final class ShieldedWallet {
     func add(_ secret: ShieldedWalletSecret) async throws {
         var data = try ShieldedWalletJSON.value(secret)
         defer { Places.zeroize(&data) }
-        let config = try network.config(testChain: testChainFile)
+        let config = try activeNetworkConfig()
         let folder = try preparedFolder()
-        let engine = try await ShieldedWalletEngine.start(network: nil)
+        let engine = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: true)
         defer { engine.end() }
         _ = try await engine.open(secret: data, network: config.json, stateDirectory: folder)
         try ShieldedWalletVault.add(data)
@@ -250,9 +489,35 @@ final class ShieldedWallet {
                 if syncs == 0 { syncProgress = nil }
             }
             do {
-                apply(try await engine().sync { self.syncProgress = $0 })
+                let fresh = try await engine().sync { self.syncProgress = $0 }
+                apply(fresh, justSaved: true)
             } catch {
                 show(error, at: .sync)
+            }
+        }
+    }
+
+    /// Downloads and SHA-256-verifies the core RAILGUN + POI `.br` circuit
+    /// artifacts into owner-only local storage (`0o700`/`0o600`) so future
+    /// proving leaks zero artifact-shape metadata to GitHub.
+    func prewarmArtifacts() {
+        guard online else {
+            show(ShieldedWalletProblem.offline, at: .artifacts)
+            return
+        }
+        guard !prewarming else { return }
+        prewarming = true
+        artifactProgress = nil
+        problem = nil
+        Task {
+            defer {
+                prewarming = false
+                artifactProgress = nil
+            }
+            do {
+                artifactStatus = try await engine().prewarm { self.artifactProgress = $0 }
+            } catch {
+                show(error, at: .artifacts)
             }
         }
     }
@@ -267,23 +532,38 @@ final class ShieldedWallet {
         Task {
             defer { faucets -= 1 }
             do {
-                apply(try await engine().faucet())
+                let fresh = try await engine().faucet()
+                apply(fresh, justSaved: true)
             } catch {
                 show(error, at: .testFunds)
             }
         }
     }
 
-    func quote(_ action: ShieldedWalletAction) async throws -> ShieldedQuote {
+    func quote(
+        _ action: ShieldedWalletAction,
+        broadcast: ShieldedBroadcastOptions = .selfEoa
+    ) async throws -> ShieldedQuote {
         guard online else { throw ShieldedWalletProblem.offline }
-        return try await engine().quote(action)
+        return try await engine().quote(action, broadcast: broadcast)
     }
 
-    /// Sends a quote the person reviewed, and returns its transaction hashes.
-    func send(_ quote: ShieldedQuote, progress: @escaping (ShieldedWalletSendStep) -> Void) async throws -> [String] {
+    /// Confirms owner identity via Touch ID / macOS password before private
+    /// sends or unshields/withdrawals, then broadcasts the reviewed quote.
+    func send(
+        _ quote: ShieldedQuote,
+        progress: @escaping (ShieldedWalletSendStep) -> Void
+    ) async throws -> [String] {
         guard online else { throw ShieldedWalletProblem.offline }
+        let kind = quote.terms.action.kind
+        if kind == .send || kind == .withdraw {
+            try await authenticateOwner(
+                reason: kind == .send
+                    ? "approve this private Shielded Wallet send"
+                    : "approve this Shielded Wallet withdrawal")
+        }
         let sent = try await engine().send(quote, progress: progress)
-        apply(sent.snapshot)
+        apply(sent.snapshot, justSaved: true)
         return sent.transactions
     }
 
@@ -291,17 +571,15 @@ final class ShieldedWallet {
     /// person cancels the check, or with a problem beside the button.
     func recoveryPhrase() async -> String? {
         problem = nil
-        let context = LAContext()
         do {
-            guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "show the wallet’s recovery phrase")
-            else { return nil }
+            try await authenticateOwner(reason: "show the wallet’s recovery phrase")
             guard var data = try ShieldedWalletVault.read() else { throw ShieldedWalletProblem.noWallet }
             defer { Places.zeroize(&data) }
             guard case .phrase(let phrase) = try JSONDecoder().decode(ShieldedWalletSecret.self, from: data) else {
                 throw ShieldedWalletProblem.noPhrase
             }
             return phrase
-        } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+        } catch let problem as ShieldedWalletProblem where problem.message == ShieldedWalletProblem.authenticationCancelled.message {
             return nil
         } catch {
             show(error, at: .recoveryPhrase)
@@ -309,14 +587,26 @@ final class ShieldedWallet {
         }
     }
 
-    /// Deletes this wallet's saved state, then its secret. Saved state is
-    /// only a record of the chain a sync rebuilds, so it goes first.
+    private func authenticateOwner(reason: String) async throws {
+        let context = LAContext()
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            guard ok else { throw ShieldedWalletProblem.authenticationCancelled }
+        } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+            throw ShieldedWalletProblem.authenticationCancelled
+        }
+    }
+
+    /// Deletes this wallet's saved state (v1 `.state` and opaque v2 `.state2`),
+    /// then its secret. Saved state is only a record of the chain a sync rebuilds,
+    /// so it goes first.
     func forget() {
+        ShieldedWalletClipboard.shared.clearNowIfOwned()
         stopEngine()
         problem = nil
         do {
             for file in try FileManager.default.contentsOfDirectory(at: preparedFolder(), includingPropertiesForKeys: nil)
-            where file.pathExtension == "state" {
+            where file.pathExtension == "state" || file.pathExtension == "state2" {
                 try FileManager.default.removeItem(at: file)
             }
         } catch {
@@ -376,6 +666,8 @@ final class ShieldedWallet {
         stopEngine()
         snapshot = nil
         savedAt = nil
+        artifactStatus = nil
+        testChainMetadata = nil
         problem = nil
         do {
             if network == .testChain {
@@ -429,25 +721,115 @@ final class ShieldedWallet {
         live = nil
     }
 
+    private func stopTor() {
+        torStartTask?.cancel()
+        torStartTask = nil
+        tor?.stop()
+        tor = nil
+        if !online {
+            torPosture = .offline
+        } else if transportDecision == .directClearnetOptIn {
+            torPosture = .directClearnet
+        }
+    }
+
+    private func ensureTor() async throws -> ShieldedWalletTor {
+        if let existing = tor, existing.isRunning {
+            torPosture = .connected
+            return existing
+        }
+        if let inFlight = torStartTask {
+            return try await inFlight.value
+        }
+        torPosture = .bootstrapping
+        let dataDir = torDataDirectory
+        let executable = ShieldedWalletTor.bundledExecutable
+        let task = Task {
+            try await ShieldedWalletTor.start(executable: executable, dataDirectory: dataDir)
+        }
+        torStartTask = task
+        do {
+            let started = try await task.value
+            torStartTask = nil
+            tor = started
+            torPosture = .connected
+            return started
+        } catch {
+            torStartTask = nil
+            if let message = Self.message(for: error) {
+                torPosture = .failed(message)
+            }
+            throw error
+        }
+    }
+
     private func startSession() -> Task<ShieldedWalletEngine, any Error> {
         let task = Task { try await launch() }
         session = task
         return task
     }
 
+    private func extraAllowedHTTPSHosts() -> Set<String> {
+        var hosts: Set<String> = []
+        for candidate in [configuredBroadcasterURL, configured7702BuilderRPC] {
+            if let comps = URLComponents(string: candidate.trimmingCharacters(in: .whitespacesAndNewlines)),
+               comps.scheme?.lowercased() == "https",
+               let host = comps.host?.lowercased(), !host.isEmpty
+            {
+                hosts.insert(host)
+            }
+        }
+        return hosts
+    }
+
+    private func activeNetworkConfig() throws -> ShieldedWalletNetworkConfig {
+        try network.config(
+            testChain: testChainFile,
+            customRPCs: configuredCustomRPCs,
+            extraAllowedHosts: extraAllowedHTTPSHosts())
+    }
+
     private func launch() async throws -> ShieldedWalletEngine {
-        let config = try network.config(testChain: testChainFile)
+        let config = try activeNetworkConfig()
+        testChainMetadata = config.testChainMetadata
         let folder = try preparedFolder()
         guard var secret = try ShieldedWalletVault.read() else { throw ShieldedWalletProblem.noWallet }
         defer { Places.zeroize(&secret) }
-        let engine = try await ShieldedWalletEngine.start(network: online ? config : nil)
+
+        let decision = transportDecision
+        let engineNetwork: ShieldedWalletNetworkConfig?
+        let engineTransport: ShieldedWalletTransport?
+
+        switch decision {
+        case .offline:
+            torPosture = .offline
+            engineNetwork = nil
+            engineTransport = nil
+        case .directClearnetOptIn:
+            torPosture = .directClearnet
+            engineNetwork = config
+            engineTransport = .directClearnet
+        case .torRequired:
+            let runningTor = try await ensureTor()
+            engineNetwork = config
+            engineTransport = .tor(socketPath: runningTor.socketPath)
+        }
+
+        let engine = try await ShieldedWalletEngine.start(
+            network: engineNetwork,
+            transport: engineTransport,
+            allowArtifactLoopback: true)
         do {
-            let opened = try await engine.open(secret: secret, network: config.json, stateDirectory: folder)
+            let opened = try await engine.open(
+                secret: secret,
+                network: config.json,
+                stateDirectory: folder,
+                requirePrewarmedArtifacts: requirePrewarmedArtifacts)
             try Task.checkCancellation()
             live = engine
-            stateFile = folder.appending(path: "\(opened.walletID)\(config.stateSuffix).state")
+            artifactStatus = opened.artifacts
             phase = .ready(opened)
-            apply(opened.snapshot)
+            apply(opened.snapshot, justSaved: false)
             return engine
         } catch {
             engine.end()
@@ -455,11 +837,38 @@ final class ShieldedWallet {
         }
     }
 
-    private func apply(_ snapshot: ShieldedWalletSnapshot?) {
+    private func apply(_ snapshot: ShieldedWalletSnapshot?, justSaved: Bool) {
         self.snapshot = snapshot
-        // Read attributes via FileManager rather than URL.resourceValues, which
-        // caches contentModificationDate across saves on the same URL.
-        savedAt = stateFile.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate]) as? Date }
+        if justSaved {
+            savedAt = Date()
+        } else if snapshot != nil {
+            savedAt = latestStateModificationDate()
+        } else {
+            savedAt = nil
+        }
+    }
+
+    private func latestStateModificationDate() -> Date? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.contentModificationDateKey])
+        else { return nil }
+        let isTest = network == .testChain
+        var newest: Date?
+        for file in entries where file.pathExtension == "state2" || file.pathExtension == "state" {
+            if isTest && file.pathExtension == "state2" && !file.lastPathComponent.hasPrefix("tc-") {
+                continue
+            }
+            if !isTest && file.lastPathComponent.hasPrefix("tc-") {
+                continue
+            }
+            if let date = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate]) as? Date {
+                if newest == nil || date > newest! {
+                    newest = date
+                }
+            }
+        }
+        return newest
     }
 
     private func show(_ error: any Error, at place: Place) {
@@ -467,8 +876,8 @@ final class ShieldedWallet {
         problem = Problem(place: place, message: message)
     }
 
-    /// The wallet's owner-only folder: the engine's saved state and the
-    /// test chain's file.
+    /// The wallet's owner-only folder: the engine's saved state, Tor state,
+    /// SHA-256-verified circuit artifacts, and the test chain's file.
     private func preparedFolder() throws(ShieldedWalletProblem) -> URL {
         do {
             try Places.makeOwnerOnly(folder)

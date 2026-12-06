@@ -1,4 +1,5 @@
-//! Reading the chain, simulating, signing and broadcasting through the network's RPC endpoint.
+//! Reading the chain (with multi-RPC quorum when >= 2 endpoints are configured),
+//! simulating, signing and broadcasting through hardened, Tor-isolated HTTP clients.
 
 use std::time::Duration;
 
@@ -7,17 +8,26 @@ use alloy::{
     network::{EthereumWallet, NetworkTransactionBuilder, TransactionBuilder},
     primitives::{Address, B256, Bytes, U256},
     providers::{DynProvider, PendingTransactionBuilder, Provider, RootProvider},
-    rpc::types::{
-        TransactionRequest,
-        simulate::{SimBlock, SimulatePayload},
+    rpc::{
+        client::RpcClient,
+        types::{
+            TransactionRequest,
+            simulate::{SimBlock, SimulatePayload},
+        },
     },
     signers::local::PrivateKeySigner,
     sol,
     sol_types::SolCall,
-    transports::{RpcError, TransportErrorKind, http::reqwest::Url},
+    transports::{
+        RpcError, TransportErrorKind,
+        http::{Http, reqwest::Url},
+    },
 };
 
-use crate::protocol::{Code, Failure};
+use crate::{
+    http,
+    protocol::{Code, Failure},
+};
 
 sol! {
     interface Erc20 {
@@ -41,27 +51,196 @@ const METHOD_NOT_FOUND: i64 = -32601;
 /// How long to wait for a broadcast transaction to be mined.
 const CONFIRMATION_WAIT: Duration = Duration::from_secs(600);
 
-/// An HTTP client for the endpoint. It honours `HTTPS_PROXY`; plain `http://127.0.0.1` is
-/// reached directly.
-pub fn provider(rpc: Url) -> DynProvider {
-    RootProvider::new_http(rpc).erased()
+/// Hardened HTTP RPC provider (TLS session resumption disabled, Referer disabled,
+/// isolated Tor circuit tag via `HTTPS_PROXY` when present).
+pub fn provider_scoped(rpc: Url, scope: &str) -> Result<DynProvider, Failure> {
+    let is_local = matches!(rpc.host_str(), Some("127.0.0.1" | "localhost"));
+    let client = http::build_client(scope, Duration::from_secs(45))?;
+    let transport = Http::with_client(client, rpc);
+    let rpc_client = RpcClient::new(transport, is_local);
+    Ok(RootProvider::new(rpc_client).erased())
 }
 
-/// Every operation that uses the network starts here.
-pub async fn check_chain(provider: &DynProvider, chain_id: u64) -> Result<(), Failure> {
-    let actual = provider
-        .get_chain_id()
-        .await
-        .map_err(|_| Failure::network("eth_chainId"))?;
-    if actual == chain_id {
+/// Primary RPC provider plus optional secondary RPC providers for multi-RPC quorum.
+/// When `providers.len() >= 2`, critical reads (`eth_chainId`, `eth_getBalance`,
+/// `shieldFee`/`unshieldFee`, Chainlink `latestRoundData`, `balanceOf`) query
+/// endpoints and require matching agreement across >= 2 endpoints (fail-closed on
+/// disagreement).
+#[derive(Clone)]
+pub struct QuorumRpc {
+    providers: Vec<DynProvider>,
+}
+
+impl QuorumRpc {
+    pub fn new(urls: &[Url]) -> Result<Self, Failure> {
+        if urls.is_empty() {
+            return Err(Failure::invalid_request(
+                "At least one RPC address is required.",
+                "rpc",
+            ));
+        }
+        let mut providers = Vec::with_capacity(urls.len());
+        for (idx, url) in urls.iter().enumerate() {
+            providers.push(provider_scoped(url.clone(), &format!("rpc-{idx}"))?);
+        }
+        Ok(Self { providers })
+    }
+
+    pub fn primary(&self) -> &DynProvider {
+        &self.providers[0]
+    }
+
+    pub fn endpoint_count(&self) -> usize {
+        self.providers.len()
+    }
+
+    pub fn quorum_active(&self) -> bool {
+        self.providers.len() >= 2
+    }
+
+    /// Checks `eth_chainId` across all configured endpoints (requiring unanimous match
+    /// across at least 2 endpoints when quorum is active).
+    pub async fn check_chain(&self, expected_chain_id: u64) -> Result<(), Failure> {
+        let mut agreed = 0usize;
+        for provider in &self.providers {
+            match provider.get_chain_id().await {
+                Ok(actual) if actual == expected_chain_id => agreed += 1,
+                Ok(_) => {
+                    return Err(Failure::new(
+                        Code::WrongChain,
+                        "The network address belongs to a different chain.",
+                        "eth_chainId",
+                    ));
+                }
+                Err(_) if self.providers.len() == 1 => {
+                    return Err(Failure::network("eth_chainId"));
+                }
+                Err(_) => {}
+            }
+        }
+        let needed = if self.quorum_active() { 2 } else { 1 };
+        if agreed < needed {
+            return Err(Failure::new(
+                Code::Network,
+                "Could not reach enough RPC endpoints to agree on the network.",
+                "eth_chainId quorum",
+            ));
+        }
         Ok(())
-    } else {
+    }
+
+    pub async fn block_number(&self) -> Result<u64, Failure> {
+        const MAX_QUORUM_BLOCK_DRIFT: u64 = 32;
+        if !self.quorum_active() {
+            return block_number(self.primary()).await;
+        }
+        let mut blocks = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            if let Ok(num) = provider.get_block_number().await {
+                blocks.push(num);
+            }
+        }
+        if blocks.len() < 2 {
+            return Err(Failure::new(
+                Code::Network,
+                "Could not reach at least two RPC endpoints for quorum.",
+                "eth_blockNumber quorum",
+            ));
+        }
+        blocks.sort_unstable();
+        // Find a quorum pair within MAX_QUORUM_BLOCK_DRIFT blocks (tolerating normal
+        // 1-2 block propagation jitter while failing closed on forked/spoofed tips).
+        for pair in blocks.windows(2) {
+            if pair[1].saturating_sub(pair[0]) <= MAX_QUORUM_BLOCK_DRIFT {
+                return Ok(pair[0]);
+            }
+        }
         Err(Failure::new(
-            Code::WrongChain,
-            "The network address belongs to a different chain.",
-            "eth_chainId",
+            Code::Network,
+            "RPC endpoints disagreed on the current block height.",
+            "eth_blockNumber quorum",
         ))
     }
+
+    pub async fn block_timestamp(&self, number: u64) -> Result<u64, Failure> {
+        let block = self
+            .primary()
+            .get_block_by_number(number.into())
+            .await
+            .map_err(|_| Failure::network("eth_getBlockByNumber"))?
+            .ok_or_else(|| Failure::network("eth_getBlockByNumber"))?;
+        Ok(block.header.timestamp)
+    }
+
+    pub async fn eth_balance(&self, owner: Address, block: BlockId) -> Result<U256, Failure> {
+        if !self.quorum_active() {
+            return eth_balance(self.primary(), owner, block).await;
+        }
+        let mut answers = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            if let Ok(val) = provider.get_balance(owner).block_id(block).await {
+                answers.push(val);
+            }
+        }
+        require_quorum_agreement(&answers, "eth_getBalance quorum")
+    }
+
+    /// Calls a required view function across configured RPC endpoints and requires >= 2
+    /// agreeing answers when multi-RPC quorum is active.
+    pub async fn read_required<C: SolCall>(
+        &self,
+        contract: Address,
+        call: C,
+        block: BlockId,
+    ) -> Result<C::Return, Failure> {
+        if !self.quorum_active() {
+            return read_required(self.primary(), contract, call, block).await;
+        }
+        let encoded = Bytes::from(call.abi_encode());
+        let mut raw_answers: Vec<Bytes> = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            let request = TransactionRequest::default()
+                .to(contract)
+                .input(encoded.clone().into());
+            if let Ok(output) = provider.call(request).block(block).await {
+                raw_answers.push(output);
+            }
+        }
+        let agreed = require_quorum_agreement(&raw_answers, "eth_call quorum")?;
+        C::abi_decode_returns(&agreed).map_err(|_| {
+            Failure::new(
+                Code::Network,
+                "The network gave a wrong answer.",
+                "contract call quorum",
+            )
+        })
+    }
+}
+
+/// Requires at least 2 identical answers across responding RPC endpoints; fails closed on
+/// disagreement or insufficient responses.
+pub fn require_quorum_agreement<T: PartialEq + Clone>(
+    answers: &[T],
+    place: &'static str,
+) -> Result<T, Failure> {
+    if answers.len() < 2 {
+        return Err(Failure::new(
+            Code::Network,
+            "Could not reach at least two RPC endpoints for quorum.",
+            place,
+        ));
+    }
+    for candidate in answers {
+        let count = answers.iter().filter(|other| *other == candidate).count();
+        if count >= 2 {
+            return Ok(candidate.clone());
+        }
+    }
+    Err(Failure::new(
+        Code::Network,
+        "Configured RPC endpoints disagreed on chain state.",
+        place,
+    ))
 }
 
 pub async fn block_number(provider: &DynProvider) -> Result<u64, Failure> {
@@ -330,5 +509,24 @@ fn refusal_or_network(error: &RpcError<TransportErrorKind>, place: &'static str)
         ),
         RpcError::ErrorResp(_) => refused(place),
         _ => Failure::network(place),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_rpc_quorum_requires_agreement_and_rejects_mismatch() {
+        assert_eq!(
+            require_quorum_agreement(&[100u64, 100u64], "test").unwrap(),
+            100
+        );
+        assert_eq!(
+            require_quorum_agreement(&[100u64, 200u64, 100u64], "test").unwrap(),
+            100
+        );
+        assert!(require_quorum_agreement(&[100u64], "test").is_err());
+        assert!(require_quorum_agreement(&[100u64, 200u64], "test").is_err());
     }
 }

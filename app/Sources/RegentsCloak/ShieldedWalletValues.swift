@@ -1,4 +1,5 @@
 #if CLOAK_SHIELDED_WALLET_DEV
+import CloakChat
 import Foundation
 
 /// A base-unit amount as the engine carries it: a string of decimal digits,
@@ -99,6 +100,67 @@ struct ShieldedAmount {
     }
 }
 
+/// Broadcast privacy mode matching the shared macOS + Windows Phase 2 contract.
+enum ShieldedWalletBroadcastMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case relayAdapt7702 = "relay_adapt_7702"
+    case publicBroadcaster = "public_broadcaster"
+    case selfEoa = "self_eoa"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .relayAdapt7702: "Sponsored EIP-7702"
+        case .publicBroadcaster: "Gasless broadcaster"
+        case .selfEoa: "Self-broadcast"
+        }
+    }
+}
+
+struct ShieldedBroadcasterSpec: Codable, Equatable, Sendable {
+    let url: String
+    let railgunAddress: String
+    let feeToken: String
+    let feeAmount: String
+    let maxFeeCap: String
+}
+
+struct ShieldedRelayAdapt7702Spec: Codable, Equatable, Sendable {
+    let contract: String
+    let builderRpc: String
+    let maxCoinbaseTip: String
+}
+
+struct ShieldedBroadcastOptions: Codable, Equatable, Sendable {
+    let mode: ShieldedWalletBroadcastMode
+    let broadcaster: ShieldedBroadcasterSpec?
+    let relayAdapt7702: ShieldedRelayAdapt7702Spec?
+    let retryRecoveryKey: String?
+
+    static let selfEoa = ShieldedBroadcastOptions(
+        mode: .selfEoa, broadcaster: nil, relayAdapt7702: nil, retryRecoveryKey: nil)
+}
+
+struct ShieldedOracleSanity: Decodable, Equatable, Sendable {
+    let source: String
+    let fairGasFee: String
+    let maxAllowedFee: String
+    let verified: Bool
+}
+
+struct ShieldedArtifactStatus: Decodable, Equatable, Sendable {
+    let ready: Bool
+    let cachedCircuits: [String]
+    let missingCircuits: [String]
+    let pinnedCommit: String
+}
+
+struct ShieldedArtifactProgress: Decodable, Equatable, Sendable {
+    let circuit: String
+    let done: UInt64
+    let total: UInt64
+}
+
 /// What the engine's `open` answers.
 struct ShieldedWalletOpened: Decodable {
     let walletID: String
@@ -108,6 +170,10 @@ struct ShieldedWalletOpened: Decodable {
     let canSend: Bool
     /// The last saved snapshot; none when this wallet never synced here.
     let snapshot: ShieldedWalletSnapshot?
+    let artifacts: ShieldedArtifactStatus
+    let poiPosture: String
+    let rpcQuorumCount: Int
+    let pendingRecoveryKeys: [String]?
 }
 
 /// What the wallet holds, as of `block`.
@@ -195,6 +261,10 @@ struct ShieldedQuote {
         let arrives: ShieldedUnits
         /// The most the transactions can cost, in wei.
         let networkFee: ShieldedUnits
+        let broadcastMode: ShieldedWalletBroadcastMode?
+        let broadcaster: ShieldedBroadcasterSpec?
+        let relayAdapt7702: ShieldedRelayAdapt7702Spec?
+        let oracleSanity: ShieldedOracleSanity?
     }
 }
 
@@ -202,6 +272,8 @@ struct ShieldedQuote {
 struct ShieldedWalletSent: Decodable {
     let transactions: [String]
     let snapshot: ShieldedWalletSnapshot
+    let broadcastMode: ShieldedWalletBroadcastMode?
+    let recoveryKey: String?
 }
 
 struct ShieldedWalletSyncProgress: Decodable {
@@ -221,27 +293,6 @@ struct ShieldedWalletSendProgress: Decodable {
 struct ShieldedWalletFailure: Error, Decodable {
     let code: String
     let message: String
-}
-
-/// A problem Cloak finds itself, said as plainly as the engine's own messages.
-struct ShieldedWalletProblem: Error {
-    let message: String
-
-    static let stopped = Self(message: "The wallet stopped unexpectedly. Try again.")
-    static let unreadable = Self(message: "The wallet sent an answer Cloak couldn’t read.")
-    static let cannotStart = Self(message: "The wallet couldn’t start.")
-    static let tunnel = Self(message: "Cloak couldn’t open a connection for the wallet. Try again.")
-    static let keychain = Self(message: "Cloak couldn’t access this Mac’s Keychain. Unlock it and try again.")
-    static let walletSaved = Self(message: "A wallet is already saved on this Mac.")
-    static let noWallet = Self(message: "No wallet is saved on this Mac.")
-    static let folder = Self(message: "Cloak couldn’t open the wallet’s folder.")
-    static let cleanup = Self(message: "Cloak couldn’t delete the wallet’s saved balances. Try again.")
-    static let noPhrase = Self(message: "This wallet was added with a viewing key, so it has no recovery phrase.")
-    static let noTestChain = Self(message: "Start the test chain first.")
-    static let testChainUnreadable = Self(message: "Cloak couldn’t read the test chain’s details.")
-    static let testChainStart = Self(message: "The test chain couldn’t start.")
-    static let testChainStopped = Self(message: "The test chain stopped.")
-    static let offline = Self(message: "Choose All modes in Settings to sync. Saved results stay available offline.")
 }
 
 /// Writes the engine's request lines and reads its answer lines. A value

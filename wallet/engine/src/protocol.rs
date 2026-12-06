@@ -21,6 +21,7 @@ pub enum Op {
     Phrase,
     Open,
     Sync,
+    Prewarm,
     Quote,
     Send,
     Faucet,
@@ -32,14 +33,28 @@ pub struct OpenRequest {
     pub secret: Secret,
     pub network: NetworkRequest,
     pub state_directory: PathBuf,
+    /// When `true`, proving refuses uncached circuit shapes instead of fetching on demand.
+    #[serde(default)]
+    pub require_prewarmed_artifacts: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrewarmRequest {
+    #[serde(default)]
+    pub circuits: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuoteRequest {
     pub action: Action,
+    #[serde(default)]
+    pub broadcast: BroadcastOptions,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SendRequest {
     pub quote: Quote,
 }
@@ -59,7 +74,60 @@ impl Drop for Secret {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Broadcast privacy mode matching the shared macOS + Windows Phase 2 contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroadcastMode {
+    #[default]
+    SelfEoa,
+    PublicBroadcaster,
+    RelayAdapt7702,
+}
+
+/// Caller-supplied options for gasless broadcasting when requesting a quote.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastOptions {
+    #[serde(default)]
+    pub mode: BroadcastMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcaster: Option<BroadcasterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
+    /// Optional opaque HMAC key of a pending `RecoveryRow` when retrying through an
+    /// alternate broadcaster (enforces shared-nullifier mutual exclusion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_recovery_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcasterSpec {
+    pub url: String,
+    pub railgun_address: String,
+    pub fee_token: String,
+    pub fee_amount: String,
+    pub max_fee_cap: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayAdapt7702Spec {
+    pub contract: String,
+    pub builder_rpc: String,
+    pub max_coinbase_tip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleSanity {
+    pub source: String,
+    pub fair_gas_fee: String,
+    pub max_allowed_fee: String,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Action {
     Deposit {
@@ -86,6 +154,16 @@ pub struct Quote {
     pub arrives: String,
     pub network_fee: String,
     pub transactions: Vec<Gas>,
+    #[serde(default)]
+    pub broadcast_mode: BroadcastMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcaster: Option<BroadcasterSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_adapt_7702: Option<RelayAdapt7702Spec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_sanity: Option<OracleSanity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_recovery_key: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +198,15 @@ pub struct PublicBalance {
     pub amount: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStatus {
+    pub ready: bool,
+    pub cached_circuits: Vec<String>,
+    pub missing_circuits: Vec<String>,
+    pub pinned_commit: String,
+}
+
 #[derive(Serialize)]
 pub struct NewPhrase {
     pub phrase: String,
@@ -140,12 +227,21 @@ pub struct Opened {
     pub public_address: Option<String>,
     pub can_send: bool,
     pub snapshot: Option<Snapshot>,
+    pub artifacts: ArtifactStatus,
+    pub poi_posture: String,
+    pub rpc_quorum_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_recovery_keys: Vec<String>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Sent {
     pub transactions: Vec<String>,
     pub snapshot: Snapshot,
+    pub broadcast_mode: BroadcastMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 /// The value of an `ok` line.
@@ -155,15 +251,26 @@ pub enum Reply {
     Phrase(NewPhrase),
     Opened(Opened),
     Snapshot(Snapshot),
-    Quote(Quote),
+    Artifacts(ArtifactStatus),
+    Quote(Box<Quote>),
     Sent(Sent),
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum Progress {
-    Block { block: u64, target: u64 },
-    Step { step: Step },
+    Sync {
+        block: u64,
+        target: u64,
+    },
+    Artifact {
+        circuit: String,
+        done: u64,
+        total: u64,
+    },
+    Step {
+        step: Step,
+    },
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -174,27 +281,35 @@ pub enum Step {
     Confirming,
 }
 
+/// One JSON line written to standard output.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Line<'a> {
+    Progress(&'a Progress),
+    Ok(&'a Reply),
+    Error { code: Code, message: &'a str },
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Code {
     InvalidRequest,
     InvalidSecret,
-    StateUnreadable,
-    Network,
-    WrongChain,
-    ViewOnly,
     InvalidAddress,
     InvalidAmount,
+    ViewOnly,
     InsufficientFunds,
+    WrongChain,
+    NotTestChain,
+    StateUnreadable,
+    Network,
     Rejected,
     Reverted,
-    NotTestChain,
     Internal,
 }
 
-/// A refused or failed request. `message` is shown on screen as is. `place` names where it
-/// happened for the diagnostic line on standard error, which never carries secrets, notes,
-/// amounts or addresses.
+/// An error ready to cross the wire: `message` is shown to the person, `place` goes only to
+/// stderr for diagnosing where it came from.
 #[derive(Debug)]
 pub struct Failure {
     pub code: Code,
@@ -216,27 +331,26 @@ impl Failure {
     }
 
     pub fn network(place: &'static str) -> Self {
-        Self::new(Code::Network, "The network could not be reached.", place)
-    }
-
-    pub fn internal(place: &'static str) -> Self {
-        Self::new(Code::Internal, "Something went wrong in the wallet.", place)
+        Self::new(
+            Code::Network,
+            "The network could not be reached. Try again.",
+            place,
+        )
     }
 
     pub fn state_unreadable(place: &'static str) -> Self {
         Self::new(
             Code::StateUnreadable,
-            "The saved wallet data could not be read.",
+            "The wallet's saved state could not be read.",
             place,
         )
     }
-}
 
-/// One line of standard output.
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Line<'a> {
-    Progress(&'a Progress),
-    Ok(&'a Reply),
-    Error { code: Code, message: &'a str },
+    pub fn internal(place: &'static str) -> Self {
+        Self::new(
+            Code::Internal,
+            "The wallet ran into an unexpected error.",
+            place,
+        )
+    }
 }

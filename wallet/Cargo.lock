@@ -1798,6 +1798,8 @@ dependencies = [
  "kohaku-railgun-sync",
  "rand 0.10.2",
  "rmp-serde",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha2",
@@ -1810,6 +1812,7 @@ name = "cloak-wallet-testchain"
 version = "0.1.0"
 dependencies = [
  "alloy",
+ "cloak-wallet",
  "kohaku-fork-kit",
  "rand 0.10.2",
  "serde_json",

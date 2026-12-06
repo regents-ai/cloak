@@ -1,6 +1,6 @@
 //! The networks the wallet runs on, and the one place where they differ: Ethereum and Sepolia
-//! use Kohaku's wallet with Private Proofs of Innocence, the local test chain uses the core
-//! wallet without them.
+//! use Kohaku's wallet with local range-synced Private Proofs of Innocence (zero blinded-
+//! commitment queries to the POI proxy), while the local test chain uses the core wallet.
 
 use std::{sync::Arc, time::Duration};
 
@@ -17,7 +17,7 @@ use kohaku_railgun::{
     chain_config::ChainConfig,
     circuit::groth16_prover::Groth16ProverError,
     transact::{
-        AmountError, ShieldBuilder, Spend, SpendError,
+        AmountError, AmountIntents, ShieldBuilder, Spend, SpendError,
         proved_transaction::{ProvedOperation, ProvedTx},
     },
     wallet::{BalanceEntry, RailgunError, RailgunWallet},
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     action::Destination,
+    broadcast::OracleFeeds,
     protocol::{Code, Failure},
 };
 
@@ -42,6 +43,9 @@ pub struct NetworkRequest {
     #[serde(rename = "chainID")]
     chain_id: u64,
     rpc: String,
+    /// Optional additional RPC URLs for multi-RPC quorum on critical reads.
+    #[serde(default)]
+    rpcs: Vec<String>,
     #[serde(rename = "testChain")]
     test_chain: Option<TestChain>,
 }
@@ -58,6 +62,10 @@ pub struct TestChain {
     weth: Address,
     usdc: Address,
     deployment_block: u64,
+    #[serde(default)]
+    pub eth_usd_feed: Option<Address>,
+    #[serde(default)]
+    pub usdc_usd_feed: Option<Address>,
 }
 
 pub enum Network {
@@ -67,17 +75,21 @@ pub enum Network {
 }
 
 impl Network {
-    /// The network and its RPC endpoint. Uses no network.
-    pub fn from_request(request: NetworkRequest) -> Result<(Self, Url), Failure> {
+    /// The network and its validated RPC endpoints (primary first, followed by any
+    /// deduplicated secondary quorum endpoints). Uses no network.
+    pub fn from_request(request: NetworkRequest) -> Result<(Self, Vec<Url>), Failure> {
         let unsupported = || Failure::invalid_request("That network is not supported.", "network");
-        let rpc: Url = request.rpc.parse().map_err(|_| {
-            Failure::invalid_request("The network address is not valid.", "network rpc")
-        })?;
-        if !matches!(rpc.scheme(), "http" | "https") {
-            return Err(Failure::invalid_request(
-                "The network address is not valid.",
-                "network rpc",
-            ));
+        let primary = parse_rpc_url(&request.rpc)?;
+        let mut urls = vec![primary];
+        for extra in &request.rpcs {
+            let trimmed = extra.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let url = parse_rpc_url(trimmed)?;
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
         }
         let network = match (request.chain_id, request.test_chain) {
             (1, None) => Network::Ethereum,
@@ -91,7 +103,7 @@ impl Network {
             }
             _ => return Err(unsupported()),
         };
-        Ok((network, rpc))
+        Ok((network, urls))
     }
 
     pub fn chain_id(&self) -> u64 {
@@ -104,6 +116,29 @@ impl Network {
 
     pub fn is_test(&self) -> bool {
         matches!(self, Network::Test(_))
+    }
+
+    pub fn instance(&self) -> Option<&str> {
+        match self {
+            Network::Test(test) => Some(&test.instance),
+            _ => None,
+        }
+    }
+
+    pub fn poi_posture(&self) -> &'static str {
+        match self {
+            Network::Ethereum | Network::Sepolia => "local-merkle-poi",
+            Network::Test(_) => "disabled-testchain",
+        }
+    }
+
+    pub fn oracle_feeds(&self) -> OracleFeeds {
+        match self {
+            Network::Test(test) => {
+                OracleFeeds::for_chain(31_337, test.eth_usd_feed, test.usdc_usd_feed)
+            }
+            _ => OracleFeeds::for_chain(self.chain_id(), None, None),
+        }
     }
 
     pub fn config(&self) -> ChainConfig {
@@ -135,7 +170,7 @@ impl Network {
         }
     }
 
-    /// The state file's name, and for the test chain the prefix shared by every instance.
+    /// The legacy v1 state file name and test-chain prefix (for migration & cleanup).
     pub fn state_file(&self, wallet_id: &str) -> (String, Option<String>) {
         match self {
             Network::Test(test) => {
@@ -145,6 +180,26 @@ impl Network {
             _ => (format!("{wallet_id}-{}.state", self.chain_id()), None),
         }
     }
+}
+
+fn parse_rpc_url(raw: &str) -> Result<Url, Failure> {
+    let url: Url = raw.parse().map_err(|_| {
+        Failure::invalid_request("The network address is not valid.", "network rpc")
+    })?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Failure::invalid_request(
+            "The network address is not valid.",
+            "network rpc",
+        ));
+    }
+    Ok(url)
+}
+
+/// Optional shielded broadcaster fee output attached inside the same RAILGUN proof.
+pub struct FeeOutput {
+    pub to: RailgunAddress,
+    pub token: Address,
+    pub amount: u128,
 }
 
 /// Kohaku's resumable state for the network's kind of wallet.
@@ -168,12 +223,15 @@ pub enum Railgun {
 }
 
 impl Railgun {
-    /// Builds the wallet from saved state and registers its keys. Uses no network.
+    /// Builds the wallet from saved state and registers its keys, pointing Kohaku's
+    /// prover strictly at our local SHA-256-verified loopback `artifact_base_url`.
+    /// Uses no network.
     pub async fn open(
         network: &Network,
         provider: DynProvider,
         checkpoint: Option<Checkpoint>,
         signer: Arc<dyn RailgunSigner>,
+        artifact_base_url: &str,
     ) -> Result<Self, Failure> {
         let config = network.config();
         let unreadable = |_| Failure::state_unreadable("wallet state");
@@ -191,6 +249,7 @@ impl Railgun {
                 let mut wallet = RailgunBuilder::new(config, provider)
                     .with_state(state)
                     .with_utxo_syncer(Arc::new(syncer))
+                    .with_artifact_base_url(artifact_base_url)
                     .build()
                     .await
                     .map_err(unreadable)?;
@@ -211,6 +270,7 @@ impl Railgun {
                 let core = RailgunBuilder::new(config, provider)
                     .with_state(state.railgun)
                     .with_utxo_syncer(Arc::new(syncer))
+                    .with_artifact_base_url(artifact_base_url)
                     .build()
                     .await
                     .map_err(unreadable)?;
@@ -246,8 +306,8 @@ impl Railgun {
         }
     }
 
-    /// Catches up the innocence-proof lists to the synced block and submits the proofs that
-    /// are due. Nothing to do on the test chain.
+    /// Catches up the innocence-proof lists via anonymous leaf-range sync (`ppoi_poi_merkletree_leaves`,
+    /// never querying blinded commitments) and submits due POI proofs.
     pub async fn refresh_proofs(&mut self) -> Result<(), Failure> {
         match self {
             Railgun::Poi(wallet) => {
@@ -273,35 +333,44 @@ impl Railgun {
         }
     }
 
-    /// Selects the notes for a send or withdraw of `value` of `token`.
+    /// Selects notes for a send or withdraw, optionally attaching a shielded broadcaster
+    /// fee output and/or RelayAdapt7702 `(adapt_contract, adapt_params)` commitment inside
+    /// the same ZK proof.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spends(
         &mut self,
         signer: Arc<dyn RailgunSigner>,
         token: Address,
         value: u128,
         destination: &Destination,
+        fee: Option<&FeeOutput>,
+        adapt: Option<(Address, [u8; 32])>,
         rng: &mut impl CryptoRng,
     ) -> Result<Vec<Spend>, Failure> {
         let asset = AssetId::Erc20(token);
-        match (self, destination) {
-            (Railgun::Poi(wallet), Destination::Private(to)) => wallet
+        let mut intents = match destination {
+            Destination::Private(to) => {
+                AmountIntents::new().transfer(signer.clone(), *to, asset, value, "")
+            }
+            Destination::Public(to) => AmountIntents::new()
+                .unshield(signer.clone(), *to, asset, value)
+                .map_err(amount_failure)?,
+        };
+        if let Some(fee) = fee {
+            intents = intents.transfer(signer, fee.to, AssetId::Erc20(fee.token), fee.amount, "");
+        }
+        if let Some((contract, params)) = adapt {
+            intents = intents.adapt(contract, params);
+        }
+        match self {
+            Railgun::Poi(wallet) => wallet
                 .transactions()
-                .transfer_amount(signer, *to, asset, value, "", rng)
+                .resolve_amounts(intents, rng)
                 .await
                 .map_err(poi_failure),
-            (Railgun::Poi(wallet), Destination::Public(to)) => wallet
+            Railgun::Core(wallet) => wallet
                 .transactions()
-                .unshield_amount(signer, *to, asset, value, rng)
-                .await
-                .map_err(poi_failure),
-            (Railgun::Core(wallet), Destination::Private(to)) => wallet
-                .transactions()
-                .transfer_amount(signer, *to, asset, value, "", rng)
-                .await
-                .map_err(railgun_failure),
-            (Railgun::Core(wallet), Destination::Public(to)) => wallet
-                .transactions()
-                .unshield_amount(signer, *to, asset, value, rng)
+                .resolve_amounts(intents, rng)
                 .await
                 .map_err(railgun_failure),
         }
@@ -403,7 +472,7 @@ fn spend_failure(error: SpendError) -> Failure {
         SpendError::Prover(error) => match error.downcast_ref::<Groth16ProverError>() {
             Some(Groth16ProverError::ArtifactLoaderError(_)) => Failure::new(
                 Code::Network,
-                "The proving files could not be downloaded.",
+                "The proving files could not be loaded or verified.",
                 "proving files",
             ),
             Some(Groth16ProverError::InvalidProof) => Failure::new(

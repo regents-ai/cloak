@@ -265,7 +265,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 46
+    public static let tlaConfigCount = 51
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -394,6 +394,19 @@ public enum FormalVerificationCatalog {
                 "NoKeyMintOverSealedData",
                 "NoLegacyKeychainTouchInIsolatedDev",
                 "KeyLookupEventuallyResolves",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletBroadcast",
+            name: "ShieldedWalletBroadcast.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/{broadcast,artifacts,session}.rs · ShieldedWalletPhase1Core.swift",
+            invariants: [
+                "NoDoublePaymentOnBroadcasterRetry",
+                "BroadcasterFeeCapRespected",
+                "NoClearnetLeakUnderTorPolicy",
+                "NoUnverifiedArtifactInProver",
+                "BroadcastAttemptEventuallyResolves",
             ]
         ),
     ]
