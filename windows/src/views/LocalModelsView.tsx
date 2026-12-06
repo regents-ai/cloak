@@ -36,6 +36,7 @@ import {
   type UnfilteredAdapterDto,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
+import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
 interface LocalModelsViewProps {
@@ -113,6 +114,7 @@ export function LocalModelsView({
   const [selectingKey, setSelectingKey] = useState<string | null>(null);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [showMoreModels, setShowMoreModels] = useState(false);
+  const [showCandidates, setShowCandidates] = useState(false);
 
   // Live GGUF catalog + Managed llama-server state
   const [catalog, setCatalog] = useState<GgufCatalogSnapshotDto | null>(null);
@@ -948,6 +950,52 @@ export function LocalModelsView({
                 </div>
               </Disclosure>
             )}
+
+            {/* The Mac's "More models & Evaluation Catalog…" (`SettingsView.swift:2943`). */}
+            <Disclosure
+              title="Candidates"
+              subtitle={`${MODEL_CANDIDATES.length} models`}
+              open={showCandidates}
+              onToggle={() => setShowCandidates((v) => !v)}
+            >
+              <ul className="space-y-3">
+                {MODEL_CANDIDATES.map((model) => {
+                  const fits = catalog?.memoryGb == null || catalog.memoryGb >= model.needsMemoryGb;
+                  return (
+                    <li key={model.id} className="space-y-0.5" style={{ opacity: fits ? 1 : 0.78 }}>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-medium">{model.name}</span>
+                        <StatusPill tone={model.experimental ? "amber" : "neutral"}>
+                          {model.experimental ? "Experimental" : "Eval candidate"}
+                        </StatusPill>
+                        {!fits && <StatusPill tone="amber">Needs ≥{model.needsMemoryGb} GB</StatusPill>}
+                        <a
+                          href={`https://huggingface.co/${model.repo}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`View ${model.repo} on Hugging Face`}
+                          className="ml-auto inline-flex items-center gap-0.5 text-[12px] underline-offset-2 hover:underline"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          Hugging Face
+                          <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+                        </a>
+                      </div>
+                      <p className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                        {model.role} · {candidateResources(model)} · {model.engine}
+                      </p>
+                      <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+                        {model.evidence}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                Candidates are checked for task completion, speed, peak memory, loops and cancelling before they
+                join Built-in Models. Cloak does not download or run them yet.
+              </p>
+            </Disclosure>
           </>
         )}
 
