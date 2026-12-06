@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     network::Checkpoint,
-    protocol::{Action, ActivityEntry, BroadcastMode, Failure, Snapshot},
+    protocol::{Action, ActivityEntry, BroadcastMode, Failure, PoolStatsSnapshot, Snapshot},
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -51,6 +51,26 @@ pub struct RecoveryRow {
     pub created_at_unix: u64,
 }
 
+/// Persisted record of a single-use Private AI funding ephemeral HD address so
+/// any leftover or interrupted funds can be inspected and swept strictly back
+/// into the user's shielded `0zk` pool (never to the main public EOA).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EphemeralVaultRecord {
+    pub address_index: u32,
+    pub ephemeral_address: String,
+    pub target: String,
+    pub destination_chain_id: u64,
+    pub token_symbol: String,
+    pub funded_amount_decimal: String,
+    pub quote_sha256: String,
+    pub funding_tx_hash: String,
+    pub created_at_unix: i64,
+    /// `"funded"` or `"swept"`.
+    pub status: String,
+    #[serde(default)]
+    pub sweep_tx_hash: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub checkpoint: Checkpoint,
@@ -71,6 +91,12 @@ pub struct Saved {
     /// Exact SHA-256 digests of already-executed swap & Private AI funding quotes (never replayed).
     #[serde(default)]
     pub consumed_quote_hashes: Vec<String>,
+    /// Encrypted ledger of one-time Private AI ephemeral vaults for stranded-funds recovery.
+    #[serde(default)]
+    pub ephemeral_vaults: Vec<EphemeralVaultRecord>,
+    /// Last live on-chain scanned RAILGUN pool denomination snapshot.
+    #[serde(default)]
+    pub cached_pool_stats: Option<PoolStatsSnapshot>,
 }
 
 pub struct StateFile {
@@ -234,6 +260,33 @@ impl StateFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Actively inspects the on-disk `.state2` file for `CSW2` AEAD magic header,
+    /// `0o600` owner-only permissions, `0o700` parent directory permissions, and
+    /// opaque filename hygiene (never exposing raw `0zk`/`0x` wallet IDs).
+    pub fn audit_storage(&self) -> (bool, String, bool) {
+        let filename = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let opaque_ok =
+            filename.ends_with(".state2") && !filename.contains("0zk") && !filename.contains("0x");
+        let dir_ok = self
+            .path
+            .parent()
+            .and_then(|p| fs::metadata(p).ok())
+            .is_some_and(|m| (m.permissions().mode() & 0o777) == 0o700);
+        let Ok(meta) = fs::metadata(&self.path) else {
+            return (false, "unsaved".to_owned(), opaque_ok && dir_ok);
+        };
+        let mode = meta.permissions().mode() & 0o777;
+        let perms = format!("0{mode:03o}");
+        let magic_ok = fs::read(&self.path)
+            .map(|b| b.len() > V2_MAGIC.len() + NONCE_LENGTH && &b[..4] == V2_MAGIC)
+            .unwrap_or(false);
+        (magic_ok && mode == 0o600 && dir_ok, perms, opaque_ok)
     }
 
     fn cipher(&self) -> Aes256Gcm {

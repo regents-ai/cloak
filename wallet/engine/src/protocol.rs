@@ -51,6 +51,13 @@ pub enum Op {
         alias = "fund_private_ai_execute"
     )]
     PrivateAiFundExecute,
+    // Phase 3+ stranded-funds-proof ephemeral vault recovery & live privacy self-audit.
+    #[serde(alias = "ephemeral_vaults")]
+    EphemeralVaults,
+    #[serde(alias = "sweep_ephemeral")]
+    SweepEphemeral,
+    #[serde(alias = "privacy_audit")]
+    PrivacyAudit,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +561,77 @@ pub struct PrivateAIFundingExecuteResponse {
     pub submitted_at_unix: i64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EphemeralVaultStatus {
+    pub address_index: u32,
+    pub ephemeral_address: String,
+    pub target: String,
+    pub destination_chain_id: u64,
+    pub token_symbol: String,
+    pub funded_amount_decimal: String,
+    pub live_usdc_decimal: String,
+    pub live_eth_decimal: String,
+    pub funding_tx_hash: String,
+    pub created_at_unix: i64,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sweep_tx_hash: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EphemeralVaultsResponse {
+    pub vaults: Vec<EphemeralVaultStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepEphemeralRequest {
+    #[serde(alias = "address_index")]
+    pub address_index: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepEphemeralResponse {
+    pub address_index: u32,
+    pub ephemeral_address: String,
+    pub swept_token_symbol: String,
+    pub swept_amount_decimal: String,
+    pub destination_private_address: String,
+    pub tx_hash: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyAuditReport {
+    pub chain_id: u64,
+    pub audited_at_unix: i64,
+    pub state_file_encrypted_v2: bool,
+    pub state_permissions_octal: String,
+    pub opaque_state_filename: bool,
+    pub artifacts_verified_count: usize,
+    pub artifacts_total_pinned: usize,
+    pub tampered_artifact_paths: Vec<String>,
+    pub rpc_quorum_count: usize,
+    pub rpc_quorum_agreed: bool,
+    pub chainlink_live: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eth_usd_price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usdc_usd_price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_age_seconds: Option<i64>,
+    pub poi_posture: String,
+    pub tls_resumption_disabled: bool,
+    pub ephemeral_vault_count: usize,
+    pub ephemeral_reuse_count: usize,
+    pub main_eoa_collision_count: usize,
+    pub consumed_quote_count: usize,
+}
+
 /// The value of an `ok` line.
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -572,6 +650,9 @@ pub enum Reply {
     PrivateSwapExecute(PrivateSwapExecuteResponse),
     PrivateAIFundingQuote(Box<PrivateAIFundingQuote>),
     PrivateAIFundingExecute(PrivateAIFundingExecuteResponse),
+    EphemeralVaults(EphemeralVaultsResponse),
+    SweepEphemeral(SweepEphemeralResponse),
+    PrivacyAudit(PrivacyAuditReport),
 }
 
 #[derive(Clone, Serialize)]

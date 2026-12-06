@@ -981,3 +981,132 @@ public struct ShieldedWalletPhase3PreviewSource: ShieldedWalletPhase3DataSource 
         )
     }
 }
+
+// MARK: - Stranded-Funds-Proof Ephemeral AI Vault Recovery & Live Privacy Audit Models
+
+/// Live on-chain & persisted status of a single-use Private AI funding ephemeral HD vault.
+public struct EphemeralVaultStatus: Codable, Hashable, Sendable, Identifiable {
+    public let addressIndex: UInt32
+    public let ephemeralAddress: String
+    public let target: String
+    public let destinationChainId: UInt64
+    public let tokenSymbol: String
+    public let fundedAmountDecimal: String
+    public let liveUsdcDecimal: String
+    public let liveEthDecimal: String
+    public let fundingTxHash: String
+    public let createdAtUnix: Int64
+    public let status: String
+    public let sweepTxHash: String?
+
+    public var id: UInt32 { addressIndex }
+
+    public var hasRecoverableBalance: Bool {
+        let usdc = ShieldedDecimalParser.parsePOSIX(liveUsdcDecimal) ?? 0
+        let eth = ShieldedDecimalParser.parsePOSIX(liveEthDecimal) ?? 0
+        return usdc > 0 || eth > Decimal(string: "0.003")!
+    }
+
+    public var isSwept: Bool {
+        status.lowercased() == "swept"
+    }
+}
+
+public struct EphemeralVaultsResponse: Codable, Hashable, Sendable {
+    public let vaults: [EphemeralVaultStatus]
+
+    public init(vaults: [EphemeralVaultStatus]) {
+        self.vaults = vaults
+    }
+
+    public static func decodeRPC(_ data: Data) throws -> EphemeralVaultsResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(EphemeralVaultsResponse.self, from: data)
+    }
+}
+
+public struct SweepEphemeralRequest: Codable, Hashable, Sendable {
+    public let addressIndex: UInt32
+
+    public init(addressIndex: UInt32) {
+        self.addressIndex = addressIndex
+    }
+
+    public func encodeRPC() throws -> Data {
+        try ShieldedWalletPhase2Codec.encoder().encode(self)
+    }
+}
+
+public struct SweepEphemeralResponse: Codable, Hashable, Sendable {
+    public let addressIndex: UInt32
+    public let ephemeralAddress: String
+    public let sweptTokenSymbol: String
+    public let sweptAmountDecimal: String
+    public let destinationPrivateAddress: String
+    public let txHash: String
+    public let status: String
+
+    public static func decodeRPC(_ data: Data) throws -> SweepEphemeralResponse {
+        try ShieldedWalletPhase2Codec.decoder().decode(SweepEphemeralResponse.self, from: data)
+    }
+}
+
+/// Real live cryptographic, storage, artifact, oracle, and ephemeral-hygiene self-audit
+/// returned by `cloak-wallet` JSON-RPC `privacy_audit`.
+public struct PrivacyAuditReport: Codable, Hashable, Sendable {
+    public let chainId: UInt64
+    public let auditedAtUnix: Int64
+    public let stateFileEncryptedV2: Bool
+    public let statePermissionsOctal: String
+    public let opaqueStateFilename: Bool
+    public let artifactsVerifiedCount: Int
+    public let artifactsTotalPinned: Int
+    public let tamperedArtifactPaths: [String]
+    public let rpcQuorumCount: Int
+    public let rpcQuorumAgreed: Bool
+    public let chainlinkLive: Bool
+    public let ethUsdPrice: String?
+    public let usdcUsdPrice: String?
+    public let oracleAgeSeconds: Int64?
+    public let poiPosture: String
+    public let tlsResumptionDisabled: Bool
+    public let ephemeralVaultCount: Int
+    public let ephemeralReuseCount: Int
+    public let mainEoaCollisionCount: Int
+    public let consumedQuoteCount: Int
+
+    public var allCriticalChecksPassing: Bool {
+        opaqueStateFilename
+            && tamperedArtifactPaths.isEmpty
+            && tlsResumptionDisabled
+            && ephemeralReuseCount == 0
+            && mainEoaCollisionCount == 0
+    }
+
+    public static func decodeRPC(_ data: Data) throws -> PrivacyAuditReport {
+        try ShieldedWalletPhase2Codec.decoder().decode(PrivacyAuditReport.self, from: data)
+    }
+
+    /// Formats a redacted, zero-secret verification receipt suitable for copying or support audits.
+    public func redactedProofSummary(torStatus: String, securityProfileTitle: String) -> String {
+        let iso = Date(timeIntervalSince1970: TimeInterval(auditedAtUnix)).formatted(
+            Date.ISO8601FormatStyle(timeZone: .gmt)
+        )
+        let oracleSummary: String = if chainlinkLive, let eth = ethUsdPrice, let usdc = usdcUsdPrice {
+            "LIVE (ETH/USD=\(eth), USDC/USD=\(usdc), age=\(oracleAgeSeconds ?? 0)s)"
+        } else {
+            "UNAVAILABLE"
+        }
+        return [
+            "Regents Cloak Shielded Wallet — Live Privacy Self-Audit (Redacted)",
+            "Audited UTC: \(iso)",
+            "Chain ID: \(chainId) | Profile: \(securityProfileTitle)",
+            "Transport: \(torStatus) | TLS Session Resumption: \(tlsResumptionDisabled ? "DISABLED" : "ENABLED")",
+            "State Storage: CSW2 AEAD=\(stateFileEncryptedV2) | Perms=\(statePermissionsOctal) | OpaqueFilename=\(opaqueStateFilename)",
+            "Circuit Artifacts (SHA-256): \(artifactsVerifiedCount)/\(artifactsTotalPinned) verified | Tampered=\(tamperedArtifactPaths.count)",
+            "RPC Quorum: \(rpcQuorumCount) endpoint(s) | LiveAgreement=\(rpcQuorumAgreed)",
+            "Chainlink Oracles: \(oracleSummary)",
+            "POI Posture: \(poiPosture)",
+            "Ephemeral AI Vaults: \(ephemeralVaultCount) derived | Reuse=\(ephemeralReuseCount) | MainEOACollisions=\(mainEoaCollisionCount) | BurnedQuotes=\(consumedQuoteCount)",
+        ].joined(separator: "\n")
+    }
+}

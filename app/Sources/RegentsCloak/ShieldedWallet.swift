@@ -240,6 +240,9 @@ final class ShieldedWallet {
     private(set) var poolSnapshot: PoolAnonymitySnapshot?
     private(set) var notesSnapshot: ShieldedNotesSnapshot?
     private(set) var activitySnapshot: ShieldedActivitySnapshot?
+    /// Live one-time Private AI ephemeral vaults and latest cryptographic privacy self-audit.
+    private(set) var ephemeralVaults: [EphemeralVaultStatus] = []
+    private(set) var latestAudit: PrivacyAuditReport?
     /// Shared session ledger enforcing single-use quotes and zero ephemeral-address reuse
     /// on the client side in lockstep with the engine's persisted `.state2` records.
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
@@ -461,6 +464,8 @@ final class ShieldedWallet {
         poolSnapshot = nil
         notesSnapshot = nil
         activitySnapshot = nil
+        ephemeralVaults = []
+        latestAudit = nil
         savedAt = nil
         artifactStatus = nil
         artifactProgress = nil
@@ -686,7 +691,34 @@ final class ShieldedWallet {
             apply(fresh, justSaved: true)
         }
         await refreshPhase2ReadModelsQuietly()
+        _ = try? await loadEphemeralVaults()
         return response
+    }
+
+    func loadEphemeralVaults() async throws -> [EphemeralVaultStatus] {
+        let resp = try await engine().ephemeralVaults()
+        ephemeralVaults = resp.vaults
+        return resp.vaults
+    }
+
+    func sweepEphemeralVault(addressIndex: UInt32) async throws -> SweepEphemeralResponse {
+        guard online else { throw ShieldedWalletProblem.offline }
+        try await authenticateOwner(
+            reason: "sweep leftover funds from one-time ephemeral vault #\(addressIndex) back into your shielded pool"
+        )
+        let response = try await engine().sweepEphemeral(addressIndex: addressIndex)
+        if let fresh = try? await engine().sync(progress: { _ in }) {
+            apply(fresh, justSaved: true)
+        }
+        await refreshPhase2ReadModelsQuietly()
+        _ = try? await loadEphemeralVaults()
+        return response
+    }
+
+    func runPrivacyAudit() async throws -> PrivacyAuditReport {
+        let report = try await engine().privacyAudit()
+        latestAudit = report
+        return report
     }
 
     /// The recovery phrase, after the Mac's own owner check; none when the
@@ -790,6 +822,8 @@ final class ShieldedWallet {
         poolSnapshot = nil
         notesSnapshot = nil
         activitySnapshot = nil
+        ephemeralVaults = []
+        latestAudit = nil
         savedAt = nil
         artifactStatus = nil
         testChainMetadata = nil

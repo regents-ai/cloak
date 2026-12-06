@@ -23,7 +23,15 @@ use alloy::{
     primitives::{Address, B256, Bytes, U256, address},
     providers::{DynProvider, Provider, RootProvider},
     rpc::types::TransactionRequest,
+    sol,
+    sol_types::SolCall,
 };
+
+sol! {
+    interface TestUsdc {
+        function mint(address to, uint256 amount) external;
+    }
+}
 use kohaku_fork_kit::Fork;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -133,6 +141,7 @@ async fn run(file: &Path) -> Result<(), Failure> {
         fork.chain_id(),
         railgun.smart_wallet,
         railgun.relay_adapt,
+        usdc,
     )
     .await?;
 
@@ -195,6 +204,7 @@ async fn spawn_test_broadcaster(
     expected_chain_id: u64,
     pool: Address,
     relay_adapt: Address,
+    usdc: Address,
 ) -> Result<(u16, tokio::task::JoinHandle<()>), Failure> {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let port = listener.local_addr()?.port();
@@ -205,9 +215,15 @@ async fn spawn_test_broadcaster(
             };
             let provider = provider.clone();
             tokio::spawn(async move {
-                let _ =
-                    handle_broadcaster_conn(stream, provider, expected_chain_id, pool, relay_adapt)
-                        .await;
+                let _ = handle_broadcaster_conn(
+                    stream,
+                    provider,
+                    expected_chain_id,
+                    pool,
+                    relay_adapt,
+                    usdc,
+                )
+                .await;
             });
         }
     });
@@ -220,6 +236,7 @@ async fn handle_broadcaster_conn(
     expected_chain_id: u64,
     pool: Address,
     relay_adapt: Address,
+    usdc: Address,
 ) -> Result<(), Failure> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
@@ -252,6 +269,8 @@ async fn handle_broadcaster_conn(
         "execute"
     } else if request_line.starts_with("POST /credit ") {
         "credit"
+    } else if request_line.starts_with("POST /sponsor-sweep ") {
+        "sponsor-sweep"
     } else {
         write_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#).await?;
         return Ok(());
@@ -328,7 +347,163 @@ async fn handle_broadcaster_conn(
         write_json(&mut stream, "200 OK", &resp).await?;
         return Ok(());
     }
-    if route == "execute" || route == "credit" {
+    if route == "sponsor-sweep" {
+        let Some(ephemeral) = payload["ephemeralAddress"]
+            .as_str()
+            .and_then(|s| s.parse::<Address>().ok())
+        else {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"invalid ephemeral address"}"#,
+            )
+            .await?;
+            return Ok(());
+        };
+        let tx = TransactionRequest::default()
+            .from(ANVIL_RELAYER)
+            .to(ephemeral)
+            .value(U256::from(20_000_000_000_000_000u128));
+        match provider.send_transaction(tx).await {
+            Ok(pending) => {
+                let _ = pending.get_receipt().await;
+                write_json(&mut stream, "200 OK", r#"{"ok":true}"#).await?;
+            }
+            Err(err) => {
+                let resp =
+                    serde_json::json!({ "error": format!("sponsor failed: {err}") }).to_string();
+                write_json(&mut stream, "502 Bad Gateway", &resp).await?;
+            }
+        }
+        return Ok(());
+    }
+    if route == "execute" {
+        let valid = payload["quoteId"].as_str().is_some_and(|s| !s.is_empty())
+            && payload["exactQuoteSha256"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64)
+            && payload["isolatedTorCircuitId"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty());
+        let Some(tx_hash) = payload["txHash"]
+            .as_str()
+            .and_then(|s| s.parse::<B256>().ok())
+        else {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"invalid txHash"}"#,
+            )
+            .await?;
+            return Ok(());
+        };
+        let Some(recipient) = payload["recipient"]
+            .as_str()
+            .and_then(|s| s.parse::<Address>().ok())
+        else {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"invalid recipient"}"#,
+            )
+            .await?;
+            return Ok(());
+        };
+        if !valid {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"missing execution fields"}"#,
+            )
+            .await?;
+            return Ok(());
+        }
+        // Independently verify the real on-chain unshield receipt on Anvil before settling!
+        let Ok(Some(receipt)) = provider.get_transaction_receipt(tx_hash).await else {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"unshield tx receipt not found on chain"}"#,
+            )
+            .await?;
+            return Ok(());
+        };
+        if !receipt.status() {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"unshield tx reverted"}"#,
+            )
+            .await?;
+            return Ok(());
+        }
+        let sell_token = payload["sellToken"].as_str().unwrap_or("USDC");
+        let buy_token = payload["buyToken"].as_str().unwrap_or("ETH");
+        let sell_dec = payload["sellAmountDecimal"].as_str().unwrap_or("0");
+        let min_buy_dec = payload["minBuyAmountDecimal"].as_str().unwrap_or("0");
+        let sell_e8 =
+            cloak_wallet::phase3_swap_ai::parse_decimal_to_units(sell_dec, 8).unwrap_or(0);
+        let min_buy_e8 =
+            cloak_wallet::phase3_swap_ai::parse_decimal_to_units(min_buy_dec, 8).unwrap_or(0);
+        let fee_e8 = sell_e8.saturating_mul(30).div_ceil(10_000);
+        let net_e8 = sell_e8.saturating_sub(fee_e8);
+        let buy_e8 = match (
+            sell_token.to_ascii_uppercase().as_str(),
+            buy_token.to_ascii_uppercase().as_str(),
+        ) {
+            ("USDC", "ETH" | "WETH") => net_e8 / 2_500,
+            ("ETH" | "WETH", "USDC") => net_e8.saturating_mul(2_500),
+            _ => net_e8,
+        };
+        if buy_e8 == 0 || buy_e8 < min_buy_e8 {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"error":"settlement output below minBuyAmount"}"#,
+            )
+            .await?;
+            return Ok(());
+        }
+        // Deliver REAL buy token on-chain on Anvil to the recipient!
+        let settle_tx = if matches!(buy_token.to_ascii_uppercase().as_str(), "ETH" | "WETH") {
+            let buy_wei = U256::from(buy_e8) * U256::from(10_000_000_000u64);
+            TransactionRequest::default()
+                .from(ANVIL_RELAYER)
+                .to(recipient)
+                .value(buy_wei)
+        } else {
+            let buy_usdc = U256::from(buy_e8 / 100);
+            let call = TestUsdc::mintCall {
+                to: recipient,
+                amount: buy_usdc,
+            }
+            .abi_encode();
+            TransactionRequest::default()
+                .from(ANVIL_RELAYER)
+                .to(usdc)
+                .input(call.into())
+        };
+        match provider.send_transaction(settle_tx).await {
+            Ok(pending) => {
+                let hash = format!("{:#x}", pending.tx_hash());
+                let _ = pending.get_receipt().await;
+                let resp = serde_json::json!({
+                    "ok": true,
+                    "settlementTxHash": hash,
+                    "deliveredAmountDecimal": cloak_wallet::phase3_swap_ai::format_units_decimal(buy_e8, 8),
+                })
+                .to_string();
+                write_json(&mut stream, "200 OK", &resp).await?;
+            }
+            Err(err) => {
+                let resp =
+                    serde_json::json!({ "error": format!("settlement failed: {err}") }).to_string();
+                write_json(&mut stream, "502 Bad Gateway", &resp).await?;
+            }
+        }
+        return Ok(());
+    }
+    if route == "credit" {
         let valid = payload["quoteId"].as_str().is_some_and(|s| !s.is_empty())
             && payload["exactQuoteSha256"]
                 .as_str()

@@ -153,7 +153,7 @@ struct TrustProofsTests {
 
     @Test func formalCatalogReflectsRealRepoSpecsAndZ3Coverage() {
         #expect(FormalVerificationCatalog.stateMachines.count == 13)
-        #expect(FormalVerificationCatalog.tlaConfigCount == 56)
+        #expect(FormalVerificationCatalog.tlaConfigCount == 57)
         #expect(FormalVerificationCatalog.z3EvaluatedCount == 6)
         #expect(FormalVerificationCatalog.z3UnsupportedCount == 0)
         #expect(FormalVerificationCatalog.stateMachines.contains { $0.id == "GuestFilesystemIsolation" })

@@ -241,6 +241,29 @@ final class ShieldedWalletEngine {
         return try decodePhase2Or3(from: data, using: PrivateAIFundingExecuteResponse.decodeRPC)
     }
 
+    // MARK: - Ephemeral AI Vault Recovery & Live Privacy Audit
+
+    func ephemeralVaults() async throws -> EphemeralVaultsResponse {
+        try decodePhase2Or3(from: await request("ephemeralVaults"), using: EphemeralVaultsResponse.decodeRPC)
+    }
+
+    func sweepEphemeral(
+        addressIndex: UInt32,
+        progress: @escaping (ShieldedWalletSendStep) -> Void = { _ in }
+    ) async throws -> SweepEphemeralResponse {
+        let req = SweepEphemeralRequest(addressIndex: addressIndex)
+        let data = try await request(
+            "sweepEphemeral",
+            merging: try req.encodeRPC(),
+            progress: Self.updates { (update: ShieldedWalletSendProgress) in progress(update.step) }
+        )
+        return try decodePhase2Or3(from: data, using: SweepEphemeralResponse.decodeRPC)
+    }
+
+    func privacyAudit() async throws -> PrivacyAuditReport {
+        try decodePhase2Or3(from: await request("privacyAudit"), using: PrivacyAuditReport.decodeRPC)
+    }
+
     /// Writes one request and waits for its final answer, passing each
     /// progress line on as it comes.
     private func request(

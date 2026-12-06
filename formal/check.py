@@ -91,6 +91,7 @@ MODEL_CHECKS = [
     ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeEphemeral", 12, "invariant", "NoEphemeralReuseOrEOALinkage"),
     ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeStaleOracle", 12, "invariant", "NoExecutionOnStaleOracleOrExcessSlippage"),
     ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeAnonClearnet", 12, "invariant", "NoClearnetSwapOrAIFundUnderAnon"),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3UnsafeSweepToMainEOA", 12, "invariant", "NoEphemeralSweepToMainEOA"),
 ]
 
 CONFORM_CHECKS = [
@@ -234,6 +235,14 @@ CONFORM_CHECKS = [
         "phase3-ephemeral-reuse-bug.jsonl",
         12,
         "NoEphemeralReuseOrEOALinkage",
+    ),
+    ("ShieldedWalletPhase3SwapAndAIFund", "ShieldedWalletPhase3SwapAndAIFund", "phase3-sweep-eoa-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletPhase3SwapAndAIFund",
+        "ShieldedWalletPhase3UnsafeSweepToMainEOA",
+        "phase3-sweep-eoa-bug.jsonl",
+        12,
+        "NoEphemeralSweepToMainEOA",
     ),
 ]
 

@@ -16,7 +16,7 @@ use kohaku_railgun::{
         AmountError, AmountIntents, ShieldBuilder, Spend, SpendError,
         proved_transaction::{ProvedOperation, ProvedTx},
     },
-    wallet::{BalanceEntry, RailgunError, RailgunWallet},
+    wallet::{BalanceEntry, NoteEntry, RailgunError, RailgunWallet, UtxoNote},
 };
 use kohaku_railgun_poi::wallet::{PoiWallet, PoiWalletCheckpoint, PoiWalletError};
 use kohaku_railgun_sync::{RpcSyncer, SubsquidSyncer, default_utxo_syncer};
@@ -351,6 +351,23 @@ impl Railgun {
             Railgun::Poi(wallet) => wallet.balance(address).await,
             Railgun::Core(wallet) => wallet.balance(address).await,
         }
+    }
+
+    /// Individual unspent UTXO notes with Merkle tree/leaf positions and real blinded commitments.
+    pub async fn notes(&mut self, address: RailgunAddress) -> Vec<NoteEntry> {
+        match self {
+            Railgun::Poi(wallet) => wallet.notes(address).await,
+            Railgun::Core(wallet) => wallet.notes(address).await,
+        }
+    }
+
+    /// Spent UTXO notes tracked in the wallet's indexed account state.
+    pub fn spent_notes(&self, address: RailgunAddress) -> Vec<UtxoNote> {
+        let state = match self {
+            Railgun::Poi(wallet) => wallet.account_state(address),
+            Railgun::Core(wallet) => wallet.account_state(address),
+        };
+        state.map(|s| s.spent).unwrap_or_default()
     }
 
     pub fn shield(&self) -> ShieldBuilder {

@@ -13,7 +13,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 > runtime, and do **not** prove the entire Swift/Rust/Linux implementation bug-free or
 > replace an independent security audit.
 
-## State-Machine Models (`Everystate TLA+` — 56 configs across 13 models)
+## State-Machine Models (`Everystate TLA+` — 57 configs across 13 models)
 
 | Model | Code mapped | Invariants & liveness checked | Planted-bug configs |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ paired with OpenShell Z3 SMT policy containment checks (`openshell-prover`).
 | `ShieldedWallet.tla` | `wallet/engine/src/{session,chain,state}.rs`, `ShieldedWallet.swift`, `ShieldedWalletActionSheet.swift` | `NoDoubleBroadcastPerQuote`, `NoBroadcastWhenFeeChanged`, `NoBroadcastWithoutFullSimulation`, `NoBroadcastWhenViewOnlyOrOffline`, `NoBroadcastOnDamagedState`, `NoLeakedPendingOpsOnFailure`; liveness `ActiveActionEventuallyCompletes` | `ShieldedWalletUnsafeDoubleSend`, `ShieldedWalletUnsafeFeeDrift`, `ShieldedWalletUnsafeTruncatedSim`, `ShieldedWalletUnsafeViewOnlyOrOffline`, `ShieldedWalletUnsafeLeakedOps` |
 | `KeychainKeySafety.tla` | `CloakControl/KeychainStore.swift`, `ConversationStore.swift`, `ShieldedWalletVault.swift` | `NoOverwriteOfExistingKey`, `NoKeyMintOverSealedData`, `NoLegacyKeychainTouchInIsolatedDev`; liveness `KeyLookupEventuallyResolves` | `KeychainKeyUnsafeOverwrite`, `KeychainKeyUnsafeMintOverSealed`, `KeychainKeyUnsafeDevLegacyTouch` |
 | `ShieldedWalletBroadcast.tla` | `wallet/engine/src/{broadcast,artifacts,session}.rs`, `CloakChat/ShieldedWalletPhase1Core.swift` | `NoDoublePaymentOnBroadcasterRetry`, `BroadcasterFeeCapRespected`, `NoClearnetLeakUnderTorPolicy`, `NoUnverifiedArtifactInProver`; liveness `BroadcastAttemptEventuallyResolves` | `ShieldedWalletBroadcastUnsafeDoublePay`, `ShieldedWalletBroadcastUnsafeFeeCap`, `ShieldedWalletBroadcastUnsafeClearnetLeak`, `ShieldedWalletBroadcastUnsafeArtifact` |
-| `ShieldedWalletPhase3SwapAndAIFund.tla` | `wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs`, `CloakChat/{ShieldedWalletMultiChain,ShieldedWalletPrivateAIFund}.swift` | `NoReplayOrTamperedQuoteExecution`, `NoEphemeralReuseOrEOALinkage`, `NoExecutionOnStaleOracleOrExcessSlippage`, `NoClearnetSwapOrAIFundUnderAnon`; liveness `Phase3QuoteEventuallyResolves` | `ShieldedWalletPhase3UnsafeReplay`, `ShieldedWalletPhase3UnsafeEphemeral`, `ShieldedWalletPhase3UnsafeStaleOracle`, `ShieldedWalletPhase3UnsafeAnonClearnet` |
+| `ShieldedWalletPhase3SwapAndAIFund.tla` | `wallet/engine/src/{phase3_swap_ai,keys,state,session}.rs`, `CloakChat/{ShieldedWalletMultiChain,ShieldedWalletPrivateAIFund}.swift` | `NoReplayOrTamperedQuoteExecution`, `NoEphemeralReuseOrEOALinkage`, `NoExecutionOnStaleOracleOrExcessSlippage`, `NoClearnetSwapOrAIFundUnderAnon`, `NoEphemeralSweepToMainEOA`; liveness `Phase3QuoteEventuallyResolves` | `ShieldedWalletPhase3UnsafeReplay`, `ShieldedWalletPhase3UnsafeEphemeral`, `ShieldedWalletPhase3UnsafeStaleOracle`, `ShieldedWalletPhase3UnsafeAnonClearnet`, `ShieldedWalletPhase3UnsafeSweepToMainEOA` |
 
 ## Containment Policies (`OpenShell Z3`)
 

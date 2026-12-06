@@ -265,7 +265,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 56
+    public static let tlaConfigCount = 57
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -419,6 +419,7 @@ public enum FormalVerificationCatalog {
                 "NoEphemeralReuseOrEOALinkage",
                 "NoExecutionOnStaleOracleOrExcessSlippage",
                 "NoClearnetSwapOrAIFundUnderAnon",
+                "NoEphemeralSweepToMainEOA",
                 "Phase3QuoteEventuallyResolves",
             ]
         ),

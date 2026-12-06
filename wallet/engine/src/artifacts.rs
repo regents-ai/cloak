@@ -307,6 +307,25 @@ impl ArtifactStore {
         Ok(Some(bytes))
     }
 
+    /// Actively re-hashes every cached pinned `.br` circuit file on disk against
+    /// `PINNED_ARTIFACTS`, returning `(verified_files, total_pinned_files, tampered_paths)`.
+    pub fn verify_all_cached(&self) -> (usize, usize, Vec<String>) {
+        let mut verified = 0usize;
+        let mut tampered = Vec::new();
+        for pin in PINNED_ARTIFACTS {
+            let path = self.root.join(pin.path);
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bytes.len() == pin.size && sha256_hex(&bytes) == pin.sha256 {
+                verified += 1;
+            } else {
+                tampered.push(pin.path.to_owned());
+            }
+        }
+        (verified, PINNED_ARTIFACTS.len(), tampered)
+    }
+
     /// Writes verified artifact bytes atomically with `0o600` permissions.
     pub fn write_verified(&self, pin: PinnedArtifact, bytes: &[u8]) -> Result<(), Failure> {
         verify_bytes(pin, bytes)?;

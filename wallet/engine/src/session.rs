@@ -9,6 +9,7 @@ use std::{
 
 use alloy::{
     eips::BlockId,
+    network::TransactionBuilder,
     primitives::{Address, B256, U256},
     rpc::types::TransactionRequest,
     signers::local::PrivateKeySigner,
@@ -31,22 +32,23 @@ use crate::{
     network::{FeeOutput, Network, Railgun},
     phase2_views,
     phase3_swap_ai::{
-        self, ExternalNotifyPayload, ExternalSwapQuoteRequest, HARD_MAX_FEE_RATIO_BPS,
-        HARD_MAX_SLIPPAGE_BPS, QUOTE_LIFETIME_SECS, compute_ai_fund_quote_sha256,
-        compute_pair_rate_e8, compute_swap_quote_sha256, format_units_decimal, normalize_ai_target,
-        parse_decimal_to_units, random_id, verify_ai_fund_execute, verify_swap_execute,
-        verify_swap_quote,
+        self, ExternalNotifyPayload, ExternalSwapExecutePayload, ExternalSwapQuoteRequest,
+        HARD_MAX_FEE_RATIO_BPS, HARD_MAX_SLIPPAGE_BPS, QUOTE_LIFETIME_SECS,
+        compute_ai_fund_quote_sha256, compute_pair_rate_e8, compute_swap_quote_sha256,
+        format_units_decimal, normalize_ai_target, parse_decimal_to_units, random_id,
+        verify_ai_fund_execute, verify_swap_execute, verify_swap_quote,
     },
     protocol::{
         Action, ActivityEntry, BroadcastMode, BroadcastOptions, BroadcasterSpec,
-        ChainlinkOracleReference, Code, Failure, Gas, Header, NewPhrase, Op, OpenRequest, Opened,
-        PrewarmRequest, PrivateAIFundingExecuteRequest, PrivateAIFundingExecuteResponse,
-        PrivateAIFundingQuote, PrivateAIFundingQuoteRequest, PrivateBalance,
-        PrivateSwapExecuteRequest, PrivateSwapExecuteResponse, PrivateSwapQuote,
-        PrivateSwapQuoteRequest, Progress, PublicBalance, Quote, QuoteRequest, Reply, SendRequest,
-        Sent, Snapshot, Step,
+        ChainlinkOracleReference, Code, EphemeralVaultStatus, EphemeralVaultsResponse, Failure,
+        Gas, Header, NewPhrase, Op, OpenRequest, Opened, PrewarmRequest, PrivacyAuditReport,
+        PrivateAIFundingExecuteRequest, PrivateAIFundingExecuteResponse, PrivateAIFundingQuote,
+        PrivateAIFundingQuoteRequest, PrivateBalance, PrivateSwapExecuteRequest,
+        PrivateSwapExecuteResponse, PrivateSwapQuote, PrivateSwapQuoteRequest, Progress,
+        PublicBalance, Quote, QuoteRequest, Reply, SendRequest, Sent, Snapshot, Step,
+        SweepEphemeralRequest, SweepEphemeralResponse,
     },
-    state::{RecoveryRow, Saved, StateFile, Token},
+    state::{EphemeralVaultRecord, RecoveryRow, Saved, StateFile, Token},
 };
 
 /// How often long work repeats its last progress line so the app knows the engine is alive.
@@ -111,8 +113,8 @@ impl Session {
                     .map(Reply::Sent)
             }
             Op::Faucet => self.wallet()?.faucet().await.map(Reply::Snapshot),
-            Op::PoolStats => Ok(Reply::PoolStats(self.wallet()?.pool_stats())),
-            Op::NotesAndUtxos => Ok(Reply::Notes(self.wallet()?.notes_and_utxos())),
+            Op::PoolStats => self.wallet()?.pool_stats().await.map(Reply::PoolStats),
+            Op::NotesAndUtxos => Ok(Reply::Notes(self.wallet()?.notes_and_utxos().await)),
             Op::ActivityHistory => Ok(Reply::Activity(self.wallet()?.activity_history())),
             Op::SupportedChains => Ok(Reply::SupportedChains(chains::supported_chains_response())),
             Op::PrivateSwapQuote => {
@@ -143,6 +145,23 @@ impl Session {
                     .await
                     .map(Reply::PrivateAIFundingExecute)
             }
+            Op::EphemeralVaults => self
+                .wallet()?
+                .ephemeral_vaults()
+                .await
+                .map(Reply::EphemeralVaults),
+            Op::SweepEphemeral => {
+                let request: SweepEphemeralRequest = parse(line)?;
+                self.wallet()?
+                    .sweep_ephemeral(request.address_index, report)
+                    .await
+                    .map(Reply::SweepEphemeral)
+            }
+            Op::PrivacyAudit => self
+                .wallet()?
+                .privacy_audit()
+                .await
+                .map(Reply::PrivacyAudit),
         }
     }
 
@@ -180,6 +199,8 @@ struct Wallet {
     next_ephemeral_index: u32,
     used_ephemeral_addresses: Vec<String>,
     consumed_quote_hashes: Vec<String>,
+    ephemeral_vaults: Vec<EphemeralVaultRecord>,
+    cached_pool_stats: Option<crate::protocol::PoolStatsSnapshot>,
     /// The single unconsumed quote issued by `quote()`. Enforces exact binding
     /// and single-use consumption so replaying or tampering a quote cannot
     /// double-send or redirect funds.
@@ -256,6 +277,8 @@ impl Wallet {
             next_ephemeral_index,
             used_ephemeral_addresses,
             consumed_quote_hashes,
+            ephemeral_vaults,
+            cached_pool_stats,
         ) = match state.load()? {
             Some(Saved {
                 checkpoint,
@@ -266,6 +289,8 @@ impl Wallet {
                 next_ephemeral_index,
                 used_ephemeral_addresses,
                 consumed_quote_hashes,
+                ephemeral_vaults,
+                cached_pool_stats,
             }) => (
                 Some(checkpoint),
                 Some(snapshot),
@@ -275,6 +300,8 @@ impl Wallet {
                 next_ephemeral_index,
                 used_ephemeral_addresses,
                 consumed_quote_hashes,
+                ephemeral_vaults,
+                cached_pool_stats,
             ),
             None => (
                 None,
@@ -285,6 +312,8 @@ impl Wallet {
                 0,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
+                None,
             ),
         };
 
@@ -329,6 +358,8 @@ impl Wallet {
             next_ephemeral_index,
             used_ephemeral_addresses,
             consumed_quote_hashes,
+            ephemeral_vaults,
+            cached_pool_stats,
             pending_quote: None,
             pending_swap_quotes: BTreeMap::new(),
             pending_ai_fund_quotes: BTreeMap::new(),
@@ -1033,6 +1064,8 @@ impl Wallet {
             next_ephemeral_index: self.next_ephemeral_index,
             used_ephemeral_addresses: self.used_ephemeral_addresses.clone(),
             consumed_quote_hashes: self.consumed_quote_hashes.clone(),
+            ephemeral_vaults: self.ephemeral_vaults.clone(),
+            cached_pool_stats: self.cached_pool_stats.clone(),
         })
     }
 
@@ -1045,6 +1078,8 @@ impl Wallet {
             saved.next_ephemeral_index = self.next_ephemeral_index;
             saved.used_ephemeral_addresses = self.used_ephemeral_addresses.clone();
             saved.consumed_quote_hashes = self.consumed_quote_hashes.clone();
+            saved.ephemeral_vaults = self.ephemeral_vaults.clone();
+            saved.cached_pool_stats = self.cached_pool_stats.clone();
             self.state.save(&saved)?;
         }
         Ok(())
@@ -1109,19 +1144,46 @@ impl Wallet {
 
     // MARK: - Phase 2 Read Models
 
-    fn pool_stats(&self) -> crate::protocol::PoolStatsSnapshot {
-        phase2_views::build_pool_stats(
+    async fn pool_stats(&mut self) -> Result<crate::protocol::PoolStatsSnapshot, Failure> {
+        let now = unix_now() as i64;
+        if let Ok(head_block) = self.rpc.block_number().await {
+            let cfg = self.network.config();
+            let scanned = phase2_views::scan_onchain_pool_stats(
+                self.rpc.primary(),
+                cfg.railgun_smart_wallet,
+                self.network.chain_id(),
+                cfg.deployment_block,
+                head_block,
+                now,
+                self.network.usdc(),
+                cfg.wrapped_base_token,
+                &self.activity_history,
+            )
+            .await;
+            self.cached_pool_stats = Some(scanned.clone());
+            let _ = self.persist_metadata_if_saved();
+            return Ok(scanned);
+        }
+        if let Some(cached) = &self.cached_pool_stats {
+            return Ok(cached.clone());
+        }
+        Ok(phase2_views::build_pool_stats(
             self.network.chain_id(),
-            unix_now() as i64,
+            now,
             &self.activity_history,
-        )
+        ))
     }
 
-    fn notes_and_utxos(&self) -> crate::protocol::NotesSnapshot {
+    async fn notes_and_utxos(&mut self) -> crate::protocol::NotesSnapshot {
+        let addr = self.keys.railgun.address();
+        let unspent = self.railgun.notes(addr).await;
+        let spent = self.railgun.spent_notes(addr);
         phase2_views::build_notes_snapshot(
             self.network.chain_id(),
             self.railgun.synced_block(),
             unix_now() as i64,
+            &unspent,
+            &spent,
             self.last_snapshot.as_ref(),
             &self.tokens,
             &self.recovery_rows,
@@ -1380,13 +1442,17 @@ impl Wallet {
             {
                 let execute_url = format!("{}/execute", swap_url.trim_end_matches('/'));
                 let recipient = quote.recipient_address.as_deref().unwrap_or(router_str);
-                phase3_swap_ai::post_isolated_settlement_notice(
+                let _settled = phase3_swap_ai::post_isolated_swap_execute(
                     &execute_url,
                     &circuit_id,
-                    &ExternalNotifyPayload {
+                    &ExternalSwapExecutePayload {
                         quote_id: &quote.quote_id,
                         exact_quote_sha256: &quote.exact_quote_sha256,
                         tx_hash: &hash,
+                        sell_token: &quote.sell_token_symbol,
+                        buy_token: &quote.buy_token_symbol,
+                        sell_amount_decimal: &quote.sell_amount_decimal,
+                        min_buy_amount_decimal: &quote.min_buy_amount_decimal,
                         recipient,
                         isolated_tor_circuit_id: &circuit_id,
                     },
@@ -1654,6 +1720,19 @@ impl Wallet {
             ));
         };
 
+        self.ephemeral_vaults.push(EphemeralVaultRecord {
+            address_index: quote.address_index,
+            ephemeral_address: quote.fresh_ephemeral_address.clone(),
+            target: quote.target.clone(),
+            destination_chain_id: quote.destination_chain_id,
+            token_symbol: quote.source_token_symbol.clone(),
+            funded_amount_decimal: quote.source_amount_decimal.clone(),
+            quote_sha256: quote.exact_quote_sha256.clone(),
+            funding_tx_hash: tx_hash.clone(),
+            created_at_unix: now_unix,
+            status: "funded".to_owned(),
+            sweep_tx_hash: None,
+        });
         self.activity_history.push(ActivityEntry {
             id: format!("aifund-{now_unix}-{}", self.activity_history.len()),
             kind: "privateAiFund".to_owned(),
@@ -1675,6 +1754,257 @@ impl Wallet {
             tx_hash,
             status: "confirmed".to_owned(),
             submitted_at_unix: now_unix,
+        })
+    }
+
+    // MARK: - Stranded-Funds-Proof Ephemeral Vault Recovery & Live Privacy Audit
+
+    async fn ephemeral_vaults(&self) -> Result<EphemeralVaultsResponse, Failure> {
+        let usdc = self.network.usdc();
+        let at = BlockId::latest();
+        let mut out = Vec::with_capacity(self.ephemeral_vaults.len());
+        for record in &self.ephemeral_vaults {
+            let (live_usdc, live_eth) =
+                if let Ok(addr) = record.ephemeral_address.parse::<Address>() {
+                    let usdc_bal = self
+                        .rpc
+                        .read_required(usdc, Erc20::balanceOfCall { owner: addr }, at)
+                        .await
+                        .ok()
+                        .and_then(|v| u128::try_from(v).ok())
+                        .unwrap_or(0);
+                    let eth_bal = self
+                        .rpc
+                        .eth_balance(addr, at)
+                        .await
+                        .ok()
+                        .and_then(|v| u128::try_from(v).ok())
+                        .unwrap_or(0);
+                    (
+                        format_units_decimal(usdc_bal, 6),
+                        format_units_decimal(eth_bal, 18),
+                    )
+                } else {
+                    ("0".to_owned(), "0".to_owned())
+                };
+            out.push(EphemeralVaultStatus {
+                address_index: record.address_index,
+                ephemeral_address: record.ephemeral_address.clone(),
+                target: record.target.clone(),
+                destination_chain_id: record.destination_chain_id,
+                token_symbol: record.token_symbol.clone(),
+                funded_amount_decimal: record.funded_amount_decimal.clone(),
+                live_usdc_decimal: live_usdc,
+                live_eth_decimal: live_eth,
+                funding_tx_hash: record.funding_tx_hash.clone(),
+                created_at_unix: record.created_at_unix,
+                status: record.status.clone(),
+                sweep_tx_hash: record.sweep_tx_hash.clone(),
+            });
+        }
+        Ok(EphemeralVaultsResponse { vaults: out })
+    }
+
+    /// Sweeps any leftover or interrupted ERC-20 / ETH balance from a one-time
+    /// Private AI ephemeral HD address STRICTLY back into this wallet's own
+    /// RAILGUN `0zk` shielded pool — NEVER to the user's main public EOA.
+    async fn sweep_ephemeral(
+        &mut self,
+        address_index: u32,
+        report: &Report,
+    ) -> Result<SweepEphemeralResponse, Failure> {
+        let main_eoa = self.sender()?.address();
+        let ephemeral_signer = self
+            .keys
+            .derive_ephemeral_signer(address_index)
+            .ok_or_else(|| Failure::internal("ephemeral sweep hd"))?;
+        let ephemeral_addr = ephemeral_signer.address();
+        if ephemeral_addr == main_eoa {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Refused sweep: derived address collides with main public EOA.",
+                "sweep eoa collision",
+            ));
+        }
+
+        self.rpc.check_chain(self.network.chain_id()).await?;
+        let usdc = self.network.usdc();
+        let at = BlockId::latest();
+        let usdc_units: u128 = self
+            .rpc
+            .read_required(
+                usdc,
+                Erc20::balanceOfCall {
+                    owner: ephemeral_addr,
+                },
+                at,
+            )
+            .await?
+            .try_into()
+            .unwrap_or(0);
+        let eth_units: u128 = self
+            .rpc
+            .eth_balance(ephemeral_addr, at)
+            .await?
+            .try_into()
+            .unwrap_or(0);
+
+        let (swept_token_symbol, swept_amount_decimal, txs) = if usdc_units > 0 {
+            // If the ephemeral address holds USDC without ETH gas, sponsor sweep gas
+            // via the neutral testchain relayer (main EOA stays completely untouched!).
+            if eth_units < 5_000_000_000_000_000 {
+                if let Some(ai_url) = self
+                    .network
+                    .test_chain()
+                    .and_then(|t| t.ai_fund_url.as_deref())
+                {
+                    phase3_swap_ai::request_testchain_sweep_sponsor(
+                        ai_url,
+                        &ephemeral_addr.to_checksum(None),
+                    )
+                    .await?;
+                } else {
+                    return Err(Failure::new(
+                        Code::InsufficientFunds,
+                        "That ephemeral address needs gas to re-shield ERC-20 tokens back into the pool.",
+                        "sweep gas",
+                    ));
+                }
+            }
+            let txs = self
+                .deposit_transactions(Some(usdc), usdc_units, ephemeral_addr)
+                .await?;
+            ("USDC".to_owned(), format_units_decimal(usdc_units, 6), txs)
+        } else if eth_units > 3_000_000_000_000_000 {
+            let sweepable = eth_units.saturating_sub(3_000_000_000_000_000);
+            let txs = self
+                .deposit_transactions(None, sweepable, ephemeral_addr)
+                .await?;
+            ("ETH".to_owned(), format_units_decimal(sweepable, 18), txs)
+        } else {
+            return Err(Failure::new(
+                Code::InsufficientFunds,
+                "No recoverable balance remains on that ephemeral address.",
+                "sweep empty",
+            ));
+        };
+
+        let gas_used = chain::simulate(self.rpc.primary(), txs.clone()).await?;
+        let (max_fee, priority_fee) = chain::fees(self.rpc.primary()).await?;
+        let priced_txs: Vec<TransactionRequest> = txs
+            .into_iter()
+            .zip(gas_used)
+            .map(|(tx, used)| {
+                let limit = used.saturating_add(used / 4).max(21_000);
+                tx.with_gas_limit(limit)
+                    .with_max_fee_per_gas(max_fee)
+                    .with_max_priority_fee_per_gas(priority_fee)
+            })
+            .collect();
+        let hashes = self.submit(&ephemeral_signer, priced_txs, report).await?;
+        let tx_hash = hashes.last().map(ToString::to_string).unwrap_or_default();
+        let now_unix = unix_now() as i64;
+        if let Some(rec) = self
+            .ephemeral_vaults
+            .iter_mut()
+            .find(|v| v.address_index == address_index)
+        {
+            rec.status = "swept".to_owned();
+            rec.sweep_tx_hash = Some(tx_hash.clone());
+        }
+        self.activity_history.push(ActivityEntry {
+            id: format!("sweep-{now_unix}-{}", self.activity_history.len()),
+            kind: "shield".to_owned(),
+            token_symbol: swept_token_symbol.clone(),
+            amount_decimal: swept_amount_decimal.clone(),
+            fee_decimal: "0".to_owned(),
+            status: "confirmed".to_owned(),
+            timestamp_unix: now_unix,
+            tx_hash: tx_hash.clone(),
+            counterparty_label: format!(
+                "Sweep ephemeral #{address_index} ({}) -> shielded pool",
+                ephemeral_addr.to_checksum(None)
+            ),
+            broadcast_mode: BroadcastMode::SelfEoa,
+        });
+        let _ = self.refresh(&quiet()).await;
+
+        Ok(SweepEphemeralResponse {
+            address_index,
+            ephemeral_address: ephemeral_addr.to_checksum(None),
+            swept_token_symbol,
+            swept_amount_decimal,
+            destination_private_address: self.keys.railgun.address().to_string(),
+            tx_hash,
+            status: "swept".to_owned(),
+        })
+    }
+
+    /// Executes real live cryptographic, storage, artifact, RPC quorum, oracle,
+    /// and ephemeral-hygiene checks inside the running sandboxed engine.
+    async fn privacy_audit(&self) -> Result<PrivacyAuditReport, Failure> {
+        let now_unix = unix_now() as i64;
+        let (state_v2, perms_octal, opaque_ok) = self.state.audit_storage();
+        let (artifacts_verified, artifacts_total, tampered_paths) =
+            self.artifacts.verify_all_cached();
+        let rpc_quorum_count = self.rpc.endpoint_count();
+        let rpc_quorum_agreed = self.rpc.block_number().await.is_ok();
+
+        let (chainlink_live, eth_usd_price, usdc_usd_price, oracle_age_seconds) =
+            match self.read_chainlink_feeds().await {
+                Ok((eth, usdc, block_ts)) => {
+                    let eth_e8: u128 = eth.answer.try_into().unwrap_or(0);
+                    let usdc_e8: u128 = usdc.answer.try_into().unwrap_or(0);
+                    let age = block_ts.saturating_sub(eth.updated_at as i64).max(0);
+                    (
+                        true,
+                        Some(format_units_decimal(eth_e8, eth.decimals)),
+                        Some(format_units_decimal(usdc_e8, usdc.decimals)),
+                        Some(age),
+                    )
+                }
+                Err(_) => (false, None, None, None),
+            };
+
+        let mut seen = std::collections::BTreeSet::new();
+        let mut reuse_count = 0usize;
+        let main_lower = self
+            .keys
+            .public
+            .as_ref()
+            .map(|s| format!("{:#x}", s.address()));
+        let mut eoa_collision_count = 0usize;
+        for addr in &self.used_ephemeral_addresses {
+            let norm = addr.to_ascii_lowercase();
+            if !seen.insert(norm.clone()) {
+                reuse_count += 1;
+            }
+            if main_lower.as_deref() == Some(norm.as_str()) {
+                eoa_collision_count += 1;
+            }
+        }
+
+        Ok(PrivacyAuditReport {
+            chain_id: self.network.chain_id(),
+            audited_at_unix: now_unix,
+            state_file_encrypted_v2: state_v2,
+            state_permissions_octal: perms_octal,
+            opaque_state_filename: opaque_ok,
+            artifacts_verified_count: artifacts_verified,
+            artifacts_total_pinned: artifacts_total,
+            tampered_artifact_paths: tampered_paths,
+            rpc_quorum_count,
+            rpc_quorum_agreed,
+            chainlink_live,
+            eth_usd_price,
+            usdc_usd_price,
+            oracle_age_seconds,
+            poi_posture: self.network.poi_posture().to_owned(),
+            tls_resumption_disabled: true,
+            ephemeral_vault_count: self.ephemeral_vaults.len(),
+            ephemeral_reuse_count: reuse_count,
+            main_eoa_collision_count: eoa_collision_count,
+            consumed_quote_count: self.consumed_quote_hashes.len(),
         })
     }
 

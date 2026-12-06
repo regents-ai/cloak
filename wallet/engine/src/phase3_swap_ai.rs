@@ -635,7 +635,69 @@ pub struct ExternalNotifyPayload<'a> {
     pub isolated_tor_circuit_id: &'a str,
 }
 
-/// Notifies a mock/testchain settlement or Private AI credit receiver over an isolated circuit.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSwapExecutePayload<'a> {
+    pub quote_id: &'a str,
+    pub exact_quote_sha256: &'a str,
+    pub tx_hash: &'a str,
+    pub sell_token: &'a str,
+    pub buy_token: &'a str,
+    pub sell_amount_decimal: &'a str,
+    pub min_buy_amount_decimal: &'a str,
+    pub recipient: &'a str,
+    pub isolated_tor_circuit_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSwapExecuteResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub settlement_tx_hash: Option<String>,
+    #[serde(default)]
+    pub delivered_amount_decimal: Option<String>,
+}
+
+/// Notifies a mock/testchain settlement solver to verify the unshield receipt and
+/// deliver the real buy token on-chain, returning the settlement tx hash.
+pub async fn post_isolated_swap_execute(
+    endpoint_url: &str,
+    circuit_id: &str,
+    payload: &ExternalSwapExecutePayload<'_>,
+) -> Result<ExternalSwapExecuteResponse, Failure> {
+    let client = http::build_client(
+        &format!("swap-settle-{circuit_id}"),
+        Duration::from_secs(30),
+    )?;
+    let resp = client
+        .post(endpoint_url)
+        .json(payload)
+        .send()
+        .await
+        .map_err(|_| Failure::network("swap settle"))?;
+    if !resp.status().is_success() {
+        return Err(Failure::new(
+            Code::Rejected,
+            "The swap settlement solver rejected the execution.",
+            "swap settle status",
+        ));
+    }
+    let parsed = resp
+        .json::<ExternalSwapExecuteResponse>()
+        .await
+        .map_err(|_| Failure::network("swap settle decode"))?;
+    if !parsed.ok {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Swap settlement did not succeed.",
+            "swap settle ok",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Notifies a mock/testchain Private AI credit receiver over an isolated circuit.
 pub async fn post_isolated_settlement_notice(
     endpoint_url: &str,
     circuit_id: &str,
@@ -653,6 +715,31 @@ pub async fn post_isolated_settlement_notice(
             Code::Rejected,
             "The settlement receiver rejected the execution notice.",
             "settlement status",
+        ));
+    }
+    Ok(())
+}
+
+/// Requests a neutral relayer gas stipend on the local testchain so a zero-ETH
+/// ephemeral AI vault holding ERC-20 tokens can sign `approve + shield` back
+/// into the user's shielded `0zk` pool without ever touching the user's main EOA.
+pub async fn request_testchain_sweep_sponsor(
+    endpoint_base: &str,
+    ephemeral_address: &str,
+) -> Result<(), Failure> {
+    let client = http::build_client("sweep-sponsor", Duration::from_secs(30))?;
+    let url = format!("{}/sponsor-sweep", endpoint_base.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .json(&serde_json::json!({ "ephemeralAddress": ephemeral_address }))
+        .send()
+        .await
+        .map_err(|_| Failure::network("sweep sponsor"))?;
+    if !resp.status().is_success() {
+        return Err(Failure::new(
+            Code::Rejected,
+            "The local relayer refused to sponsor the ephemeral sweep.",
+            "sweep sponsor status",
         ));
     }
     Ok(())
@@ -819,6 +906,86 @@ mod tests {
         assert!(
             verify_ai_fund_execute(&linked_req, &linked_quote, Some(main_eoa), &[], &[], now)
                 .is_err()
+        );
+    }
+
+    /// Deterministic golden SHA-256 vectors cross-verified verbatim in Swift
+    /// (`ShieldedWalletCrossLanguageParityTests.swift`) so Rust, macOS SwiftUI,
+    /// and Windows Tauri can never drift on canonical quote hashing.
+    #[test]
+    fn golden_sha256_vectors_match_cross_language_contract() {
+        let fixed_now: i64 = 1_760_000_000;
+        let swap = PrivateSwapQuote {
+            quote_id: "golden-swap-1".to_owned(),
+            rail: "cow".to_owned(),
+            source_chain_id: 1,
+            destination_chain_id: 1,
+            sell_token_symbol: "USDC".to_owned(),
+            sell_token_address: Some("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48".to_owned()),
+            buy_token_symbol: "ETH".to_owned(),
+            buy_token_address: None,
+            sell_amount_decimal: "100".to_owned(),
+            expected_buy_amount_decimal: "0.03988".to_owned(),
+            min_buy_amount_decimal: "0.0396806".to_owned(),
+            fee_decimal: "0.3".to_owned(),
+            slippage_bps: 50,
+            price_impact_bps: 10,
+            chainlink_oracle: ChainlinkOracleReference {
+                feed_address: "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419".to_owned(),
+                pair_label: "USDC/ETH".to_owned(),
+                reference_rate_decimal: "0.0004".to_owned(),
+                updated_at_unix: fixed_now - 30,
+                heartbeat_seconds: 3_600,
+                round_id: Some("18446744073709561299".to_owned()),
+            },
+            isolated_tor_circuit_id: Some("cloak-swap-golden-01".to_owned()),
+            router_address: Some("0xC92E8bdf79f0507f65a392b0ab4667716BFE0110".to_owned()),
+            recipient_address: Some("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed".to_owned()),
+            expires_at_unix: fixed_now + 180,
+            exact_quote_sha256: String::new(),
+        };
+        let swap_hash = compute_swap_quote_sha256(&swap);
+        assert_eq!(
+            swap_hash,
+            "ae0a8fce32962a07d75413c9cf5eafb7ccd52b6ca2811034bab70402fbc6eed4"
+        );
+
+        let ai = PrivateAIFundingQuote {
+            quote_id: "golden-ai-1".to_owned(),
+            target: "veniceBaseUsdc".to_owned(),
+            source_chain_id: 1,
+            destination_chain_id: 8_453,
+            source_token_symbol: "USDC".to_owned(),
+            source_token_address: Some("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48".to_owned()),
+            source_amount_decimal: "25".to_owned(),
+            destination_token_symbol: "USDC".to_owned(),
+            fresh_ephemeral_address: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359".to_owned(),
+            address_index: 0,
+            isolated_tor_circuit_id: "cloak-ai-golden-01".to_owned(),
+            route_summary:
+                "Shielded USDC -> Across -> fresh one-time USDC ephemeral address (index #0)"
+                    .to_owned(),
+            estimated_ai_credits_usd: "24.875".to_owned(),
+            min_received_decimal: "24.750625".to_owned(),
+            fee_decimal: "0.125".to_owned(),
+            chainlink_reference_rate_decimal: "1".to_owned(),
+            chainlink_oracle: ChainlinkOracleReference {
+                feed_address: "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6".to_owned(),
+                pair_label: "USDC/USD".to_owned(),
+                reference_rate_decimal: "1".to_owned(),
+                updated_at_unix: fixed_now - 30,
+                heartbeat_seconds: 3_600,
+                round_id: Some("18446744073709561299".to_owned()),
+            },
+            expires_at_unix: fixed_now + 180,
+            exact_quote_sha256: String::new(),
+            privacy_guarantees: vec![],
+            residual_risks: vec![],
+        };
+        let ai_hash = compute_ai_fund_quote_sha256(&ai);
+        assert_eq!(
+            ai_hash,
+            "0ec9b700b762be7a3e780dac85084b9d1575c2bcc26c16182a4c19c2c7c1fe5e"
         );
     }
 }

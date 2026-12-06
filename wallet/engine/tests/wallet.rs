@@ -153,6 +153,12 @@ impl Chain {
             .unwrap()
     }
 
+    fn eth_balance(&self, owner: Address) -> U256 {
+        self.runtime
+            .block_on(async { self.provider.get_balance(owner).latest().await })
+            .unwrap()
+    }
+
     fn token_balance(&self, token: Address, owner: Address) -> U256 {
         let call = TransactionRequest::default()
             .to(token)
@@ -1099,17 +1105,37 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
 
     let pool_stats = wallet_b.ok(json!({"op": "pool_stats"}));
     assert_eq!(pool_stats["isDistinctDepositorEstimate"], false);
-    assert!(pool_stats["buckets"].as_array().unwrap().len() >= 7);
+    let buckets = pool_stats["buckets"].as_array().unwrap();
+    assert!(buckets.len() >= 7);
+    // Live on-chain `eth_getLogs` RAILGUN Shield scanner MUST observe Wallet A's 100 USDC deposit
+    // even though Wallet B has zero local activity!
+    let usdc_100 = buckets
+        .iter()
+        .find(|b| b["tokenSymbol"] == "USDC" && b["bucketAmountDecimal"] == "100")
+        .expect("100 USDC bucket present");
+    assert!(
+        usdc_100["depositCount"].as_i64().unwrap() >= 1,
+        "live on-chain RAILGUN Shield scanner must see Wallet A's 100 USDC deposit: {usdc_100}"
+    );
     let pool_stats_camel = wallet_b.ok(json!({"op": "poolStats"}));
     assert_eq!(pool_stats_camel["chainId"], 31337);
 
     let notes_b = wallet_b.ok(json!({"op": "notes_and_utxos"}));
     let notes_arr = notes_b["notes"].as_array().unwrap();
     assert_eq!(notes_arr.len(), 1);
+    assert!(
+        notes_arr[0]["id"].as_str().unwrap().starts_with("utxo-t"),
+        "notes_and_utxos must surface real Kohaku per-UTXO notes: {}",
+        notes_arr[0]
+    );
     assert_eq!(notes_arr[0]["amountDecimal"], "60");
     assert_eq!(notes_arr[0]["lockReason"]["kind"], "spendable");
 
-    // 3. Phase 3 Verified Private Swap (20 USDC -> ETH via CoW mock over isolated circuit).
+    // 3. Phase 3 Verified Private Swap (20 USDC -> ETH via CoW mock over isolated circuit)
+    // with REAL on-chain Anvil ETH settlement to an independent recipient!
+    let swap_recipient_str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    let swap_recipient: Address = swap_recipient_str.parse().unwrap();
+    let recipient_eth_before = chain.eth_balance(swap_recipient);
     let swap_quote = wallet_b.ok(json!({
         "op": "private_swap_quote",
         "sourceChainId": 31337,
@@ -1119,7 +1145,8 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
         "buyTokenSymbol": "ETH",
         "sellAmountDecimal": "20",
         "maxSlippageBps": 50,
-        "preferredRail": "cow"
+        "preferredRail": "cow",
+        "recipientAddress": swap_recipient_str
     }));
     let swap_qid = swap_quote["quoteId"].as_str().unwrap().to_owned();
     let swap_sha = swap_quote["exactQuoteSha256"].as_str().unwrap().to_owned();
@@ -1134,7 +1161,8 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     }));
     assert_eq!(code, "rejected");
 
-    // Exact bound swap executes gaslessly (EOA nonce == 0) and delivers USDC to swapRouter.
+    // Exact bound swap executes gaslessly (EOA nonce == 0), delivers USDC to swapRouter,
+    // AND settles REAL ETH on Anvil to swap_recipient (>= minBuyAmount)!
     let swap_exec = wallet_b.ok(json!({
         "op": "private_swap_execute",
         "quoteId": swap_qid,
@@ -1144,6 +1172,17 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     assert_eq!(
         chain.token_balance(test_chain.usdc(), swap_router),
         U256::from(19_950_000u64)
+    );
+    let recipient_eth_after = chain.eth_balance(swap_recipient);
+    let min_buy_e8 = cloak_wallet::phase3_swap_ai::parse_decimal_to_units(
+        swap_quote["minBuyAmountDecimal"].as_str().unwrap(),
+        8,
+    )
+    .unwrap();
+    let min_buy_wei = U256::from(min_buy_e8) * U256::from(10_000_000_000u64);
+    assert!(
+        recipient_eth_after.saturating_sub(recipient_eth_before) >= min_buy_wei,
+        "real Anvil swap settlement must deliver >= minBuyAmount ETH on-chain"
     );
     assert_eq!(chain.transaction_count(owner_b), 0);
 
@@ -1243,6 +1282,75 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     let act_b = wallet_b2.ok(json!({"op": "activity_history"}));
     assert_eq!(act_b["isEncryptedAtRest"], true);
     assert_eq!(act_b["entries"].as_array().unwrap().len(), 3);
+
+    // 6. Stranded-funds-proof Ephemeral AI Vault inspection & re-shield sweep back into 0zk pool!
+    let vaults_before = wallet_b2.ok(json!({"op": "ephemeral_vaults"}));
+    let v_list = vaults_before["vaults"].as_array().unwrap();
+    assert_eq!(v_list.len(), 2);
+    assert_eq!(v_list[0]["addressIndex"], 0);
+    assert_eq!(v_list[0]["liveUsdcDecimal"], "9.975");
+    assert_eq!(v_list[0]["status"], "funded");
+    assert_eq!(v_list[1]["addressIndex"], 1);
+    assert_eq!(v_list[1]["liveUsdcDecimal"], "9.975");
+
+    let snap_before_sweep = wallet_b2.ok(json!({"op": "sync"}));
+    let priv_before_sweep = amount(&private(&snap_before_sweep, &usdc)["available"]);
+
+    let swept = wallet_b2.ok(json!({"op": "sweep_ephemeral", "addressIndex": 0}));
+    assert_eq!(swept["status"], "swept");
+    assert_eq!(swept["sweptTokenSymbol"], "USDC");
+    assert_eq!(swept["sweptAmountDecimal"], "9.975");
+    assert_eq!(swept["destinationPrivateAddress"], addr_b);
+    assert_eq!(chain.token_balance(test_chain.usdc(), eph0), U256::ZERO);
+    // Main public EOA STILL has nonce == 0 and 0 USDC (zero linkage to main EOA!).
+    assert_eq!(chain.transaction_count(owner_b), 0);
+    assert_eq!(chain.token_balance(test_chain.usdc(), owner_b), U256::ZERO);
+
+    let snap_after_sweep = wallet_b2.ok(json!({"op": "sync"}));
+    let priv_after_sweep = amount(&private(&snap_after_sweep, &usdc)["available"]);
+    assert!(
+        priv_after_sweep > priv_before_sweep + U256::from(9_900_000u64),
+        "swept ephemeral USDC must return directly into shielded 0zk pool"
+    );
+
+    let vaults_after = wallet_b2.ok(json!({"op": "ephemeralVaults"}));
+    assert_eq!(vaults_after["vaults"][0]["status"], "swept");
+    assert_eq!(vaults_after["vaults"][0]["liveUsdcDecimal"], "0");
+    assert!(vaults_after["vaults"][0]["sweepTxHash"].as_str().is_some());
+    assert_eq!(vaults_after["vaults"][1]["status"], "funded");
+
+    // 7. Real per-UTXO notes_and_utxos MUST now surface both spendable and real spent UTXOs!
+    let notes_after = wallet_b2.ok(json!({"op": "notesAndUtxos"}));
+    let notes_after_arr = notes_after["notes"].as_array().unwrap();
+    assert!(
+        notes_after_arr
+            .iter()
+            .any(|n| n["lockReason"]["kind"] == "spent"
+                && n["id"].as_str().unwrap().starts_with("spent-t")),
+        "notes_and_utxos must surface real Kohaku spent UTXO notes"
+    );
+
+    // 8. Live cryptographic self-audit (`privacy_audit`) proves disk, artifact, oracle & ephemeral hygiene!
+    let audit = wallet_b2.ok(json!({"op": "privacy_audit"}));
+    assert_eq!(audit["stateFileEncryptedV2"], true);
+    assert_eq!(audit["statePermissionsOctal"], "0600");
+    assert_eq!(audit["opaqueStateFilename"], true);
+    assert!(
+        audit["tamperedArtifactPaths"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(audit["rpcQuorumAgreed"], true);
+    assert_eq!(audit["chainlinkLive"], true);
+    assert_eq!(audit["ethUsdPrice"], "2500");
+    assert_eq!(audit["usdcUsdPrice"], "1");
+    assert_eq!(audit["tlsResumptionDisabled"], true);
+    assert_eq!(audit["ephemeralVaultCount"], 2);
+    assert_eq!(audit["ephemeralReuseCount"], 0);
+    assert_eq!(audit["mainEoaCollisionCount"], 0);
+    assert_eq!(audit["consumedQuoteCount"], 3);
+
     wallet_b2.finish();
 
     drop(chain);
