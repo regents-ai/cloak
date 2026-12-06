@@ -397,6 +397,9 @@ export interface AgentStep {
   detail: string | null;
 }
 
+/** What the window learns of a task under way, in order: each tool the agent starts using, and once, the task as the door reworded it. */
+export type AgentTaskUpdate = { kind: "step"; step: AgentStep } | { kind: "reworded"; text: string };
+
 /** A task to run in the Sealed VM, its model requests paid as its chat's are. */
 export interface AgentTaskRequest {
   chatId: string;

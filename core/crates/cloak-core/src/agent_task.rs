@@ -221,9 +221,9 @@ pub struct TaskLines {
 }
 
 impl TaskLines {
-    /// Takes one line Pi wrote: the step it starts, when it starts one.
-    pub fn take(&mut self, line: &[u8]) -> Option<AgentStep> {
-        match PiEvent::read(line)? {
+    /// Takes the event of one line Pi wrote: the step it starts, when it starts one.
+    pub fn take(&mut self, event: PiEvent) -> Option<AgentStep> {
+        match event {
             // A retried request went through: an earlier failure is not why it ends.
             PiEvent::Step(step) => {
                 self.last = None;

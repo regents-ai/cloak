@@ -6,6 +6,7 @@ import type {
   AgentStep,
   AgentTaskEnd,
   AgentTaskRequest,
+  AgentTaskUpdate,
   AppRulesDto,
   AppStateSnapshot,
   ArcBridges,
@@ -422,6 +423,18 @@ function secretBlockReason(scrub: ScrubPreviewResult): string {
 /** Said when a reviewed request changed before it was sent, as the back end words it. */
 const REVIEW_CHANGED =
   "The text, route, or context changed after preview. Review the updated request before sending.";
+
+/** `text` tidied, as a stand-in for the rewording model: no "Could you" or "please", spaces evened, the first letter capital. */
+function standInRewrite(text: string): string {
+  const asked = /^\s*(can|could|would) you\s+/i;
+  let tidy = text
+    .replace(asked, "")
+    .replace(/\b(please|kindly)\b,?\s*/gi, "")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (asked.test(text)) tidy = tidy.replace(/\?$/, ".");
+  return tidy.charAt(0).toUpperCase() + tidy.slice(1);
+}
 
 /** Waits `ms`, ending early when `stop` fires: true if the wait ran its course. */
 function waitUnlessStopped(ms: number, stop: AbortSignal): Promise<boolean> {
@@ -1872,8 +1885,11 @@ class BrowserMockBackend {
     this.chatStops.get(turnId)?.abort();
   }
 
-  /** Plays a short made-up task: three steps, then an answer, unless Stop or the Sealed VM's stop ends it first. */
-  async startAgentTask(request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> {
+  /**
+   * Plays a short made-up task: three steps, the task as the door would have reworded it with the
+   * first, then an answer, unless Stop or the Sealed VM's stop ends it first.
+   */
+  async startAgentTask(request: AgentTaskRequest, onUpdate: (update: AgentTaskUpdate) => void): Promise<AgentTaskEnd> {
     if (request.route !== "zkapi" && request.route !== "tempo") {
       throw new Error("Agent tasks run in zkAPI and Boundless chats.");
     }
@@ -1887,10 +1903,11 @@ class BrowserMockBackend {
       { tool: "write", detail: "notes/summary.md" },
     ];
     try {
-      for (const step of steps) {
+      for (const [i, step] of steps.entries()) {
         if (!(await waitUnlessStopped(900, run.stop.signal))) break;
         this.agentRan.add(request.chatId);
-        onStep(step);
+        onUpdate({ kind: "step", step });
+        if (i === 0) onUpdate({ kind: "reworded", text: standInRewrite(request.task) });
       }
       if (!run.stop.signal.aborted && (await waitUnlessStopped(700, run.stop.signal))) {
         return {
@@ -2975,16 +2992,7 @@ class BrowserMockBackend {
     } finally {
       this.rewordStops.delete(rewordId);
     }
-    const reworded = texts.map((text) => {
-      const asked = /^\s*(can|could|would) you\s+/i;
-      let tidy = text
-        .replace(asked, "")
-        .replace(/\b(please|kindly)\b,?\s*/gi, "")
-        .replace(/[ \t]+/g, " ")
-        .trim();
-      if (asked.test(text)) tidy = tidy.replace(/\?$/, ".");
-      return tidy.charAt(0).toUpperCase() + tidy.slice(1);
-    });
+    const reworded = texts.map(standInRewrite);
     if (reworded.some((text) => text === "")) {
       return stopped("refused", "Couldn't rewrite this prompt.", "Try again.");
     }
@@ -4009,12 +4017,15 @@ export const cloakIpc = {
       ? invoke("stop_chat_turn", { turnId })
       : Promise.resolve(mock.stopChatTurn(turnId)),
 
-  /** Runs a task in the Sealed VM, handing `onStep` each tool the agent starts using; how it ended comes back. */
-  startAgentTask: (request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> => {
-    if (!isTauriRuntime()) return mock.startAgentTask(request, onStep);
-    const steps = new Channel<AgentStep>();
-    steps.onmessage = onStep;
-    return invoke("start_agent_task", { request, onStep: steps });
+  /**
+   * Runs a task in the Sealed VM, handing `onUpdate` each tool the agent starts using and the task
+   * as the door reworded it; how it ended comes back.
+   */
+  startAgentTask: (request: AgentTaskRequest, onUpdate: (update: AgentTaskUpdate) => void): Promise<AgentTaskEnd> => {
+    if (!isTauriRuntime()) return mock.startAgentTask(request, onUpdate);
+    const updates = new Channel<AgentTaskUpdate>();
+    updates.onmessage = onUpdate;
+    return invoke("start_agent_task", { request, onUpdate: updates });
   },
 
   /** Ends the task under way in the chat, and everything it started. */

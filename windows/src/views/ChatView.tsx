@@ -134,6 +134,7 @@ import {
 } from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
 import { TaskCard, taskEndTitle } from "../components/TaskCard";
+import { MessageText, Pane, WordingPanes } from "../components/WordingPanes";
 
 interface ChatViewProps {
   history: ChatHistory;
@@ -594,34 +595,6 @@ function LinkedNote({ link, onOpen }: { link: ChatLink; onOpen: (() => void) | n
 /** A rewrite's stop detail after what became of the message, as the Mac says it (`Chat.Stop.detail`, `ChatView.swift:4575`). */
 function stopDetail(back: string, detail: string): string {
   return detail === "" ? back : `${back} ${detail}`;
-}
-
-/** One wording of a message, under its title (`Pane`, `ChatView.swift:1134`). */
-function Pane({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="min-w-0 space-y-1">
-      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em]" style={{ color: "var(--text-muted)" }}>
-        {title}
-      </h3>
-      {children}
-    </section>
-  );
-}
-
-function MessageText({ text }: { text: string }) {
-  return <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{text}</p>;
-}
-
-/** A message as written and as reworded on this PC, side by side (`TurnCard`, `ChatView.swift:1134`). */
-function WordingPanes({ original, rewritten }: { original: string; rewritten: ReactNode }) {
-  return (
-    <div className="grid gap-3 @4xl:grid-cols-2">
-      <Pane title="Original">
-        <MessageText text={original} />
-      </Pane>
-      <Pane title="Rewritten">{rewritten}</Pane>
-    </div>
-  );
 }
 
 /** Why a rewrite stopped, with Dismiss (`Notice`, `ChatView.swift:4530`). */
@@ -1687,7 +1660,7 @@ export function ChatView({
         : "Secret blocking off",
       ok: fw.blockSecrets,
     };
-    // The agent's tasks are not reworded on Windows, so its chats show no rewording.
+    // The door rewords every agent task, unchecked, whatever the chat's rewording settings, so they are not shown.
     const rewording = agentChat
       ? []
       : [
@@ -1974,10 +1947,16 @@ export function ChatView({
     const task: ChatMessage = { id: crypto.randomUUID(), role: "user", text, route: taskRoute, model, agent: true };
     turn.show(task);
     const steps: AgentStep[] = [];
+    let reworded: string | undefined;
     try {
-      const ending = cloakIpc.startAgentTask({ chatId, route: taskRoute, model, task: text }, (step) => {
-        steps.push(step);
-        turn.step(step);
+      const ending = cloakIpc.startAgentTask({ chatId, route: taskRoute, model, task: text }, (update) => {
+        if (update.kind === "step") {
+          steps.push(update.step);
+          turn.step(update.step);
+        } else {
+          reworded = update.text;
+          turn.reworded(update.text);
+        }
       });
       // Read below, once the task is kept; Stop reaches it meanwhile.
       ending.catch(() => undefined);
@@ -1990,6 +1969,7 @@ export function ChatView({
         route: taskRoute,
         model,
         steps,
+        reworded,
       };
       if (end.kind === "answered") {
         turn.answer(reply);

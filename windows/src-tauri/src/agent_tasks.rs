@@ -1,8 +1,8 @@
 //! The owner's agent tasks in Chat (row 28, the Mac's `CloakChat/Agent.swift`): one at a time
 //! in a chat, any number of chats at once. A task runs in the Sealed VM, its model requests
-//! go through the guest door paid as its chat's are, and each tool the agent starts using
-//! comes to the window as a step. The log has how each task ended and how long it took,
-//! never what it carried.
+//! go through the guest door paid as its chat's are, each tool the agent starts using comes
+//! to the window as a step, and the task as the door reworded it comes once. The log has how
+//! each task ended and how long it took, never what it carried.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use cloak_core::{
-    AgentStep, HyperVError, RunnerExit, RunnerRequest, RunnerStop, TaskEnd, TaskLines, VmState,
+    AgentStep, HyperVError, PiEvent, RunnerExit, RunnerRequest, RunnerStop, TaskEnd, TaskLines,
+    VmState,
 };
 use cloak_door::{GuestDoor, GuestLine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tauri::ipc::Channel;
 use uuid::Uuid;
@@ -177,14 +178,25 @@ pub struct AgentTaskRequest {
     task: String,
 }
 
+/// What the window learns of a task under way, in order (`Agent.Run.turn`).
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TaskUpdate {
+    /// A tool the agent started using.
+    Step { step: AgentStep },
+    /// The task as the door reworded it, once.
+    Reworded { text: String },
+}
+
 /// Runs `request.task` as a new turn of its chat, unless one runs there already, which the
-/// guest would refuse: each tool the agent starts using goes to `on_step` as a step, and
-/// the answer, or how the task ended without one, comes back (command 270).
+/// guest would refuse: each tool the agent starts using, and the task as the door reworded
+/// it, go to `on_update`, and the answer, or how the task ended without one, comes back
+/// (command 270).
 #[tauri::command]
 pub async fn start_agent_task(
     runtime: State<'_, Arc<CloakRuntime>>,
     request: AgentTaskRequest,
-    on_step: Channel<AgentStep>,
+    on_update: Channel<TaskUpdate>,
 ) -> Result<TaskEnd, AppError> {
     if !matches!(request.route, DoorRoute::Zkapi | DoorRoute::Tempo) {
         return Err(AppError::InvalidInput(
@@ -201,7 +213,7 @@ pub async fn start_agent_task(
         running.insert(chat, Arc::clone(&halt));
     }
     let rt = Arc::clone(&runtime);
-    let end = tokio::task::spawn_blocking(move || follow(&rt, request, &halt, &on_step)).await;
+    let end = tokio::task::spawn_blocking(move || follow(&rt, request, &halt, &on_update)).await;
     lock(&runtime.agent_tasks.running).remove(&chat);
     Ok(end?)
 }
@@ -226,7 +238,7 @@ fn follow(
     runtime: &CloakRuntime,
     request: AgentTaskRequest,
     halt: &Halt,
-    on_step: &Channel<AgentStep>,
+    on_update: &Channel<TaskUpdate>,
 ) -> TaskEnd {
     if halt.why().is_some() {
         return TaskEnd::Stopped;
@@ -249,11 +261,27 @@ fn follow(
         pass,
     };
     let mut lines = TaskLines::default();
+    let mut reworded = false;
     let started = Instant::now();
     let ran = run_in_guest(runtime, halt, &runner, |line| {
         lock(&tasks.ran).insert(chat);
-        if let Some(step) = lines.take(line) {
-            let _ = on_step.send(step);
+        let Some(event) = PiEvent::read(line) else {
+            return;
+        };
+        // A step or an answer: a model request of this task has gone through, and the door
+        // rewords each request's user messages before it sends them (`Agent.learnReworded`).
+        let through = !matches!(event, PiEvent::Failure(_));
+        if let Some(step) = lines.take(event) {
+            let _ = on_update.send(TaskUpdate::Step { step });
+        }
+        if through && !reworded {
+            let text = lock(&tasks.door)
+                .as_ref()
+                .and_then(|open| open.door.reworded(chat));
+            if let Some(text) = text {
+                reworded = true;
+                let _ = on_update.send(TaskUpdate::Reworded { text });
+            }
         }
     });
     session_log::note(
