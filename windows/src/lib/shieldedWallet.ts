@@ -1,0 +1,394 @@
+/**
+ * Pure domain helpers for Cloak Windows Shielded Wallet:
+ * - Exact BigInt base-unit formatting & parsing (zero floating-point money math)
+ * - Non-blocking inline Privacy Hints engine for Shield / Send / Unshield
+ * - Redacted-by-default CSV & JSON receipt export with formula-injection protection
+ */
+
+import type {
+  PoolBucketDto,
+  ShieldedActionKind,
+  ShieldedActivityEntryDto,
+  ShieldedNoteDto,
+  TransportMode,
+} from "../types/shieldedWallet.ts";
+
+export interface ParsedAmountResult {
+  ok: boolean;
+  units?: string;
+  reason?: "invalid" | "tooPrecise" | "zero";
+}
+
+function groupIntegerDigits(digits: string): string {
+  const parts: string[] = [];
+  for (let i = digits.length; i > 0; i -= 3) {
+    parts.unshift(digits.slice(Math.max(0, i - 3), i));
+  }
+  return parts.join(",");
+}
+
+function parseUnitsBigInt(raw: string): bigint {
+  if (!/^\d+$/.test(raw)) return 0n;
+  return BigInt(raw);
+}
+
+/**
+ * Formats base units truncated (never rounded up) to at most `maxPlaces` decimals,
+ * mirroring `ShieldedWalletValues.swift`.
+ */
+export function formatShieldedUnits(
+  unitsStr: string,
+  decimals: number,
+  symbol: string,
+  maxPlaces = 6
+): string {
+  const digits = /^\d+$/.test(unitsStr) ? unitsStr.replace(/^0+(?=\d)/, "") : "0";
+  const safeDecimals = Math.max(0, Math.min(36, Math.trunc(decimals)));
+  const padded = digits.padStart(safeDecimals + 1, "0");
+  const whole = safeDecimals === 0 ? padded : padded.slice(0, -safeDecimals);
+  let fraction = safeDecimals === 0 ? "" : padded.slice(-safeDecimals).slice(0, maxPlaces);
+  fraction = fraction.replace(/0+$/, "");
+  const formattedNumber = fraction
+    ? `${groupIntegerDigits(whole)}.${fraction}`
+    : groupIntegerDigits(whole);
+  return symbol ? `${formattedNumber} ${symbol}` : formattedNumber;
+}
+
+/**
+ * Exact entry value without grouping (used by "Max" button).
+ */
+export function formatShieldedEntry(unitsStr: string, decimals: number): string {
+  const digits = /^\d+$/.test(unitsStr) ? unitsStr.replace(/^0+(?=\d)/, "") : "0";
+  const safeDecimals = Math.max(0, Math.min(36, Math.trunc(decimals)));
+  if (safeDecimals === 0) return digits;
+  const padded = digits.padStart(safeDecimals + 1, "0");
+  const whole = padded.slice(0, -safeDecimals);
+  const fraction = padded.slice(-safeDecimals).replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/**
+ * Ceiling in at most 6 decimal places so upper-bound fees never understate cost.
+ */
+export function formatShieldedCeiling(
+  unitsStr: string,
+  decimals: number,
+  symbol: string
+): string {
+  const safeDecimals = Math.max(0, Math.min(36, Math.trunc(decimals)));
+  if (safeDecimals <= 6) {
+    return formatShieldedUnits(unitsStr, safeDecimals, symbol, 6);
+  }
+  const value = parseUnitsBigInt(unitsStr);
+  const cut = 10n ** BigInt(safeDecimals - 6);
+  const kept = value / cut;
+  const rem = value % cut;
+  const roundedUp = rem > 0n ? kept + 1n : kept;
+  return formatShieldedUnits(roundedUp.toString(), 6, symbol, 6);
+}
+
+/**
+ * Parses a decimal text entry into exact base-unit digits without floats.
+ */
+export function parseShieldedAmount(text: string, decimals: number): ParsedAmountResult {
+  const cleaned = text.trim().replace(/,/g, "");
+  if (!cleaned) return { ok: false, reason: "invalid" };
+  const parts = cleaned.split(".");
+  if (parts.length > 2) return { ok: false, reason: "invalid" };
+  const whole = parts[0] ?? "";
+  const fraction = parts[1] ?? "";
+  if ((!whole && !fraction) || !/^\d*$/.test(whole) || !/^\d*$/.test(fraction)) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (fraction.length > decimals) {
+    return { ok: false, reason: "tooPrecise" };
+  }
+  const combined = `${whole || "0"}${fraction.padEnd(decimals, "0")}`;
+  const value = BigInt(combined);
+  if (value <= 0n) {
+    return { ok: false, reason: "zero" };
+  }
+  return { ok: true, units: value.toString() };
+}
+
+/**
+ * Shortens `0zk...` or `0x...` values as prefix + 4 chars + `..` + last 4 chars.
+ */
+export function shortShieldedAddress(value: string): string {
+  const prefix = value.startsWith("0zk")
+    ? "0zk"
+    : value.startsWith("0x")
+      ? "0x"
+      : "";
+  const rest = value.slice(prefix.length);
+  if (rest.length <= 8) return value;
+  return `${prefix}${rest.slice(0, 4)}..${rest.slice(-4)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Inline Non-Blocking Privacy Hints
+// ---------------------------------------------------------------------------
+
+export interface PrivacyHint {
+  id: string;
+  severity: "caution" | "info";
+  category: "transport" | "amount" | "timing" | "split";
+  title: string;
+  detail: string;
+}
+
+export interface PrivacyHintInput {
+  kind: ShieldedActionKind;
+  symbol: string;
+  decimals: number;
+  amountUnits: string | null;
+  transportMode: TransportMode;
+  buckets: PoolBucketDto[];
+  recentActivity: ShieldedActivityEntryDto[];
+  notes: ShieldedNoteDto[];
+  nowMs?: number;
+}
+
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+export function evaluatePrivacyHints(input: PrivacyHintInput): PrivacyHint[] {
+  const hints: PrivacyHint[] = [];
+  const nowMs = input.nowMs ?? Date.now();
+
+  // 1. Non-Tor degraded transport banner
+  if (input.transportMode === "directDegraded") {
+    hints.push({
+      id: "transport-direct-degraded",
+      severity: "caution",
+      category: "transport",
+      title: "Direct connection (Tor is off)",
+      detail:
+        "RPC, Subsquid, and Proof-of-Innocence endpoints can observe your IP address. Start Tor in Private Cloud for stronger metadata isolation.",
+    });
+  }
+
+  if (!input.amountUnits || !/^\d+$/.test(input.amountUnits)) {
+    return hints;
+  }
+  const amount = BigInt(input.amountUnits);
+  if (amount <= 0n) return hints;
+
+  const sym = input.symbol.toUpperCase();
+  const isPublicBoundary = input.kind === "deposit" || input.kind === "withdraw";
+  const matchingSymbolBuckets = input.buckets.filter(
+    (b) => b.symbol.toUpperCase() === sym && /^\d+$/.test(b.amountUnits)
+  );
+
+  // 2. Dust & unique-amount fingerprinting hints on Shield / Unshield
+  if (isPublicBoundary) {
+    const dustThreshold =
+      sym === "USDC" || sym === "USDT" || sym === "DAI"
+        ? 10n * 10n ** BigInt(input.decimals)
+        : sym === "ETH" || sym === "WETH"
+          ? 10n ** BigInt(Math.max(0, input.decimals - 2)) // 0.01 ETH
+          : 0n;
+
+    if (dustThreshold > 0n && amount < dustThreshold) {
+      hints.push({
+        id: "amount-dust",
+        severity: "caution",
+        category: "amount",
+        title: "Small or dust amount",
+        detail: `Very small ${sym} amounts stand out on-chain and can lose a large share to Ethereum gas and protocol fees.`,
+      });
+    } else if (matchingSymbolBuckets.length > 0) {
+      const exactBucket = matchingSymbolBuckets.find(
+        (b) => BigInt(b.amountUnits) === amount
+      );
+      if (!exactBucket) {
+        const topLabels = [...matchingSymbolBuckets]
+          .sort(
+            (a, b) =>
+              b.depositCount + b.withdrawCount - (a.depositCount + a.withdrawCount)
+          )
+          .slice(0, 3)
+          .map((b) => b.label)
+          .join(", ");
+        hints.push({
+          id: "amount-unique",
+          severity: "info",
+          category: "amount",
+          title: "Unique amount stands out",
+          detail: topLabels
+            ? `Unusual ${sym} figures are easier to correlate between Shield and Unshield. Common pool buckets include ${topLabels}.`
+            : `Round ${sym} amounts blend in better than highly specific decimals at the public Ethereum boundary.`,
+        });
+      }
+    } else {
+      // No pool bucket data available: still check for overly specific decimals (e.g. 123.456789 USDC).
+      const entry = formatShieldedEntry(input.amountUnits, input.decimals);
+      const frac = entry.split(".")[1] ?? "";
+      if (frac.length >= 4) {
+        hints.push({
+          id: "amount-precise-decimals",
+          severity: "info",
+          category: "amount",
+          title: "High-precision amount is easy to link",
+          detail:
+            "Exact fractional amounts rarely repeat in the shielded pool. Consider a rounder amount when moving across the public Ethereum boundary.",
+        });
+      }
+    }
+  }
+
+  // 3. Round-trip timing hint on Unshield
+  if (input.kind === "withdraw") {
+    const recentSimilarDeposit = input.recentActivity.find((entry) => {
+      if (entry.kind !== "deposit") return false;
+      if (entry.symbol.toUpperCase() !== sym) return false;
+      const ts = Date.parse(entry.timestamp);
+      if (!Number.isFinite(ts)) return false;
+      if (nowMs - ts > TWENTY_FOUR_HOURS_MS || ts > nowMs + 60_000) return false;
+      const dep = parseUnitsBigInt(entry.amountUnits);
+      if (dep <= 0n) return false;
+      // Within +/- 15% of the deposit size OR any deposit within the last 4 hours.
+      const diff = dep > amount ? dep - amount : amount - dep;
+      const withinAmountBand = diff * 100n <= dep * 15n;
+      const veryRecent = nowMs - ts <= 4 * 60 * 60 * 1000;
+      return withinAmountBand || veryRecent;
+    });
+
+    if (recentSimilarDeposit) {
+      hints.push({
+        id: "timing-round-trip",
+        severity: "caution",
+        category: "timing",
+        title: "Quick deposit-to-withdraw round trip",
+        detail:
+          "Unshielding shortly after a recent deposit narrows the pool anonymity window. Waiting longer between Shield and Unshield reduces timing correlation.",
+      });
+    }
+
+    // 4. Split-batch hint when unshielding across multiple notes or exceeding largest common bucket
+    const spendableNotes = input.notes.filter(
+      (n) => n.symbol.toUpperCase() === sym && n.lockState === "spendable"
+    );
+    const largestSingleNote = spendableNotes.reduce(
+      (max, n) => {
+        const v = parseUnitsBigInt(n.amountUnits);
+        return v > max ? v : max;
+      },
+      0n
+    );
+    const largestBucket = matchingSymbolBuckets.reduce(
+      (max, b) => {
+        const v = parseUnitsBigInt(b.amountUnits);
+        return v > max ? v : max;
+      },
+      0n
+    );
+
+    const needsMultiNoteConsolidation =
+      spendableNotes.length > 1 && largestSingleNote > 0n && amount > largestSingleNote;
+    const exceedsCommonBucket = largestBucket > 0n && amount > largestBucket;
+
+    if (needsMultiNoteConsolidation || exceedsCommonBucket) {
+      hints.push({
+        id: "split-batch",
+        severity: "info",
+        category: "split",
+        title: "Consider splitting into smaller exits",
+        detail: needsMultiNoteConsolidation
+          ? "This withdrawal combines multiple shielded notes at once. Splitting into standard-sized withdrawals spaced over time avoids linking separate deposits."
+          : "This amount is larger than the most populated pool buckets. Splitting across common denominations over time preserves a larger anonymity set.",
+      });
+    }
+  }
+
+  return hints;
+}
+
+// ---------------------------------------------------------------------------
+// Redacted-by-Default CSV / JSON Export + Formula-Injection Neutralization
+// ---------------------------------------------------------------------------
+
+/**
+ * Neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`,
+ * including after leading spaces) before RFC 4180 CSV quoting.
+ */
+export function neutralizeCsvCell(raw: string): string {
+  const trimmedStart = raw.replace(/^ +/, "");
+  const first = trimmedStart.charAt(0);
+  const dangerous =
+    first === "=" ||
+    first === "+" ||
+    first === "-" ||
+    first === "@" ||
+    first === "\t" ||
+    first === "\r";
+  const safe = dangerous ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function buildActivityCsv(
+  entries: ShieldedActivityEntryDto[],
+  includeUnredacted = false
+): string {
+  const header =
+    "timestamp,kind,symbol,amount_units,decimals,fee_units,status,block_number,counterparty,tx_hash,memo";
+  const rows = entries.map((entry) => {
+    const counterparty = includeUnredacted
+      ? entry.counterparty ?? ""
+      : entry.counterparty
+        ? "[REDACTED]"
+        : "";
+    const txHash = includeUnredacted
+      ? entry.txHash ?? ""
+      : entry.txHash
+        ? "[REDACTED]"
+        : "";
+    const memo = includeUnredacted
+      ? entry.memo ?? ""
+      : entry.memo
+        ? "[REDACTED]"
+        : "";
+    return [
+      neutralizeCsvCell(entry.timestamp),
+      neutralizeCsvCell(entry.kind),
+      neutralizeCsvCell(entry.symbol),
+      neutralizeCsvCell(entry.amountUnits),
+      neutralizeCsvCell(String(entry.decimals)),
+      neutralizeCsvCell(entry.feeUnits ?? ""),
+      neutralizeCsvCell(entry.status),
+      neutralizeCsvCell(entry.blockNumber !== null ? String(entry.blockNumber) : ""),
+      neutralizeCsvCell(counterparty),
+      neutralizeCsvCell(txHash),
+      neutralizeCsvCell(memo),
+    ].join(",");
+  });
+  return `${[header, ...rows].join("\n")}\n`;
+}
+
+export function buildActivityReceiptJson(
+  entries: ShieldedActivityEntryDto[],
+  includeUnredacted = false
+): string {
+  const sanitized = entries.map((entry) =>
+    includeUnredacted
+      ? entry
+      : {
+          ...entry,
+          counterparty: entry.counterparty ? "[REDACTED]" : null,
+          txHash: entry.txHash ? "[REDACTED]" : null,
+          memo: entry.memo ? "[REDACTED]" : null,
+        }
+  );
+  return JSON.stringify(
+    {
+      schema: "regents-cloak.shielded-wallet-receipt.v1",
+      redacted: !includeUnredacted,
+      exportedAt: new Date().toISOString(),
+      entries: sanitized,
+    },
+    null,
+    2
+  );
+}

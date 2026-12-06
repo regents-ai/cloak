@@ -3818,9 +3818,11 @@ dependencies = [
 name = "regents-cloak"
 version = "0.6.4"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "cloak-core",
  "cloak-door",
+ "hex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3839,6 +3841,7 @@ dependencies = [
  "uuid",
  "windows",
  "windows-sys 0.59.0",
+ "zeroize",
 ]
 
 [[package]]

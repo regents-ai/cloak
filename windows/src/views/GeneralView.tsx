@@ -23,6 +23,7 @@ import { cloakIpc } from "../lib/ipc";
 import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
 import { LocalMemoryModal } from "../components/LocalMemoryModal";
 import { ProjectsModal } from "../components/ProjectsModal";
+import type { ShieldedWalletDevStatusDto } from "../types/shieldedWallet";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
 
@@ -46,6 +47,8 @@ interface GeneralViewProps {
   /** The tray's Check for Updates… asked for a check. */
   checkUpdates: boolean;
   onUpdatesChecked: () => void;
+  shieldedDev?: ShieldedWalletDevStatusDto | null;
+  onToggleShieldedDev?: (enabled: boolean) => Promise<void>;
 }
 
 export function GeneralView({
@@ -67,6 +70,8 @@ export function GeneralView({
   onAnnounce,
   checkUpdates,
   onUpdatesChecked,
+  shieldedDev,
+  onToggleShieldedDev,
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
@@ -484,6 +489,35 @@ export function GeneralView({
         </div>
       </section>
       <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} />
+
+      {shieldedDev?.devToggleAvailable && onToggleShieldedDev && (
+        <section aria-labelledby="dev-preview-heading" className="cloak-card">
+          <div className="flex items-center justify-between gap-4 px-4 py-4">
+            <div>
+              <h2 id="dev-preview-heading" className="text-[14px] font-semibold">
+                Developer preview
+              </h2>
+              <label
+                htmlFor="shielded-wallet-dev-switch"
+                className="mt-1 text-[13.5px] font-medium block"
+              >
+                Shielded Wallet (CLOAK_SHIELDED_WALLET_DEV)
+              </label>
+              <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                Dev-gated RAILGUN shielded wallet powered by the shared{" "}
+                <code className="font-mono-cloak">cloak-wallet</code> engine. Hidden in
+                release builds until Phase 1 audit closes.
+              </p>
+            </div>
+            <Switch
+              id="shielded-wallet-dev-switch"
+              label="Enable Shielded Wallet dev preview"
+              checked={shieldedDev.enabled}
+              onChange={(next) => void onToggleShieldedDev(next)}
+            />
+          </div>
+        </section>
+      )}
 
       <section aria-labelledby="about-heading" className="cloak-card">
         <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">

@@ -3,6 +3,7 @@ import {
   BookOpen,
   Cloud,
   Cpu,
+  Lock,
   MessageSquare,
   Moon,
   AudioLines,
@@ -42,12 +43,24 @@ import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 import { WelcomeTour } from "./components/WelcomeTour";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
+import { shieldedWalletIpc } from "./lib/shieldedWalletIpc";
+import type { ShieldedWalletDevStatusDto } from "./types/shieldedWallet";
 
-type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "general";
+type NavSection =
+  | "chat"
+  | "apps"
+  | "local"
+  | "websites"
+  | "workspaceTools"
+  | "library"
+  | "cloud"
+  | "shieldedWallet"
+  | "general";
 
 const LibraryView = lazy(() => import("./views/LibraryView"));
 const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
 const WebsitesView = lazy(() => import("./views/WebsitesView"));
+const ShieldedWalletView = lazy(() => import("./views/ShieldedWalletView"));
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -93,6 +106,8 @@ function MainShell() {
   const [phase3Status, setPhase3Status] = useState<Phase3RuntimeStatusDto | null>(
     null
   );
+  const [shieldedDev, setShieldedDev] =
+    useState<ShieldedWalletDevStatusDto | null>(null);
   const [launchAtLogin, setLaunchAtLogin] = useState(true);
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
@@ -140,7 +155,7 @@ function MainShell() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [snap, detected, connected, recent, servers, folders, creds, p3] =
+    const [snap, detected, connected, recent, servers, folders, creds, p3, swDev] =
       await Promise.all([
         cloakIpc.getAppState(),
         cloakIpc.detectCodingTools(),
@@ -150,6 +165,7 @@ function MainShell() {
         cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
         cloakIpc.getProviderCredentialsStatus().catch(() => null),
         cloakIpc.getPhase3RuntimeStatus().catch(() => null),
+        shieldedWalletIpc.devStatus().catch(() => null),
       ]);
     setState(snap);
     setTools(detected);
@@ -159,6 +175,7 @@ function MainShell() {
     setRagFolders(folders);
     if (creds) setCredentialsStatus(creds);
     if (p3) setPhase3Status(p3);
+    if (swDev) setShieldedDev(swDev);
   }, []);
 
   // Once, on the first launch, as on the Mac (`RegentsCloakApp.swift:1055`). Decided while
@@ -252,13 +269,34 @@ function MainShell() {
   }, [theme]);
 
   useEffect(() => {
-    const label = NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak";
+    const label =
+      section === "shieldedWallet"
+        ? "Shielded Wallet"
+        : NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak";
     document.title = `${label} — Regents Cloak`;
   }, [section]);
+
+  const handleToggleShieldedWalletDev = async (enabled: boolean) => {
+    try {
+      const next = await shieldedWalletIpc.setDevEnabled(enabled);
+      setShieldedDev(next);
+      if (!next.enabled && section === "shieldedWallet") {
+        setSection("general");
+      }
+      announce(
+        next.enabled
+          ? "Shielded Wallet (Dev) enabled in sidebar"
+          : "Shielded Wallet (Dev) hidden"
+      );
+    } catch (err) {
+      announce(String(err));
+    }
+  };
 
   const handleSelectProfile = async (profile: SecurityProfile) => {
     const next = await cloakIpc.setSecurityProfile(profile);
     setState(next);
+    shieldedWalletIpc.devStatus().then(setShieldedDev, () => {});
     announce(`Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`);
   };
 
@@ -436,9 +474,15 @@ function MainShell() {
             </button>
           </div>
 
-          {/* 5 Primary Sections */}
+          {/* Primary Sections (+ dev-gated Shielded Wallet when enabled) */}
           <nav aria-label="Cloak sections" className="space-y-0.5">
-            {NAV_ITEMS.map((item) => {
+            {[
+              ...NAV_ITEMS.slice(0, 7),
+              ...(shieldedDev?.enabled
+                ? [{ id: "shieldedWallet" as const, label: "Shielded Wallet", icon: Lock }]
+                : []),
+              ...NAV_ITEMS.slice(7),
+            ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
               return (
@@ -577,6 +621,8 @@ function MainShell() {
             onAnnounce={announce}
             checkUpdates={checkUpdates}
             onUpdatesChecked={() => setCheckUpdates(false)}
+            shieldedDev={shieldedDev}
+            onToggleShieldedDev={handleToggleShieldedWalletDev}
           />
         )}
 
@@ -654,6 +700,16 @@ function MainShell() {
             onStateUpdated={setState}
             onAnnounce={announce}
           />
+        )}
+
+        {section === "shieldedWallet" && shieldedDev?.enabled && (
+          <Suspense fallback={<p role="status">Opening Shielded Wallet…</p>}>
+            <ShieldedWalletView
+              onOpenPrivateCloud={() => setSection("cloud")}
+              onOpenGeneral={() => setSection("general")}
+              onAnnounce={announce}
+            />
+          </Suspense>
         )}
 
         {section === "cloud" && (
