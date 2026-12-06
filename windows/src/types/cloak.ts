@@ -454,6 +454,17 @@ export interface ProviderCredentialsStatusDto {
   activeLocalServerUrl: string | null;
 }
 
+/** A Smart Private Cloud preset, which picks a cloud provider by its own order (the Mac's `SmartPrivatePreset`). */
+export type SmartPrivatePreset = "fast" | "coding" | "reasoning";
+
+/** One preset's cloud provider for Chat (the Mac's `SmartPrivateDecision`). */
+export interface SmartPrivateSuggestionDto {
+  preset: SmartPrivatePreset;
+  route: Exclude<DoorRoute, "local">;
+  /** The provider can answer now; otherwise it is the one to add funds or a key for. */
+  ready: boolean;
+}
+
 export interface NearAttestationResultDto {
   ok: boolean;
   model: string;

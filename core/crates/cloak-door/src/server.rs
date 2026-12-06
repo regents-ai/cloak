@@ -16,8 +16,8 @@ use chrono::Utc;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
-    PrivacyShieldError, RedactionMap, SpendDecision, SpendLedger, SpendPolicy, SpendQuote,
-    SpendSnapshot, generate_app_api_key,
+    PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendDecision, SpendLedger, SpendPolicy,
+    SpendQuote, SpendSnapshot, generate_app_api_key,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -305,6 +305,22 @@ impl DoorState {
         while guard.activity.len() > MAX_ACTIVITY_ENTRIES {
             guard.activity.pop_back();
         }
+    }
+
+    /// The cloud providers `preset` would send to now, in its order, of those
+    /// `ready` takes (`SmartPrivateRouter.plan`).
+    pub fn smart_private_plan(
+        &self,
+        preset: SmartPrivatePreset,
+        ready: impl Fn(DoorRoute) -> bool,
+    ) -> Vec<DoorRoute> {
+        let guard = self.inner.lock().unwrap();
+        guard.provider_health.plan(
+            preset,
+            guard.config.security_profile(),
+            ready,
+            Instant::now(),
+        )
     }
 
     /// A sent request's outcome on `route`, which Smart Private Cloud
@@ -794,12 +810,16 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
     } else {
         let primary = policy.route.unwrap_or(default_route);
         // Smart Private Cloud failover: the other cloud providers the profile
-        // allows, after the app's own routes (`autoFailoverRoutes`).
+        // allows, in the picked preset's order, after the app's own routes
+        // (`autoFailoverRoutes`).
         let failover = if guard.config.smart_auto_failover {
             let profile = guard.config.security_profile();
-            guard
-                .provider_health
-                .failover(primary, profile, Instant::now())
+            guard.provider_health.failover(
+                primary,
+                guard.config.smart_private_preset,
+                profile,
+                Instant::now(),
+            )
         } else {
             Vec::new()
         };

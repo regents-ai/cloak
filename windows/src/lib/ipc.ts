@@ -65,6 +65,8 @@ import type {
   ScrubPreviewResult,
   SecurityProfile,
   SentRequest,
+  SmartPrivatePreset,
+  SmartPrivateSuggestionDto,
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
@@ -1463,6 +1465,36 @@ class BrowserMockBackend {
     if (trimmed === "") throw new Error("Pick a model for a cloud provider.");
     this.state.chatModels = { ...this.state.chatModels, [route]: trimmed };
     return this.recompute();
+  }
+
+  /**
+   * As the back end does, with every provider healthy: NEAR and Venice with their keys, the
+   * funded Tempo wallet once Wallet Terms are accepted, and zkAPI with its VM running.
+   */
+  smartPrivateSuggestions(): SmartPrivateSuggestionDto[] {
+    const profile = this.state.securityProfile;
+    const ready: Record<CloudRoute, boolean> = {
+      near: this.credentialsStatus.hasNearKey,
+      venice: this.credentialsStatus.hasVeniceKey,
+      tempo:
+        this.state.walletTermsAccepted &&
+        this.credentialsStatus.senderSidecarAvailable &&
+        this.vaultWallets.some((w) => w.kind === "tempo"),
+      zkapi: this.phase3Status.zkapiReady,
+    };
+    const order: Record<SmartPrivatePreset, CloudRoute[]> = {
+      fast: ["near", "venice", "tempo", "zkapi"],
+      coding: ["near", "tempo", "venice", "zkapi"],
+      reasoning: ["zkapi", "near", "tempo", "venice"],
+    };
+    return (["coding", "reasoning", "fast"] as const).map((preset) => {
+      const first = order[preset].find((route) => ready[route] && routeAllowedInProfile(route, profile));
+      return {
+        preset,
+        route: first ?? (profile === "anonCloud" ? "zkapi" : preset === "reasoning" ? "near" : "venice"),
+        ready: first !== undefined,
+      };
+    });
   }
 
   detectCodingTools(): DetectedCodingTool[] {
@@ -3276,6 +3308,16 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_chat_model", { route, model })
       : Promise.resolve(mock.setChatModel(route, model)),
+
+  /** Each Smart Private Cloud preset's cloud provider for Chat, in the order Coding, Reasoning, Quick. */
+  smartPrivateSuggestions: (): Promise<SmartPrivateSuggestionDto[]> =>
+    isTauriRuntime()
+      ? invoke("smart_private_suggestions")
+      : Promise.resolve(mock.smartPrivateSuggestions()),
+
+  /** Saves the preset picked in Chat; connected apps fail over in its order, which the stand-in does not run. */
+  setSmartPrivatePreset: (preset: SmartPrivatePreset): Promise<void> =>
+    isTauriRuntime() ? invoke("set_smart_private_preset", { preset }) : Promise.resolve(),
 
   detectCodingTools: (): Promise<DetectedCodingTool[]> =>
     isTauriRuntime()

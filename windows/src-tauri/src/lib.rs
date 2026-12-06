@@ -75,11 +75,11 @@ use crate::contract::{
     DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
     GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
-    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto,
-    ProjectProfileDto, ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto,
-    RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto,
-    ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch,
-    SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
+    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto, ProjectProfileDto,
+    ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
+    RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
+    SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
+    SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
     VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto, VaultWalletDto,
     VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
     parse_network_id, takes_response_effort,
@@ -648,6 +648,81 @@ impl CloakRuntime {
             tor_socks_addr: tor_addr.map(|a| a.to_string()),
             active_local_server_url: active_local,
         })
+    }
+
+    /// The cloud providers that can answer now, as the Mac's
+    /// `privateCloudAvailability` (`Chat.swift:920`): NEAR and Venice with
+    /// their keys saved, Boundless once a read of its wallet shows a deposit
+    /// to pay from or enough for a new one, zkAPI with its MicroVM ready. The
+    /// wallet is read only where Wallet Balances reads it.
+    async fn ready_cloud_providers(&self) -> Result<Vec<cloak_core::DoorRoute>, AppError> {
+        let cfg = self.door_state.config();
+        let (has_near_key, has_venice_key, tempo_address) = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            (
+                guard.has_near_key(),
+                guard.has_venice_key(),
+                guard
+                    .wallet_address_for_kind(WalletKind::Tempo)
+                    .map(str::to_string),
+            )
+        };
+        let mut ready = Vec::new();
+        if has_near_key {
+            ready.push(cloak_core::DoorRoute::Near);
+        }
+        if has_venice_key {
+            ready.push(cloak_core::DoorRoute::Venice);
+        }
+        if let Some(address) = tempo_address
+            && cfg.security_profile().allows_token_inference()
+            && cfg.wallet_terms_accepted()
+            && let Ok(sender) = self.ensure_sender_client().await
+            && let Ok(wallet) = sender
+                .read_tempo_balance(&address, self.load_tempo_deposit())
+                .await
+            && (wallet.deposit_remaining_micro_usd > 0
+                || wallet.balance_micro_usd >= wallet.least_deposit_micro_usd)
+        {
+            ready.push(cloak_core::DoorRoute::Tempo);
+        }
+        if self.hyperv_supervisor.status().zkapi_ready {
+            ready.push(cloak_core::DoorRoute::Zkapi);
+        }
+        Ok(ready)
+    }
+
+    /// Each preset's cloud provider for Chat, in the Mac's order Coding,
+    /// Reasoning, Quick (`SmartPrivateRouter.resolve`, `ChatView.swift:3648`):
+    /// the first of its plan, or when none can answer, zkAPI under zkAPI only,
+    /// else NEAR for Reasoning and Venice for the others.
+    async fn smart_private_suggestions(&self) -> Result<Vec<SmartPrivateSuggestionDto>, AppError> {
+        let ready = self.ready_cloud_providers().await?;
+        let profile = self.door_state.config().security_profile();
+        Ok([
+            SmartPrivatePreset::Coding,
+            SmartPrivatePreset::Reasoning,
+            SmartPrivatePreset::Fast,
+        ]
+        .into_iter()
+        .map(|preset| {
+            let first = self
+                .door_state
+                .smart_private_plan(preset, |route| ready.contains(&route))
+                .first()
+                .copied();
+            let suggested = match (profile, preset) {
+                (cloak_core::SecurityProfile::AnonCloud, _) => cloak_core::DoorRoute::Zkapi,
+                (_, SmartPrivatePreset::Reasoning) => cloak_core::DoorRoute::Near,
+                _ => cloak_core::DoorRoute::Venice,
+            };
+            SmartPrivateSuggestionDto {
+                preset,
+                route: first.unwrap_or(suggested).into(),
+                ready: first.is_some(),
+            }
+        })
+        .collect())
     }
 
     pub fn list_rag_folders_internal(&self) -> Result<Vec<RagFolderDto>, AppError> {
@@ -2407,6 +2482,28 @@ async fn mark_welcomed(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Each Smart Private Cloud preset's cloud provider for Chat, in the Mac's
+/// order Coding, Reasoning, Quick.
+#[tauri::command]
+async fn smart_private_suggestions(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<SmartPrivateSuggestionDto>, AppError> {
+    runtime.smart_private_suggestions().await
+}
+
+/// Saves the Smart Private Cloud preset picked in Chat, whose order connected
+/// apps fail over in (the Mac's `applySmartPrivate`).
+#[tauri::command]
+async fn set_smart_private_preset(
+    preset: SmartPrivatePreset,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let updated_cfg = runtime
+        .door_state
+        .update_config(|cfg| cfg.smart_private_preset = preset);
+    runtime.save_config_and_sync(&updated_cfg)
 }
 
 /// Saves the model picked in Chat for one cloud provider, so new chats start on it.
@@ -6157,6 +6254,8 @@ pub fn run() {
             trust_proofs::export_trust_receipt_bundle,
             trust_proofs::verify_trust_receipt_file,
             trust_proofs::send_expiry_test_alert,
+            smart_private_suggestions,
+            set_smart_private_preset,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Regents Cloak");
