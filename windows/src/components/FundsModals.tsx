@@ -115,17 +115,6 @@ export function WalletQrModal({
 // Row 71: Private Key Reveal & Export Modal (60s auto-clear clipboard)
 // ---------------------------------------------------------------------------
 
-/** The clipboard clear after a key is copied. It outlives the window, as the Mac's does. */
-let keyClear: number | null = null;
-
-function clearCopiedKeyLater(onAnnounce: (msg: string) => void) {
-  if (keyClear !== null) window.clearTimeout(keyClear);
-  keyClear = window.setTimeout(() => {
-    keyClear = null;
-    cloakIpc.clearClipboard().catch(() => onAnnounce("Couldn't clear the clipboard. Copy something else to replace the key."));
-  }, 60_000);
-}
-
 export function PrivateKeyRevealModal({
   wallet,
   onAnnounce,
@@ -153,14 +142,15 @@ export function PrivateKeyRevealModal({
     onClose();
   };
 
-  // Windows Hello confirms the person before the key is read (`ExportPrivateKeyButton`).
+  // Windows Hello confirms the person before the key is read; a cancel shows
+  // nothing (`ExportPrivateKeyButton`).
   const handleReveal = async () => {
     if (!wallet) return;
     setBusy(true);
     setError(null);
     try {
       const res = await cloakIpc.revealWalletPrivateKey(wallet.id);
-      setRevealedKey(res.privateKeyHex);
+      if (res) setRevealedKey(res.privateKeyHex);
     } catch (err) {
       setError(fundsErrorText(err));
     } finally {
@@ -168,13 +158,13 @@ export function PrivateKeyRevealModal({
     }
   };
 
+  // Cloak clears the copy after 60 seconds if the clipboard still holds it.
   const handleCopy = async () => {
     if (!revealedKey) return;
     try {
-      await navigator.clipboard.writeText(revealedKey);
+      await cloakIpc.copyPrivateKey(revealedKey);
       setCopied(true);
       onAnnounce("Private key copied. The clipboard clears in 60 seconds.");
-      clearCopiedKeyLater(onAnnounce);
     } catch {
       setError("Couldn't copy the key. Select it and copy it by hand.");
     }

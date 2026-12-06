@@ -3122,11 +3122,11 @@ class BrowserMockBackend {
     return this.recompute();
   }
 
-  revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto {
+  revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto | null {
     if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
-    // Stands in for the Windows Hello prompt.
+    // Stands in for the Windows Hello prompt; a cancel shows nothing.
     if (!window.confirm("Windows Hello\n\nConfirm it's you to show this wallet's private key.")) {
-      throw new Error("Windows Hello was cancelled, so the key stays hidden.");
+      return null;
     }
     const wallet = this.vaultWallets.find((w) => w.id === walletId);
     if (!wallet) throw new Error("Wallet not found.");
@@ -4124,6 +4124,11 @@ export const cloakIpc = {
   clearClipboard: (): Promise<void> =>
     isTauriRuntime() ? invoke("clear_clipboard") : Promise.resolve(),
 
+  copyPrivateKey: (privateKeyHex: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("copy_private_key", { privateKeyHex })
+      : navigator.clipboard.writeText(privateKeyHex),
+
   onClipboardSecretDetected: async (
     handler: (alert: ClipboardSecretAlertDto) => void
   ): Promise<UnlistenFn> => {
@@ -4176,7 +4181,7 @@ export const cloakIpc = {
   acceptWalletTerms: (): Promise<AppStateSnapshot> =>
     isTauriRuntime() ? invoke("accept_wallet_terms") : Promise.resolve(mock.acceptWalletTerms()),
 
-  revealWalletPrivateKey: (walletId: string): Promise<RevealedPrivateKeyDto> =>
+  revealWalletPrivateKey: (walletId: string): Promise<RevealedPrivateKeyDto | null> =>
     isTauriRuntime()
       ? invoke("reveal_wallet_private_key", { walletId })
       : Promise.resolve(mock.revealWalletPrivateKey(walletId)),

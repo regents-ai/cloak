@@ -6061,6 +6061,7 @@ pub fn run() {
             near_traces::open_near_traces_folder,
             clipboard_guard::scrub_clipboard_secrets,
             clipboard_guard::clear_clipboard,
+            clipboard_guard::copy_private_key,
             cover_traffic::get_cover_log,
             cover_traffic::clear_cover_log,
             session_log::read_session_log,
