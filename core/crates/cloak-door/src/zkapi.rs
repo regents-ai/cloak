@@ -1264,12 +1264,12 @@ mod tests {
         .to_string()
     }
 
+    /// Each call the fake payer was sent: method, path and body.
+    type Calls = Arc<Mutex<Vec<(String, String, String)>>>;
+
     /// A fake payer answering every route with real-shaped bodies, and the
     /// calls it was sent, in order.
-    fn spawn_wallet_payer(
-        funding_phase: &'static str,
-        withdrawal_phase: &'static str,
-    ) -> (SocketAddr, Arc<Mutex<Vec<(String, String, String)>>>) {
+    fn spawn_wallet_payer(funding_phase: &'static str, withdrawal_phase: &'static str) -> (SocketAddr, Calls) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&calls);
         let addr = spawn_mock_pay_server(move |kind, payload, stream| {
