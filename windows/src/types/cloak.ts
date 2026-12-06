@@ -266,9 +266,10 @@ export interface ScrubPreviewResult {
   entityCount: number;
 }
 
-export type ChatAttachmentKind = "text" | "pdf" | "document" | "image";
+/** `audio` and `video` carry a recording's transcript, a video's from its sound track. */
+export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";
 
-/** A file or image attached to a Chat message, read strictly on this PC. Its contents go only to a Local AI chat. */
+/** A file, image or recording attached to a Chat message, read strictly on this PC. Its contents go only to a Local AI chat. */
 export interface ChatAttachment {
   name: string;
   text: string;

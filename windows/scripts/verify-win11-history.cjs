@@ -454,6 +454,37 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
         "A scanned PDF on a PC with no text reader was not refused with the reason: " + JSON.stringify(scannedOutcome));
       proof.checks.push("This PC has no Windows text reader for its languages: a photo stayed a photo and a scanned PDF was refused with that reason. Reading words in pictures is not proven on this PC.");
     }
+
+    // A recording is transcribed on this PC by Windows' own media decoder and Windows Speech, or refused with the reason.
+    const spoken = await getPage().evaluate(
+      async text => Array.from(new Uint8Array(await window.__TAURI_INTERNALS__.invoke("synthesize_speech", { text }))),
+      "The lighthouse keeper counts seven ships tonight.");
+    files.spoken = path.join(attachDir, "spoken.wav");
+    await fs.writeFile(files.spoken, Buffer.from(spoken));
+    const listening = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.Speech",
+      "$english = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'en' }",
+      "$decoder = Test-Path (Join-Path $env:windir 'System32\\mfplat.dll')",
+      "if (-not $english) { 'none' } elseif (-not $decoder) { 'undecoded' } else { 'speech' }",
+    ].join("; ");
+    const canHear = (await runProcess("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", listening])).stdout.trim();
+    const heard = await attach(files.spoken).catch(error => String(error));
+    if (canHear === "speech") {
+      assert.equal(heard.kind, "audio", "A recording was not transcribed: " + JSON.stringify(heard));
+      assert.match(heard.detail, /^\d+s · Transcript$/, "A transcribed recording did not show its length: " + heard.detail);
+      assert.ok(heard.text.startsWith("Audio transcript: spoken.wav (") && heard.text.includes("Windows Speech"),
+        "A transcript did not open with what it is: " + heard.text);
+      assert.match(heard.text, /\n\n\[00:0\d\] \S/, "A transcript's lines did not carry their times: " + heard.text);
+      proof.transcript = heard.text;
+      proof.checks.push("Windows' own media decoder and Windows Speech transcribed a recording on this PC, each line with its time.");
+    } else {
+      const why = canHear === "none" ? /Windows has no English speech recognition on this PC/ : /Windows couldn't (read its sound|tell how long it is)/;
+      assert.match(String(heard), why, "A recording this PC cannot transcribe was not refused with the reason: " + JSON.stringify(heard));
+      proof.checks.push(canHear === "none"
+        ? "This PC has no English speech reader: a recording was refused with that reason. Transcribing recordings is not proven on this PC."
+        : "This PC has no Windows media decoder: a recording was refused with that reason. Transcribing recordings is not proven on this PC.");
+    }
     for (const file of Object.values(files)) await fs.unlink(file);
     await fs.rmdir(attachDir);
 

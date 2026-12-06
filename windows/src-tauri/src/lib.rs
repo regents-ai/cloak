@@ -24,6 +24,7 @@ mod workspace_media;
 mod read_aloud;
 mod attachments;
 pub mod contract;
+mod media_transcript;
 mod picture_text;
 mod trust_proofs;
 mod websites;

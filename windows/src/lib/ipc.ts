@@ -186,11 +186,20 @@ export async function openVaultDialog(): Promise<string | null> {
   return null;
 }
 
-/** The notes and photo the browser preview attaches. */
+/** The notes, photo and recording the browser preview attaches. */
 const PREVIEW_ATTACHMENT_PATHS = [
   "C:\\Users\\Preview\\Documents\\meeting-notes.md",
   "C:\\Users\\Preview\\Pictures\\whiteboard.png",
+  "C:\\Users\\Preview\\Music\\standup.m4a",
 ];
+
+/** Recordings Chat transcribes on this PC, a video's from its sound track (`attachments.rs`). */
+export const RECORDING_EXTENSIONS = ["m4a", "mp3", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v"];
+
+/** Whether the file at `path` is a recording Chat transcribes. */
+export function isRecording(path: string): boolean {
+  return RECORDING_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
+}
 
 /** Files picked to attach to a Chat message; none when the picker is cancelled. */
 export async function pickAttachmentFiles(): Promise<string[]> {
@@ -207,6 +216,7 @@ export async function pickAttachmentFiles(): Promise<string[]> {
           "rs", "ts", "tsx", "js", "jsx", "py", "swift", "go", "java", "c", "cpp", "h",
           "pdf", "docx", "odt", "rtf",
           "png", "jpg", "jpeg", "webp", "gif", "bmp",
+          ...RECORDING_EXTENSIONS,
         ],
       },
       { name: "All files", extensions: ["*"] },
@@ -1237,9 +1247,9 @@ class BrowserMockBackend {
     this.composeListeners.forEach((cb) => cb(text));
   }
 
-  /** Sample notes, or a photo with the text Windows read in it, standing in for a file read on this PC. */
+  /** Sample notes, a photo with the text Windows read in it, or a transcript, standing in for a file read on this PC. */
   async readChatAttachment(path: string): Promise<ChatAttachment> {
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await new Promise((resolve) => setTimeout(resolve, isRecording(path) ? 1500 : 150));
     const name = path.split(/[\\/]/).pop() ?? path;
     const ext = name.split(".").pop()?.toLowerCase() ?? "";
     if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
@@ -1260,6 +1270,19 @@ class BrowserMockBackend {
         truncated: false,
         kind: "pdf",
         detail: "1 page",
+      };
+    }
+    if (isRecording(name)) {
+      const video = ["mp4", "mov", "m4v"].includes(ext);
+      const heading = video
+        ? "Video audio-track transcript: " + name + " (2m 5s, en-US, Windows Speech, audio track transcription only; no translation or speaker labels)"
+        : "Audio transcript: " + name + " (2m 5s, en-US, Windows Speech, transcription only; no translation or speaker labels)";
+      return {
+        name,
+        text: `${heading}\n\n[00:02] Sample words heard in this recording on this PC.\n[01:14] The Windows build ships on Friday.`,
+        truncated: false,
+        kind: video ? "video" : "audio",
+        detail: video ? "2m 5s · Audio track" : "2m 5s · Transcript",
       };
     }
     if (["docx", "odt", "rtf"].includes(ext)) {

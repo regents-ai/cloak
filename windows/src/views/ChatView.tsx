@@ -69,7 +69,7 @@ import {
   type TokenCounts,
   type VenicePays,
 } from "../types/cloak";
-import { cloakIpc, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
+import { cloakIpc, isRecording, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import { useDictation } from "../lib/voiceCapture";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
@@ -169,6 +169,8 @@ const ROUTE_OFF = "Off under Allowed connections in General.";
 const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
 /** A message sent with no words, and only photos with no text in them, asks for this (`Chat.swift:1489`). */
 const IMAGES_ONLY_PROMPT = "Describe what you see in the attached image.";
+/** A message sent with no words, and only recordings, asks for this (`Chat.swift:1505`). */
+const RECORDINGS_ONLY_PROMPT = "Summarize the attached transcript and list key takeaways.";
 
 function localModelSupportsVision(
   modelName: string,
@@ -708,8 +710,9 @@ export function ChatView({
   if (drafts.key !== draftKey) setDrafts({ key: draftKey, files: [], notice: null });
   const draftFiles = drafts.files;
   const draftNotice = drafts.notice;
-  /** Files being read on this PC. */
+  /** Files being read on this PC, and the recordings among them being transcribed. */
   const [attaching, setAttaching] = useState(0);
+  const [attachingRecordings, setAttachingRecordings] = useState(0);
   /** Files are being dragged over the message box. */
   const [dropping, setDropping] = useState(false);
   /** Projects modal & exported NEAR trace ids (`ProjectProfile.swift`, `NearTraces.swift`). */
@@ -1170,11 +1173,14 @@ export function ChatView({
   const attachFiles = async (paths: string[]) => {
     if (paths.length === 0) return;
     const key = draftKey;
+    const recordings = paths.filter(isRecording).length;
     setAttaching((n) => n + 1);
+    setAttachingRecordings((n) => n + recordings);
     const read = await Promise.allSettled(
       paths.map(async (path) => photoForLocalModel(await cloakIpc.readChatAttachment(path))),
     );
     setAttaching((n) => n - 1);
+    setAttachingRecordings((n) => n - recordings);
     onAttached(
       key,
       read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])),
@@ -1718,11 +1724,14 @@ export function ChatView({
     cancelDictation();
     const files = draftFiles;
     if (visionBlocked) return null;
-    const defaultPrompt = files.every((f) => f.kind === "image" && !f.text)
-      ? IMAGES_ONLY_PROMPT
-      : ATTACHMENTS_ONLY_PROMPT;
+    const defaultPrompt = files.every((f) => f.kind === "audio" || f.kind === "video")
+      ? RECORDINGS_ONLY_PROMPT
+      : files.every((f) => f.kind === "image" && !f.text)
+        ? IMAGES_ONLY_PROMPT
+        : ATTACHMENTS_ONLY_PROMPT;
     const trimmed = prompt.trim() || (files.length > 0 ? defaultPrompt : "");
-    if (!trimmed || sending || history.busy) return null;
+    // A message waits for its files, as on the Mac (`Chat.swift:628`): sent sooner, it would go without them.
+    if (!trimmed || sending || history.busy || attaching > 0) return null;
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
@@ -2724,7 +2733,7 @@ export function ChatView({
                     <button
                       type="button"
                       onClick={() => void pickFiles()}
-                      title="Attach text, PDF, DOCX, ODT, RTF, or photo files (or drop them here)."
+                      title="Attach text, PDF, DOCX, ODT, RTF, photo, audio or video files (or drop them here)."
                       className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
                       style={{
                         background: "var(--bg-card-subtle)",
@@ -2733,7 +2742,7 @@ export function ChatView({
                       }}
                     >
                       <Paperclip aria-hidden="true" className="h-3.5 w-3.5" />
-                      {attaching > 0 ? "Reading…" : "Attach"}
+                      {attachingRecordings > 0 ? "Transcribing…" : attaching > 0 ? "Reading…" : "Attach"}
                     </button>
                   )}
                   <button
@@ -2861,7 +2870,7 @@ export function ChatView({
                   ) : (
                     <button
                       type="submit"
-                      disabled={sending || history.busy || visionBlocked || (!prompt.trim() && draftFiles.length === 0)}
+                      disabled={sending || history.busy || attaching > 0 || visionBlocked || (!prompt.trim() && draftFiles.length === 0)}
                       className="cloak-btn-primary inline-flex items-center gap-1.5"
                     >
                       <Send aria-hidden="true" className="h-3.5 w-3.5" />
