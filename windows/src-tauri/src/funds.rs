@@ -460,10 +460,8 @@ fn wallet_stop(failure: DoorFailure, asset: &str, via_tor: bool, moves_money: bo
         // Cloak's own checks, already in plain words.
         "invalid_request_error" => return AppError::InvalidInput(failure.message),
         "insufficient_funds" => format!("Not enough funds. Add {asset} to the wallet, then try again."),
-        "wallet_refused" => "Wallet declined. The provider declined this wallet.".to_string(),
-        "model_unavailable" => {
-            "Model unavailable. This model can't be used now. Pick another in Chat.".to_string()
-        }
+        "wallet_refused" => "The provider declined this wallet.".to_string(),
+        "model_unavailable" => "This model can't be used now. Pick another in Chat.".to_string(),
         "tor_down" if via_tor => "Tor couldn't reach the network (slow or dropped Tor circuit). Try again for a fresh Tor exit.".to_string(),
         "tor_down" => "Couldn't reach the network. Check your internet connection and try again.".to_string(),
         "tor_exit_blocked" if via_tor => "The provider's firewall blocked this Tor exit node. Try again to switch to a fresh Tor circuit.".to_string(),

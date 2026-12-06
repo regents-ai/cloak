@@ -719,28 +719,22 @@ export function PrivateCloudView({
             </div>
           )}
 
-          {balances?.isLowBalance && (
-            <p
-              className="flex items-center gap-1.5 text-[12px]"
-              style={{ color: "var(--status-amber)" }}
-            >
-              <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                Running low — consider topping up $5–$20 on your preferred chain.
-              </span>
-            </p>
-          )}
-          {!balances?.isLowBalance && balances?.exceedsBetaGuidance && (
-            <p
-              className="flex items-center gap-1.5 text-[12px]"
-              style={{ color: "var(--status-amber)" }}
-            >
-              <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                Beta reminder: keep cloud wallet balances small ($5–$20) and keep an encrypted .cloakvault backup.
-              </span>
-            </p>
-          )}
+          <p
+            className="flex min-h-[18px] items-center gap-1.5 text-[12px]"
+            style={{ color: "var(--status-amber)" }}
+          >
+            {balances?.isLowBalance ? (
+              <>
+                <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span>Running low. Add $5 to $20 to the wallet your chats use.</span>
+              </>
+            ) : balances?.exceedsBetaGuidance ? (
+              <>
+                <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span>Beta: keep wallet balances small ($5 to $20) and keep an encrypted wallet backup.</span>
+              </>
+            ) : null}
+          </p>
         </section>
       )}
 
@@ -1397,7 +1391,7 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="Boundless"
-        rail="Tempo USDC.e · MPP pay-per-prompt"
+        rail="Tempo USDC.e · pay per prompt"
         summary="Pays per prompt in USDC.e on Tempo, with gas paid in USDC.e too. Cloak builds each payment on this PC and signs only those payments."
         status={
           creds?.senderSidecarAvailable ? (
@@ -1566,7 +1560,7 @@ export function PrivateCloudView({
                       <span className="text-[13px] font-semibold">{w.label}</span>
                       <StatusPill tone="neutral">{meta.label}</StatusPill>
                       <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                        {meta.rail}
+                        {meta.asset}
                       </span>
                     </div>
                     <p className="font-mono-cloak text-[12px] truncate" style={{ color: "var(--text-secondary)" }}>
@@ -1580,7 +1574,7 @@ export function PrivateCloudView({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setQrTarget({ title: w.label, address: w.address, assetHint: meta.rail })}
+                      onClick={() => setQrTarget({ title: w.label, address: w.address, assetHint: meta.asset })}
                       aria-label={`Show QR code for ${w.label}`}
                       title="Show QR code"
                       className="cloak-btn-secondary inline-flex items-center gap-1"
@@ -1702,7 +1696,7 @@ export function PrivateCloudView({
             >
               {(["venice", "tempo", "arc", "zkapi"] as VaultWalletKind[]).map((kind) => (
                 <option key={kind} value={kind}>
-                  {VAULT_WALLET_KIND_META[kind].label} — {VAULT_WALLET_KIND_META[kind].rail}
+                  {VAULT_WALLET_KIND_META[kind].label} · {VAULT_WALLET_KIND_META[kind].asset}
                 </option>
               ))}
             </select>

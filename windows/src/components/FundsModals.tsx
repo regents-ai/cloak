@@ -45,14 +45,8 @@ export function WalletQrModal({
   onClose: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  const qr = useMemo(() => {
-    if (!open || !address) return null;
-    try {
-      return generateQrMatrix(address);
-    } catch {
-      return null;
-    }
-  }, [open, address]);
+  // A wallet address is 42 bytes, well inside the 106 bytes a QR here can hold.
+  const qr = useMemo(() => (open && address ? generateQrMatrix(address) : null), [open, address]);
 
   const copy = async () => {
     try {
@@ -100,7 +94,7 @@ export function WalletQrModal({
         </div>
 
         <p className="text-[11.5px]" style={{ color: "var(--status-amber)" }}>
-          Send only {assetHint} to this address. Sending assets on another network may lose funds.
+          Send only {assetHint} to this address. Other assets can't be recovered.
         </p>
 
         <div className="flex justify-end gap-2">
@@ -881,7 +875,7 @@ export function ZkApiFundsSection({
             </p>
             <button
               type="button"
-              onClick={() => onShowQr("zkAPI ETH Wallet", wallet.funding.address, "Ethereum Mainnet ETH")}
+              onClick={() => onShowQr("ETH Wallet", wallet.funding.address, "ETH on Ethereum Mainnet")}
               className="cloak-btn-secondary inline-flex items-center gap-1"
             >
               <QrCode aria-hidden="true" className="h-3.5 w-3.5" />

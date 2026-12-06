@@ -505,12 +505,12 @@ export interface VaultImportResultDto {
 
 export const VAULT_WALLET_KIND_META: Record<
   VaultWalletKind,
-  { label: string; rail: string }
+  { label: string; asset: string }
 > = {
-  tempo: { label: "Tempo", rail: "Boundless Tempo USDC.e" },
-  venice: { label: "Venice", rail: "Base USDC (x402 gasless)" },
-  arc: { label: "Arc", rail: "Arc Mainnet USDC bridge" },
-  zkapi: { label: "zkAPI", rail: "Ethereum Mainnet ETH (ZK)" },
+  tempo: { label: "Tempo", asset: "USDC.e on Tempo" },
+  venice: { label: "Venice", asset: "USDC on Base" },
+  arc: { label: "Arc", asset: "USDC on Arc Mainnet" },
+  zkapi: { label: "zkAPI", asset: "ETH on Ethereum Mainnet" },
 };
 
 // ---------------------------------------------------------------------------
