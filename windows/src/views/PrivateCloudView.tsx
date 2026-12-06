@@ -25,6 +25,7 @@ import {
   STOP_REASON_META,
   VAULT_WALLET_KIND_META,
   dollarsToCents,
+  firstStop,
   formatMicroUsd,
   formatRelativeTime,
   type AppStateSnapshot,
@@ -524,6 +525,7 @@ export function PrivateCloudView({
       ? balances.totalEthText
       : null;
 
+  const cloudStop = phase3Status ? firstStop(phase3Status) : null;
   const torReason = phase3Status?.torReason ? STOP_REASON_META[phase3Status.torReason] : null;
   const vmReason = phase3Status?.vmReason ? STOP_REASON_META[phase3Status.vmReason] : null;
   const torWords = torReason
@@ -1257,7 +1259,8 @@ export function PrivateCloudView({
 
             <button
               type="button"
-              disabled={torBusy || profile === "localOnly"}
+              // A missing part stops every start, so the words beside say what to do (`Fix.startStops`).
+              disabled={torBusy || profile === "localOnly" || (torReason !== null && !torReason.startAgain)}
               onClick={() => void handleToggleTor()}
               className={
                 phase3Status?.torState === "running"
@@ -1273,7 +1276,7 @@ export function PrivateCloudView({
               ) : (
                 <>
                   <Play aria-hidden="true" className="h-3 w-3" />
-                  {torBusy ? "Starting…" : "Start Tor"}
+                  {torBusy ? "Starting…" : torReason?.startAgain ? "Start Again" : "Start Tor"}
                 </>
               )}
             </button>
@@ -1380,7 +1383,7 @@ export function PrivateCloudView({
               ) : (
                 <>
                   <Play aria-hidden="true" className="h-3 w-3" />
-                  {vmBusy ? "Starting…" : "Start Sealed VM"}
+                  {vmBusy ? "Starting…" : vmReason?.startAgain ? "Start Again" : "Start Sealed VM"}
                 </>
               )}
             </button>
@@ -1444,6 +1447,9 @@ export function PrivateCloudView({
         {termsAccepted && profile !== "localOnly" && (
           <ZkApiFundsSection
             vmRunning={phase3Status?.vmState === "running"}
+            stopReason={cloudStop?.reason ?? null}
+            starting={cloudStop?.part === "tor" ? torBusy : vmBusy}
+            onStartAgain={() => void (cloudStop?.part === "tor" ? handleToggleTor() : handleToggleVm())}
             onBalancesChanged={refreshBalances}
             onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })}
             onAnnounce={onAnnounce}

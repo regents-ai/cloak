@@ -760,29 +760,45 @@ export interface StartupCheck {
 /**
  * Each stop in the Mac's words with Mac changed to PC (`Status.swift`). A PC has no
  * Keychain to unlock, so the Sealed VM's remedy keeps only its memory advice.
+ * `startAgain` is the Mac's `Fix.start` (`Fix.swift`): a missing part has no fix.
  */
-export const STOP_REASON_META: Record<StopReason, { title: string; remedy: string }> = {
+export const STOP_REASON_META: Record<StopReason, { title: string; remedy: string; startAgain: boolean }> = {
   partMissing: {
     title: "Part of Cloak is missing.",
     remedy: "A file Cloak needs may have been moved or deleted. Reinstall Cloak.",
+    startAgain: false,
   },
   torUnavailable: {
     title: "Couldn't connect to Tor.",
     remedy: "The internet may be down, or this network may block Tor. Check your connection, then start again.",
+    startAgain: true,
   },
   torStopped: {
     title: "Tor stopped.",
     remedy: "It may have quit unexpectedly, or been closed by another app. Start again.",
+    startAgain: true,
   },
   guestFailed: {
     title: "The workspace stopped.",
     remedy: "This PC may be short of memory. Quit some apps, then start again.",
+    startAgain: true,
   },
   checkFailed: {
     title: "The startup check failed.",
     remedy: "The PC may have been too busy to finish it in time. Start again.",
+    startAgain: true,
   },
 };
+
+/** A part of Private Cloud that can stop. */
+export type StopPart = "tor" | "vm";
+
+/** The stop to name first: Tor's, then the Sealed VM's, since zkAPI reaches nothing without Tor. */
+export function firstStop(status: Phase3RuntimeStatusDto): { part: StopPart; reason: StopReason } | null {
+  if (status.torReason) return { part: "tor", reason: status.torReason };
+  if (status.vmReason) return { part: "vm", reason: status.vmReason };
+  return null;
+}
 
 export interface TripwirePromptEvent {
   id: string;

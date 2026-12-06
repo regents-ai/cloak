@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   SECURITY_PROFILE_META,
+  STOP_REASON_META,
   type ActivityEntryDto,
   type AppStateSnapshot,
   type ConnectedAppDto,
@@ -28,6 +29,7 @@ import {
   type ResponseEffort,
   type SecurityProfile,
   type SpendPolicyPatch,
+  type StopPart,
   type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
@@ -382,6 +384,20 @@ function MainShell() {
     }
   };
 
+  /** Chat's Start Again beside a stop (the Mac's `Fix.start`): starts the part that stopped. */
+  const handleStartAgain = async (part: StopPart) => {
+    try {
+      setPhase3Status(part === "tor" ? await cloakIpc.startTorDaemon() : await cloakIpc.startZkapiVm());
+      announce(part === "tor" ? "Tor started" : "Sealed VM started");
+    } catch (err) {
+      // A stop with a name shows beside its fix again; anything else is said as it came.
+      const refreshed = await cloakIpc.getPhase3RuntimeStatus();
+      setPhase3Status(refreshed);
+      const reason = part === "tor" ? refreshed.torReason : refreshed.vmReason;
+      announce(reason ? STOP_REASON_META[reason].title : String(err));
+    }
+  };
+
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     const shortcut = shortcutFor(e);
     // An open dialog keeps the keyboard; on Chat, Chat's own Ctrl+N starts the new chat.
@@ -662,6 +678,7 @@ function MainShell() {
             onOpenGeneral={() => setSection("general")}
             onOpenLocalModels={() => setSection("local")}
             onOpenPrivateCloud={() => setSection("cloud")}
+            onStartAgain={handleStartAgain}
             onAnnounce={announce}
             openRequest={chatRequest}
             onOpenRequestHandled={() => setChatRequest(null)}

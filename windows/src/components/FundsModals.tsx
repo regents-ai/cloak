@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, Eye, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import {
+  STOP_REASON_META,
   VAULT_WALLET_KIND_META,
   dollarsToCents,
   ethExact,
@@ -14,6 +15,7 @@ import {
   zkapiBand,
   zkapiConfirmBlock,
   zkapiQuoteDollars,
+  type StopReason,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
   type ZkApiQuote,
@@ -303,11 +305,18 @@ function sentNote(route: ZkApiRoute, transaction: string | null): string {
 
 export function ZkApiFundsSection({
   vmRunning,
+  stopReason,
+  starting,
+  onStartAgain,
   onBalancesChanged,
   onShowQr,
   onAnnounce,
 }: {
   vmRunning: boolean;
+  /** Why Tor or the Sealed VM stopped, named first; its fix sits beside it (the Mac's `StartRow`). */
+  stopReason: StopReason | null;
+  starting: boolean;
+  onStartAgain: () => void;
   onBalancesChanged: () => Promise<unknown>;
   onShowQr: (title: string, address: string, assetHint: string) => void;
   onAnnounce: (msg: string) => void;
@@ -328,6 +337,7 @@ export function ZkApiFundsSection({
   const [sendWrong, setSendWrong] = useState<string | null>(null);
   const [tiersOpen, setTiersOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const stopMeta = stopReason ? STOP_REASON_META[stopReason] : null;
 
   /** Drops a review or preview the read shows is already past (`Payer.pruneStaleReview`). */
   const prune = (next: ZkApiWalletStatusDto) => {
@@ -858,10 +868,22 @@ export function ZkApiFundsSection({
         </button>
       </div>
 
+      {/* Two lines kept free beside the fix, so the section keeps its height whatever it says. */}
       {!vmRunning && (
-        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          Start Tor and the Sealed VM to see this wallet.
-        </p>
+        <div className="flex h-9 items-center justify-between gap-3">
+          <p className="min-w-0 text-[12px] leading-4 line-clamp-2" style={{ color: "var(--text-secondary)" }}>
+            {stopMeta
+              ? stopMeta.startAgain
+                ? stopMeta.title
+                : `${stopMeta.title} ${stopMeta.remedy}`
+              : "Start Tor and the Sealed VM to see this wallet."}
+          </p>
+          {stopMeta?.startAgain && (
+            <button type="button" disabled={starting} onClick={onStartAgain} className="cloak-btn-secondary shrink-0">
+              {starting ? "Starting…" : "Start Again"}
+            </button>
+          )}
+        </div>
       )}
 
       <NoteLine note={readStop ? { tone: "error", text: readStop } : status?.stop ? { tone: "error", text: status.stop } : null} lines={2} />

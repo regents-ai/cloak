@@ -20,6 +20,7 @@ import {
   Lock,
   Mic,
   Paperclip,
+  Play,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -36,6 +37,8 @@ import {
 import {
   DOOR_ROUTE_META,
   RESPONSE_EFFORT_META,
+  STOP_REASON_META,
+  firstStop,
   formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
@@ -57,6 +60,8 @@ import {
   type ScrubPreviewResult,
   type SmartPrivatePreset,
   type SmartPrivateSuggestionDto,
+  type StopPart,
+  type StopReason,
   type TokenCounts,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
@@ -130,6 +135,7 @@ interface ChatViewProps {
   onOpenGeneral: () => void;
   onOpenLocalModels: () => void;
   onOpenPrivateCloud: () => void;
+  onStartAgain: (part: StopPart) => Promise<void>;
   onAnnounce: (msg: string) => void;
   openRequest: ChatOpenRequest | null;
   onOpenRequestHandled: () => void;
@@ -141,6 +147,14 @@ export type ChatOpenRequest = { kind: "new"; route: DoorRoute | null } | { kind:
 /** Shown when files are dropped on a cloud chat, which never takes them (`ChatView.swift:2583`). */
 const CLOUD_DROP_NOTICE =
   "Attachments stay on this PC. Drop files in a Local AI chat, or paste a reviewed text excerpt here.";
+
+/** A stop in Chat's words, as the Mac's waiting row says it for "send" (`ChatView.swift:4446`). */
+function waitingWords(reason: StopReason): string {
+  const { title, remedy, startAgain } = STOP_REASON_META[reason];
+  return startAgain && reason !== "torUnavailable" && reason !== "torStopped"
+    ? `${title} Start Cloak again to send.`
+    : `${title} ${remedy}`;
+}
 
 /** A message sent with files and no words asks for this, as on the Mac. */
 const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
@@ -513,11 +527,14 @@ export function ChatView({
   onOpenGeneral,
   onOpenLocalModels,
   onOpenPrivateCloud,
+  onStartAgain,
   onAnnounce,
   openRequest,
   onOpenRequestHandled,
 }: ChatViewProps) {
   const zkapiReady = Boolean(phase3Status?.zkapiReady);
+  const cloudStop = phase3Status ? firstStop(phase3Status) : null;
+  const [startingAgain, setStartingAgain] = useState(false);
   const tempoAvailable = Boolean(credentialsStatus?.senderSidecarAvailable);
 
   const [pickedRoute, setPickedRoute] = useState<DoorRoute>(() => {
@@ -2614,16 +2631,38 @@ export function ChatView({
                     border: "1px solid var(--border-hairline)",
                   }}
                 >
-                  <p style={{ color: "var(--text-secondary)" }}>
-                    Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                  {/* Four lines kept free, so the box keeps its height whatever it says. */}
+                  <p className="h-16 leading-4 line-clamp-4" style={{ color: "var(--text-secondary)" }}>
+                    {cloudStop ? (
+                      waitingWords(cloudStop.reason)
+                    ) : (
+                      <>
+                        Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                      </>
+                    )}
                   </p>
-                  <button
-                    type="button"
-                    onClick={onOpenPrivateCloud}
-                    className="cloak-btn-secondary w-full"
-                  >
-                    Open Private Cloud
-                  </button>
+                  {cloudStop && STOP_REASON_META[cloudStop.reason].startAgain ? (
+                    <button
+                      type="button"
+                      disabled={startingAgain}
+                      onClick={() => {
+                        setStartingAgain(true);
+                        void onStartAgain(cloudStop.part).finally(() => setStartingAgain(false));
+                      }}
+                      className="cloak-btn-secondary inline-flex w-full items-center justify-center gap-1.5"
+                    >
+                      <Play aria-hidden="true" className="h-3 w-3" />
+                      {startingAgain ? "Starting…" : "Start Again"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenPrivateCloud}
+                      className="cloak-btn-secondary w-full"
+                    >
+                      Open Private Cloud
+                    </button>
+                  )}
                 </div>
               )
             )}
