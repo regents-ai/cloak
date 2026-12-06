@@ -39,12 +39,20 @@ struct WalletsPane: View {
         if let balance = wallet.look?.balance {
             return .amount("\(balance.text) Tempo")
         }
+        if wallet.readStop != nil {
+            return .state("Check failed", .attention)
+        }
         return Self.walletState(wallet.presence)
     }
 
     private var nearStatus: OverviewStatus {
         switch nearMode.hasKey {
-        case true: .state("Key saved", .ready)
+        case true:
+            switch nearMode.keyVerification {
+            case .verified: .state("Verified", .ready)
+            case .rejected: .state("Key rejected", .blocked)
+            case .unchecked: .state("Key saved", .off)
+            }
         case false: .state("Key missing", .attention)
         case nil: .state("Checking", .working)
         }
@@ -93,11 +101,20 @@ struct WalletsPane: View {
     }
 
     private var zkAPIStatus: OverviewStatus {
+        if payer.state == .taken {
+            return .state("Deposit closed", .attention)
+        }
+        if payer.band(at: .now) == .due {
+            return .state("Deposit expired", .blocked)
+        }
         if let balance = payer.withdrawal?.privateBalance, balance > 0 {
             return .amount("\(Ether.text(gwei: balance)) deposit")
         }
         if let funding = payer.funding, let eth = Ether.text(wei: funding.ethBalance) {
-            return .amount(eth)
+            return .amount("\(eth) wallet")
+        }
+        if payer.readStop != nil {
+            return .state("Check failed", .attention)
         }
         return supervisor.phase == .running ? .state("No deposit", .off) : .state("Stopped", .off)
     }

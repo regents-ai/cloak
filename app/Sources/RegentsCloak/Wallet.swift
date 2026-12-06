@@ -27,6 +27,8 @@ final class Wallet {
     var deposits: DepositStore?
     private(set) var presence = WalletPresence.looking
     private(set) var look: Look?
+    /// When the Tempo wallet balance & deposit were last read cleanly.
+    private(set) var checkedAt: Date?
     var model: String {
         didSet {
             UserDefaults.standard.set(model, forKey: Self.modelKey)
@@ -69,6 +71,7 @@ final class Wallet {
     func clearSensitiveState() {
         refreshGeneration &+= 1
         look = nil
+        checkedAt = nil
         stop = nil
         readStop = nil
     }
@@ -163,6 +166,7 @@ final class Wallet {
             let next = try await Remote.look(address: address, deposits: deposits, exchange: exchange)
             guard self.refreshGeneration == gen else { return }
             self.look = next
+            self.checkedAt = .now
         }
         guard self.refreshGeneration == gen else { return }
         if !canConnect || Task.isCancelled { return }

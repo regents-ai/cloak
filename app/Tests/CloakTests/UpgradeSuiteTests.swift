@@ -573,7 +573,12 @@ struct UpgradeSuiteTests {
         #expect(recorder.nearBodies[0].contains("[ENTITY_1]"))
         #expect(!recorder.nearBodies[0].contains("Cedar Vault"))
         #expect(resp.body.contains("TEE verified reply for Cedar Vault."))
-        #expect(door.spendSnapshot.spentTodayMicroUSD == 0)
+        // NEAR AI participates in SpendGuard as `.accountCredit` (zero on-chain wallet transfers).
+        let nearReceipt = try #require(door.spendSnapshot.recentReceipts.first)
+        #expect(nearReceipt.effectiveFundingKind == .accountCredit)
+        #expect(nearReceipt.network == nil)
+        #expect(nearReceipt.provider == "near")
+        #expect(nearReceipt.asset == "NEAR credits")
     }
 
     @Test func doorVeniceRouteServesCompletionsWithPrivacyShieldRewriterAndBaseUSDCLedger() async throws {

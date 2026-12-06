@@ -129,13 +129,24 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var veniceAccountCheckFailed: Bool
         public var arcBridgeMicroUSD: UInt64
         public var nearKeySaved: Bool
+        /// True when NEAR AI explicitly rejected the saved API key (HTTP 401/403).
+        public var nearKeyRejected: Bool
+        /// True when the latest Boundless Tempo balance read failed and no live balance is cached.
+        public var boundlessReadFailed: Bool
         public var zkAPIPrivateGwei: UInt64
         public var zkAPIFundingWei: UInt64
+        /// True when the active zkAPI ETH deposit has passed its 30-day protocol expiry.
+        public var zkAPIDepositExpired: Bool
+        /// True when the zkAPI ETH deposit is closed on-chain (`state == .taken`).
+        public var zkAPIDepositClosed: Bool
+        /// True when the latest zkAPI read failed while unread.
+        public var zkAPIReadFailed: Bool
 
         public init(
             profile: SecurityProfile = .privateCloud,
             boundlessDepositMicroUSD: UInt64 = 0,
             boundlessWalletMicroUSD: UInt64 = 0,
+            boundlessReadFailed: Bool = false,
             veniceCreditMicroUSD: UInt64 = 0,
             veniceWalletMicroUSD: UInt64 = 0,
             veniceKeySaved: Bool = false,
@@ -148,12 +159,17 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             veniceAccountCheckFailed: Bool = false,
             arcBridgeMicroUSD: UInt64 = 0,
             nearKeySaved: Bool = false,
+            nearKeyRejected: Bool = false,
             zkAPIPrivateGwei: UInt64 = 0,
-            zkAPIFundingWei: UInt64 = 0
+            zkAPIFundingWei: UInt64 = 0,
+            zkAPIDepositExpired: Bool = false,
+            zkAPIDepositClosed: Bool = false,
+            zkAPIReadFailed: Bool = false
         ) {
             self.profile = profile
             self.boundlessDepositMicroUSD = boundlessDepositMicroUSD
             self.boundlessWalletMicroUSD = boundlessWalletMicroUSD
+            self.boundlessReadFailed = boundlessReadFailed
             self.veniceCreditMicroUSD = veniceCreditMicroUSD
             self.veniceWalletMicroUSD = veniceWalletMicroUSD
             self.veniceKeySaved = veniceKeySaved
@@ -166,8 +182,12 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             self.veniceAccountCheckFailed = veniceAccountCheckFailed
             self.arcBridgeMicroUSD = arcBridgeMicroUSD
             self.nearKeySaved = nearKeySaved
+            self.nearKeyRejected = nearKeyRejected
             self.zkAPIPrivateGwei = zkAPIPrivateGwei
             self.zkAPIFundingWei = zkAPIFundingWei
+            self.zkAPIDepositExpired = zkAPIDepositExpired
+            self.zkAPIDepositClosed = zkAPIDepositClosed
+            self.zkAPIReadFailed = zkAPIReadFailed
         }
     }
 
@@ -204,7 +224,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         let combinedUSD = boundlessTotal &+ veniceTotal &+ arcTotal
         let fundingGwei = inputs.zkAPIFundingWei / 1_000_000_000
         let combinedZkGwei = allowZk ? (inputs.zkAPIPrivateGwei &+ fundingGwei) : 0
-        let isNearReady = allowNear && inputs.nearKeySaved
+        let isNearReady = allowNear && inputs.nearKeySaved && !inputs.nearKeyRejected
 
         self.totalSpendableMicroUSD = combinedUSD
         self.totalZkAPIGwei = combinedZkGwei
@@ -215,9 +235,11 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         // Build provider rows in fixed order: Boundless, NEAR AI, Venice, Anon Inference.
         var rows: [ProviderRow] = []
         if allowToken {
-            let ready = boundlessTotal > 0
+            let ready = boundlessTotal > 0 && !inputs.boundlessReadFailed
             let status: String
-            if inputs.boundlessDepositMicroUSD > 0 {
+            if inputs.boundlessReadFailed && boundlessTotal == 0 {
+                status = "Check failed"
+            } else if inputs.boundlessDepositMicroUSD > 0 {
                 status = "\(Self.formatUSD(inputs.boundlessDepositMicroUSD)) deposit"
             } else if inputs.boundlessWalletMicroUSD > 0 {
                 status = "\(Self.formatUSD(inputs.boundlessWalletMicroUSD)) Tempo"
@@ -233,11 +255,19 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             ))
         }
         if allowNear {
+            let status: String
+            if !inputs.nearKeySaved {
+                status = "No API key"
+            } else if inputs.nearKeyRejected {
+                status = "Key rejected"
+            } else {
+                status = "API key ready"
+            }
             rows.append(ProviderRow(
                 id: .near,
                 name: ProviderID.near.name,
                 privacyTag: ProviderID.near.privacyTag,
-                statusText: isNearReady ? "API key ready" : "No API key",
+                statusText: status,
                 isReady: isNearReady
             ))
         }
@@ -304,8 +334,27 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             ))
         }
         if allowZk {
-            let ready = combinedZkGwei > 0
-            let status = ready ? Self.formatETH(gwei: combinedZkGwei) : "Not funded"
+            let ready: Bool
+            let status: String
+            if inputs.zkAPIReadFailed && combinedZkGwei == 0 {
+                ready = false
+                status = "Check failed"
+            } else if inputs.zkAPIDepositClosed {
+                ready = false
+                status = "Deposit closed"
+            } else if inputs.zkAPIDepositExpired {
+                ready = false
+                status = "Deposit expired"
+            } else if inputs.zkAPIPrivateGwei > 0 {
+                ready = true
+                status = Self.formatETH(gwei: combinedZkGwei)
+            } else if fundingGwei > 0 {
+                ready = false
+                status = "\(Self.formatETH(gwei: fundingGwei)) · deposit needed"
+            } else {
+                ready = false
+                status = "Not funded"
+            }
             rows.append(ProviderRow(
                 id: .zkapi,
                 name: ProviderID.zkapi.name,

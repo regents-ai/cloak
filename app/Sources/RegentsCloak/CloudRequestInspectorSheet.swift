@@ -399,6 +399,11 @@ struct SentCloudReceiptSheet: View {
                                         label: "USD credits",
                                         value: ArcUSDC(microUnits: usd).formattedUSD)
                                 }
+                                if let ethGwei = usage.ethSpentGwei {
+                                    InspectorKVRow(
+                                        label: "ETH deducted",
+                                        value: UnifiedBalanceSummary.formatETH(gwei: ethGwei))
+                                }
                             }
                             InspectorKVRow(label: "Details", value: receipt.spending.detail)
                         }

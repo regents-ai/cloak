@@ -43,8 +43,26 @@ extension Chat {
                     if let signature = answer.signature {
                         sentCloudReceipts[turn]?.nearSignature = signature
                     }
-                    finish(turn, in: id, .success(restored), tokens: answer.tokens, nearSignature: answer.signature)
+                    let modelMeta = nearMode.models.first(where: { $0.id == targetNearModel })
+                        ?? NearModel.defaultCatalog.first(where: { $0.id == targetNearModel })
+                    let usage = CloudUsageReceipt.forNearCompletion(
+                        promptTokens: answer.tokens?.input,
+                        answerTokens: answer.tokens?.output,
+                        inputPerMillionUSD: modelMeta?.inputPricePerMillion.map { Decimal($0) },
+                        outputPerMillionUSD: modelMeta?.outputPricePerMillion.map { Decimal($0) })
+                    sentCloudReceipts[turn]?.usage = usage
+                    sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                        method: usage.spendingSummaryMethod,
+                        detail: usage.note)
+                    finish(turn, in: id, .success(restored), tokens: answer.tokens, nearSignature: answer.signature, cloudUsage: usage)
                 } catch {
+                    if error.sent {
+                        let unresolved = CloudUsageReceipt.unresolvedNear(reason: error.kind.rawValue)
+                        sentCloudReceipts[turn]?.usage = unresolved
+                        sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                            method: unresolved.spendingSummaryMethod,
+                            detail: unresolved.note)
+                    }
                     finish(turn, in: id, .failure(.near(error)))
                 }
             }
@@ -163,16 +181,38 @@ extension Chat {
             sendTasks[turn] = Task {
                 defer { sendTasks[turn] = nil }
                 let result: Result<String, SendStop.Reason>
+                var tokens: Tokens?
+                var usageReceipt: CloudUsageReceipt?
                 do throws(RemoteStop) {
-                    let raw = try await Remote.send(
+                    let answer = try await Remote.sendWithReceipt(
                         turn, in: wireConversation, model: model, identity: identity,
                         key: { try WalletKeychain.key() }, deposits: deposits, exchange: exchange,
                         attributeCloak: attributeCloak)
-                    result = .success(restoreAnswer(raw, turn: turn, using: restoreMap))
+                    let pricing = wallet.look?.models.first(where: { $0.id == model })?.pricing
+                    let usage = CloudUsageReceipt.forBoundlessCompletion(
+                        voucherDeltaMicroUSD: answer.voucherDeltaMicroUSD,
+                        promptTokens: answer.tokens?.input,
+                        answerTokens: answer.tokens?.output,
+                        inputPerMillionUSD: pricing.map { Decimal($0.input) },
+                        outputPerMillionUSD: pricing.map { Decimal($0.output) })
+                    sentCloudReceipts[turn]?.usage = usage
+                    sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                        method: usage.spendingSummaryMethod,
+                        detail: usage.note)
+                    tokens = answer.tokens
+                    usageReceipt = usage
+                    result = .success(restoreAnswer(answer.text, turn: turn, using: restoreMap))
                 } catch {
+                    if error.code == .answerRefused {
+                        let unresolved = CloudUsageReceipt.unresolvedBoundless(reason: error.code.rawValue)
+                        sentCloudReceipts[turn]?.usage = unresolved
+                        sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                            method: unresolved.spendingSummaryMethod,
+                            detail: unresolved.note)
+                    }
                     result = .failure(.tempo(error))
                 }
-                finish(turn, in: id, result)
+                finish(turn, in: id, result, tokens: tokens, cloudUsage: usageReceipt)
                 await wallet.refresh()
             }
             return
@@ -189,13 +229,34 @@ extension Chat {
         sendTasks[turn] = Task {
             defer { sendTasks[turn] = nil }
             let result: Result<String, SendStop.Reason>
+            var tokens: Tokens?
+            var usageReceipt: CloudUsageReceipt?
             do throws(PayStop) {
-                let raw = try await payer.send(turn, in: wireConversation, identity: identity)
-                result = .success(restoreAnswer(raw, turn: turn, using: restoreMap))
+                let answer = try await payer.sendWithReceipt(turn, in: wireConversation, identity: identity)
+                let rates = payer.prices?[answer.model]?.perMillion
+                let usage = CloudUsageReceipt.forZkAPICompletion(
+                    promptTokens: answer.tokens?.input,
+                    answerTokens: answer.tokens?.output,
+                    inputPerMillionUSD: rates?.input,
+                    outputPerMillionUSD: rates?.output)
+                sentCloudReceipts[turn]?.usage = usage
+                sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                    method: usage.spendingSummaryMethod,
+                    detail: usage.note)
+                tokens = answer.tokens
+                usageReceipt = usage
+                result = .success(restoreAnswer(answer.text, turn: turn, using: restoreMap))
             } catch {
+                if [.providerFailed, .answerRefused, .timedOut, .ended].contains(error.code) {
+                    let unresolved = CloudUsageReceipt.unresolvedZkAPI(reason: error.code.rawValue)
+                    sentCloudReceipts[turn]?.usage = unresolved
+                    sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                        method: unresolved.spendingSummaryMethod,
+                        detail: unresolved.note)
+                }
                 result = .failure(.zkapi(error))
             }
-            finish(turn, in: id, result)
+            finish(turn, in: id, result, tokens: tokens, cloudUsage: usageReceipt)
             // Its settlement, and the deposit's new balance.
             payer.follow()
         }

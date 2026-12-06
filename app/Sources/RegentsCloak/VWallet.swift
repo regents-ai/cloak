@@ -413,13 +413,32 @@ private struct Held: View {
                     .tip(words)
                     .accessibilityValue(words)
             }
+            if let checkedAt = payer.checkedAt {
+                TimelineView(.everyMinute) { context in
+                    LabeledContent("Verified") {
+                        Text(VeniceAccountCreditSection.freshnessText(checkedAt: checkedAt, now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
             if let expiry = payer.expiry {
-                LabeledContent {
-                    Text(expiry.formatted(date: .abbreviated, time: .shortened))
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("Expires")
-                        InfoButton("About Expiry", note: "After this date the service's operator can claim the deposit, spent or not. Cloak notifies you at 10 days, 5 days, 2 days, and 24 hours before expiry — withdraw before then.")
+                TimelineView(.everyMinute) { context in
+                    LabeledContent {
+                        HStack(spacing: 6) {
+                            Text(expiry.formatted(date: .abbreviated, time: .shortened))
+                            if let countdown = payer.expiryCountdownText(now: context.date) {
+                                Text("(\(countdown))")
+                                    .font(.caption)
+                                    .foregroundStyle(band == .due ? .red : (band == .near ? .orange : .secondary))
+                                    .monospacedDigit()
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Expires")
+                            InfoButton("About Expiry", note: "After this date the service's operator can claim the deposit, spent or not. Cloak notifies you at 10 days, 5 days, 2 days, and 24 hours before expiry — withdraw before then.")
+                        }
                     }
                 }
                 LabeledContent("Expiry Alerts") {

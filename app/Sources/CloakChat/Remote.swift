@@ -347,6 +347,21 @@ public struct Look: Sendable, Equatable, Decodable {
     }
 }
 
+/// Answer and exact usage receipt returned by a Boundless (Tempo USDC.e MPP) completion.
+public struct RemoteAnswer: Sendable, Equatable {
+    public let text: String
+    public let tokens: Tokens?
+    /// Exact micro-USDC.e voucher delta signed on the Tempo payment channel during this
+    /// request (`after.cumulativeAmount - before.cumulativeAmount`), when observable.
+    public let voucherDeltaMicroUSD: UInt64?
+
+    public init(text: String, tokens: Tokens?, voucherDeltaMicroUSD: UInt64?) {
+        self.text = text
+        self.tokens = tokens
+        self.voucherDeltaMicroUSD = voucherDeltaMicroUSD
+    }
+}
+
 /// The requests to the sender. Each builds its request only when its turn
 /// comes, reading the deposit kept by then and, for those that sign, the
 /// wallet's key; a key never leaves memory here.
@@ -402,6 +417,19 @@ public enum Remote {
         key: @escaping Key, deposits: DepositStore, exchange: Exchange,
         attributeCloak: Bool = false
     ) async throws(RemoteStop) -> String {
+        try await sendWithReceipt(
+            turn, in: conversation, model: model, identity: identity,
+            key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak
+        ).text
+    }
+
+    /// Sends `turn` to Boundless over Tempo MPP and retains BOTH parsed token counts
+    /// and the exact signed Tempo channel voucher delta (when observable from `deposits`).
+    public static func sendWithReceipt(
+        _ turn: UUID, in conversation: Conversation, model: String, identity: String,
+        key: @escaping Key, deposits: DepositStore, exchange: Exchange,
+        attributeCloak: Bool = false
+    ) async throws(RemoteStop) -> RemoteAnswer {
         guard let messages = messages(for: turn, in: conversation) else {
             throw RemoteStop(code: .failed, detail: "the turn is not in the conversation")
         }
@@ -412,8 +440,58 @@ public enum Remote {
         } catch {
             throw RemoteStop(code: .failed, detail: "cannot build the body: \(error)")
         }
-        return try content(of: try await complete(
-            body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak))
+        let result = try await completeWithReceipt(
+            body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak)
+        let text = try content(of: result.completion)
+        return RemoteAnswer(
+            text: text,
+            tokens: parseTokens(from: result.completion),
+            voucherDeltaMicroUSD: result.voucherDeltaMicroUSD)
+    }
+
+    /// Extracts standard OpenAI `usage` token counts (`prompt_tokens` / `input_tokens`,
+    /// `completion_tokens` / `output_tokens`) from a completion JSON payload.
+    public static func parseTokens(from completion: Data) -> Tokens? {
+        guard let root = try? JSONSerialization.jsonObject(with: completion) as? [String: Any],
+            let usage = root["usage"] as? [String: Any]
+        else { return nil }
+        let input = (usage["prompt_tokens"] as? Int) ?? (usage["input_tokens"] as? Int)
+        let output = (usage["completion_tokens"] as? Int) ?? (usage["output_tokens"] as? Int)
+        guard let input, let output, input >= 0, output >= 0 else { return nil }
+        return Tokens(input: input, output: output)
+    }
+
+    /// Reads `(channelId, cumulativeAmount)` from a sealed Tempo `Deposit` JSON blob.
+    /// Used under `TempoGate` to compute exact per-request USDC.e voucher spend.
+    package static func depositCumulative(from depositData: Data?) -> (channelId: String, cumulativeAmount: UInt64)? {
+        guard let depositData,
+            let root = try? JSONSerialization.jsonObject(with: depositData) as? [String: Any],
+            let channelId = root["channelId"] as? String, !channelId.isEmpty
+        else { return nil }
+        let rawAmount = root["cumulativeAmount"]
+        let units: UInt64?
+        if let str = rawAmount as? String {
+            units = UInt64(str)
+        } else if let num = rawAmount as? NSNumber {
+            units = num.uint64Value
+        } else {
+            units = nil
+        }
+        guard let units else { return nil }
+        return (channelId, units)
+    }
+
+    /// Computes exact per-request Tempo USDC.e voucher delta from before/after channel snapshots.
+    package static func voucherDelta(
+        before: (channelId: String, cumulativeAmount: UInt64)?,
+        after: (channelId: String, cumulativeAmount: UInt64)?
+    ) -> UInt64? {
+        guard let after else { return nil }
+        if let before, before.channelId == after.channelId {
+            guard after.cumulativeAmount > before.cumulativeAmount else { return nil }
+            return after.cumulativeAmount - before.cumulativeAmount
+        }
+        return after.cumulativeAmount > 0 ? after.cumulativeAmount : nil
     }
 
     /// The answer in `completion`, a chat completion in OpenAI's shape: the
@@ -452,7 +530,20 @@ public enum Remote {
         _ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange,
         attributeCloak: Bool = false
     ) async throws(RemoteStop) -> Data {
+        try await completeWithReceipt(
+            body, identity: identity, key: key, deposits: deposits, exchange: exchange, attributeCloak: attributeCloak
+        ).completion
+    }
+
+    /// Executes one Tempo-billed Boundless completion under `TempoGate` and measures
+    /// the exact signed USDC.e voucher delta (`cumulativeAmount` after minus before)
+    /// when `deposits` was updated during the exchange.
+    public static func completeWithReceipt(
+        _ body: Data, identity: String, key: @escaping Key, deposits: DepositStore, exchange: Exchange,
+        attributeCloak: Bool = false
+    ) async throws(RemoteStop) -> (completion: Data, voucherDeltaMicroUSD: UInt64?) {
         try await TempoGate.shared.run { () async throws(RemoteStop) in
+            let before = Self.depositCumulative(from: try? deposits.load())
             struct Completed: Decodable { let completion: String }
             let completed: Completed = try await run(exchange, keep: deposits.keep) {
                 var frame: [String: Any] = [
@@ -464,7 +555,9 @@ public enum Remote {
                 }
                 return frame
             }
-            return Data(completed.completion.utf8)
+            let after = Self.depositCumulative(from: try? deposits.load())
+            let delta = Self.voucherDelta(before: before, after: after)
+            return (Data(completed.completion.utf8), delta)
         }
     }
 

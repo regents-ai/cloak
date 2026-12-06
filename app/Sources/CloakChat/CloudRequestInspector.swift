@@ -99,6 +99,12 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     public let diemCreditsMicroUSD: UInt64?
     /// USD-denominated credits consumed in micro-units (may include bundled credits), when reported.
     public let usdCreditsMicroUSD: UInt64?
+    /// Actual ETH deducted from a zkAPI deposit in gwei, when observed.
+    public let ethSpentGwei: UInt64?
+    /// Human-readable payment method / rail label (e.g. `"Tempo USDC.e wallet (Boundless)"`,
+    /// `"NEAR AI account (API key)"`, `"Ethereum ETH deposit (zkAPI)"`). Optional for
+    /// backwards compatibility with earlier receipts.
+    public let railLabel: String?
     public let note: String
 
     public init(
@@ -108,6 +114,8 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
         computeValueMicroUSD: UInt64?,
         diemCreditsMicroUSD: UInt64? = nil,
         usdCreditsMicroUSD: UInt64? = nil,
+        ethSpentGwei: UInt64? = nil,
+        railLabel: String? = nil,
         note: String
     ) {
         self.fundingKind = fundingKind
@@ -116,7 +124,24 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
         self.computeValueMicroUSD = computeValueMicroUSD
         self.diemCreditsMicroUSD = diemCreditsMicroUSD
         self.usdCreditsMicroUSD = usdCreditsMicroUSD
+        self.ethSpentGwei = ethSpentGwei
+        self.railLabel = railLabel
         self.note = note
+    }
+
+    private static func estimatedMicroUSD(
+        promptTokens: Int?,
+        answerTokens: Int?,
+        inputPerMillionUSD: Decimal?,
+        outputPerMillionUSD: Decimal?
+    ) -> UInt64? {
+        guard let promptTokens, let answerTokens, promptTokens > 0 || answerTokens > 0,
+            let inRate = inputPerMillionUSD, let outRate = outputPerMillionUSD,
+            inRate >= 0, outRate >= 0
+        else { return nil }
+        let inputUSD = (Decimal(promptTokens) * inRate) / Decimal(1_000_000)
+        let outputUSD = (Decimal(answerTokens) * outRate) / Decimal(1_000_000)
+        return max(UInt64(1), UnifiedBalanceSummary.microUSD(fromDecimal: inputUSD + outputUSD))
     }
 
     /// Normalizes a completed Venice turn from provider-reported `VeniceCost` or,
@@ -131,6 +156,7 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
         outputPerMillionUSD: Decimal? = nil
     ) -> CloudUsageReceipt {
         let fundingKind: SpendFundingKind = pays == .key ? .accountCredit : .walletPayment
+        let rail = pays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)"
         if let usageCost, usageCost.hasReportedComponent {
             let computeMicro = usageCost.totalComputeMicroUSD ?? 0
             let diemMicro = usageCost.diemMicroUnits
@@ -148,20 +174,22 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
                 computeValueMicroUSD: computeMicro,
                 diemCreditsMicroUSD: diemMicro,
                 usdCreditsMicroUSD: usdMicro,
+                railLabel: rail,
                 note: note)
         }
-        if let promptTokens, let answerTokens, (promptTokens > 0 || answerTokens > 0),
-            let inRate = inputPerMillionUSD, let outRate = outputPerMillionUSD
+        if let estMicro = estimatedMicroUSD(
+            promptTokens: promptTokens,
+            answerTokens: answerTokens,
+            inputPerMillionUSD: inputPerMillionUSD,
+            outputPerMillionUSD: outputPerMillionUSD)
         {
-            let inputUSD = (Decimal(promptTokens) * inRate) / Decimal(1_000_000)
-            let outputUSD = (Decimal(answerTokens) * outRate) / Decimal(1_000_000)
-            let estMicro = max(UInt64(1), UnifiedBalanceSummary.microUSD(fromDecimal: inputUSD + outputUSD))
             let routeNote = pays == .key ? "Venice account" : "Venice x402 credit"
             return CloudUsageReceipt(
                 fundingKind: fundingKind,
                 costSource: .estimated,
                 status: .estimated,
                 computeValueMicroUSD: estMicro,
+                railLabel: rail,
                 note: "Estimated \(ArcUSDC(microUnits: estMicro).formattedUSD) compute value from token counts (Venice omitted cost; \(routeNote)).")
         }
         return CloudUsageReceipt(
@@ -169,6 +197,7 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
             costSource: .unknown,
             status: .unresolved,
             computeValueMicroUSD: nil,
+            railLabel: rail,
             note: "Venice did not return request cost; exact credit consumption is unknown.")
     }
 
@@ -182,31 +211,203 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
             costSource: .unknown,
             status: .unresolved,
             computeValueMicroUSD: nil,
+            railLabel: pays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)",
+            note: detail)
+    }
+
+    /// Normalizes a completed Boundless (Tempo USDC.e MPP) turn using the exact
+    /// Tempo payment-channel voucher delta when available, falling back to token
+    /// estimation, or explicit unknown when neither is available.
+    public static func forBoundlessCompletion(
+        voucherDeltaMicroUSD: UInt64?,
+        promptTokens: Int?,
+        answerTokens: Int?,
+        inputPerMillionUSD: Decimal? = nil,
+        outputPerMillionUSD: Decimal? = nil
+    ) -> CloudUsageReceipt {
+        let rail = "Tempo USDC.e wallet (Boundless)"
+        if let delta = voucherDeltaMicroUSD, delta > 0 {
+            return CloudUsageReceipt(
+                fundingKind: .walletPayment,
+                costSource: .reported,
+                status: .settled,
+                computeValueMicroUSD: delta,
+                railLabel: rail,
+                note: "\(ArcUSDC(microUnits: delta).formattedUSD) USDC.e signed on your Tempo payment channel.")
+        }
+        if let estMicro = estimatedMicroUSD(
+            promptTokens: promptTokens,
+            answerTokens: answerTokens,
+            inputPerMillionUSD: inputPerMillionUSD,
+            outputPerMillionUSD: outputPerMillionUSD)
+        {
+            return CloudUsageReceipt(
+                fundingKind: .walletPayment,
+                costSource: .estimated,
+                status: .estimated,
+                computeValueMicroUSD: estMicro,
+                railLabel: rail,
+                note: "Estimated \(ArcUSDC(microUnits: estMicro).formattedUSD) USDC.e from token counts on Tempo.")
+        }
+        return CloudUsageReceipt(
+            fundingKind: .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: rail,
+            note: "Boundless did not return voucher delta or token pricing; exact Tempo USDC.e spend is unknown.")
+    }
+
+    /// Explicit unresolved usage state when a Boundless request may have reached
+    /// the provider or signed a voucher before stopping.
+    public static func unresolvedBoundless(reason: String? = nil) -> CloudUsageReceipt {
+        let detail = reason.map { "Interrupted before completion (\($0)) — exact Tempo USDC.e charge is unknown." }
+            ?? "Interrupted before completion — exact Tempo USDC.e charge is unknown."
+        return CloudUsageReceipt(
+            fundingKind: .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: "Tempo USDC.e wallet (Boundless)",
+            note: detail)
+    }
+
+    /// Normalizes a completed NEAR AI Cloud (API key, Confidential TEE) turn from
+    /// token counts and model pricing. Always marked `.accountCredit` (no wallet transfer).
+    public static func forNearCompletion(
+        promptTokens: Int?,
+        answerTokens: Int?,
+        inputPerMillionUSD: Decimal? = nil,
+        outputPerMillionUSD: Decimal? = nil
+    ) -> CloudUsageReceipt {
+        let rail = "NEAR AI account (API key)"
+        if let estMicro = estimatedMicroUSD(
+            promptTokens: promptTokens,
+            answerTokens: answerTokens,
+            inputPerMillionUSD: inputPerMillionUSD,
+            outputPerMillionUSD: outputPerMillionUSD)
+        {
+            return CloudUsageReceipt(
+                fundingKind: .accountCredit,
+                costSource: .estimated,
+                status: .estimated,
+                computeValueMicroUSD: estMicro,
+                railLabel: rail,
+                note: "Estimated \(ArcUSDC(microUnits: estMicro).formattedUSD) compute value from NEAR token counts (billed to your NEAR AI account; no wallet transfer).")
+        }
+        return CloudUsageReceipt(
+            fundingKind: .accountCredit,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: rail,
+            note: "NEAR did not return token counts or model pricing; exact account charge is unknown.")
+    }
+
+    /// Explicit unresolved usage state when a NEAR AI request may have reached
+    /// the enclave before failing.
+    public static func unresolvedNear(reason: String? = nil) -> CloudUsageReceipt {
+        let detail = reason.map { "Interrupted before completion (\($0)) — exact NEAR AI account charge is unknown." }
+            ?? "Interrupted before completion — exact NEAR AI account charge is unknown."
+        return CloudUsageReceipt(
+            fundingKind: .accountCredit,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: "NEAR AI account (API key)",
+            note: detail)
+    }
+
+    /// Normalizes a completed Anon Inference (zkAPI Ethereum ETH deposit) turn from
+    /// observed deposit ETH delta and/or token counts + model pricing. Never conflates
+    /// ETH deposit deductions with on-chain USD stablecoin transfers.
+    public static func forZkAPICompletion(
+        ethDeltaGwei: UInt64? = nil,
+        promptTokens: Int?,
+        answerTokens: Int?,
+        inputPerMillionUSD: Decimal? = nil,
+        outputPerMillionUSD: Decimal? = nil
+    ) -> CloudUsageReceipt {
+        let rail = "Ethereum ETH deposit (zkAPI)"
+        let estMicro = estimatedMicroUSD(
+            promptTokens: promptTokens,
+            answerTokens: answerTokens,
+            inputPerMillionUSD: inputPerMillionUSD,
+            outputPerMillionUSD: outputPerMillionUSD)
+        if let ethDeltaGwei, ethDeltaGwei > 0 {
+            let ethText = UnifiedBalanceSummary.formatETH(gwei: ethDeltaGwei)
+            let estSuffix = estMicro.map { " (~\(ArcUSDC(microUnits: $0).formattedUSD) est. compute)" } ?? ""
+            return CloudUsageReceipt(
+                fundingKind: .walletPayment,
+                costSource: .reported,
+                status: .settled,
+                computeValueMicroUSD: estMicro,
+                ethSpentGwei: ethDeltaGwei,
+                railLabel: rail,
+                note: "\(ethText) deducted from your zkAPI ETH deposit\(estSuffix).")
+        }
+        if let estMicro {
+            return CloudUsageReceipt(
+                fundingKind: .walletPayment,
+                costSource: .estimated,
+                status: .estimated,
+                computeValueMicroUSD: estMicro,
+                railLabel: rail,
+                note: "Estimated \(ArcUSDC(microUnits: estMicro).formattedUSD) compute value from token counts (settled in ETH from your zkAPI deposit).")
+        }
+        return CloudUsageReceipt(
+            fundingKind: .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: rail,
+            note: "Anon Inference did not return token counts or pricing; exact ETH settlement is unknown.")
+    }
+
+    /// Explicit unresolved usage state when a zkAPI request may have been charged
+    /// before timing out, dropping, or failing.
+    public static func unresolvedZkAPI(reason: String? = nil) -> CloudUsageReceipt {
+        let detail = reason.map { "Interrupted before completion (\($0)) — exact zkAPI ETH charge is unknown." }
+            ?? "Interrupted before completion — exact zkAPI ETH charge is unknown."
+        return CloudUsageReceipt(
+            fundingKind: .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            railLabel: "Ethereum ETH deposit (zkAPI)",
             note: detail)
     }
 
     public var spendingSummaryMethod: String {
+        if let railLabel, !railLabel.isEmpty {
+            return railLabel
+        }
         switch fundingKind {
         case .accountCredit:
-            "Venice account — DIEM / credits"
+            return "Venice account — DIEM / credits"
         case .walletPayment:
-            "Base USDC wallet (Venice x402)"
+            return "Base USDC wallet (Venice x402)"
         }
     }
 
     public var fundingLabel: String {
+        if let railLabel, !railLabel.isEmpty {
+            return fundingKind == .accountCredit
+                ? "\(railLabel) (no wallet transfer)"
+                : railLabel
+        }
         switch fundingKind {
         case .accountCredit:
-            "Venice account credits (no wallet transfer)"
+            return "Venice account credits (no wallet transfer)"
         case .walletPayment:
-            "Wallet-funded x402 credit (Base USDC)"
+            return "Wallet-funded x402 credit (Base USDC)"
         }
     }
 
     public var statusLabel: String {
         switch (status, costSource) {
         case (.settled, .reported):
-            "Provider-reported"
+            "Provider / channel reported"
         case (.estimated, _), (_, .estimated):
             "Estimated from tokens"
         case (.unresolved, _), (_, .unknown):
@@ -214,10 +415,13 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
         }
     }
 
-    /// Compact turn-level label (e.g. `"0.25 DIEM"`, `"~$0.0024 est."`, `"Cost unknown"`).
+    /// Compact turn-level label (e.g. `"0.25 DIEM"`, `"$0.0024"`, `"~$0.0012 est."`, `"Cost unknown"`).
     public var shortBadgeText: String {
         if status == .unresolved || costSource == .unknown {
             return "Cost unknown"
+        }
+        if let ethSpentGwei, ethSpentGwei > 0 {
+            return UnifiedBalanceSummary.formatETH(gwei: ethSpentGwei)
         }
         if costSource == .estimated {
             if let compute = computeValueMicroUSD {

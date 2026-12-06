@@ -74,7 +74,7 @@ extension Chat {
     /// Snapshot of which Private Cloud rails are currently funded or configured.
     var privateCloudAvailability: PrivateCloudAvailability {
         let profile = settings.securityProfile
-        let nearReady = profile.allowsNear && nearMode.hasKey == true
+        let nearReady = profile.allowsNear && nearMode.hasKey == true && nearMode.keyVerification != .rejected
         let veniceFunded: Bool = switch settings.venicePays {
         case .key:
             veniceMode.isKeyRouteAvailable()
@@ -83,7 +83,9 @@ extension Chat {
         }
         let veniceReady = profile.allowsTokenInference && veniceFunded
         let boundlessReady = profile.allowsTokenInference && wallet.presence.address != nil && !wallet.lacksFunds && wallet.look != nil
-        let zkapiReady = profile.allowsZkAPI && (payer.state == .ready || payer.state == .settling)
+        let zkapiReady = profile.allowsZkAPI
+            && (payer.state == .ready || payer.state == .settling)
+            && payer.band(at: .now) != .due
         return PrivateCloudAvailability(
             nearReady: nearReady,
             veniceReady: veniceReady,

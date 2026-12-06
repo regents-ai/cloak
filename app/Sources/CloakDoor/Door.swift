@@ -1825,12 +1825,19 @@ public final class Door {
             }
         }
         guard !Task.isCancelled else { throw .stopped }
-        let modelPricing = Self.modelPricing(in: modelList, for: effectiveModel)
+        var modelPricing = Self.modelPricing(in: modelList, for: effectiveModel)
+        if route == .near && modelPricing == nil,
+            let fallbackNear = NearModel.defaultCatalog.first(where: { $0.id == effectiveModel }),
+            let input = fallbackNear.inputPricePerMillion,
+            let output = fallbackNear.outputPricePerMillion
+        {
+            modelPricing = ModelPricing(protocolCapMicroUSD: nil, inputPerMillionUSD: input, outputPerMillionUSD: output)
+        }
         let estimatedMax: UInt64
         var reservationID: UUID?
         let spendMethod: String
         let spendDetail: String
-        if route == .zkapi || route == .tempo || route == .venice {
+        if route == .zkapi || route == .tempo || route == .venice || route == .near {
             let payment: Payment = (route == .zkapi) ? .zkapi : .tempo
             let spendPolicy = parts.spendPolicy()
             let appDailyLimit = appRecord?.policy.dailyLimitMicroUSD
@@ -1872,29 +1879,38 @@ public final class Door {
             let budgetPlan = Self.planSpendAndCapOutput(
                 body: outboundBody,
                 pricing: modelPricing,
-                fallbackMinMicroUSD: parts.requestMaxMicroUSD(payment),
+                fallbackMinMicroUSD: route == .near ? 1_000 : parts.requestMaxMicroUSD(payment),
                 policyEnabled: enforceOutputCap,
                 effectiveCapMicroUSD: effectiveCap
             )
             outboundBody = budgetPlan.body
             estimatedMax = budgetPlan.estimatedMaxMicroUSD
             let venicePays: VeniceChat.Pays? = if case .venice(let pays) = way { pays } else { nil }
-            let fundingKind: SpendFundingKind = (venicePays == .key) ? .accountCredit : .walletPayment
+            let fundingKind: SpendFundingKind = (route == .near || venicePays == .key) ? .accountCredit : .walletPayment
             let networkID: PaymentNetwork.ID? = switch route {
             case .zkapi: .ethereum
             case .venice: venicePays == .key ? nil : .base
-            case .tempo, .local, .near: .tempo
+            case .near: nil
+            case .tempo, .local: .tempo
             }
             let spec = networkID.map(PaymentNetwork.network(for:))
             let providerName: String = switch route {
             case .zkapi: "zkapi"
             case .venice: "venice"
-            case .tempo, .local, .near: "boundless"
+            case .near: "near"
+            case .tempo, .local: "boundless"
             }
             let assetName: String = switch route {
             case .zkapi: "ETH"
             case .venice: venicePays == .key ? "Venice credits" : (spec?.stableAsset ?? "USDC")
-            case .tempo, .local, .near: spec?.stableAsset ?? "USDC.e"
+            case .near: "NEAR credits"
+            case .tempo, .local: spec?.stableAsset ?? "USDC.e"
+            }
+            let leavesSummary: String = switch route {
+            case .near:
+                effectivePolicy.maskEntities ? "E2EE & alias-shielded prompt" : "E2EE prompt (\(Near.encryptionLabel))"
+            default:
+                effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only"
             }
             let appName = appRecord?.name ?? "Connected App"
             let quote = SpendQuote(
@@ -1906,7 +1922,7 @@ public final class Door {
                 expectedChainID: spec?.chainID,
                 asset: assetName,
                 maxMicroUSD: estimatedMax,
-                leavesThisMac: effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only",
+                leavesThisMac: leavesSummary,
                 fundingKind: fundingKind
             )
             let decision = await parts.spendLedger.authorize(
@@ -1939,18 +1955,17 @@ public final class Door {
             case .zkapi: "Ethereum ETH deposit (zkAPI)"
             case .venice:
                 venicePays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)"
-            case .tempo, .local, .near: "Tempo USDC.e wallet (Boundless)"
+            case .near: "NEAR AI account (API key)"
+            case .tempo, .local: "Tempo USDC.e wallet (Boundless)"
             }
-            spendDetail =
-                if fundingKind == .accountCredit {
-                    "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (Venice account credits)."
-                } else {
-                    "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
-                }
-        } else if route == .near {
-            estimatedMax = 0
-            spendMethod = "NEAR API key"
-            spendDetail = "Billed to your configured NEAR AI account · \(Near.encryptionLabel)."
+            spendDetail = switch route {
+            case .near:
+                "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (NEAR AI account · \(Near.encryptionLabel))."
+            case .venice where fundingKind == .accountCredit:
+                "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (Venice account credits)."
+            default:
+                "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
+            }
         } else {
             estimatedMax = 0
             spendMethod = "Free"
@@ -2037,6 +2052,8 @@ public final class Door {
     private func send(_ ready: Ready) async -> Routed {
         var providerResponded = false
         var dispatchedPaidRequest = false
+        var definitePreChargeStop = false
+        var tempoVoucherDeltaMicroUSD: UInt64?
         do throws(Failure) {
             guard !Task.isCancelled else { throw .stopped }
             let completion: Data
@@ -2046,16 +2063,24 @@ public final class Door {
                 do {
                     completion = try await parts.queue.complete(ready.body, identity: ready.identity, rank: .door)
                 } catch {
+                    if [.unreachable, .noDeposit, .withdrawing, .busy, .modelUnavailable, .depositTooLow, .torDown, .refused, .heldTooLong, .cancelled].contains(error.code) {
+                        definitePreChargeStop = true
+                    }
                     logger.error("door payment stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)")
                     throw Failure(error)
                 }
             case .wallet(let deposits):
                 dispatchedPaidRequest = true
                 do {
-                    completion = try await Remote.complete(
+                    let result = try await Remote.completeWithReceipt(
                         ready.body, identity: ready.identity, key: parts.key, deposits: deposits,
                         exchange: parts.exchange, attributeCloak: parts.boundlessAttribution())
+                    completion = result.completion
+                    tempoVoucherDeltaMicroUSD = result.voucherDeltaMicroUSD
                 } catch {
+                    if [.noFunds, .walletRefused, .modelUnavailable, .torDown, .torExitBlocked, .unreachable].contains(error.code) {
+                        definitePreChargeStop = true
+                    }
                     logger.error("door send stopped: \(error.code.rawValue, privacy: .public) \(error.detail, privacy: .private)")
                     throw Failure(error)
                 }
@@ -2069,9 +2094,18 @@ public final class Door {
                     throw Failure(503, "local_failed", error.localizedDescription)
                 }
             case .near:
+                dispatchedPaidRequest = true
                 do {
                     completion = try await parts.nearComplete(ready.body)
+                } catch let stop as NearStop {
+                    if !stop.sent { definitePreChargeStop = true }
+                    logger.error("door NEAR stopped: \(stop.kind.rawValue, privacy: .public) \(stop.text, privacy: .private)")
+                    if stop.kind == .key {
+                        throw Failure(401, "near_auth_failed", "NEAR AI rejected the configured API key.")
+                    }
+                    throw Failure(stop.sent ? 502 : 503, "near_\(stop.kind.rawValue)", stop.text)
                 } catch let failure as Failure {
+                    if failure.code == "near_unavailable" { definitePreChargeStop = true }
                     throw failure
                 } catch {
                     logger.error("door NEAR completion failed: \(String(describing: error), privacy: .private)")
@@ -2081,7 +2115,18 @@ public final class Door {
                 dispatchedPaidRequest = true
                 do {
                     completion = try await parts.veniceComplete(ready.body, ready.identity)
+                } catch let stop as VeniceStop {
+                    if !stop.sent { definitePreChargeStop = true }
+                    logger.error("door Venice stopped: \(stop.kind.rawValue, privacy: .public) \(stop.text, privacy: .private)")
+                    if stop.kind == .key || stop.kind == .signIn {
+                        throw Failure(401, "venice_auth_failed", stop.kind.words)
+                    }
+                    if stop.kind == .noBalance {
+                        throw Failure(402, "no_balance", stop.kind.words)
+                    }
+                    throw Failure(stop.sent ? 502 : 503, "venice_\(stop.kind.rawValue)", stop.kind.words)
                 } catch let failure as Failure {
+                    if failure.code == "venice_unavailable" { definitePreChargeStop = true }
                     throw failure
                 } catch {
                     logger.error("door Venice completion failed: \(String(describing: error), privacy: .private)")
@@ -2175,23 +2220,128 @@ public final class Door {
                                 detail: "Usage unknown — Venice omitted cost and token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
                         }
                     }
-                } else {
-                    let charge = Self.actualMicroUSD(
-                        from: completion,
-                        pricing: ready.pricing,
-                        fallback: ready.estimatedMaxMicroUSD)
-                    await parts.spendLedger.settle(
-                        reservationID: reservationID,
-                        actualMicroUSD: charge,
-                        costSource: .estimated)
-                    spendSnapshot = await parts.spendLedger.snapshot()
-                    note(ready.listed) { entry in
-                        entry.chargedMicroUSD = charge
-                        entry.spendStatus = .settled
-                        if let existing = entry.sentReceipt?.spending {
+                } else if case .wallet = ready.way {
+                    if let delta = tempoVoucherDeltaMicroUSD, delta > 0 {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: delta,
+                            costSource: .reported)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.forBoundlessCompletion(
+                            voucherDeltaMicroUSD: delta,
+                            promptTokens: nil,
+                            answerTokens: nil)
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = delta
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
                             entry.sentReceipt?.spending = CloudSpendingSummary(
-                                method: existing.method,
-                                detail: "Settled: \(ArcUSDC(microUnits: charge).formattedUSD) (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Channel voucher: \(ArcUSDC(microUnits: delta).formattedUSD) USDC.e (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else if let estimated = Self.estimatedMicroUSDFromUsage(from: completion, pricing: ready.pricing) {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: estimated,
+                            costSource: .estimated)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt(
+                            fundingKind: .walletPayment,
+                            costSource: .estimated,
+                            status: .estimated,
+                            computeValueMicroUSD: estimated,
+                            railLabel: "Tempo USDC.e wallet (Boundless)",
+                            note: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) USDC.e from token counts on Tempo.")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = estimated
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) USDC.e (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else {
+                        await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.unresolvedBoundless(reason: "provider omitted voucher delta and token counts")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                            entry.spendStatus = .ambiguous
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Usage unknown — Boundless omitted voucher delta and token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    }
+                } else if case .near = ready.way {
+                    if let estimated = Self.estimatedMicroUSDFromUsage(from: completion, pricing: ready.pricing) {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: estimated,
+                            costSource: .estimated)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt(
+                            fundingKind: .accountCredit,
+                            costSource: .estimated,
+                            status: .estimated,
+                            computeValueMicroUSD: estimated,
+                            railLabel: "NEAR AI account (API key)",
+                            note: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute value from NEAR token counts (no wallet transfer).")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = estimated
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute usage on your NEAR AI account (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else {
+                        await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.unresolvedNear(reason: "provider omitted token counts")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                            entry.spendStatus = .ambiguous
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Usage unknown — NEAR omitted token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    }
+                } else {
+                    // zkAPI (Anon Inference ETH deposit)
+                    if let estimated = Self.estimatedMicroUSDFromUsage(from: completion, pricing: ready.pricing) {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: estimated,
+                            costSource: .estimated)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt(
+                            fundingKind: .walletPayment,
+                            costSource: .estimated,
+                            status: .estimated,
+                            computeValueMicroUSD: estimated,
+                            railLabel: "Ethereum ETH deposit (zkAPI)",
+                            note: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute value from token counts (settled in ETH from your zkAPI deposit).")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = estimated
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute usage from zkAPI ETH deposit (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else {
+                        await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.unresolvedZkAPI(reason: "provider omitted token counts")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                            entry.spendStatus = .ambiguous
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Usage unknown — Anon Inference omitted token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
                         }
                     }
                 }
@@ -2207,7 +2357,7 @@ public final class Door {
                     // reply failed locally: mark ambiguous so the daily budget is never falsely refunded.
                     await parts.spendLedger.markAmbiguous(reservationID: reservationID)
                     finalStatus = .ambiguous
-                } else if dispatchedPaidRequest, !Self.isDefinitePreChargeFailure(error) {
+                } else if dispatchedPaidRequest, !definitePreChargeStop, !Self.isDefinitePreChargeFailure(error) {
                     await parts.spendLedger.markAmbiguous(reservationID: reservationID)
                     finalStatus = .ambiguous
                 } else {
@@ -2219,8 +2369,17 @@ public final class Door {
                     entry.spendStatus = finalStatus
                     if finalStatus == .ambiguous {
                         entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
-                        if case .venice(let pays) = ready.way {
+                        switch ready.way {
+                        case .venice(let pays):
                             entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedVenice(pays: pays)
+                        case .wallet:
+                            entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedBoundless()
+                        case .near:
+                            entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedNear()
+                        case .payer:
+                            entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedZkAPI()
+                        case .local:
+                            break
                         }
                     }
                     if let existing = entry.sentReceipt?.spending {

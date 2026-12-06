@@ -440,15 +440,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let route else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("Start Cloak to route NEAR AI through Tor, or turn off Tor for NEAR in Settings.")
                     }
-                    return try await near.complete(
-                        defaultModel: defaultModel,
-                        allowedModels: allowedModels,
-                        route: route,
-                        proofAge: proofAge,
-                        key: { try NearKeychain.key() },
-                        body: body,
-                        requireSignature: requireSignature
-                    )
+                    do throws(NearStop) {
+                        let data = try await near.complete(
+                            defaultModel: defaultModel,
+                            allowedModels: allowedModels,
+                            route: route,
+                            proofAge: proofAge,
+                            key: { try NearKeychain.key() },
+                            body: body,
+                            requireSignature: requireSignature
+                        )
+                        await MainActor.run { nearMode.noteKeyVerified() }
+                        return data
+                    } catch {
+                        if error.kind == .key {
+                            await MainActor.run { nearMode.noteKeyRejected() }
+                        }
+                        throw error
+                    }
                 },
                 veniceModels: {
                     let (useTor, allTiers, identity) = await MainActor.run {

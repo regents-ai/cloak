@@ -1250,6 +1250,22 @@ struct NearPayment: View {
             }
             if let tokens {
                 LabeledContent("Tokens", value: String(localized: "\(tokens.input) in, \(tokens.output) out"))
+                if let inRate = mode.selectedModel.inputPricePerMillion,
+                   let outRate = mode.selectedModel.outputPricePerMillion
+                {
+                    let est = CloudUsageReceipt.forNearCompletion(
+                        promptTokens: tokens.input,
+                        answerTokens: tokens.output,
+                        inputPerMillionUSD: Decimal(inRate),
+                        outputPerMillionUSD: Decimal(outRate))
+                    if let micro = est.computeValueMicroUSD {
+                        LabeledContent("Estimated Usage") {
+                            Text("~\(ArcUSDC(microUnits: micro).formattedUSD) (account)")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         } footer: {
             Text("Paid with your key from [NEAR AI Cloud](https://cloud.near.ai) ([NEAR AI Gateway](https://gateway.near.ai) · [Trace Commons](https://github.com/TraceCommons/trace-commons)).")
@@ -1270,7 +1286,12 @@ struct NearPayment: View {
     private var key: (word: String, tone: Tone) {
         if unread { return ("Couldn't check", .attention) }
         return switch mode.hasKey {
-        case true?: ("Saved", .ready)
+        case true?:
+            switch mode.keyVerification {
+            case .verified: ("Verified", .ready)
+            case .rejected: ("Key rejected", .blocked)
+            case .unchecked: ("Saved", .off)
+            }
         case false?: ("Not saved", .attention)
         case nil: ("Checking", .working)
         }
@@ -1306,7 +1327,19 @@ private struct Account: View {
                     Label("The provider no longer names USDC.e on Tempo. Don't add funds.", systemImage: "exclamationmark.triangle.fill")
                         .symbolRenderingMode(.multicolor)
                 }
-                LabeledContent("Balance", value: look.balance.text)
+                LabeledContent("Balance") {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(look.balance.text)
+                            .monospacedDigit()
+                        if let checkedAt = wallet.checkedAt {
+                            TimelineView(.everyMinute) { context in
+                                Text(VeniceAccountCreditSection.freshnessText(checkedAt: checkedAt, now: context.date))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 if wallet.lacksFunds {
                     Text("Add at least \(look.least.text) plus a small buffer (e.g. 1.05 USDC.e) — Tempo uses USDC.e for gas fees.")
                         .foregroundStyle(.secondary)

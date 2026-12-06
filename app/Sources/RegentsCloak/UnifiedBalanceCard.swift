@@ -45,6 +45,7 @@ enum UnifiedBalanceBuilder {
             profile: settings.securityProfile,
             boundlessDepositMicroUSD: boundlessDeposit,
             boundlessWalletMicroUSD: boundlessWallet,
+            boundlessReadFailed: wallet.look == nil && wallet.readStop != nil,
             veniceCreditMicroUSD: veniceCredit,
             veniceWalletMicroUSD: veniceWallet,
             veniceKeySaved: veniceMode.hasKey == true,
@@ -57,8 +58,12 @@ enum UnifiedBalanceBuilder {
             veniceAccountCheckFailed: keyAccount == nil && veniceMode.keyAccountStop != nil,
             arcBridgeMicroUSD: arcTotal,
             nearKeySaved: nearMode.hasKey == true,
+            nearKeyRejected: nearMode.keyVerification == .rejected,
             zkAPIPrivateGwei: zkPrivateGwei,
-            zkAPIFundingWei: zkFundingWei
+            zkAPIFundingWei: zkFundingWei,
+            zkAPIDepositExpired: payer.band(at: .now) == .due,
+            zkAPIDepositClosed: payer.state == .taken,
+            zkAPIReadFailed: payer.state == .unread && payer.readStop != nil
         ))
     }
 }

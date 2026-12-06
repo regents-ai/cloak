@@ -35,10 +35,18 @@ struct ModeSetupRequirement: Equatable {
             return nil
 
         case .near:
-            guard chat.nearMode.hasKey == false else { return nil }
-            return key(
-                "\(Chat.Kind.near.name) key", "Add your key from cloud.near.ai to chat on NEAR's checked hardware. No crypto needed.",
-                .nearSettings)
+            if chat.nearMode.hasKey == false {
+                return key(
+                    "\(Chat.Kind.near.name) key", "Add your key from cloud.near.ai to chat on NEAR's checked hardware. No crypto needed.",
+                    .nearSettings)
+            }
+            if chat.nearMode.keyVerification == .rejected {
+                return ModeSetupRequirement(
+                    badge: "Key rejected", tone: .blocked, headline: "\(Chat.Kind.near.name) key rejected",
+                    detail: "NEAR AI Cloud rejected your saved API key. Update your key in NEAR AI settings.",
+                    buttonTitle: "Update Key…", destination: .nearSettings)
+            }
+            return nil
 
         case .token:
             // With prompt rewriting on, a direct Private Cloud message never
@@ -125,6 +133,12 @@ struct ModeSetupRequirement: Equatable {
                     "ETH deposit", "Start Cloak, then make a $5–$10 ETH deposit to pay each message with a one-time key.",
                     button: "Open Funds…")
             case .depositing, .ready, .settling, .withdrawing, .failed:
+                if chat.payer.band(at: .now) == .due {
+                    return ModeSetupRequirement(
+                        badge: "Expired", tone: .blocked, headline: "ETH deposit expired",
+                        detail: "Your 30-day Anon Inference deposit expired. Withdraw or create a new deposit in Funds.",
+                        buttonTitle: "Open Funds…", destination: .funds)
+                }
                 return nil
             }
         }

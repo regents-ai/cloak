@@ -123,15 +123,23 @@ extension AppDelegate {
                         let allowedModels = self.nearMode.allowedModelIDs
                         let proofAge = settings.proofFreshness
                         let requireSignature = settings.nearRequireSignature
-                        responseData = try await near.complete(
-                            defaultModel: defaultModel,
-                            allowedModels: allowedModels,
-                            route: nearRoute,
-                            proofAge: proofAge,
-                            key: { try NearKeychain.key() },
-                            body: body,
-                            requireSignature: requireSignature
-                        )
+                        do throws(NearStop) {
+                            responseData = try await near.complete(
+                                defaultModel: defaultModel,
+                                allowedModels: allowedModels,
+                                route: nearRoute,
+                                proofAge: proofAge,
+                                key: { try NearKeychain.key() },
+                                body: body,
+                                requireSignature: requireSignature
+                            )
+                            self.nearMode.noteKeyVerified()
+                        } catch {
+                            if error.kind == .key {
+                                self.nearMode.noteKeyRejected()
+                            }
+                            throw error
+                        }
                     } else {
                         let useTor = settings.tokenTor
                         let identity = Chat.newIdentity()

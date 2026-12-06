@@ -157,8 +157,23 @@ public final class Payer {
         case approvingTransfer
     }
 
+    /// Answer and usage metadata returned by an Anon Inference (zkAPI ETH) completion.
+    public struct PayAnswer: Sendable, Equatable {
+        public let text: String
+        public let tokens: Tokens?
+        public let model: String
+
+        public init(text: String, tokens: Tokens?, model: String) {
+            self.text = text
+            self.tokens = tokens
+            self.model = model
+        }
+    }
+
     /// Presses under way: quotes and approves.
     public private(set) var working = 0
+    /// When the payer and chain state were last verified cleanly; nil while unread or stopped.
+    public private(set) var checkedAt: Date?
     /// The specific quote or approval currently in flight, if any.
     public private(set) var activity: Activity?
     @ObservationIgnored private let running: @MainActor () -> Bool
@@ -209,6 +224,7 @@ public final class Payer {
             state = .unread
             (funding, withdrawal, returning, view, readStop) = (nil, nil, nil, nil, nil)
             (models, prices) = (nil, nil)
+            checkedAt = nil
             // A quote can't be approved while Cloak is not running, and stale
             // errors from a prior session must not mask fresh reads on restart.
             quoteGeneration &+= 1
@@ -227,6 +243,7 @@ public final class Payer {
             // The approve asked for a read of its own, which comes after.
             guard self.approved == approved else { return }
             (self.view, self.funding, self.withdrawal, self.returning, readStop) = (view, funding, withdrawal, returning, nil)
+            checkedAt = .now
             settle()
             pruneStaleReview()
             let expiry: Date? = state == .taken
@@ -265,6 +282,7 @@ public final class Payer {
             let returning: ReturnStatus = try decode(await queue.call("GET", "/admin/return"))
             guard self.approved == approved else { return }
             (self.view, self.funding, self.withdrawal, self.returning, readStop) = (view, funding, withdrawal, returning, nil)
+            checkedAt = .now
             settle()
             pruneStaleReview()
             let expiry: Date? = state == .taken
@@ -733,6 +751,23 @@ public final class Payer {
         return expiry.timeIntervalSince(now) <= Self.warning ? .near : .far
     }
 
+    /// Plain-English countdown to the deposit's 30-day protocol expiry, or `nil` when none.
+    public func expiryCountdownText(now: Date = .now) -> String? {
+        guard let expiry else { return nil }
+        let seconds = expiry.timeIntervalSince(now)
+        if seconds <= 0 { return "Expired" }
+        let totalHours = Int((seconds / 3600).rounded(.down))
+        if totalHours >= 48 {
+            let days = totalHours / 24
+            return "\(days) days left"
+        }
+        if totalHours >= 1 {
+            return "\(totalHours) \(totalHours == 1 ? "hour" : "hours") left"
+        }
+        let mins = max(1, Int((seconds / 60).rounded(.up)))
+        return "\(mins) \(mins == 1 ? "min" : "mins") left"
+    }
+
     /// Whether the chain at the latest block read shows the deposit closed:
     /// then a V request is certain to stop.
     public var closed: Bool {
@@ -814,6 +849,12 @@ public final class Payer {
     /// sent and answered, as `identity`, in the owner's turn. Returns the
     /// model's answer.
     public func send(_ turn: UUID, in conversation: Conversation, identity: String) async throws(PayStop) -> String {
+        try await sendWithReceipt(turn, in: conversation, identity: identity).text
+    }
+
+    /// Sends `turn` through the zkAPI payer and retains parsed token counts and resolved
+    /// model ID so Native Chat can attach accurate usage receipts.
+    public func sendWithReceipt(_ turn: UUID, in conversation: Conversation, identity: String) async throws(PayStop) -> PayAnswer {
         guard let messages = Remote.messages(for: turn, in: conversation) else {
             throw PayStop(.failed, "the turn is not in the conversation")
         }
@@ -827,7 +868,8 @@ public final class Payer {
         }
         let completion = try await queue.complete(body, identity: identity, rank: .owner)
         do {
-            return try Remote.content(of: completion)
+            let text = try Remote.content(of: completion)
+            return PayAnswer(text: text, tokens: Remote.parseTokens(from: completion), model: model)
         } catch {
             throw PayStop(error.code == .answerRefused ? .answerRefused : .providerFailed, error.detail)
         }

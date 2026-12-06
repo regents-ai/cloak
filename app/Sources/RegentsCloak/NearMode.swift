@@ -24,6 +24,14 @@ final class NearMode {
     /// was and throws to whoever asked, which shows the stop where it asked:
     /// Settings' Key row, or the Wallet's.
     private(set) var hasKey: Bool?
+    /// Tracks whether the saved NEAR API key has been confirmed by a live reply,
+    /// explicitly rejected by NEAR (HTTP 401/403), or not verified yet.
+    enum KeyVerification: Equatable, Sendable {
+        case unchecked
+        case verified
+        case rejected
+    }
+    private(set) var keyVerification = KeyVerification.unchecked
     /// One local-only record of the actual TLS parameters negotiated with NEAR's
     /// gateway. Held strictly in memory on this Mac (zero telemetry, never sent).
     struct CryptoSessionEntry: Identifiable, Sendable, Equatable {
@@ -156,7 +164,18 @@ final class NearMode {
         proofsByModel = [:]
         checkStop = nil
         checking = nil
+        keyVerification = .unchecked
         cryptoSessions = []
+    }
+
+    func noteKeyVerified() {
+        guard hasKey == true else { return }
+        keyVerification = .verified
+    }
+
+    func noteKeyRejected() {
+        guard hasKey == true else { return }
+        keyVerification = .rejected
     }
 
     /// Refreshes the live NEAR Confidential TEE model catalog (`GET /v1/models`)
@@ -187,6 +206,7 @@ final class NearMode {
         }
         if hasKey == nil { return "Checking NEAR key…" }
         if hasKey == false { return "Add your NEAR key to send." }
+        if keyVerification == .rejected { return "NEAR rejected your API key. Update it in Settings." }
         if route == nil { return "Start Cloak to send through Tor." }
         return nil
     }
@@ -251,6 +271,7 @@ final class NearMode {
                 proofsByModel[targetModel] = answer.proof
                 recordCryptoSession(from: answer.proof, route: route)
                 checkStop = nil
+                keyVerification = .verified
             }
             return (answer.text, answer.tokens, answer.signature)
         } catch {
@@ -265,7 +286,9 @@ final class NearMode {
                 case .fetch, .refused, .pin, .helper, .ended:
                     proofsByModel.removeValue(forKey: targetModel)
                     checkStop = error
-                case .reply, .line, .request, .connect, .send, .status, .key: break
+                case .key:
+                    keyVerification = .rejected
+                case .reply, .line, .request, .connect, .send, .status: break
                 }
             }
             throw error
@@ -282,22 +305,31 @@ final class NearMode {
         }
     }
 
-    /// Keeps `key` in place of any before.
+    /// Keeps `key` in place of any before. Invalidates stale verification state and Tor circuits.
     func save(_ key: String) async throws(Keychain.Failure) {
         do throws(Keychain.Failure) {
             try await NearKeychain.store(key)
+            checkGeneration += 1
+            rotateTorIdentities()
             hasKey = true
+            keyVerification = .unchecked
+            checkStop = nil
         } catch {
             logger.error("cannot keep the NEAR key: \(error.description, privacy: .public)")
             throw error
         }
     }
 
-    /// Removes the key.
+    /// Removes the key and clears verification/enclave state.
     func remove() async throws(Keychain.Failure) {
         do throws(Keychain.Failure) {
             try await NearKeychain.remove()
+            checkGeneration += 1
+            rotateTorIdentities()
             hasKey = false
+            keyVerification = .unchecked
+            proofsByModel = [:]
+            checkStop = nil
         } catch {
             logger.error("cannot remove the NEAR key: \(error.description, privacy: .public)")
             throw error
