@@ -11,6 +11,7 @@ pub mod keys;
 mod network;
 pub mod phase2_views;
 pub mod phase3_swap_ai;
+pub mod privacy_pools;
 pub mod protocol;
 pub mod real_rails;
 pub mod session;
