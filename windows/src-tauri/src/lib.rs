@@ -4424,6 +4424,19 @@ async fn delete_gguf_model(
     Ok(deleted)
 }
 
+/// The programs Cloak started, each with its arguments, as last started since Cloak
+/// opened: Tor, then the local model server (the Mac's Commands list,
+/// `RegentsCloak/SettingsView.swift:3626`).
+#[tauri::command]
+async fn started_commands(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<Vec<String>>, AppError> {
+    Ok([runtime.tor_manager.command(), runtime.managed_llama.command()]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
 #[tauri::command]
 async fn get_managed_llama_status(
     runtime: State<'_, Arc<CloakRuntime>>,
@@ -5259,6 +5272,7 @@ pub fn run() {
             list_gguf_catalog,
             download_gguf_model,
             delete_gguf_model,
+            started_commands,
             get_managed_llama_status,
             start_managed_llama,
             stop_managed_llama,

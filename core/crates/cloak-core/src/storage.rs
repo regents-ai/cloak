@@ -732,6 +732,14 @@ mod windows_impl {
     }
 }
 
+/// A process's program and arguments, as `Command` holds them.
+pub fn command_line(cmd: &std::process::Command) -> Vec<String> {
+    std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect()
+}
+
 /// Cross-platform child-process lifetime guard.
 ///
 /// On Windows, wraps a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useState } from "react";
 import WindowsUpdates from "../components/WindowsUpdates";
+import StartedCommands from "../components/StartedCommands";
 import { Feedback } from "../components/Feedback";
 import {
   CheckCircle2,
@@ -397,6 +398,8 @@ export function GeneralView({
       </section>
 
       <Feedback onAnnounce={onAnnounce} />
+
+      <StartedCommands onAnnounce={onAnnounce} />
 
       <section aria-labelledby="defaults-heading" className="cloak-card">
         <div className="flex items-center justify-between gap-4 p-4">

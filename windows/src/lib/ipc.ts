@@ -459,6 +459,9 @@ class BrowserMockBackend {
   private ggufCatalog: GgufCatalogSnapshotDto;
   private managedLlama: ManagedLlamaStatusDto;
   private phase3Status: Phase3RuntimeStatusDto;
+  /** The program and arguments of the stand-in's last Tor and model server starts. */
+  private torCommand: string[] | null = null;
+  private llamaCommand: string[] | null = null;
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
@@ -2284,6 +2287,13 @@ class BrowserMockBackend {
     this.state.defaultModel = target.name;
     this.state.defaultRoute = "local";
     this.recompute();
+    this.llamaCommand = [
+      "C:\\Program Files\\Regents Cloak\\llama-runtime\\llama-server.exe",
+      "--host", "127.0.0.1", "--port", "8080",
+      "--model", target.localPath ?? `C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\models\\${target.id}.gguf`,
+      "--alias", target.name, "--ctx-size", "8192",
+      "--device", "none", "--offline", "--no-webui", "--parallel", "1", "--n-gpu-layers", "0",
+    ];
     return structuredClone(this.managedLlama);
   }
 
@@ -2304,7 +2314,18 @@ class BrowserMockBackend {
     return structuredClone(this.phase3Status);
   }
 
+  startedCommands(): string[][] {
+    return [this.torCommand, this.llamaCommand].filter((command) => command !== null);
+  }
+
   startTorDaemon(): Phase3RuntimeStatusDto {
+    const data = "C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\tor";
+    this.torCommand = [
+      "C:\\Program Files\\Regents Cloak\\tor.exe",
+      "--defaults-torrc", `${data}\\torrc`, "--ignore-missing-torrc", "-f", `${data}\\torrc`,
+      "--SocksPort", "127.0.0.1:9050 IsolateSOCKSAuth", "--CircuitBuildTimeout", "20", "--SocksTimeout", "30",
+      "--DataDirectory", data, "--Log", "notice stdout", "--__OwningControllerProcess", "4242",
+    ];
     this.phase3Status.torState = "running";
     this.phase3Status.torBootstrapPercent = 100;
     this.phase3Status.torSocksAddr = "127.0.0.1:9050";
@@ -2784,6 +2805,10 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("stop_managed_llama")
       : Promise.resolve(mock.stopManagedLlama()),
+
+  /** The programs Cloak started, each with its arguments: Tor, then the local model server. */
+  startedCommands: (): Promise<string[][]> =>
+    isTauriRuntime() ? invoke("started_commands") : Promise.resolve(mock.startedCommands()),
 
   getPhase3RuntimeStatus: (): Promise<Phase3RuntimeStatusDto> =>
     isTauriRuntime()

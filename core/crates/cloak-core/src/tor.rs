@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::security_profile::DoorRoute;
-use crate::storage::{ProcessJobObject, make_owner_only_dir};
+use crate::storage::{ProcessJobObject, command_line, make_owner_only_dir};
 
 /// Embedded cover traffic target list (`reference/cover.json`) shared with macOS.
 const EMBEDDED_COVER_JSON: &str = include_str!("../../../../reference/cover.json");
@@ -205,6 +205,8 @@ struct ManagedTorInner {
     binary_path: Option<PathBuf>,
     bootstrap: Arc<(Mutex<SharedBootstrapState>, Condvar)>,
     last_error: Option<String>,
+    /// The program and arguments of the last start, kept after Tor stops.
+    command: Option<Vec<String>>,
 }
 
 /// Supervised Tor Expert Bundle (`tor.exe` / `tor`) lifecycle manager.
@@ -253,6 +255,7 @@ impl TorManager {
                 binary_path: discovered,
                 bootstrap,
                 last_error: None,
+                command: None,
             }),
         }
     }
@@ -339,6 +342,7 @@ impl TorManager {
             guard.binary_path = Some(binary.clone());
             guard.bootstrap = Arc::clone(&bootstrap);
             guard.last_error = None;
+            guard.command = Some(command_line(&cmd));
         }
 
         // Dedicated reader thread mirroring CloakHost/Tor.swift: drains stdout until process exit
@@ -453,6 +457,15 @@ impl TorManager {
         }
         drop(guard);
         self.status()
+    }
+
+    /// The program and arguments Tor was last started with, if it was started since Cloak opened.
+    pub fn command(&self) -> Option<Vec<String>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .command
+            .clone()
     }
 
     /// Returns the active loopback SOCKS5 address ONLY when Tor is bootstrapped and alive.
