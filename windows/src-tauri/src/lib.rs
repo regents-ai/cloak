@@ -1,5 +1,10 @@
 mod chat_history;
+mod clipboard_guard;
+mod diagnostics;
+mod funds;
 mod library;
+mod local_memory;
+mod near_traces;
 mod recipes;
 mod library_agent;
 mod workspace_agent;
@@ -58,19 +63,19 @@ use uuid::Uuid;
 use crate::contract::{
     ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto,
     BridgeQuoteRequestDto, BridgeTransferRecordDto, ChainBalanceSummaryDto, ChainWalletAddresses,
-    ChatAttachment, ChatHistoryMessage, ChatRole, ChatTurnFailure, ChatTurnRequest,
-    ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto,
-    CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
-    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory,
-    GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
+    ChatAttachment, ChatAttachmentKind, ChatHistoryMessage, ChatRole, ChatTurnFailure,
+    ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto, CreatedAppResponse,
+    DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
+    FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
+    GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
-    ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize,
-    ResponseEffort,
-    ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
-    TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto, VaultExportResultDto,
-    VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
-    VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status, parse_network_id,
-    takes_response_effort,
+    ProjectProfileDto, ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto,
+    RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto,
+    ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch,
+    SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
+    VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto, VaultWalletDto,
+    VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
+    parse_network_id, takes_response_effort,
 };
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
@@ -557,6 +562,19 @@ impl CloakRuntime {
             check_updates_automatically: cfg.check_updates_automatically,
             update_available: self.update_found.lock().ok().and_then(|v| v.clone()),
             unfiltered_local: cfg.unfiltered_local,
+            project_profiles: cfg
+                .project_profiles
+                .iter()
+                .map(ProjectProfileDto::from)
+                .collect(),
+            active_project_id: cfg.active_project_id.map(|id| id.to_string()),
+            near_share_traces: cfg.near_share_traces,
+            local_use_memory: cfg.local_use_memory,
+            local_sync_hermes_memory: cfg.local_sync_hermes_memory,
+            local_share_machine_info: cfg.local_share_machine_info,
+            wallet_terms_accepted: cfg.wallet_terms_accepted(),
+            wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.clone(),
+            zkapi_auto_withdraw: cfg.zkapi_auto_withdraw,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -751,10 +769,44 @@ impl CloakRuntime {
         query: &str,
         limit: usize,
     ) -> Result<Vec<cloak_core::RagHit>, AppError> {
+        self.search_rag_scoped(query, limit, None)
+    }
+
+    pub fn search_rag_scoped(
+        &self,
+        query: &str,
+        limit: usize,
+        approved_folders: Option<&[String]>,
+    ) -> Result<Vec<cloak_core::RagHit>, AppError> {
         let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
-        guard
-            .search(query, limit)
-            .map_err(|e| AppError::Rag(e.to_string()))
+        let Some(folders) = approved_folders.filter(|f| !f.is_empty()) else {
+            return guard
+                .search(query, limit)
+                .map_err(|e| AppError::Rag(e.to_string()));
+        };
+        let norm = |s: &str| {
+            s.trim()
+                .trim_end_matches(['/', '\\'])
+                .replace('\\', "/")
+                .to_ascii_lowercase()
+        };
+        let wanted: HashSet<String> = folders.iter().map(|f| norm(f)).collect();
+        let allowed_ids: HashSet<String> = guard
+            .list_folders()
+            .map_err(|e| AppError::Rag(e.to_string()))?
+            .into_iter()
+            .filter(|f| wanted.contains(&norm(&f.id)) || wanted.contains(&norm(&f.path)))
+            .map(|f| f.id)
+            .collect();
+        if allowed_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut hits = guard
+            .search(query, limit.saturating_mul(4).max(16))
+            .map_err(|e| AppError::Rag(e.to_string()))?;
+        hits.retain(|hit| allowed_ids.contains(&hit.folder_id));
+        hits.truncate(limit);
+        Ok(hits)
     }
 
     fn key_fingerprint_for(&self, app_id: Uuid) -> String {
@@ -915,7 +967,8 @@ impl CloakRuntime {
     }
 
     pub fn scrub_text(&self, text: &str, mask_entities: bool) -> ScrubPreviewResult {
-        let private_words = self.door_state.config().private_words;
+        let cfg = self.door_state.config();
+        let private_words = cfg.effective_private_words(None);
         scrub_with_cloak_core(text, mask_entities, &private_words)
     }
 
@@ -1013,8 +1066,9 @@ impl CloakRuntime {
             ..Default::default()
         };
 
-        // Fail-closed SecurityProfile gate: Local PC only NEVER issues cloud wallet RPCs.
-        if profile == cloak_core::SecurityProfile::LocalOnly {
+        // Fail-closed SecurityProfile & Wallet Terms gate: never issue cloud wallet RPCs
+        // under LocalOnly or before the local Wallet Terms of Service are signed.
+        if profile == cloak_core::SecurityProfile::LocalOnly || !cfg.wallet_terms_accepted() {
             let summary = ChainBalanceSummary::compute(&inputs);
             return Ok(ChainBalanceSummaryDto::from_core(summary, &addresses));
         }
@@ -2114,6 +2168,125 @@ async fn reset_spend_ledger(
     Ok(snapshot)
 }
 
+/// Creates or updates a saved Project Profile (`ProjectProfile.swift`, plan row 25).
+#[tauri::command]
+async fn upsert_project_profile(
+    input: ProjectProfileInputDto,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let trimmed_name = input.name.trim();
+    if trimmed_name.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Project name cannot be empty.".to_string(),
+        ));
+    }
+    if trimmed_name.chars().count() > 80 {
+        return Err(AppError::InvalidInput(
+            "Project name must be 80 characters or fewer.".to_string(),
+        ));
+    }
+    let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Uuid::parse_str(raw)
+            .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?,
+        None => Uuid::new_v4(),
+    };
+    let now = Utc::now();
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        let created_at = cfg
+            .project_profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.created_at)
+            .unwrap_or(now);
+        let profile = cloak_core::ProjectProfile {
+            id,
+            name: trimmed_name.to_string(),
+            approved_folders: input.approved_folders.clone(),
+            private_terms: input.private_terms.clone(),
+            route: input.route.into(),
+            door_model_override: input.door_model_override.clone(),
+            local_notes: input.local_notes.clone(),
+            created_at,
+            updated_at: now,
+        }
+        .normalized();
+        if let Some(existing) = cfg.project_profiles.iter_mut().find(|p| p.id == id) {
+            *existing = profile;
+        } else {
+            cfg.project_profiles.push(profile);
+        }
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Deletes a saved Project Profile and clears any active or per-app link to it.
+#[tauri::command]
+async fn delete_project_profile(
+    project_id: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let id = Uuid::parse_str(project_id.trim())
+        .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{project_id}'.")))?;
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.project_profiles.retain(|p| p.id != id);
+        if cfg.active_project_id == Some(id) {
+            cfg.active_project_id = None;
+        }
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+
+    let linked_apps: Vec<Uuid> = runtime
+        .door_state
+        .list_apps()
+        .into_iter()
+        .filter(|a| a.policy.project_id == Some(id))
+        .map(|a| a.id)
+        .collect();
+    for app_id in linked_apps {
+        let _ = runtime.update_app_policy(app_id, |policy| {
+            if policy.project_id == Some(id) {
+                policy.project_id = None;
+            }
+        });
+    }
+
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Sets or clears the active Project Profile (`None` = Default global profile).
+#[tauri::command]
+async fn set_active_project_profile(
+    project_id: Option<String>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let parsed = match project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let id = Uuid::parse_str(raw)
+                .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?;
+            if runtime.door_state.config().project_by_id(id).is_none() {
+                return Err(AppError::NotFound(format!("Project '{raw}' not found.")));
+            }
+            Some(id)
+        }
+        None => None,
+    };
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.active_project_id = parsed;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
 /// Saves the model every connected app is given when its own rules name none.
 #[tauri::command]
 async fn set_door_model(
@@ -2447,6 +2620,18 @@ async fn set_app_rules(
 ) -> Result<(), AppError> {
     let uuid = Uuid::parse_str(app_id.trim())
         .map_err(|_| AppError::InvalidInput(format!("Invalid connected app ID '{app_id}'.")))?;
+    let project_id = match rules
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(
+            Uuid::parse_str(raw)
+                .map_err(|_| AppError::InvalidInput(format!("Invalid project ID '{raw}'.")))?,
+        ),
+        None => None,
+    };
     runtime.update_app_policy(uuid, |policy| {
         if let Some(local_only) = rules.local_only {
             policy.local_only = local_only;
@@ -2465,6 +2650,7 @@ async fn set_app_rules(
         policy.daily_limit_micro_usd = rules.daily_limit_micro_usd;
         policy.monthly_limit_micro_usd = rules.monthly_limit_micro_usd;
         policy.per_request_limit_micro_usd = rules.per_request_limit_micro_usd;
+        policy.project_id = project_id;
         policy.is_paused = rules.paused;
     })?;
     let snapshot = runtime.snapshot();
@@ -2605,21 +2791,35 @@ async fn prepare_turn<'r>(
     cfg: &CloakConfig,
     runtime: &Arc<CloakRuntime>,
 ) -> Result<PreparedTurn<'r>, AppError> {
-    let prompt = request.prompt.trim();
-    if prompt.is_empty() {
-        return Err(AppError::InvalidInput("Prompt cannot be empty.".to_string()));
-    }
+    let trimmed = request.prompt.trim();
+    let has_local_images = request.route == DoorRoute::Local
+        && request
+            .attachments
+            .iter()
+            .any(|a| a.kind == ChatAttachmentKind::Image && a.image_data_base64.is_some());
+    let prompt: &'r str = if trimmed.is_empty() {
+        if has_local_images {
+            "Describe what you see in the attached image."
+        } else {
+            return Err(AppError::InvalidInput("Prompt cannot be empty.".to_string()));
+        }
+    } else {
+        trimmed
+    };
     let core_route: cloak_core::DoorRoute = request.route.into();
 
     // 1. Fail-closed SecurityProfile check BEFORE any rewrite, RAG, or upstream dispatch.
     if let Some(refusal) = cfg.security_profile().route_refusal(core_route) {
         return Err(AppError::SecurityProfileBlocked(refusal));
     }
-    // Attached files stay on this PC: only Local AI reads them, as on the Mac.
+    // Attached files & images stay on this PC: only Local AI reads them, as on the Mac.
     if !attachments_stay_local(request) {
         return Err(AppError::InvalidInput(
             "Attached files stay on this PC. Use them in a Local AI chat.".to_string(),
         ));
+    }
+    if request.route == DoorRoute::Local {
+        validate_local_image_limits(&request.attachments)?;
     }
 
     // 2. Fail-closed SpendLedger corruption gate on paid cloud rails.
@@ -2631,11 +2831,15 @@ async fn prepare_turn<'r>(
     }
 
     // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device). A chat
-    //    continued from a local chat never carries local notes.
+    //    continued from a local chat never carries local notes. When an active
+    //    project specifies approved folders, RAG hits are scoped to those folders.
     let rag_hits = if !request.continued && request.use_rag {
         let rt_rag = Arc::clone(runtime);
         let q = prompt.to_string();
-        tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
+        let approved = cfg
+            .active_project()
+            .and_then(|p| (!p.approved_folders.is_empty()).then(|| p.approved_folders.clone()));
+        tokio::task::spawn_blocking(move || rt_rag.search_rag_scoped(&q, 4, approved.as_deref()))
             .await
             .ok()
             .and_then(Result::ok)
@@ -2648,10 +2852,11 @@ async fn prepare_turn<'r>(
 
     let history = recent_history(&request.history);
     let scan = chat_scan_text(prompt, &request.attachments, rag_context.as_deref(), history);
+    let effective_private_words = cfg.effective_private_words(None);
     let scrub = scrub_with_cloak_core(
         &scan,
         cfg.firewall_snapshot.mask_entities,
-        &cfg.private_words,
+        &effective_private_words,
     );
     Ok(PreparedTurn {
         prompt,
@@ -2882,10 +3087,17 @@ async fn answer_chat_turn(
     }
 
     // 5. Local AI: real loopback inference on 127.0.0.1 (Ollama / LM Studio / llama-server).
+    // Local project notes, USER.md/MEMORY.md, basic PC info, and images are strictly Local AI only.
     if request.route == DoorRoute::Local {
         let scrub = turn.scrub;
-        let prompt = with_attachments(turn.prompt, &request.attachments);
-        let messages = chat_messages(turn.rag_context.as_deref(), turn.history, &prompt);
+        let local_context = local_memory::build_local_context_prefix(&runtime.data_dir, &cfg);
+        let messages = local_chat_messages(
+            local_context.as_deref(),
+            turn.rag_context.as_deref(),
+            turn.history,
+            turn.prompt,
+            &request.attachments,
+        );
         let answering = dispatch_local_loopback(
             runtime,
             &cfg,
@@ -3759,13 +3971,46 @@ fn attachments_stay_local(request: &ChatTurnRequest) -> bool {
                 .all(|message| message.attachments.is_empty()))
 }
 
-/// A message with its attached files before it, as the Mac hands them to a
-/// local model (`LocalContext.attachmentsBlock` and `inject`).
+/// Maximum images allowed per Local AI user turn and total payload cap (`LocalContext.swift`).
+const MAX_VISION_IMAGES_PER_TURN: usize = 4;
+const MAX_MULTIMODAL_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), AppError> {
+    let mut count = 0usize;
+    let mut total_bytes = 0usize;
+    for att in attachments {
+        if att.kind == ChatAttachmentKind::Image {
+            count += 1;
+            if let Some(ref b64) = att.image_data_base64 {
+                total_bytes = total_bytes.saturating_add(b64.len());
+            }
+        }
+    }
+    if count > MAX_VISION_IMAGES_PER_TURN {
+        return Err(AppError::InvalidInput(format!(
+            "Attach at most {MAX_VISION_IMAGES_PER_TURN} images in one message."
+        )));
+    }
+    if total_bytes > MAX_MULTIMODAL_PAYLOAD_BYTES {
+        return Err(AppError::InvalidInput(
+            "Attached images exceed the 8 MB per-message limit.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// A message with its attached text/PDF/document files before it, as the Mac hands them to a
+/// local model (`LocalContext.attachmentsBlock` and `inject`). Images are passed separately as
+/// OpenAI `image_url` parts.
 fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
-    if attachments.is_empty() {
+    let text_files: Vec<&ChatAttachment> = attachments
+        .iter()
+        .filter(|file| file.kind != ChatAttachmentKind::Image && !file.text.is_empty())
+        .collect();
+    if text_files.is_empty() {
         return content.to_string();
     }
-    let files = attachments
+    let files = text_files
         .iter()
         .map(|file| {
             let note = if file.truncated { " (truncated)" } else { "" };
@@ -3776,6 +4021,67 @@ fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
     format!(
         "[Local Context — stays strictly on this PC; use when relevant to answer the user's request]\n## Attached Local Files\n{files}\n[/Local Context]\n\nUser message:\n{content}"
     )
+}
+
+/// Builds a Local AI message `content` field: plain string for text-only turns, or an OpenAI
+/// multimodal content array (`text` + `image_url` data URLs) when local images are attached.
+fn local_message_content(content: &str, attachments: &[ChatAttachment]) -> Value {
+    let text = with_attachments(content, attachments);
+    let images: Vec<(&str, &str)> = attachments
+        .iter()
+        .filter(|att| att.kind == ChatAttachmentKind::Image)
+        .filter_map(|att| {
+            let b64 = att.image_data_base64.as_deref()?;
+            let mime = att.image_mime_type.as_deref().unwrap_or("image/png");
+            Some((mime, b64))
+        })
+        .take(MAX_VISION_IMAGES_PER_TURN)
+        .collect();
+    if images.is_empty() {
+        return Value::String(text);
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    for (mime, b64) in images {
+        parts.push(json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{b64}") }
+        }));
+    }
+    Value::Array(parts)
+}
+
+/// Messages strictly for Local AI: optional local-only memory/project/PC context, optional
+/// local notes, earlier messages (with local files/images), and the new prompt (with local files/images).
+fn local_chat_messages(
+    local_context: Option<&str>,
+    notes: Option<&str>,
+    history: &[ChatHistoryMessage],
+    prompt: &str,
+    attachments: &[ChatAttachment],
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let system_text = match (local_context, notes) {
+        (Some(lc), Some(n)) => Some(format!("{lc}\n\n{n}")),
+        (Some(lc), None) => Some(lc.to_string()),
+        (None, Some(n)) => Some(n.to_string()),
+        (None, None) => None,
+    };
+    if let Some(sys) = system_text {
+        out.push(json!({ "role": "system", "content": sys }));
+    }
+    for message in history {
+        let content = if message.role == ChatRole::User {
+            local_message_content(&message.content, &message.attachments)
+        } else {
+            Value::String(with_attachments(&message.content, &message.attachments))
+        };
+        out.push(json!({ "role": message.role, "content": content }));
+    }
+    out.push(json!({
+        "role": "user",
+        "content": local_message_content(prompt, attachments)
+    }));
+    out
 }
 
 /// Whether the secret scan stops a turn before a single byte leaves this PC.
@@ -4448,6 +4754,7 @@ async fn quote_chain_bridge(
     request: BridgeQuoteRequestDto,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<BridgeQuoteDto, AppError> {
+    funds::ensure_wallet_terms(&runtime.door_state.config())?;
     runtime.quote_chain_bridge_internal(request).await
 }
 
@@ -4457,6 +4764,7 @@ async fn execute_chain_bridge(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<BridgeTransferRecordDto, AppError> {
+    funds::ensure_wallet_terms(&runtime.door_state.config())?;
     let record = runtime.execute_chain_bridge_internal(request).await?;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -5139,7 +5447,7 @@ fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 /// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The app's
 /// cloud route is its own route, or the default, when the security profile allows it; its
 /// allowed alternatives are not read here, though the Mac's `configuredCloudRoute` reads them.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 enum PinnedAppCloud {
     /// No allowed cloud route yet: the cloud providers the security profile allows.
     ChooseProvider(Vec<cloak_core::DoorRoute>),
@@ -5147,44 +5455,85 @@ enum PinnedAppCloud {
     Switch {
         enabled: bool,
         can_switch: bool,
-        detail: &'static str,
+        detail: String,
     },
 }
 
 fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedAppCloud {
     let profile = cfg.security_profile();
-    let route = policy.route.unwrap_or(cfg.default_route);
+    let primary = policy.route.unwrap_or(cfg.default_route);
     if cfg.door_paused || policy.is_paused {
+        return PinnedAppCloud::Switch {
+            enabled: false,
+            can_switch: false,
+            detail: "Paused".to_string(),
+        };
+    }
+    if !profile.allows_any_cloud() {
+        return PinnedAppCloud::Switch {
+            enabled: false,
+            can_switch: false,
+            detail: "Cloud blocked in Settings".to_string(),
+        };
+    }
+
+    // Resolve ordered fallback cloud routes matching Mac `Menu.swift:34-62`.
+    let mut candidates: Vec<cloak_core::DoorRoute> = Vec::new();
+    candidates.push(primary);
+    for &alt in &policy.allowed_alternatives {
+        if !candidates.contains(&alt) {
+            candidates.push(alt);
+        }
+    }
+    if cfg.smart_auto_failover {
+        for route in [
+            cloak_core::DoorRoute::Near,
+            cloak_core::DoorRoute::Venice,
+            cloak_core::DoorRoute::Tempo,
+            cloak_core::DoorRoute::Zkapi,
+        ] {
+            if !candidates.contains(&route) {
+                candidates.push(route);
+            }
+        }
+    }
+    let resolved_cloud = candidates
+        .into_iter()
+        .find(|r| r.is_cloud() && profile.allows_route(*r));
+
+    if let Some(resolved) = resolved_cloud {
+        if policy.local_only {
+            PinnedAppCloud::Switch {
+                enabled: false,
+                can_switch: true,
+                detail: "On this PC only".to_string(),
+            }
+        } else if resolved == primary {
+            PinnedAppCloud::Switch {
+                enabled: true,
+                can_switch: true,
+                detail: resolved.provider_name().to_string(),
+            }
+        } else {
+            PinnedAppCloud::Switch {
+                enabled: true,
+                can_switch: true,
+                detail: format!("{} fallback", resolved.provider_name()),
+            }
+        }
+    } else if primary.is_cloud() && !policy.local_only {
         PinnedAppCloud::Switch {
             enabled: false,
             can_switch: false,
-            detail: "Paused",
+            detail: format!("{} blocked in Settings", primary.provider_name()),
         }
-    } else if !profile.allows_any_cloud() {
-        PinnedAppCloud::Switch {
-            enabled: false,
-            can_switch: false,
-            detail: "Cloud blocked in Settings",
-        }
-    } else if !(route.is_cloud() && profile.allows_route(route)) {
+    } else {
         PinnedAppCloud::ChooseProvider(
             cloak_core::DoorRoute::ALL
                 .into_iter()
                 .filter(|r| r.is_cloud() && profile.allows_route(*r))
                 .collect(),
         )
-    } else if policy.local_only {
-        PinnedAppCloud::Switch {
-            enabled: false,
-            can_switch: true,
-            detail: "On this PC only",
-        }
-    } else {
-        PinnedAppCloud::Switch {
-            enabled: true,
-            can_switch: true,
-            detail: route.provider_name(),
-        }
     }
 }
 
@@ -5454,6 +5803,7 @@ fn setup_tray(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
+    let clipboard_guard = Arc::new(clipboard_guard::ClipboardGuardState::default());
 
     tauri::Builder::default()
         // A second launch brings this copy forward instead of starting another.
@@ -5461,6 +5811,7 @@ pub fn run() {
             show_main_window(app)
         }))
         .manage(runtime.clone())
+        .manage(clipboard_guard.clone())
         .manage(websites::ActiveImport::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -5518,6 +5869,12 @@ pub fn run() {
                     }
                 }
             });
+            // Start the opt-in local Clipboard Secret Guard poller (inactive unless enabled).
+            clipboard_guard::spawn_clipboard_secret_guard(
+                app.handle().clone(),
+                Arc::clone(&runtime),
+                Arc::clone(&clipboard_guard),
+            );
 
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
             let rt_bg = Arc::clone(&runtime);
@@ -5592,6 +5949,45 @@ pub fn run() {
             workspace_voice::save_voice_transcript,
             workspace_voice::review_voice_suggestion,
             workspace_voice::transcribe_voice_wav,
+            workspace_voice::delete_voice_note,
+            upsert_project_profile,
+            delete_project_profile,
+            set_active_project_profile,
+            near_traces::list_near_traces,
+            near_traces::export_near_trace,
+            near_traces::remove_near_trace,
+            near_traces::set_near_share_traces,
+            near_traces::open_near_traces_folder,
+            clipboard_guard::scrub_clipboard_secrets,
+            clipboard_guard::clear_clipboard,
+            local_memory::read_local_memory,
+            local_memory::save_local_memory,
+            local_memory::import_hermes_memory,
+            local_memory::open_local_memory_folder,
+            local_memory::set_local_context_settings,
+            diagnostics::check_latest_crash,
+            diagnostics::generate_diagnostic_report,
+            diagnostics::read_license_notices,
+            funds::accept_wallet_terms,
+            funds::reveal_wallet_private_key,
+            funds::set_zkapi_auto_withdraw,
+            funds::get_zkapi_wallet_status,
+            funds::quote_zkapi_deposit,
+            funds::approve_zkapi_deposit,
+            funds::estimate_zkapi_withdrawal_fee,
+            funds::quote_zkapi_withdrawal,
+            funds::approve_zkapi_withdrawal,
+            funds::quote_zkapi_send_eth,
+            funds::approve_zkapi_send_eth,
+            funds::get_venice_credit_balance,
+            funds::top_up_venice_credit,
+            funds::close_boundless_channel,
+            funds::withdraw_boundless_channel,
+            funds::send_arc_usdc,
+            funds::circle_gateway_deposit,
+            funds::circle_gateway_estimate,
+            funds::circle_gateway_transfer,
+            funds::circle_gateway_status,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,
@@ -6017,14 +6413,30 @@ mod tests {
             name: "deploy.env".to_string(),
             text: format!("TOKEN={LEAKED_SECRET}"),
             truncated: false,
+            kind: ChatAttachmentKind::Text,
+            detail: None,
+            image_data_base64: None,
+            image_mime_type: None,
+        };
+        let image = ChatAttachment {
+            name: "photo.png".to_string(),
+            text: String::new(),
+            truncated: false,
+            kind: ChatAttachmentKind::Image,
+            detail: Some("1×1".to_string()),
+            image_data_base64: Some("iVBORw0KGgo=".to_string()),
+            image_mime_type: Some("image/png".to_string()),
         };
         let mut attached_now = cloud_turn_with_secret_in_history(true);
         attached_now.history.clear();
         attached_now.attachments = vec![file.clone()];
         let mut attached_earlier = cloud_turn_with_secret_in_history(true);
         attached_earlier.history[1].attachments = vec![file];
+        let mut attached_image = cloud_turn_with_secret_in_history(true);
+        attached_image.history.clear();
+        attached_image.attachments = vec![image.clone()];
 
-        for request in [&attached_now, &attached_earlier] {
+        for request in [&attached_now, &attached_earlier, &attached_image] {
             assert!(!attachments_stay_local(request));
             let local = ChatTurnRequest {
                 route: DoorRoute::Local,
@@ -6034,6 +6446,15 @@ mod tests {
         }
         assert!(attachments_stay_local(&cloud_turn_with_secret_in_history(true)));
 
+        // Local multimodal encoding keeps image_url strictly on local turns and enforces 4-image cap.
+        let local_msgs = local_chat_messages(None, None, &[], "What is this?", std::slice::from_ref(&image));
+        assert_eq!(local_msgs.len(), 1);
+        let parts = local_msgs[0]["content"].as_array().expect("multimodal array");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+        assert!(validate_local_image_limits(&vec![image; 5]).is_err());
+
         // The secret scan reads attached text as well.
         let scan = scrub_with_cloak_core(
             &chat_scan_text(&attached_now.prompt, &attached_now.attachments, None, &[]),
@@ -6041,6 +6462,94 @@ mod tests {
             "",
         );
         assert!(scan.secret_count > 0);
+    }
+
+    #[tokio::test]
+    async fn active_project_terms_mask_on_cloud_while_local_notes_and_memory_stay_local() {
+        let tmp = TempDirGuard::new("project-cloud-isolation");
+        let data_dir = tmp.path().join("data");
+        let rt = Arc::new(CloakRuntime::open_in_dir(
+            data_dir.clone(),
+            tmp.path().join("home"),
+        ));
+        let mdir = local_memory::memories_dir(&data_dir);
+        fs::create_dir_all(&mdir).unwrap();
+        fs::write(mdir.join("USER.md"), "Private local user bio: SECRET_BIO_TOKEN").unwrap();
+        fs::write(mdir.join("MEMORY.md"), "Private local memory: SECRET_MEM_TOKEN").unwrap();
+
+        let project_id = Uuid::new_v4();
+        let now = Utc::now();
+        rt.door_state.update_config(|cfg| {
+            cfg.local_use_memory = true;
+            cfg.local_share_machine_info = true;
+            cfg.project_profiles.push(cloak_core::ProjectProfile {
+                id: project_id,
+                name: "Apollo".to_string(),
+                approved_folders: Vec::new(),
+                private_terms: "OrionCodename".to_string(),
+                route: cloak_core::ProjectRoutePreference::KeepCurrent,
+                door_model_override: String::new(),
+                local_notes: "Strictly local project note: SECRET_NOTE_TOKEN".to_string(),
+                created_at: now,
+                updated_at: now,
+            });
+            cfg.active_project_id = Some(project_id);
+        });
+
+        let cfg = rt.door_state.config();
+        let request = ChatTurnRequest {
+            prompt: "Summarize OrionCodename progress.".to_string(),
+            history: Vec::new(),
+            use_rag: false,
+            ..cloud_turn_with_secret_in_history(false)
+        };
+        let turn = prepare_turn(&request, &cfg, &rt).await.expect("prepare");
+        let cloud = prepare_cloud_request(&request, &cfg, &turn).expect("cloud");
+        let wire = String::from_utf8_lossy(&cloud.body);
+        assert!(!wire.contains("OrionCodename"));
+        assert!(!wire.contains("SECRET_NOTE_TOKEN"));
+        assert!(!wire.contains("SECRET_BIO_TOKEN"));
+        assert!(!wire.contains("SECRET_MEM_TOKEN"));
+
+        // Local AI receives project notes + local memory.
+        let local_ctx = local_memory::build_local_context_prefix(&data_dir, &cfg).expect("local ctx");
+        assert!(local_ctx.contains("SECRET_NOTE_TOKEN"));
+        assert!(local_ctx.contains("SECRET_BIO_TOKEN"));
+        assert!(local_ctx.contains("SECRET_MEM_TOKEN"));
+    }
+
+    #[test]
+    fn tray_pinned_app_cloud_resolves_fallback_and_blocked_detail() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(cloak_core::SecurityProfile::AnonCloud);
+        cfg.smart_auto_failover = false;
+
+        let mut policy = ConnectedAppPolicy {
+            route: Some(cloak_core::DoorRoute::Near),
+            local_only: false,
+            ..Default::default()
+        };
+
+        // Primary NEAR blocked under AnonCloud with no allowed fallback.
+        assert_eq!(
+            pinned_app_cloud(&policy, &cfg),
+            PinnedAppCloud::Switch {
+                enabled: false,
+                can_switch: false,
+                detail: "NEAR blocked in Settings".to_string(),
+            }
+        );
+
+        // Enabling zkAPI as allowed alternative resolves to "zkAPI fallback".
+        policy.allowed_alternatives = vec![cloak_core::DoorRoute::Zkapi];
+        assert_eq!(
+            pinned_app_cloud(&policy, &cfg),
+            PinnedAppCloud::Switch {
+                enabled: true,
+                can_switch: true,
+                detail: "zkAPI fallback".to_string(),
+            }
+        );
     }
 
     #[test]

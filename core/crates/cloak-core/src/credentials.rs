@@ -290,6 +290,16 @@ impl EncryptedCredentialStore {
             .map(|w| w.private_key_hex.as_str())
     }
 
+    /// Returns one wallet's `(address, private_key_hex)` by `id` solely for explicit user-confirmed
+    /// private key reveal (`reveal_wallet_private_key`, plan row 71). Never log this value.
+    pub fn wallet_private_key_by_id(&self, id: Uuid) -> Option<(&str, &str)> {
+        self.payload
+            .wallets
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| (w.address.as_str(), w.private_key_hex.as_str()))
+    }
+
     /// Exports stored wallets into a portable, password-encrypted `.cloakvault` file
     /// using the standard OWASP 600,000 PBKDF2-HMAC-SHA512 rounds and atomic owner-only write.
     pub fn export_cloakvault(

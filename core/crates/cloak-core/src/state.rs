@@ -13,11 +13,14 @@ use crate::firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
 use crate::privacy_shield::PrivacyShieldPolicy;
+use crate::projects::{ProjectProfile, effective_door_model, merged_private_terms_raw};
 use crate::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 use crate::spend_guard::{PaymentNetworkId, SpendPolicy, SpendSnapshot};
 use crate::storage;
 
 pub const DEFAULT_DOOR_PORT: u16 = 8742;
+/// Current local wallet terms version required before showing Funds (`WalletTermsGateView.swift`).
+pub const CURRENT_WALLET_TERMS_VERSION: u32 = 1;
 
 /// Generates a fresh one-time Connected App bearer key (`cloak-<64 lowercase hex>`).
 /// Only its SHA-256 hash should ever be persisted.
@@ -68,6 +71,9 @@ pub struct ConnectedAppPolicy {
     /// Sends the app's requests to the local model without losing its cloud rules.
     #[serde(default)]
     pub local_only: bool,
+    /// Optional saved project pinned to this app (overrides the active global project for private terms).
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
 }
 
 /// Internal persisted record for one Connected App. Stores ONLY the SHA-256 hex digest
@@ -329,6 +335,33 @@ pub struct CloakConfig {
     /// `unfilteredLocal`); off until turned on.
     #[serde(default)]
     pub unfiltered_local: bool,
+    /// Saved project profiles (plan row 25).
+    #[serde(default)]
+    pub project_profiles: Vec<ProjectProfile>,
+    /// Currently selected global project profile id (plan row 25).
+    #[serde(default)]
+    pub active_project_id: Option<Uuid>,
+    /// Opt-in NEAR AI Gateway trace export toggle (plan row 26).
+    #[serde(default)]
+    pub near_share_traces: bool,
+    /// Inject local USER.md & MEMORY.md into Local AI chats only (plan row 57).
+    #[serde(default)]
+    pub local_use_memory: bool,
+    /// Mirror local memory edits with `~/.hermes/memories/` (plan row 57).
+    #[serde(default)]
+    pub local_sync_hermes_memory: bool,
+    /// Inject basic PC specs and local time into Local AI chats only (plan row 58).
+    #[serde(default)]
+    pub local_share_machine_info: bool,
+    /// Local wallet Terms of Service & Privacy Policy acceptance version (plan row 69).
+    #[serde(default)]
+    pub wallet_terms_version: u32,
+    /// RFC 3339 timestamp when local wallet terms were signed (plan row 69).
+    #[serde(default)]
+    pub wallet_terms_accepted_at: Option<String>,
+    /// Opt-in auto-withdraw reminder/guard 3 days before zkAPI expiry (plan row 72).
+    #[serde(default)]
+    pub zkapi_auto_withdraw: bool,
 }
 
 /// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
@@ -413,6 +446,15 @@ impl Default for CloakConfig {
             quick_bar_shortcut: default_quick_bar_shortcut(),
             check_updates_automatically: false,
             unfiltered_local: false,
+            project_profiles: Vec::new(),
+            active_project_id: None,
+            near_share_traces: false,
+            local_use_memory: false,
+            local_sync_hermes_memory: false,
+            local_share_machine_info: false,
+            wallet_terms_version: 0,
+            wallet_terms_accepted_at: None,
+            zkapi_auto_withdraw: false,
         }
     }
 }
@@ -522,7 +564,45 @@ impl CloakConfig {
         }
     }
 
+    pub fn active_project(&self) -> Option<&ProjectProfile> {
+        let id = self.active_project_id?;
+        self.project_profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn project_by_id(&self, id: Uuid) -> Option<&ProjectProfile> {
+        self.project_profiles.iter().find(|p| p.id == id)
+    }
+
+    /// Resolves the project applying to an app or chat: pinned project id wins, else active global project.
+    pub fn resolved_project(&self, project_id: Option<Uuid>) -> Option<&ProjectProfile> {
+        project_id
+            .and_then(|id| self.project_by_id(id))
+            .or_else(|| self.active_project())
+    }
+
+    /// Global private words merged with the resolved project's private terms.
+    pub fn effective_private_words(&self, project_id: Option<Uuid>) -> String {
+        merged_private_terms_raw(&self.private_words, self.resolved_project(project_id))
+    }
+
+    /// Door model override with active/pinned project precedence.
+    pub fn effective_door_model(&self, project_id: Option<Uuid>) -> String {
+        effective_door_model(&self.door_model, self.resolved_project(project_id))
+    }
+
+    pub fn wallet_terms_accepted(&self) -> bool {
+        self.wallet_terms_version >= CURRENT_WALLET_TERMS_VERSION
+    }
+
     pub fn privacy_shield_policy(&self) -> PrivacyShieldPolicy {
+        self.privacy_shield_policy_for_project(None)
+    }
+
+    pub fn privacy_shield_policy_for_project(
+        &self,
+        project_id: Option<Uuid>,
+    ) -> PrivacyShieldPolicy {
+        let merged = self.effective_private_words(project_id);
         PrivacyShieldPolicy {
             block_secrets: self.firewall_snapshot.block_secrets,
             mask_entities: self.firewall_snapshot.mask_entities,
@@ -533,7 +613,7 @@ impl CloakConfig {
             } else {
                 crate::privacy_shield::NeuralPIIFailurePolicy::AllowDegradedRegexOnly
             },
-            private_terms: PrivacyShieldPolicy::parse_private_terms(&self.private_words),
+            private_terms: PrivacyShieldPolicy::parse_private_terms(&merged),
         }
     }
 

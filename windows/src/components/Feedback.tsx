@@ -1,7 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { ArrowUpRight } from "lucide-react";
-import { isTauriRuntime } from "../lib/ipc";
+import type { CrashNoticeDto } from "../types/cloak";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { StatusPill } from "./Controls";
+import { DiagnosticReportModal } from "./DiagnosticReportModal";
 
 // The Mac's channels (`SettingsView.swift:1732`). Outside links open in the
 // default browser through the opener plugin's link handling.
@@ -13,11 +16,16 @@ const GITHUB_URL = "https://github.com/regents-ai/cloak";
 /** Support links, as in the Mac's Feedback pane. */
 export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) {
   const [release, setRelease] = useState("");
+  const [crashNotice, setCrashNotice] = useState<CrashNoticeDto | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
     if (isTauriRuntime()) void getVersion().then((value) => {
       if (mounted) setRelease(value);
+    }).catch(() => {});
+    void cloakIpc.checkLatestCrash().then((found) => {
+      if (mounted) setCrashNotice(found);
     }).catch(() => {});
     return () => {
       mounted = false;
@@ -68,24 +76,57 @@ export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) 
         <OutsideLink href={GITHUB_URL} label="Open…" name="Open GitHub" />
       </Channel>
 
+      <Channel
+        label="Diagnostic Report"
+        detail={
+          crashNotice
+            ? `Recent crash found (${crashNotice.filename}). Scrubbed locally before you copy.`
+            : "Redacted local system and activity snapshot. Nothing is sent automatically."
+        }
+        badge={crashNotice ? <StatusPill tone="amber">Crash found</StatusPill> : undefined}
+      >
+        <button type="button" className="cloak-btn-secondary" onClick={() => setReportOpen(true)}>
+          Open Report…
+        </button>
+      </Channel>
+
       <p
         className="px-4 py-3 text-[12px]"
         style={{ borderTop: "1px solid var(--border-hairline)", color: "var(--text-muted)" }}
       >
         Posts on Patchbay, X, and GitHub are public. Leave out API keys, recovery phrases, wallet addresses, and chat transcripts.
       </p>
+
+      <DiagnosticReportModal
+        open={reportOpen}
+        onAnnounce={onAnnounce}
+        onClose={() => setReportOpen(false)}
+      />
     </section>
   );
 }
 
-function Channel({ label, detail, children }: { label: string; detail: string; children: ReactNode }) {
+function Channel({
+  label,
+  detail,
+  badge,
+  children,
+}: {
+  label: string;
+  detail: string;
+  badge?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div
       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
       style={{ borderTop: "1px solid var(--border-hairline)" }}
     >
       <div className="min-w-0">
-        <p className="text-[13.5px] font-medium">{label}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-[13.5px] font-medium">{label}</p>
+          {badge}
+        </div>
         <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>{detail}</p>
       </div>
       <div className="flex shrink-0 items-center gap-2">{children}</div>

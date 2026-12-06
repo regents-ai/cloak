@@ -79,6 +79,30 @@ export interface SpendSnapshot {
   recentReceipts: SpendReceiptDto[];
 }
 
+export type ProjectRoutePreference = "keepCurrent" | "local" | "near" | "venice" | "tempo" | "zkapi";
+
+export interface ProjectProfileDto {
+  id: string;
+  name: string;
+  approvedFolders: string[];
+  privateTerms: string;
+  route: ProjectRoutePreference;
+  doorModelOverride: string;
+  localNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectProfileInputDto {
+  id?: string | null;
+  name: string;
+  approvedFolders: string[];
+  privateTerms: string;
+  route: ProjectRoutePreference;
+  doorModelOverride: string;
+  localNotes: string;
+}
+
 export interface AppStateSnapshot {
   securityProfile: SecurityProfile;
   firewallLevel: FirewallLevel;
@@ -116,6 +140,20 @@ export interface AppStateSnapshot {
   updateAvailable: string | null;
   /** A built-in model that has an Unfiltered adapter starts with it. */
   unfilteredLocal: boolean;
+  /** Saved project profiles & active project id (`ProjectProfile.swift`, row 25). */
+  projectProfiles: ProjectProfileDto[];
+  activeProjectId: string | null;
+  /** Opt-in NEAR AI Gateway trace export (`NearTraces.swift`, row 26). */
+  nearShareTraces: boolean;
+  /** Local-only AI context flags (`LocalContext.swift`, rows 57 & 58). */
+  localUseMemory: boolean;
+  localSyncHermesMemory: boolean;
+  localShareMachineInfo: boolean;
+  /** Local Wallet Terms of Service acceptance (`WalletTermsGate.swift`, row 69). */
+  walletTermsAccepted: boolean;
+  walletTermsAcceptedAt: string | null;
+  /** zkAPI auto-withdraw preference (`zkAPI`, row 74). */
+  zkapiAutoWithdraw: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -164,6 +202,7 @@ export interface ConnectedAppDto {
   dailyLimitMicroUsd: number | null;
   monthlyLimitMicroUsd: number | null;
   perRequestLimitMicroUsd: number | null;
+  projectId?: string | null;
   createdAt: string;
 }
 
@@ -177,6 +216,7 @@ export interface AppRulesDto {
   dailyLimitMicroUsd: number | null;
   monthlyLimitMicroUsd: number | null;
   perRequestLimitMicroUsd: number | null;
+  projectId?: string | null;
   paused: boolean;
 }
 
@@ -210,12 +250,21 @@ export interface ScrubPreviewResult {
   entityCount: number;
 }
 
-/** A text file attached to a Chat message, read on this PC. Its text goes only to a Local AI chat. */
+export type ChatAttachmentKind = "text" | "pdf" | "document" | "image";
+
+/** A file or image attached to a Chat message, read strictly on this PC. Its contents go only to a Local AI chat. */
 export interface ChatAttachment {
   name: string;
   text: string;
   /** Only the first part of the file is kept. */
   truncated: boolean;
+  kind?: ChatAttachmentKind;
+  /** Optional metadata detail (e.g. "3 pages", "640×480", "DOCX"). */
+  detail?: string | null;
+  /** In-memory base64 payload for local vision models only (never persisted to SQLite). */
+  imageDataBase64?: string | null;
+  /** Verified MIME type for local vision models (e.g. "image/png"). */
+  imageMimeType?: string | null;
 }
 
 export interface ChatHistoryMessage {
@@ -691,6 +740,135 @@ export interface TripwirePromptEvent {
   secretKinds: string[];
   canRerouteLocal: boolean;
   timeoutSeconds: number;
+}
+
+// ---------------------------------------------------------------------------
+// Parity DTOs (NEAR Traces, Clipboard Guard, Local Memory, Diagnostics, Funds)
+// ---------------------------------------------------------------------------
+
+export interface NearTraceTurnInput {
+  sent: string;
+  answer: string;
+}
+
+export interface NearTraceFileDto {
+  chatId: string;
+  turnCount: number;
+  bytes: number;
+  exportedAt: string;
+}
+
+export interface NearTracesSnapshotDto {
+  shareTraces: boolean;
+  tracesDir: string;
+  exported: NearTraceFileDto[];
+}
+
+export interface ClipboardSecretAlertDto {
+  kinds: string[];
+}
+
+export interface ClipboardScrubResultDto {
+  scrubbedCount: number;
+}
+
+export interface LocalMemorySnapshotDto {
+  userMd: string;
+  memoryMd: string;
+  userLimit: number;
+  memoryLimit: number;
+  hasHermesMemories: boolean;
+  memoriesDir: string;
+  useMemory: boolean;
+  syncHermes: boolean;
+  shareMachineInfo: boolean;
+}
+
+export interface CrashNoticeDto {
+  filename: string;
+  modifiedAt: string;
+  sizeBytes: number;
+}
+
+export interface DiagnosticReportDto {
+  generatedAt: string;
+  hasCrash: boolean;
+  text: string;
+}
+
+export interface RevealedPrivateKeyDto {
+  walletId: string;
+  address: string;
+  privateKeyHex: string;
+}
+
+export type ZkApiExpiryBand = "none" | "far" | "near" | "due";
+
+export interface ZkApiWalletStatusDto {
+  vmRunning: boolean;
+  hasNote: boolean;
+  noteId: number | null;
+  noteStatus: string | null;
+  expiryTs: number | null;
+  expiryBand: ZkApiExpiryBand;
+  daysUntilExpiry: number | null;
+  chainPaused: boolean;
+  pendingRequest: boolean;
+  fundingBalanceWei: string | null;
+  autoWithdraw: boolean;
+  activeReminders: string[];
+  rawView: Record<string, unknown> | null;
+}
+
+export interface VeniceCreditBalanceDto {
+  apiKeyUsd: number | null;
+  apiKeyDiem: number | null;
+  apiKeyCanSpend: boolean | null;
+  walletCreditUsd: number | null;
+  walletCanConsume: boolean | null;
+  walletBaseUsdcMicro: number | null;
+  viaTor: boolean;
+}
+
+export interface VeniceTopUpReceipt {
+  amountMicroUsd: number;
+  newBalanceUsd: number | null;
+}
+
+export interface BoundlessWithdrawReceipt {
+  txHash: string | null;
+  amountMicroUsd: number | null;
+}
+
+export interface ArcTransferReceipt {
+  txHash: string;
+  to: string;
+  amountMicroUsd: number;
+}
+
+export interface CircleGatewayDepositReceipt {
+  txHash: string;
+  sourceDomain: number;
+  amountMicroUsd: number;
+}
+
+export interface CircleGatewayEstimate {
+  feeMicroUsd: number | null;
+  totalMicroUsd: number | null;
+  raw: Record<string, unknown>;
+}
+
+export interface CircleGatewayTransferReceipt {
+  transferId: string | null;
+  mintTxHash: string | null;
+  status: string;
+  raw: Record<string, unknown>;
+}
+
+export interface CircleGatewayStatus {
+  transferId: string;
+  status: string;
+  raw: Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------

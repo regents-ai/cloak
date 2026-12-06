@@ -432,6 +432,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "cpio",
+ "flate2",
  "hex",
  "hmac",
  "k256",
@@ -463,6 +464,7 @@ name = "cloak-door"
 version = "0.6.4"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "cloak-core",

@@ -758,6 +758,7 @@ struct AdmittedApp {
     /// (`Door.swift` `candidateRoutes`).
     candidates: Vec<DoorRoute>,
     model_override: Option<String>,
+    project_id: Option<Uuid>,
     app_daily_limit: Option<u64>,
     app_monthly_limit: Option<u64>,
     app_per_call_limit: Option<u64>,
@@ -810,18 +811,20 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
         }
         (primary, candidates)
     };
+    let effective_door_model = guard.config.effective_door_model(policy.project_id);
     Ok(AdmittedApp {
         id,
         name,
         primary,
         candidates,
-        // The app's own model, else the one set for every app (`Door.swift` `forced`).
-        model_override: [policy.model_override.as_deref(), Some(guard.config.door_model.as_str())]
+        // The app's own model, else the project/global door model (`Door.swift` `forced`).
+        model_override: [policy.model_override.as_deref(), Some(effective_door_model.as_str())]
             .into_iter()
             .flatten()
             .map(str::trim)
             .find(|m| !m.is_empty())
             .map(str::to_string),
+        project_id: policy.project_id,
         app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd,
         app_per_call_limit: policy.per_request_limit_micro_usd,
@@ -1008,8 +1011,9 @@ async fn process_completion_request(
         Err(err) => return err.into_http_response(anthropic),
     };
 
-    // 3. Apply Privacy Shield (deterministic secret block + per-app reversible alias masking).
-    let shield_policy = cfg.privacy_shield_policy();
+    // 3. Apply Privacy Shield (deterministic secret block + per-app reversible alias masking,
+    //    merging pinned or active project private terms).
+    let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     let (protected_bytes, masked_count) = {
         let mut guard = state.inner.lock().unwrap();
         let map = guard.redaction_maps.entry(admitted.id).or_default();

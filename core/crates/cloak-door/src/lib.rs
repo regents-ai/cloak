@@ -18,7 +18,7 @@ pub use chat_stream::{ChatStreamError, StreamedReply, Tokens};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DEFAULT_VENICE_BASE_URL,
     NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,
-    NearSidecarClient, NearSignatureBlock, NearSigner, VeniceClient,
+    NearSidecarClient, NearSignatureBlock, NearSigner, VeniceClient, VeniceKeyCreditBalance,
     VeniceModelsResult, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer,
     parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
 };
@@ -32,10 +32,13 @@ pub use local_server::{
     is_loopback_url,
 };
 pub use sender::{
-    ArcBalanceSnapshot, SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP,
+    ArcBalanceSnapshot, ArcTransferReceipt, BoundlessWithdrawReceipt,
+    CircleGatewayDepositReceipt, CircleGatewayEstimate, CircleGatewayStatus,
+    CircleGatewayTransferReceipt, SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP,
     SENDER_FRAME_KEPT, SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN,
     SENDER_MAX_FRAME_BYTES, SenderSidecarClient, TempoWalletSnapshot, ValidatedBridgeExecution,
-    exchange_sender_frames, read_wire_frame, write_wire_frame,
+    VeniceTopUpReceipt, VeniceWalletBalance, exchange_sender_frames, read_wire_frame,
+    write_wire_frame,
 };
 pub use server::{
     BoxFuture, DoorServer, DoorState, LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES,

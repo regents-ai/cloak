@@ -774,6 +774,11 @@ export function AppsFirewallView({
                           {destinationLabel(app)}
                         </StatusPill>
                       )}
+                      {app.projectId && (
+                        <StatusPill tone="neutral">
+                          {state.projectProfiles.find((p) => p.id === app.projectId)?.name ?? "Project"}
+                        </StatusPill>
+                      )}
                     </div>
                     <p
                       className="tabular-nums text-[11.5px]"
@@ -1044,6 +1049,15 @@ export function AppsFirewallView({
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
               Names, companies or project names, separated by commas. Cloak replaces them with placeholders before anything leaves this PC.
             </p>
+            {(() => {
+              const activeProj = state.projectProfiles.find((p) => p.id === state.activeProjectId);
+              if (!activeProj || !activeProj.privateTerms.trim()) return null;
+              return (
+                <p className="mt-1 text-[11.5px]" style={{ color: "var(--status-green)" }}>
+                  Active project “{activeProj.name}” adds extra private words automatically.
+                </p>
+              );
+            })()}
           </div>
           <input
             id="private-words-input"
@@ -2043,6 +2057,7 @@ function AppRulesDialog({
   const [perRequest, setPerRequest] = useState(
     app.perRequestLimitMicroUsd !== null ? formatMicroUsdInput(app.perRequestLimitMicroUsd) : ""
   );
+  const [projectId, setProjectId] = useState<string | null>(app.projectId ?? null);
   const [paused, setPaused] = useState(app.paused);
   const [error, setError] = useState<string | null>(null);
 
@@ -2068,6 +2083,7 @@ function AppRulesDialog({
       dailyLimitMicroUsd: limitMicroUsd(daily),
       monthlyLimitMicroUsd: limitMicroUsd(monthly),
       perRequestLimitMicroUsd: limitMicroUsd(perRequest),
+      projectId,
       paused,
     };
     setError(null);
@@ -2146,6 +2162,26 @@ function AppRulesDialog({
               className="cloak-input font-mono-cloak w-full sm:w-[260px]"
             />
           </div>
+          {state.projectProfiles.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label htmlFor={`${ids}-project`} className="text-[12.5px] font-medium">
+                Project profile
+              </label>
+              <select
+                id={`${ids}-project`}
+                value={projectId ?? ""}
+                onChange={(e) => setProjectId(e.target.value === "" ? null : e.target.value)}
+                className="cloak-input w-full sm:w-[260px]"
+              >
+                <option value="">Follow active project</option>
+                {state.projectProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {candidateAlternatives.length > 0 && (
             <div role="group" aria-labelledby={`${ids}-alternatives`} className="space-y-1.5">
               <p id={`${ids}-alternatives`} className="text-[12.5px] font-medium">

@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use cloak_core::VSOCK_PORT_PAY;
+use cloak_core::{VSOCK_PORT_PAY, is_valid_evm_address};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::DoorFailure;
 
@@ -437,6 +437,109 @@ impl ZkApiClient {
         }
     }
 
+    async fn json_money_call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, DoorFailure> {
+        let raw_body = match body {
+            Some(v) => serde_json::to_string(&v)
+                .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI call body."))?,
+            None => String::new(),
+        };
+        let answer = self.money_call(method, path, &raw_body).await?;
+        if !(200..300).contains(&answer.status) {
+            return Err(PayFrameClient::map_error_answer(answer.status, &answer.body));
+        }
+        if answer.body.trim().is_empty() {
+            return Ok(json!({}));
+        }
+        serde_json::from_str(&answer.body).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Quotes a zkAPI ETH deposit (`POST /admin/funding/quote`, plan row 74).
+    pub async fn quote_funding(&self, micro_usd: u64) -> Result<Value, DoorFailure> {
+        if micro_usd < 1_000_000 {
+            return Err(DoorFailure::invalid("Minimum zkAPI deposit is $1.00."));
+        }
+        self.json_money_call("POST", "/admin/funding/quote", Some(json!({ "micro_usd": micro_usd })))
+            .await
+    }
+
+    /// Approves a quoted zkAPI ETH deposit (`POST /admin/funding/approve`, plan row 74).
+    pub async fn approve_funding(&self, quote_id: &str) -> Result<Value, DoorFailure> {
+        let id = quote_id.trim();
+        if id.is_empty() {
+            return Err(DoorFailure::invalid("Deposit quote id is required."));
+        }
+        self.json_money_call("POST", "/admin/funding/approve", Some(json!({ "quote_id": id })))
+            .await
+    }
+
+    /// Read-only gas/fee estimate before locking a zkAPI withdrawal (`GET /cloak/withdrawal/fee`, plan rows 72 & 78).
+    pub async fn estimate_withdrawal_fee(&self) -> Result<Value, DoorFailure> {
+        self.json_money_call("GET", "/cloak/withdrawal/fee", None).await
+    }
+
+    /// Quotes a zkAPI withdrawal (`POST /admin/withdrawal/quote`, plan row 78).
+    pub async fn quote_withdrawal(
+        &self,
+        destination: &str,
+        note_id: u64,
+    ) -> Result<Value, DoorFailure> {
+        if !is_valid_evm_address(destination) {
+            return Err(DoorFailure::invalid("Invalid Ethereum destination address."));
+        }
+        self.json_money_call(
+            "POST",
+            "/admin/withdrawal/quote",
+            Some(json!({ "destination": destination, "note_id": note_id })),
+        )
+        .await
+    }
+
+    /// Approves a quoted zkAPI withdrawal (`POST /admin/withdrawal/approve`, plan row 78).
+    pub async fn approve_withdrawal(&self, quote_id: &str) -> Result<Value, DoorFailure> {
+        let id = quote_id.trim();
+        if id.is_empty() {
+            return Err(DoorFailure::invalid("Withdrawal quote id is required."));
+        }
+        self.json_money_call("POST", "/admin/withdrawal/approve", Some(json!({ "quote_id": id })))
+            .await
+    }
+
+    /// Quotes sending ETH from the zkAPI funding wallet (`POST /admin/return/quote`, plan row 79).
+    pub async fn quote_return_eth(
+        &self,
+        destination: &str,
+        amount_wei: &str,
+    ) -> Result<Value, DoorFailure> {
+        if !is_valid_evm_address(destination) {
+            return Err(DoorFailure::invalid("Invalid Ethereum destination address."));
+        }
+        let wei = amount_wei.trim();
+        if !wei.is_empty() && !wei.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DoorFailure::invalid("ETH amount in wei must be digits or empty for max."));
+        }
+        self.json_money_call(
+            "POST",
+            "/admin/return/quote",
+            Some(json!({ "destination": destination, "amount_wei": wei })),
+        )
+        .await
+    }
+
+    /// Approves a quoted zkAPI ETH send (`POST /admin/return/approve`, plan row 79).
+    pub async fn approve_return_eth(&self, quote_id: &str) -> Result<Value, DoorFailure> {
+        let id = quote_id.trim();
+        if id.is_empty() {
+            return Err(DoorFailure::invalid("ETH send quote id is required."));
+        }
+        self.json_money_call("POST", "/admin/return/approve", Some(json!({ "quote_id": id })))
+            .await
+    }
+
     /// One frame's exchange on its own connection. The exchange starts only
     /// once polled, so a stop that has already come sends nothing; a later one
     /// hangs up, and the exchange's thread ends on the closed connection.
@@ -689,5 +792,42 @@ mod tests {
         let err2 = PayFrameClient::exchange_stream(&mut s2, PayAsk::Request, b"{}", |_| {})
             .unwrap_err();
         assert_eq!(err2.code, "pay_frame_error");
+    }
+
+    #[tokio::test]
+    async fn zkapi_money_calls_validate_addresses_and_route_c_frames() {
+        let addr = spawn_mock_pay_server(|kind, payload, stream| {
+            assert_eq!(kind, PayAsk::Call as u8);
+            let call: PayCallPayload = serde_json::from_slice(&payload).unwrap();
+            let body = match (call.method.as_str(), call.path.as_str()) {
+                ("GET", "/cloak/withdrawal/fee") => r#"{"feeReserveWei":"1000","shortfallWei":"0"}"#,
+                ("POST", "/admin/withdrawal/quote") => r#"{"quote_id":"wq-1","fee_wei":"1000"}"#,
+                ("POST", "/admin/return/quote") => r#"{"quote_id":"rq-1","amount_wei":"5000"}"#,
+                _ => r#"{"ok":true}"#,
+            };
+            let ans = serde_json::to_vec(&PayAnswerPayload {
+                status: 200,
+                body: body.to_string(),
+            })
+            .unwrap();
+            write_pay_frame(stream, PAY_FRAME_ANSWER, &ans).unwrap();
+        });
+        let client = ZkApiClient::connect_tcp(addr).unwrap();
+        assert!(client.quote_withdrawal("bad-addr", 1).await.is_err());
+        assert!(client.quote_return_eth("bad-addr", "100").await.is_err());
+        assert!(client.quote_funding(100).await.is_err());
+
+        let fee = client.estimate_withdrawal_fee().await.unwrap();
+        assert_eq!(fee["shortfallWei"], "0");
+        let wq = client
+            .quote_withdrawal("0x2222222222222222222222222222222222222222", 7)
+            .await
+            .unwrap();
+        assert_eq!(wq["quote_id"], "wq-1");
+        let rq = client
+            .quote_return_eth("0x2222222222222222222222222222222222222222", "5000")
+            .await
+            .unwrap();
+        assert_eq!(rq["quote_id"], "rq-1");
     }
 }

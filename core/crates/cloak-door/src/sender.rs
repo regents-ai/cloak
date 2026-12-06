@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 #[cfg(unix)]
 use cloak_core::make_owner_only_dir;
 use cloak_core::{
@@ -183,6 +186,170 @@ pub struct ArcBalanceSnapshot {
     pub gateway_base_micro_usd: u64,
     pub gateway_eth_micro_usd: u64,
     pub cctp_arc_to_base_fast_fee_bps: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArcTransferReceipt {
+    pub tx_hash: String,
+    pub block_number: u64,
+    pub from: String,
+    pub to: String,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleGatewayDepositReceipt {
+    pub deposit_tx_hash: String,
+    pub source_domain: u32,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleGatewayEstimate {
+    #[serde(rename = "baseFeeUSDC")]
+    pub base_fee_usdc: String,
+    #[serde(rename = "forwardingFeeUSDC")]
+    pub forwarding_fee_usdc: String,
+    #[serde(rename = "totalFeeUSDC")]
+    pub total_fee_usdc: String,
+    pub total_fee_micros: u64,
+    pub max_block_height: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleGatewayTransferReceipt {
+    pub transfer_id: String,
+    #[serde(rename = "totalFeeUSDC")]
+    pub total_fee_usdc: String,
+    pub mint_tx_hash: Option<String>,
+    pub source_domain: u32,
+    pub destination_domain: u32,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CircleGatewayStatus {
+    pub transfer_id: String,
+    pub status: String,
+    pub mint_tx_hash: Option<String>,
+    pub has_attestation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundlessWithdrawReceipt {
+    pub step: String,
+    pub transaction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceWalletBalance {
+    pub balance_usd: f64,
+    pub can_consume: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceTopUpReceipt {
+    pub amount_micro_usd: u64,
+    pub new_balance_usd: Option<f64>,
+}
+
+type VeniceProxyResponse = (u16, serde_json::Map<String, Value>, Vec<u8>);
+
+/// Executes a streaming Venice HTTP proxy call (`Y` → `R` → `L` → `P`* → `A`).
+fn exchange_sender_venice_frames<S>(
+    stream: &mut S,
+    request_payload: &[u8],
+) -> Result<VeniceProxyResponse, DoorFailure>
+where
+    S: Read + Write,
+{
+    match read_wire_frame(stream) {
+        Ok(Some((SENDER_FRAME_TURN, _))) => {}
+        _ => {
+            return Err(DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sender_no_turn",
+                "cloak-sender closed before granting a turn.",
+            ));
+        }
+    }
+    write_wire_frame(stream, SENDER_FRAME_REQUEST, request_payload).map_err(|e| {
+        DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "sender_io_error",
+            format!("Failed writing Venice request to cloak-sender: {e}"),
+        )
+    })?;
+
+    let mut status_code: Option<u16> = None;
+    let mut headers = serde_json::Map::new();
+    let mut body = Vec::new();
+
+    loop {
+        let Some((kind, payload)) = read_wire_frame(stream).map_err(|e| {
+            DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "sender_io_error",
+                format!("Failed reading Venice frame from cloak-sender: {e}"),
+            )
+        })?
+        else {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "sender_closed",
+                "cloak-sender closed before answering.",
+            ));
+        };
+        match kind {
+            SENDER_FRAME_HEAD => {
+                let head: Value = serde_json::from_slice(&payload)
+                    .map_err(|_| DoorFailure::invalid_upstream())?;
+                status_code = head
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|s| u16::try_from(s).ok());
+                if let Some(map) = head.get("headers").and_then(Value::as_object) {
+                    headers = map.clone();
+                }
+            }
+            SENDER_FRAME_PIECE => {
+                if body.len().saturating_add(payload.len()) > SENDER_MAX_FRAME_BYTES {
+                    return Err(DoorFailure::invalid_upstream());
+                }
+                body.extend_from_slice(&payload);
+            }
+            SENDER_FRAME_ANSWER => {
+                let val: Value = serde_json::from_slice(&payload)
+                    .map_err(|_| DoorFailure::invalid_upstream())?;
+                if let Some(stop) = val.get("stop") {
+                    let code = stop.get("code").and_then(Value::as_str).unwrap_or("failed");
+                    let detail = stop
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Venice proxy request failed.")
+                        .to_string();
+                    return Err(map_sender_stop(code, detail));
+                }
+                let code = status_code.ok_or_else(DoorFailure::invalid_upstream)?;
+                return Ok((code, headers, body));
+            }
+            other => {
+                return Err(DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "sender_protocol_error",
+                    format!("cloak-sender sent unexpected Venice frame 0x{other:02x}."),
+                ));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -817,6 +984,509 @@ impl SenderSidecarClient {
             _ => Err(DoorFailure::invalid("Mismatched bridge origin and execution kind.")),
         }
     }
+
+    /// Cooperative Boundless Tempo MPP channel close (`op: "close"`, plan row 80).
+    pub async fn close_boundless_channel(
+        &self,
+        private_key_hex: &str,
+        deposit: Value,
+        model: &str,
+    ) -> Result<(), DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(DoorFailure::invalid("Boundless model id is required to close channel."));
+        }
+        self.call_op(
+            json!({
+                "op": "close",
+                "key": key,
+                "deposit": deposit,
+                "model": model,
+            }),
+            |_| Ok(()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Unilateral Boundless Tempo channel request-close or post-grace withdraw (`op: "withdraw"`, plan row 80).
+    pub async fn withdraw_boundless_channel(
+        &self,
+        private_key_hex: &str,
+        deposit: Value,
+    ) -> Result<BoundlessWithdrawReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "withdraw",
+                    "key": key,
+                    "deposit": deposit,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Sends native Arc Mainnet USDC (`op: "arc_transfer"`, plan row 82).
+    pub async fn send_arc_usdc(
+        &self,
+        private_key_hex: &str,
+        to: &str,
+        amount_micros: u64,
+    ) -> Result<ArcTransferReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        ensure_valid_address(to, "Arc USDC recipient")?;
+        if amount_micros == 0 {
+            return Err(DoorFailure::invalid("Transfer amount must be greater than zero."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "arc_transfer",
+                    "key": key,
+                    "to": to,
+                    "amount": amount_micros.to_string(),
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Deposits USDC into Circle Gateway (`op: "circle_gateway_deposit"`, plan row 81).
+    pub async fn circle_gateway_deposit(
+        &self,
+        private_key_hex: &str,
+        source_domain: u32,
+        amount_micros: u64,
+    ) -> Result<CircleGatewayDepositReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        if amount_micros == 0 {
+            return Err(DoorFailure::invalid("Deposit amount must be greater than zero."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_gateway_deposit",
+                    "key": key,
+                    "sourceDomain": source_domain,
+                    "amount": amount_micros.to_string(),
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Estimates a Circle Gateway transfer (`op: "circle_gateway_estimate"`, plan row 81).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn circle_gateway_estimate(
+        &self,
+        source_domain: u32,
+        destination_domain: u32,
+        depositor: &str,
+        recipient: &str,
+        amount_micros: u64,
+        max_fee_micros: u64,
+        enable_forwarder: bool,
+    ) -> Result<CircleGatewayEstimate, DoorFailure> {
+        ensure_valid_address(depositor, "Circle Gateway depositor")?;
+        ensure_valid_address(recipient, "Circle Gateway recipient")?;
+        if amount_micros == 0 {
+            return Err(DoorFailure::invalid("Transfer amount must be greater than zero."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_gateway_estimate",
+                    "sourceDomain": source_domain,
+                    "destinationDomain": destination_domain,
+                    "depositor": depositor,
+                    "recipient": recipient,
+                    "amount": amount_micros.to_string(),
+                    "maxFee": max_fee_micros.to_string(),
+                    "enableForwarder": enable_forwarder,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Executes a Circle Gateway burn-intent transfer (`op: "circle_gateway_transfer"`, plan row 81).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn circle_gateway_transfer(
+        &self,
+        private_key_hex: &str,
+        source_domain: u32,
+        destination_domain: u32,
+        recipient: &str,
+        amount_micros: u64,
+        max_fee_micros: u64,
+        enable_forwarder: bool,
+        execute_mint: bool,
+    ) -> Result<CircleGatewayTransferReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        ensure_valid_address(recipient, "Circle Gateway recipient")?;
+        if amount_micros == 0 {
+            return Err(DoorFailure::invalid("Transfer amount must be greater than zero."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_gateway_transfer",
+                    "key": key,
+                    "sourceDomain": source_domain,
+                    "destinationDomain": destination_domain,
+                    "recipient": recipient,
+                    "amount": amount_micros.to_string(),
+                    "maxFee": max_fee_micros.to_string(),
+                    "enableForwarder": enable_forwarder,
+                    "executeMint": execute_mint,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Reads Circle Gateway transfer status (`op: "circle_gateway_status"`, plan row 81).
+    pub async fn circle_gateway_status(
+        &self,
+        transfer_id: &str,
+    ) -> Result<CircleGatewayStatus, DoorFailure> {
+        let trimmed = transfer_id.trim();
+        if trimmed.is_empty() {
+            return Err(DoorFailure::invalid("Circle Gateway transfer id is required."));
+        }
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "circle_gateway_status",
+                    "transferId": trimmed,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        serde_json::from_value(ok).map_err(|_| DoorFailure::invalid_upstream())
+    }
+
+    /// Proxies an HTTPS call to `https://api.venice.ai/api/v1/...` via `cloak-sender` (`op: "venice"`).
+    pub async fn venice_proxy(
+        &self,
+        method: &str,
+        url: &str,
+        headers: serde_json::Map<String, Value>,
+        body: Option<String>,
+    ) -> Result<(u16, serde_json::Map<String, Value>, Vec<u8>), DoorFailure> {
+        let endpoint = self.endpoint.clone();
+        let req_bytes = serde_json::to_vec(&json!({
+            "op": "venice",
+            "identity": fresh_64_hex_identity(),
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body": body,
+        }))
+        .map_err(|_| DoorFailure::invalid("Failed to serialize Venice proxy request."))?;
+
+        tokio::task::spawn_blocking(move || match endpoint {
+            SenderEndpoint::Tcp(addr) => {
+                let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+                    .map_err(|e| {
+                        DoorFailure::new(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "sender_unreachable",
+                            format!("Could not connect to cloak-sender on {addr}: {e}"),
+                        )
+                    })?;
+                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
+                exchange_sender_venice_frames(&mut stream, &req_bytes)
+            }
+            #[cfg(unix)]
+            SenderEndpoint::Unix(path) => {
+                use std::os::unix::net::UnixStream;
+                let mut stream = UnixStream::connect(&path).map_err(|e| {
+                    DoorFailure::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "sender_unreachable",
+                        format!("Could not connect to cloak-sender socket: {e}"),
+                    )
+                })?;
+                let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
+                exchange_sender_venice_frames(&mut stream, &req_bytes)
+            }
+        })
+        .await
+        .map_err(|_| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "sender_task_failed",
+                "cloak-sender Venice proxy task failed.",
+            )
+        })?
+    }
+
+    /// Reads Venice Base-wallet credit balance (`GET /api/v1/x402/balance/{address}`, plan row 73).
+    pub async fn read_venice_wallet_balance(
+        &self,
+        private_key_hex: &str,
+        address: &str,
+    ) -> Result<VeniceWalletBalance, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        ensure_valid_address(address, "Base wallet address")?;
+        let url = format!("https://api.venice.ai/api/v1/x402/balance/{address}");
+        let siwx = self.build_venice_siwx_header(&key, address, &url).await?;
+        let mut headers = serde_json::Map::new();
+        headers.insert("sign-in-with-x".to_string(), Value::String(siwx));
+        let (status, _, body) = self.venice_proxy("GET", &url, headers, None).await?;
+        if !(200..300).contains(&status) {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "venice_balance_failed",
+                format!("Venice credit balance check returned HTTP {status}."),
+            ));
+        }
+        let root: Value =
+            serde_json::from_slice(&body).map_err(|_| DoorFailure::invalid_upstream())?;
+        let data = root.get("data").unwrap_or(&root);
+        let balance_usd = match data.get("balanceUsd") {
+            Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+            Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let can_consume = data
+            .get("canConsume")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(VeniceWalletBalance {
+            balance_usd,
+            can_consume,
+        })
+    }
+
+    /// Tops up Venice credit from the Base USDC wallet via x402 (`POST /api/v1/x402/top-up`, plan row 77).
+    pub async fn top_up_venice_credit(
+        &self,
+        private_key_hex: &str,
+        address: &str,
+        amount_micros: u64,
+    ) -> Result<VeniceTopUpReceipt, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        ensure_valid_address(address, "Base wallet address")?;
+        if amount_micros < 1_000_000 {
+            return Err(DoorFailure::invalid("Minimum Venice top-up is $1.00."));
+        }
+        let url = "https://api.venice.ai/api/v1/x402/top-up";
+        let amount_usd = format!("{:.2}", (amount_micros as f64) / 1_000_000.0);
+        let req_body = json!({ "amountUsd": amount_usd }).to_string();
+
+        // Step 1: request x402 payment requirements.
+        let mut h1 = serde_json::Map::new();
+        h1.insert(
+            "content-type".to_string(),
+            Value::String("application/json".to_string()),
+        );
+        let (status1, resp_headers1, resp_body1) = self
+            .venice_proxy("POST", url, h1, Some(req_body.clone()))
+            .await?;
+        if status1 != 402 {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "venice_topup_unexpected_status",
+                format!("Expected HTTP 402 payment terms from Venice, received HTTP {status1}."),
+            ));
+        }
+
+        // Parse x402 requirements from PAYMENT-REQUIRED header (base64 JSON) or response body.
+        let terms_val: Value = resp_headers1
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("payment-required"))
+            .and_then(|(_, v)| v.as_str())
+            .and_then(|b64| BASE64.decode(b64.trim()).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .or_else(|| serde_json::from_slice(&resp_body1).ok())
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+
+        let accepts = terms_val
+            .get("accepts")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+        let pay_to = accepts
+            .get("payTo")
+            .and_then(Value::as_str)
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+        ensure_valid_address(pay_to, "Venice x402 payTo address")?;
+        let quoted_amount = accepts
+            .get("maxAmountRequired")
+            .or_else(|| accepts.get("amount"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+        if quoted_amount != amount_micros {
+            return Err(DoorFailure::invalid(format!(
+                "Venice quoted {quoted_amount} micro-USDC, which does not match requested {amount_micros}."
+            )));
+        }
+
+        let now_secs = Utc::now().timestamp().max(0) as u64;
+        let valid_after = now_secs.saturating_sub(60);
+        let valid_before = now_secs.saturating_add(300);
+        let mut nonce_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce_hex = format!("0x{}", hex::encode(nonce_bytes));
+
+        let typed = json!({
+            "types": {
+                "EIP712Domain": [
+                    {"name": "name", "type": "string"},
+                    {"name": "version", "type": "string"},
+                    {"name": "chainId", "type": "uint256"},
+                    {"name": "verifyingContract", "type": "address"}
+                ],
+                "TransferWithAuthorization": [
+                    {"name": "from", "type": "address"},
+                    {"name": "to", "type": "address"},
+                    {"name": "value", "type": "uint256"},
+                    {"name": "validAfter", "type": "uint256"},
+                    {"name": "validBefore", "type": "uint256"},
+                    {"name": "nonce", "type": "bytes32"}
+                ]
+            },
+            "primaryType": "TransferWithAuthorization",
+            "domain": {
+                "name": "USD Coin",
+                "version": "2",
+                "chainId": 8453,
+                "verifyingContract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+            },
+            "message": {
+                "from": address,
+                "to": pay_to,
+                "value": amount_micros.to_string(),
+                "validAfter": valid_after.to_string(),
+                "validBefore": valid_before.to_string(),
+                "nonce": nonce_hex,
+            }
+        });
+        let signed_ok = self
+            .call_op(
+                json!({
+                    "op": "venice_typed",
+                    "key": key,
+                    "typed": typed.to_string(),
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        let signature = signed_ok
+            .get("signature")
+            .and_then(Value::as_str)
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+
+        let payment_payload = json!({
+            "x402Version": terms_val.get("x402Version").and_then(Value::as_u64).unwrap_or(2),
+            "accepted": accepts,
+            "payload": {
+                "signature": signature,
+                "authorization": {
+                    "from": address,
+                    "to": pay_to,
+                    "value": amount_micros.to_string(),
+                    "validAfter": valid_after.to_string(),
+                    "validBefore": valid_before.to_string(),
+                    "nonce": nonce_hex,
+                }
+            }
+        });
+        let payment_header = BASE64.encode(
+            serde_json::to_vec(&payment_payload).map_err(|_| DoorFailure::invalid_upstream())?,
+        );
+        let mut h2 = serde_json::Map::new();
+        h2.insert(
+            "content-type".to_string(),
+            Value::String("application/json".to_string()),
+        );
+        h2.insert(
+            "payment-signature".to_string(),
+            Value::String(payment_header),
+        );
+        let (status2, _, resp_body2) = self.venice_proxy("POST", url, h2, Some(req_body)).await?;
+        if !(200..300).contains(&status2) {
+            return Err(DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "venice_topup_failed",
+                format!("Venice top-up returned HTTP {status2}."),
+            ));
+        }
+        let parsed: Value = serde_json::from_slice(&resp_body2).unwrap_or(Value::Null);
+        let new_balance_usd = parsed
+            .get("data")
+            .and_then(|d| d.get("newBalance"))
+            .and_then(|v| match v {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            });
+        Ok(VeniceTopUpReceipt {
+            amount_micro_usd: amount_micros,
+            new_balance_usd,
+        })
+    }
+
+    async fn build_venice_siwx_header(
+        &self,
+        normalized_key: &str,
+        address: &str,
+        uri: &str,
+    ) -> Result<String, DoorFailure> {
+        let mut nonce_bytes = [0u8; 16];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = hex::encode(nonce_bytes);
+        let now = Utc::now();
+        let issued_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let expiration_time =
+            (now + ChronoDuration::seconds(300)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let statement = "Sign in to Venice AI";
+        let message = format!(
+            "api.venice.ai wants you to sign in with your Ethereum account:\n{address}\n\n{statement}\n\nURI: {uri}\nVersion: 1\nChain ID: 8453\nNonce: {nonce}\nIssued At: {issued_at}\nExpiration Time: {expiration_time}"
+        );
+        let signed_ok = self
+            .call_op(
+                json!({
+                    "op": "venice_sign",
+                    "key": normalized_key,
+                    "message": message,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        let signature = signed_ok
+            .get("signature")
+            .and_then(Value::as_str)
+            .ok_or_else(DoorFailure::invalid_upstream)?;
+        let header_obj = json!({
+            "domain": "api.venice.ai",
+            "address": address,
+            "statement": statement,
+            "uri": uri,
+            "version": "1",
+            "nonce": nonce,
+            "issuedAt": issued_at,
+            "expirationTime": expiration_time,
+            "chainId": "eip155:8453",
+            "type": "eip191",
+            "signature": signature,
+        });
+        let raw = serde_json::to_vec(&header_obj).map_err(|_| DoorFailure::invalid_upstream())?;
+        Ok(BASE64.encode(raw))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1117,5 +1787,54 @@ mod tests {
     fn rejects_non_loopback_sender_tcp_endpoint() {
         let remote: SocketAddr = "8.8.8.8:8020".parse().unwrap();
         assert!(SenderSidecarClient::connect_tcp(remote).is_err());
+    }
+
+    #[tokio::test]
+    async fn funds_ops_validate_inputs_and_speak_expected_wire_protocol() {
+        let seen_ops = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen_ops);
+        let addr = spawn_mock_sender_server(move |req, _stream| {
+            let op = req["op"].as_str().unwrap_or("").to_string();
+            seen_clone.lock().unwrap().push(op.clone());
+            match op.as_str() {
+                "arc_transfer" => json!({"ok": {
+                    "txHash": "0xabc", "blockNumber": 12,
+                    "from": "0x1111111111111111111111111111111111111111",
+                    "to": req["to"], "amount": req["amount"]
+                }}),
+                "close" => json!({"ok": {}}),
+                "withdraw" => json!({"ok": {"step": "requested", "transaction": "0xdef"}}),
+                "circle_gateway_estimate" => json!({"ok": {
+                    "baseFeeUSDC": "0.01", "forwardingFeeUSDC": "0.00",
+                    "totalFeeUSDC": "0.01", "totalFeeMicros": 10000, "maxBlockHeight": "999"
+                }}),
+                _ => json!({"stop": {"code": "failed", "detail": "unexpected op"}}),
+            }
+        });
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let key = "0x1111111111111111111111111111111111111111111111111111111111111111";
+        let dest = "0x2222222222222222222222222222222222222222";
+
+        // Invalid recipient & zero amount fail before contacting sender.
+        assert!(client.send_arc_usdc(key, "not-an-address", 1_000_000).await.is_err());
+        assert!(client.send_arc_usdc(key, dest, 0).await.is_err());
+        assert!(seen_ops.lock().unwrap().is_empty());
+
+        let arc = client.send_arc_usdc(key, dest, 2_500_000).await.unwrap();
+        assert_eq!(arc.tx_hash, "0xabc");
+        client
+            .close_boundless_channel(key, json!({"id": "ch1"}), "qwen")
+            .await
+            .unwrap();
+        let wd = client
+            .withdraw_boundless_channel(key, json!({"id": "ch1"}))
+            .await
+            .unwrap();
+        assert_eq!(wd.step, "requested");
+        let est = client
+            .circle_gateway_estimate(26, 6, dest, dest, 5_000_000, 100_000, true)
+            .await
+            .unwrap();
+        assert_eq!(est.total_fee_micros, 10_000);
     }
 }

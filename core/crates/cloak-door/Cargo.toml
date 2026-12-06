@@ -9,6 +9,7 @@ description = "Regents Cloak localhost-only (127.0.0.1) dual-protocol OpenAI + A
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 cloak-core = { path = "../cloak-core" }
