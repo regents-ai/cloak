@@ -48,7 +48,11 @@ fn read(path: &Path) -> Result<ChatAttachment, AppError> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string());
     let unreadable = || AppError::InvalidInput(format!("Couldn't read \"{name}\"."));
-    let not_text = || AppError::InvalidInput(format!("\"{name}\" isn't a text file."));
+    let not_text = || {
+        AppError::InvalidInput(format!(
+            "\"{name}\" isn't a text file, PDF, document or photo."
+        ))
+    };
     let empty_err = || AppError::InvalidInput(format!("\"{name}\" has no text."));
 
     // Follow links first, so a small link cannot carry a large file or a folder past the checks.
@@ -60,7 +64,7 @@ fn read(path: &Path) -> Result<ChatAttachment, AppError> {
         .unwrap_or_default();
     if NOT_YET_READ.contains(&extension.as_str()) {
         return Err(AppError::InvalidInput(format!(
-            "Cloak can't read \"{name}\" on this PC yet. Attach a text, PDF, DOCX, ODT, RTF, or PNG/JPEG/WebP image."
+            "Cloak can't read \"{name}\" on this PC yet. Attach a text file, PDF, document or photo."
         )));
     }
     if resolved.is_dir() {
@@ -77,17 +81,14 @@ fn read(path: &Path) -> Result<ChatAttachment, AppError> {
     }
 
     if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
-        let (mime, dims, b64) = inspect_image_attachment(&extension, &bytes)
+        let (mime, (width, height), b64) = inspect_image_attachment(&extension, &bytes)
             .map_err(|reason| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({reason}).")))?;
-        let detail = dims
-            .map(|(w, h)| format!("{w}×{h}"))
-            .or_else(|| Some("Photo".to_string()));
         return Ok(ChatAttachment {
             name,
             text: String::new(),
             truncated: false,
             kind: ChatAttachmentKind::Image,
-            detail,
+            detail: Some(format!("{width}×{height}")),
             image_data_base64: Some(b64),
             image_mime_type: Some(mime),
         });

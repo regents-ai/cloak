@@ -47,8 +47,8 @@ pub use agents::{
     WireOutcome, WiringMode,
 };
 pub use attachments::{
-    MAX_VISION_IMAGE_BYTES, extract_docx_text, extract_odt_text, extract_pdf_text,
-    extract_rtf_text, inspect_image_attachment,
+    extract_docx_text, extract_odt_text, extract_pdf_text, extract_rtf_text,
+    inspect_image_attachment,
 };
 pub use bridge::{
     BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,

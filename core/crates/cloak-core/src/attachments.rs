@@ -12,8 +12,9 @@ use flate2::read::DeflateDecoder;
 
 /// Maximum decompressed XML size allowed from a DOCX/ODT ZIP entry (guards against zip bombs).
 const MAX_DECOMPRESSED_XML_BYTES: u64 = 32 * 1024 * 1024;
-/// Maximum raw image size accepted for local vision models (4 MiB).
-pub const MAX_VISION_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Largest photo, in pixels, read for local vision models. A small file can claim a huge
+/// picture, so Cloak refuses one before the chat window has to draw it.
+const MAX_VISION_IMAGE_PIXELS: u64 = 100_000_000;
 
 /// Extracted text and page count from a PDF document using `lopdf`.
 pub fn extract_pdf_text(bytes: &[u8], max_chars: usize) -> Result<(String, usize), String> {
@@ -25,7 +26,9 @@ pub fn extract_pdf_text(bytes: &[u8], max_chars: usize) -> Result<(String, usize
             "unreadable PDF".to_string()
         }
     })?;
-    if doc.is_encrypted() {
+    // A PDF locked only against editing opens with an empty password, which `lopdf` tries on
+    // load, as the Mac's PDFKit does. Only one that still needs a password is refused.
+    if doc.is_encrypted() && doc.encryption_state.is_none() {
         return Err("password-protected PDF".to_string());
     }
     let pages = doc.get_pages();
@@ -284,19 +287,14 @@ pub fn extract_odt_text(bytes: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Validated local image metadata: `(mime_type, dimensions, base64_data)`.
-pub type InspectedImage = (String, Option<(u32, u32)>, String);
+/// Validated local image metadata: `(mime_type, (width, height), base64_data)`.
+pub type InspectedImage = (String, (u32, u32), String);
 
-/// Validates and base64-encodes a local image attachment for local vision models.
-/// Returns `(mime_type, dimensions, base64_data)`.
+/// Validates and base64-encodes a local image attachment for local vision models: a known
+/// format whose header gives its size, at most `MAX_VISION_IMAGE_PIXELS`. The chat window
+/// then redraws it within the Mac's photo limits before any model sees it.
+/// Returns `(mime_type, (width, height), base64_data)`.
 pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImage, String> {
-    if bytes.is_empty() {
-        return Err("unreadable image".to_string());
-    }
-    if bytes.len() > MAX_VISION_IMAGE_BYTES {
-        return Err("over 4 MB vision image limit".to_string());
-    }
-
     let (mime, dims) = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         let dims = if bytes.len() >= 24 {
             let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
@@ -324,10 +322,15 @@ pub fn inspect_image_attachment(ext: &str, bytes: &[u8]) -> Result<InspectedImag
         let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
         ("image/bmp", Some((w, h)))
     } else {
-        return Err(format!("unreadable {ext} image"));
+        ("", None)
     };
-
-    Ok((mime.to_string(), dims, BASE64.encode(bytes)))
+    let (width, height) = dims
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .ok_or_else(|| format!("unreadable {ext} image"))?;
+    if u64::from(width) * u64::from(height) > MAX_VISION_IMAGE_PIXELS {
+        return Err("over 100 megapixels".to_string());
+    }
+    Ok((mime.to_string(), (width, height), BASE64.encode(bytes)))
 }
 
 fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -685,19 +688,27 @@ mod tests {
         assert_eq!(extract_odt_text(&odt).unwrap(), "Title\nBody text");
     }
 
-    #[test]
-    fn png_image_parses_dimensions_and_rejects_oversized_payload() {
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
         let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         png.extend_from_slice(&13u32.to_be_bytes());
         png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&640u32.to_be_bytes());
-        png.extend_from_slice(&480u32.to_be_bytes());
-        let (mime, dims, b64) = inspect_image_attachment("png", &png).unwrap();
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn photos_claiming_a_huge_or_unknown_size_are_refused() {
+        let (mime, dims, b64) = inspect_image_attachment("png", &png_header(640, 480)).unwrap();
         assert_eq!(mime, "image/png");
-        assert_eq!(dims, Some((640, 480)));
+        assert_eq!(dims, (640, 480));
         assert!(!b64.is_empty());
 
-        let too_big = vec![0u8; MAX_VISION_IMAGE_BYTES + 1];
-        assert!(inspect_image_attachment("png", &too_big).is_err());
+        // A few bytes can claim a picture far too large to draw.
+        assert!(inspect_image_attachment("png", &png_header(20_000, 20_000)).is_err());
+        assert!(inspect_image_attachment("png", &png_header(0, 480)).is_err());
+        assert!(inspect_image_attachment("png", &png_header(640, 480)[..20]).is_err());
+        assert!(inspect_image_attachment("jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0x00]).is_err());
+        assert!(inspect_image_attachment("png", b"").is_err());
     }
 }
