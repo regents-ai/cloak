@@ -58,7 +58,7 @@ use crate::contract::{
     ChatAttachment, ChatHistoryMessage, ChatRole, ChatTurnFailure, ChatTurnRequest,
     ChatTurnResponse, ChatTurnReviewDto, ConnectedAppDto,
     CreatedAppResponse, DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck,
-    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
+    DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
     ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
@@ -536,6 +536,7 @@ impl CloakRuntime {
             local_voice_auto_speak: cfg.local_voice_auto_speak,
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
+            free_memory: cfg.free_memory,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1846,6 +1847,23 @@ async fn set_response_effort(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.response_effort = effort;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Saves how long the built-in model may go unused before it leaves memory; it applies
+/// from the model's next start.
+#[tauri::command]
+async fn set_free_memory(
+    free_memory: FreeMemory,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.free_memory = free_memory;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -4460,6 +4478,7 @@ async fn start_managed_llama(
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
+    cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
     let status = runtime
         .managed_llama
@@ -5252,6 +5271,7 @@ pub fn run() {
             download_gguf_model,
             pause_gguf_download,
             cancel_gguf_download,
+            set_free_memory,
             delete_gguf_model,
             get_managed_llama_status,
             start_managed_llama,

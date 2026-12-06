@@ -25,6 +25,7 @@ import type {
   FirewallPreset,
   FirewallRulePatch,
   FirewallSettingsSnapshot,
+  FreeMemory,
   GgufCatalogSnapshotDto,
   GgufModelStatusDto,
   ManagedLlamaStatusDto,
@@ -505,6 +506,7 @@ class BrowserMockBackend {
       localVoiceAutoSpeak: false,
       responseEffort: "medium",
       welcomed: false,
+      freeMemory: "fifteenMinutes",
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1064,6 +1066,11 @@ class BrowserMockBackend {
 
   setResponseEffort(effort: ResponseEffort): AppStateSnapshot {
     this.state.responseEffort = effort;
+    return this.recompute();
+  }
+
+  setFreeMemory(freeMemory: FreeMemory): AppStateSnapshot {
+    this.state.freeMemory = freeMemory;
     return this.recompute();
   }
 
@@ -2401,6 +2408,11 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_response_effort", { effort })
       : Promise.resolve(mock.setResponseEffort(effort)),
+
+  setFreeMemory: (freeMemory: FreeMemory): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_free_memory", { freeMemory })
+      : Promise.resolve(mock.setFreeMemory(freeMemory)),
 
   /** Moves the door for connected apps to another port on 127.0.0.1. */
   setDoorPort: (port: number): Promise<AppStateSnapshot> =>

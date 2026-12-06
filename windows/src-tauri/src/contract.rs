@@ -6,7 +6,7 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::{BridgeAsset, ResponseEffort};
+pub use cloak_core::{BridgeAsset, FreeMemory, ResponseEffort};
 use cloak_core::{
     AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
@@ -515,6 +515,8 @@ pub struct AppStateSnapshot {
     pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
     pub welcomed: bool,
+    /// How long the built-in model may go unused before it leaves memory.
+    pub free_memory: FreeMemory,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

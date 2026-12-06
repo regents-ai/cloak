@@ -309,6 +309,32 @@ pub struct CloakConfig {
     /// (the Mac's `doorModel`).
     #[serde(default)]
     pub door_model: String,
+    /// How long the built-in model may go unused before it leaves memory (the Mac's `freeMemory`).
+    #[serde(default)]
+    pub free_memory: FreeMemory,
+}
+
+/// When the built-in model leaves memory after going unused; the Mac's Free memory choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FreeMemory {
+    FiveMinutes,
+    #[default]
+    FifteenMinutes,
+    OneHour,
+    Never,
+}
+
+impl FreeMemory {
+    /// `None`: the model stays in memory while it runs.
+    pub fn after(self) -> Option<std::time::Duration> {
+        match self {
+            Self::FiveMinutes => Some(std::time::Duration::from_secs(5 * 60)),
+            Self::FifteenMinutes => Some(std::time::Duration::from_secs(15 * 60)),
+            Self::OneHour => Some(std::time::Duration::from_secs(60 * 60)),
+            Self::Never => None,
+        }
+    }
 }
 
 /// Response effort for local models that read one; the Mac's Quick, Standard and Thorough.
@@ -338,6 +364,7 @@ impl Default for CloakConfig {
             chat_models: BTreeMap::new(),
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),
+            free_memory: FreeMemory::FifteenMinutes,
         }
     }
 }

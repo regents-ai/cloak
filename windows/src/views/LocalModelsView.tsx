@@ -22,6 +22,7 @@ import {
   formatRelativeTime,
   type AppStateSnapshot,
   type DiscoveredLocalServerDto,
+  type FreeMemory,
   type GgufCatalogSnapshotDto,
   type GgufModelStatusDto,
   type ManagedLlamaStatusDto,
@@ -30,7 +31,7 @@ import {
   type RagHitDto,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
-import { Disclosure, Modal, StatusPill } from "../components/Controls";
+import { Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
 
 interface LocalModelsViewProps {
   state: AppStateSnapshot;
@@ -249,6 +250,14 @@ export function LocalModelsView({
     if (!model) return;
     try {
       if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleFreeMemory = async (next: FreeMemory) => {
+    try {
+      onStateUpdated(await cloakIpc.setFreeMemory(next));
     } catch (err) {
       setCatalogError(String(err));
     }
@@ -682,6 +691,28 @@ export function LocalModelsView({
             )}
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[13px] font-medium">Free Memory</p>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Unloads the model after idle time. Applies from its next start.
+            </p>
+          </div>
+          <div className="w-[300px] max-w-full">
+            <SegmentedControl<FreeMemory>
+              ariaLabel="Free memory"
+              value={state.freeMemory}
+              onChange={(next) => void handleFreeMemory(next)}
+              options={[
+                { value: "fiveMinutes", label: "5 min" },
+                { value: "fifteenMinutes", label: "15 min" },
+                { value: "oneHour", label: "1 hour" },
+                { value: "never", label: "Never" },
+              ]}
+            />
+          </div>
+        </div>
 
         {catalogError && (
           <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>

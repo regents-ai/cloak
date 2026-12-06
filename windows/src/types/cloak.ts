@@ -100,6 +100,8 @@ export interface AppStateSnapshot {
   responseEffort: ResponseEffort;
   /** The welcome tour has been shown once. */
   welcomed: boolean;
+  /** How long the built-in model may go unused before it leaves memory. */
+  freeMemory: FreeMemory;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -333,6 +335,9 @@ export interface DiscoveredLocalServerDto {
 
 /** The Mac's Quick, Standard and Thorough. */
 export type ResponseEffort = "low" | "medium" | "high";
+
+/** The Mac's Free memory choices. */
+export type FreeMemory = "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
 
 export interface RagFolderDto {
   id: string;
