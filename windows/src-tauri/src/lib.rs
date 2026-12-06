@@ -4492,26 +4492,27 @@ fn attachments_stay_local(request: &ChatTurnRequest) -> bool {
                 .all(|message| message.attachments.is_empty()))
 }
 
-/// Maximum images allowed per Local AI user turn and total payload cap (`LocalContext.swift`).
+/// A local model gets the first four photos of a message, as on the Mac (`Chat.swift:2438`,
+/// `LocalLlama.swift:190`), and those four may come to 8 MB at most.
 const MAX_VISION_IMAGES_PER_TURN: usize = 4;
 const MAX_MULTIMODAL_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
+/// The photos of one message a local model gets, each with its kind.
+fn sent_images(attachments: &[ChatAttachment]) -> impl Iterator<Item = (&str, &str)> {
+    attachments
+        .iter()
+        .filter(|att| att.kind == ChatAttachmentKind::Image)
+        .filter_map(|att| {
+            let b64 = att.image_data_base64.as_deref()?;
+            let mime = att.image_mime_type.as_deref().unwrap_or("image/png");
+            Some((mime, b64))
+        })
+        .take(MAX_VISION_IMAGES_PER_TURN)
+}
+
 fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), AppError> {
-    let mut count = 0usize;
-    let mut total_bytes = 0usize;
-    for att in attachments {
-        if att.kind == ChatAttachmentKind::Image {
-            count += 1;
-            if let Some(ref b64) = att.image_data_base64 {
-                total_bytes = total_bytes.saturating_add(b64.len());
-            }
-        }
-    }
-    if count > MAX_VISION_IMAGES_PER_TURN {
-        return Err(AppError::InvalidInput(format!(
-            "Attach at most {MAX_VISION_IMAGES_PER_TURN} images in one message."
-        )));
-    }
+    let total_bytes = sent_images(attachments)
+        .fold(0usize, |total, (_, b64)| total.saturating_add(b64.len()));
     if total_bytes > MAX_MULTIMODAL_PAYLOAD_BYTES {
         return Err(AppError::InvalidInput(
             "Attached images exceed the 8 MB per-message limit.".to_string(),
@@ -4548,16 +4549,7 @@ fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
 /// multimodal content array (`text` + `image_url` data URLs) when local images are attached.
 fn local_message_content(content: &str, attachments: &[ChatAttachment]) -> Value {
     let text = with_attachments(content, attachments);
-    let images: Vec<(&str, &str)> = attachments
-        .iter()
-        .filter(|att| att.kind == ChatAttachmentKind::Image)
-        .filter_map(|att| {
-            let b64 = att.image_data_base64.as_deref()?;
-            let mime = att.image_mime_type.as_deref().unwrap_or("image/png");
-            Some((mime, b64))
-        })
-        .take(MAX_VISION_IMAGES_PER_TURN)
-        .collect();
+    let images: Vec<(&str, &str)> = sent_images(attachments).collect();
     if images.is_empty() {
         return Value::String(text);
     }
@@ -7223,14 +7215,13 @@ mod tests {
         }
         assert!(attachments_stay_local(&cloud_turn_with_secret_in_history(true)));
 
-        // Local multimodal encoding keeps image_url strictly on local turns and enforces 4-image cap.
+        // Local multimodal encoding keeps image_url strictly on local turns.
         let local_msgs = local_chat_messages(None, None, &[], "What is this?", std::slice::from_ref(&image));
         assert_eq!(local_msgs.len(), 1);
         let parts = local_msgs[0]["content"].as_array().expect("multimodal array");
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[1]["type"], "image_url");
         assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
-        assert!(validate_local_image_limits(&vec![image; 5]).is_err());
 
         // The secret scan reads attached text as well.
         let scan = scrub_with_cloak_core(
