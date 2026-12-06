@@ -13,8 +13,10 @@ $helpers = [ordered]@{}
 foreach ($name in 'tor.exe', 'cloak-sender.exe', 'cloak-near.exe', 'cloak.exe') {
     $helpers[$name] = (Get-FileHash -LiteralPath (Join-Path $binaries $name)).Hash.ToLowerInvariant()
 }
-$torVersion = [string](& (Join-Path $binaries 'tor.exe') --version | Select-Object -First 1)
+# Every line is read before the first is taken: cutting the output short leaves no exit code.
+$torLines = @(& (Join-Path $binaries 'tor.exe') --version)
 if ($LASTEXITCODE -ne 0) { throw "tor.exe --version exited with $LASTEXITCODE." }
+$torVersion = [string]$torLines[0]
 
 function Invoke-Cloak([string]$command) {
     $text = [string]::Join("`n", @(& $cloak $command --json))
