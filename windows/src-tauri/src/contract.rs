@@ -956,6 +956,9 @@ pub struct ChatHistoryMessage {
 pub struct ChatTurnRequest {
     /// Made by the front end; the turn's one id, on its events and its response.
     pub turn_id: uuid::Uuid,
+    /// The chat the turn is asked in, whose Tor identity its Venice and
+    /// Boundless requests carry.
+    pub chat_id: String,
     pub route: DoorRoute,
     pub model: String,
     pub prompt: String,

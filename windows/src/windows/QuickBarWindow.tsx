@@ -322,6 +322,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
       const response = await cloakIpc.sendChatTurn(
         {
           turnId: id,
+          chatId: crypto.randomUUID(),
           route,
           model,
           prompt: question,

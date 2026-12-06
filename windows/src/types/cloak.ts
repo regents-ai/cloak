@@ -293,6 +293,8 @@ export interface ChatHistoryMessage {
 export interface ChatTurnRequest {
   /** Made here; the turn's one id, on its outgoing event and its response. */
   turnId: string;
+  /** The chat the turn is asked in, whose Tor identity its Venice and Boundless requests carry. */
+  chatId: string;
   route: DoorRoute;
   model: string;
   prompt: string;

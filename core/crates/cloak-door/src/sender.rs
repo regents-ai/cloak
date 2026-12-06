@@ -357,8 +357,9 @@ pub enum VeniceStopKind {
 }
 
 impl VeniceStopKind {
-    /// One or two words for the screen (`VeniceStop.Kind.title`).
-    pub fn title(self) -> &'static str {
+    /// One or two words for the screen (`VeniceStop.Kind.title`), naming Tor
+    /// only when the request went over it (`RemoteStop.title(viaTor:)`).
+    pub fn title(self, via_tor: bool) -> &'static str {
         match self {
             Self::SignIn => "Sign-in refused",
             Self::Signing => "Not signed",
@@ -370,17 +371,21 @@ impl VeniceStopKind {
             Self::RateLimit => "Try later",
             Self::Gone => "Model gone",
             Self::Refused => "Refused",
-            Self::TorExitBlocked => "Tor exit blocked",
+            Self::TorExitBlocked if via_tor => "Tor exit blocked",
+            Self::TorExitBlocked => "Blocked",
             Self::TooLong => "Too long",
             Self::Busy => "Busy",
             Self::OtherModel => "Other model",
-            Self::Unreachable => "Tor connection failed",
-            Self::Failed => "No answer over Tor",
+            Self::Unreachable if via_tor => "Tor connection failed",
+            Self::Unreachable => "Connection failed",
+            Self::Failed if via_tor => "No answer over Tor",
+            Self::Failed => "No answer",
         }
     }
 
-    /// What happened and what to do (`VeniceStop.Kind.words`).
-    pub fn words(self) -> &'static str {
+    /// What happened and what to do (`VeniceStop.Kind.words`), naming Tor
+    /// only when the request went over it (`RemoteStop.words(viaTor:)`).
+    pub fn words(self, via_tor: bool) -> &'static str {
         match self {
             Self::SignIn => "Venice turned down the wallet's sign-in. Send again.",
             Self::Signing => "Cloak could not sign for the wallet. Send again.",
@@ -398,20 +403,27 @@ impl VeniceStopKind {
             Self::Refused => {
                 "Venice refused this request. Check your key or model access in Funds."
             }
-            Self::TorExitBlocked => {
+            Self::TorExitBlocked if via_tor => {
                 "Venice's firewall blocked this Tor exit node. Send again to switch to a fresh Tor circuit."
+            }
+            Self::TorExitBlocked => {
+                "Venice's firewall rejected the request. Send again in a moment."
             }
             Self::TooLong => "This chat is too long for its model. Start a new chat.",
             Self::Busy => "This model is busy or offline at Venice. Send again in a minute.",
             Self::OtherModel => {
                 "Venice answered from a different model, so the answer is not shown."
             }
-            Self::Unreachable => {
+            Self::Unreachable if via_tor => {
                 "Tor couldn't reach Venice (slow or dropped Tor circuit). Send again for a fresh circuit."
             }
-            Self::Failed => {
+            Self::Unreachable => {
+                "Cloak couldn't reach Venice. Check your internet connection, then send again."
+            }
+            Self::Failed if via_tor => {
                 "No complete answer came back over Tor. Send again for a fresh Tor circuit."
             }
+            Self::Failed => "No complete answer came back. Send again.",
         }
     }
 }
