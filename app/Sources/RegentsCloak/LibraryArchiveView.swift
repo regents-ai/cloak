@@ -97,12 +97,14 @@ struct LibraryArchiveView: View {
         let memory = LocalMemoryStore().load(syncHermes: false)
         let projects = settings.projectProfiles
         let recipes = (try? RenewalRecipeShelf().load()) ?? []
+        let inbox = PrivateInboxStore.shared.loadAll()
         let bundle = LibraryArchive.IntelligenceBundle(
             profile: profile,
             userMemory: memory.user,
             notesMemory: memory.memory,
             projects: projects,
-            recipes: recipes
+            recipes: recipes,
+            inboxItems: inbox.isEmpty ? nil : inbox
         )
 
         let panel = NSSavePanel()
@@ -228,6 +230,9 @@ struct LibraryArchiveView: View {
                     )
                     settings.projectProfiles = intelligence.projects
                     try RenewalRecipeShelf().replaceAll(intelligence.recipes)
+                    if let inboxItems = intelligence.inboxItems {
+                        try PrivateInboxStore.shared.replaceAll(inboxItems)
+                    }
                     KnowledgeSnapshotCoordinator.capture(
                         reason: "Restored archive \(url.lastPathComponent)",
                         settings: settings,

@@ -38,6 +38,7 @@ struct AgentsView: View {
     @State var showMoreSpendLimits = false
     @State var showCustomFirewallRules = false
     @State var showNeuralPIIFailurePolicy = false
+    @State var firewallDemoReport: SecretFirewallDemoReport?
     @State private var detectedTools: [DetectedCodingTool] = []
     private struct WiredTool: Sendable {
         let registeredID: UUID?
@@ -214,6 +215,10 @@ struct AgentsView: View {
                 Text("Apps")
                 StatusPill(state.text, state.tone)
                 Spacer()
+                Button("Permissions…") {
+                    AppDelegate.current?.showLocalWorkspace()
+                }
+                .controlSize(.small)
                 Button(settings.doorPaused ? "Resume" : "Pause") {
                     settings.doorPaused.toggle()
                 }

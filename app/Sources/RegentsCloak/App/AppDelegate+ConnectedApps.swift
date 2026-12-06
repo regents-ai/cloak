@@ -29,7 +29,7 @@ extension AppDelegate {
         }
         let shouldOpen = supervisor.phase.state != .stopping
             && (!Places.isWalletPreview || !settings.doorPaused)
-            && (supervisor.phase == .running || defaultNoVMReady || appNoVMReady || !profile.allowsAnyCloud)
+            && (supervisor.phase == .running || defaultNoVMReady || appNoVMReady || !door.apps.isEmpty || !profile.allowsAnyCloud)
         doorTurn = Task { [door, last = doorTurn] in
             await last?.value
             if shouldOpen { await door.open() } else { await door.close() }

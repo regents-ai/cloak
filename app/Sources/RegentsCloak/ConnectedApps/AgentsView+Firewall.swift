@@ -88,6 +88,22 @@ extension AgentsView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button {
+                        firewallDemoReport = SecretFirewallDemo.run()
+                    } label: {
+                        Label("Test Secret Block", systemImage: "shield.lefthalf.filled")
+                    }
+                    .controlSize(.small)
+                    if let report = firewallDemoReport {
+                        StatusPill(
+                            report.passed
+                                ? "Blocked \(report.detectedSecretKinds.joined(separator: " + ")) · 0 bytes sent"
+                                : "Firewall check failed",
+                            report.passed ? .ready : .blocked
+                        )
+                    }
+                }
                 if !customNotes.isEmpty {
                     Label(customNotes.joined(separator: " · "), systemImage: "slider.horizontal.3")
                         .font(.caption)

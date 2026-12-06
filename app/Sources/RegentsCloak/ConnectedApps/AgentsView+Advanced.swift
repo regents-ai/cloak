@@ -46,6 +46,44 @@ extension AgentsView {
                         }
                     }
                 }
+                LabeledContent {
+                    Copyable(text: door.contextBaseURL)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Context API URL")
+                        InfoButton(
+                            "About Local Context API",
+                            hint: "Loopback REST endpoint letting permissioned agents query your Library, AI Profile, Memory, and Projects."
+                        ) {
+                            BulletNote(
+                                "Local Context API",
+                                bullets: [
+                                    "Serves /v1/context/capabilities, /v1/context/profile, /v1/context/memory, /v1/context/projects, and /v1/context/search on 127.0.0.1 only.",
+                                    "Enforced at the execution boundary by Cloak's Personal Permission Center.",
+                                    "Uses your Connected App Bearer key and optional X-Cloak-Purpose header.",
+                                ])
+                        }
+                    }
+                }
+                LabeledContent {
+                    Copyable(text: door.contextMCPURL)
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Context MCP URL")
+                        InfoButton(
+                            "About Context MCP Endpoint",
+                            hint: "Streamable HTTP MCP JSON-RPC 2.0 endpoint for Claude Code, Codex, Hermes, and MCP clients."
+                        ) {
+                            BulletNote(
+                                "Context MCP Server",
+                                bullets: [
+                                    "Exposes cloak_get_profile, cloak_search_library, cloak_get_memory, and cloak_get_projects.",
+                                    "Every tool call checks active grants or asks for approval before reading personal data.",
+                                    "Manage grants, prompts, and access logs in Local AI & Data → Permissions.",
+                                ])
+                        }
+                    }
+                }
                 LabeledContent("Gateway") {
                     HStack(spacing: 10) {
                         switch line {
