@@ -1126,6 +1126,9 @@ class BrowserMockBackend {
       vmState: "stopped",
       vmSummary: "Sealed NIC-less Linux microVM stopped (zero virtual NICs).",
       zkapiReady: false,
+      torReason: null,
+      vmReason: null,
+      vmLastCheck: null,
     };
   }
 
@@ -2942,6 +2945,7 @@ class BrowserMockBackend {
     }
     this.note("vm", "started the Sealed VM");
     this.phase3Status.vmState = "running";
+    this.phase3Status.vmLastCheck = { passed: true, at: new Date().toISOString() };
     this.phase3Status.vmSummary =
       "Sealed NIC-less x86_64 Linux microVM running over AF_HYPERV (vsock 8012/8020/8021/9050, LUKS2 mounted).";
     this.phase3Status.zkapiReady = true;
@@ -4001,6 +4005,7 @@ export const cloakIpc = {
         freshness: state.proofFreshness,
         check: null,
         checkStop: null,
+        sessions: [],
       },
       release: {
         version: "",

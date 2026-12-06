@@ -3,7 +3,7 @@
 //! receipt of each cloud Chat turn, saved and checked byte for byte in the Mac's
 //! receipt format (`app/Sources/CloakChat/CloudReceiptBundle.swift`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -81,7 +81,12 @@ struct TrustSession {
     checks: HashMap<String, PassedCheck>,
     check_stop: Option<&'static str>,
     receipts: Vec<ReceiptEntry>,
+    /// Newest first, at most `MAX_CRYPTO_SESSIONS`.
+    sessions: VecDeque<CryptoSessionDto>,
 }
+
+/// The most NEAR sessions kept, as the Mac's `NearMode.maxCryptoSessions`.
+const MAX_CRYPTO_SESSIONS: usize = 12;
 
 /// What Trust & Proofs knows in this session, as the Mac's `NearMode` keeps it:
 /// the hardware check that passed for each NEAR model, why the last one stopped,
@@ -109,6 +114,22 @@ impl TrustState {
             },
         );
         session.check_stop = None;
+        // A session counts once its handshake names the key exchange, as the Mac's
+        // `NearMode.recordCryptoSession`.
+        if let Some(kex) = &proof.tls_key_exchange {
+            session.sessions.push_front(CryptoSessionDto {
+                recorded_at: Utc::now(),
+                via_tor,
+                tls_protocol: proof.tls_protocol.clone().unwrap_or_else(|| "TLS".to_string()),
+                tls_key_exchange: kex.clone(),
+            });
+            session.sessions.truncate(MAX_CRYPTO_SESSIONS);
+        }
+    }
+
+    /// The NEAR sessions of this run, newest first. They are held in memory only.
+    fn sessions(&self) -> Vec<CryptoSessionDto> {
+        self.session().sessions.iter().cloned().collect()
     }
 
     /// Forgets the check for `model`, keeping why it stopped from the stop's `code`.
@@ -702,6 +723,16 @@ pub struct HardwareCheckDto {
     via_tor: bool,
 }
 
+/// One NEAR connection's TLS, as the Mac's `NearMode.CryptoSessionEntry` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CryptoSessionDto {
+    recorded_at: DateTime<Utc>,
+    via_tor: bool,
+    tls_protocol: String,
+    tls_key_exchange: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareDto {
@@ -716,6 +747,8 @@ pub struct HardwareDto {
     check: Option<HardwareCheckDto>,
     /// Why the last check stopped, until one passes.
     check_stop: Option<&'static str>,
+    /// This run's NEAR sessions, newest first.
+    sessions: Vec<CryptoSessionDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1268,6 +1301,7 @@ pub async fn get_trust_proofs_snapshot(
         freshness: cfg.proof_freshness,
         check: check.as_ref().and_then(PassedCheck::details),
         check_stop,
+        sessions: runtime.trust_state.sessions(),
     };
     let release = runtime
         .trust_state

@@ -14,8 +14,8 @@ use cloak_core::{
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
     PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
-    SpendSnapshot as CoreSpendSnapshot, TorState, TorStatus, VmState, VmStatus,
-    WireOutcome as CoreWireOutcome, WiringMode,
+    SpendSnapshot as CoreSpendSnapshot, StartupCheck, StopReason, TorState, TorStatus, VmState,
+    VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1959,6 +1959,12 @@ pub struct Phase3RuntimeStatusDto {
     pub vm_state: String,
     pub vm_summary: String,
     pub zkapi_ready: bool,
+    /// Why Tor is stopped, when it stopped for one.
+    pub tor_reason: Option<StopReason>,
+    /// Why the Sealed VM is stopped, when it stopped for one.
+    pub vm_reason: Option<StopReason>,
+    /// The Sealed VM's last startup check.
+    pub vm_last_check: Option<StartupCheck>,
 }
 
 impl Phase3RuntimeStatusDto {
@@ -1994,6 +2000,9 @@ impl Phase3RuntimeStatusDto {
             vm_state: vm_state.to_string(),
             vm_summary: vm.summary,
             zkapi_ready,
+            tor_reason: tor.stop_reason,
+            vm_reason: vm.stop_reason,
+            vm_last_check: vm.last_check,
         }
     }
 }

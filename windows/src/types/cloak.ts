@@ -740,7 +740,49 @@ export interface Phase3RuntimeStatusDto {
   vmState: string;
   vmSummary: string;
   zkapiReady: boolean;
+  /** Why Tor is stopped, when it stopped for one. */
+  torReason: StopReason | null;
+  /** Why the Sealed VM is stopped, when it stopped for one. */
+  vmReason: StopReason | null;
+  /** The Sealed VM's last startup check. */
+  vmLastCheck: StartupCheck | null;
 }
+
+/** Why Tor or the Sealed VM stopped, as the Mac's `Reason` names it (`CloakControl/Status.swift`). */
+export type StopReason = "partMissing" | "torUnavailable" | "torStopped" | "guestFailed" | "checkFailed";
+
+/** The Sealed VM's startup check: cloak-sender's greeting within two minutes of boot. */
+export interface StartupCheck {
+  passed: boolean;
+  at: string;
+}
+
+/**
+ * Each stop in the Mac's words with Mac changed to PC (`Status.swift`). A PC has no
+ * Keychain to unlock, so the Sealed VM's remedy keeps only its memory advice.
+ */
+export const STOP_REASON_META: Record<StopReason, { title: string; remedy: string }> = {
+  partMissing: {
+    title: "Part of Cloak is missing.",
+    remedy: "A file Cloak needs may have been moved or deleted. Reinstall Cloak.",
+  },
+  torUnavailable: {
+    title: "Couldn't connect to Tor.",
+    remedy: "The internet may be down, or this network may block Tor. Check your connection, then start again.",
+  },
+  torStopped: {
+    title: "Tor stopped.",
+    remedy: "It may have quit unexpectedly, or been closed by another app. Start again.",
+  },
+  guestFailed: {
+    title: "The workspace stopped.",
+    remedy: "This PC may be short of memory. Quit some apps, then start again.",
+  },
+  checkFailed: {
+    title: "The startup check failed.",
+    remedy: "The PC may have been too busy to finish it in time. Start again.",
+  },
+};
 
 export interface TripwirePromptEvent {
   id: string;
@@ -1379,6 +1421,16 @@ export interface HardwareTrust {
   check: HardwareCheck | null;
   /** Why the last check stopped, until one passes. */
   checkStop: string | null;
+  /** This run's NEAR sessions, newest first, at most 12. */
+  sessions: CryptoSession[];
+}
+
+/** One NEAR connection's TLS, as the Mac's `NearMode.CryptoSessionEntry` shows it. */
+export interface CryptoSession {
+  recordedAt: string;
+  viaTor: boolean;
+  tlsProtocol: string;
+  tlsKeyExchange: string;
 }
 
 export type SignatureStatus = "signed" | "unsigned" | "altered" | "untrusted" | "unverified";
