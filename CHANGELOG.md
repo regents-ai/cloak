@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Messages in Cloak for Windows now say what happened and what to press, in plain words, without technical terms.
 - On Windows, Private Cloud's Venice card now has **Pay with**: your Base USDC wallet, as on the Mac, or a Venice API key. Each chat keeps the one it started with.
 - On Windows, Private Cloud now shows how much memory Cloak is using, with its window, Tor, the built-in model and the Sealed VM counted in, and updates it every few seconds.
 - On Windows, when the built-in model can't start because its files are missing or were changed, Cloak says so and offers **Download Model**, or **Repair Model** and **Show in File Explorer**, in Local Models, Chat and the tray. A question you sent stays with **Ask Again**.

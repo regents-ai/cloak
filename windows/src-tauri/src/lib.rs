@@ -36,24 +36,26 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use cloak_core::{
-    AgentAutoWirer, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
-    ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy, ConnectedAppRecord,
-    CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT,
-    EncryptedCredentialStore,
-    HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
+    AgentAutoWirer, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal,
+    BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy,
+    ConnectedAppRecord, CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation,
+    DEFAULT_DOOR_PORT, EncryptedCredentialStore,
+    HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError, PlatformKind,
+    PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
     TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
     download_files, find_curated_model, generate_app_api_key, inspect_adapter_on_disk,
-    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelError, ModelFileSpec,
+    inspect_model_on_disk, is_safe_model_id, verify_adapter, ModelFileSpec,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
     LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
-    NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens, ValidatedBridgeExecution,
-    VeniceClient, ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server,
-    locate_near_sidecar, locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
+    NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens,
+    VENICE_KEY_WORDS, ValidatedBridgeExecution, VeniceClient, ZkApiClient,
+    discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
+    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -123,32 +125,59 @@ const TRAY_PANEL_REOPEN_DELAY: Duration = Duration::from_millis(300);
 /// The lowest port the door may move to; the highest is 65535 (the Mac's `AppSettings.doorPorts`).
 const MIN_DOOR_PORT: u16 = 1024;
 
+/// A refusal or failure, said to the person in its own plain words.
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("Internal state lock poisoned")]
+    #[error("Cloak needs to restart. Quit Cloak, then open it again.")]
     StateLock,
     #[error("{0}")]
     InvalidInput(String),
-    #[error("Not found: {0}")]
+    #[error("{0}")]
     NotFound(String),
-    #[error("Blocked by security profile: {0}")]
+    #[error("{0}")]
     SecurityProfileBlocked(String),
-    #[error("Storage error: {0}")]
+    #[error("{0}")]
     Storage(String),
-    #[error("Agent wiring failed: {0}")]
+    #[error("{0}")]
     AgentWire(String),
-    #[error("Local RAG error: {0}")]
+    #[error("{0}")]
     Rag(String),
-    #[error("Vault / credential error: {0}")]
+    #[error("{0}")]
     Vault(String),
-    #[error("Cross-rail bridge error: {0}")]
+    #[error("{0}")]
     Bridge(String),
-    #[error("Local model error: {0}")]
+    #[error("{0}")]
     Model(String),
-    #[error("Runtime error: {0}")]
+    #[error("{0}")]
     Runtime(String),
-    #[error("Window operation failed: {0}")]
-    Window(String),
+    #[error("Cloak couldn't open that window. Try again.")]
+    Window,
+}
+
+/// Work handed to another thread that panicked or was cancelled before it finished.
+impl From<tokio::task::JoinError> for AppError {
+    fn from(_: tokio::task::JoinError) -> Self {
+        Self::Runtime("Cloak was interrupted. Try again.".to_string())
+    }
+}
+
+/// A window that wouldn't show, hide or take a message.
+impl From<tauri::Error> for AppError {
+    fn from(_: tauri::Error) -> Self {
+        Self::Window
+    }
+}
+
+/// A failure's words for the screen. Its detail goes to this session's log, which stays on
+/// this PC.
+fn logged<E: std::fmt::Debug + std::fmt::Display>(
+    part: &'static str,
+    kind: fn(String) -> AppError,
+) -> impl Fn(E) -> AppError {
+    move |error| {
+        session_log::note(part, format!("{error:?}"));
+        kind(error.to_string())
+    }
 }
 
 impl serde::Serialize for AppError {
@@ -435,10 +464,7 @@ impl CloakRuntime {
         }
 
         let sidecar_path = locate_sender_sidecar().ok_or_else(|| {
-            AppError::Runtime(
-                "cloak-sender sidecar binary is not bundled or installed on this PC yet."
-                    .to_string(),
-            )
+            AppError::Runtime(cloak_core::control::Reason::PartMissing.to_string())
         })?;
         let use_tor = self.door_state.config().firewall_snapshot.token_tor;
         let tor_socks = if use_tor {
@@ -451,8 +477,7 @@ impl CloakRuntime {
         let spawned = tokio::task::spawn_blocking(move || {
             SenderSidecarClient::spawn(&sidecar_path, tor_socks, &data_dir)
         })
-        .await
-        .map_err(|e| AppError::Runtime(format!("cloak-sender launch worker failed: {e}")))?
+        .await?
         .map_err(|e| AppError::Runtime(e.message))?;
 
         let arc = Arc::new(spawned);
@@ -480,15 +505,17 @@ impl CloakRuntime {
     fn save_config_and_sync(&self, cfg: &CloakConfig) -> Result<(), AppError> {
         self.workspace_runs.invalidate();
         self.composite_upstream.sync_from_config(cfg);
-        cfg.save(&self.config_path())
-            .map_err(|e| AppError::Storage(format!("Could not save config.json: {e}")))
+        cfg.save(&self.config_path()).map_err(|_| {
+            AppError::Storage("Couldn't save your settings. Check free space, then try again.".to_string())
+        })
     }
 
     fn save_apps_snapshot(&self, apps: &[ConnectedAppRecord]) -> Result<(), AppError> {
+        const UNSAVED: &str = "Couldn't save your connected apps. Check free space, then try again.";
         let bytes = serde_json::to_vec_pretty(apps)
-            .map_err(|e| AppError::Storage(format!("Could not serialize connected apps: {e}")))?;
+            .map_err(|_| AppError::Storage(UNSAVED.to_string()))?;
         storage::write_owner_only_atomically(&self.apps_path(), &bytes)
-            .map_err(|e| AppError::Storage(format!("Could not save connected-apps.json: {e}")))
+            .map_err(|_| AppError::Storage(UNSAVED.to_string()))
     }
 
     /// Starts the live localhost-only (`127.0.0.1:<port>`) `cloak-door` HTTP server.
@@ -621,13 +648,10 @@ impl CloakRuntime {
             .map(|u| u.trim().trim_end_matches('/').to_string())
             .filter(|u| !u.is_empty());
 
-        if let Some(ref url) = cleaned_url
-            && !is_loopback_url(url)
-        {
-            return Err(AppError::InvalidInput(format!(
-                "Refused non-loopback local server address '{url}'. Local servers must use plain HTTP on 127.0.0.1, localhost, or [::1]."
-            )));
-        }
+        // The door refuses an address that is not on this PC, before anything is saved.
+        self.local_upstream
+            .set_local_server_url(cleaned_url.clone())
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
 
         let updated_cfg = self.door_state.update_config(|cfg| {
             cfg.local_server_url = cleaned_url;
@@ -780,7 +804,7 @@ impl CloakRuntime {
             let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
             guard
                 .list_folders()
-                .map_err(|e| AppError::Rag(e.to_string()))?
+                .map_err(logged("library", AppError::Rag))?
         };
         let watcher_guard = self.rag_watcher.lock().map_err(|_| AppError::StateLock)?;
         Ok(summaries
@@ -797,15 +821,13 @@ impl CloakRuntime {
     pub fn add_rag_folder_internal(&self, path: &str) -> Result<RagFolderDto, AppError> {
         let trimmed = path.trim();
         if trimmed.is_empty() {
-            return Err(AppError::InvalidInput(
-                "Folder path cannot be empty.".to_string(),
-            ));
+            return Err(AppError::InvalidInput("Choose a folder.".to_string()));
         }
         let summary = {
             let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
             guard
                 .add_and_index_folder(Path::new(trimmed))
-                .map_err(|e| AppError::Rag(e.to_string()))?
+                .map_err(logged("library", AppError::Rag))?
         };
 
         let watching = {
@@ -877,7 +899,7 @@ impl CloakRuntime {
         let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
         guard
             .remove_folder(folder_id)
-            .map_err(|e| AppError::Rag(e.to_string()))
+            .map_err(logged("library", AppError::Rag))
     }
 
     pub fn reindex_rag_folder_internal(&self, folder_id: &str) -> Result<RagFolderDto, AppError> {
@@ -885,7 +907,7 @@ impl CloakRuntime {
             let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
             guard
                 .reindex_folder(folder_id)
-                .map_err(|e| AppError::Rag(e.to_string()))?
+                .map_err(logged("library", AppError::Rag))?
         };
         let watching = self
             .rag_watcher
@@ -898,14 +920,14 @@ impl CloakRuntime {
 
     pub fn rag_index_size_internal(&self) -> Result<RagIndexSize, AppError> {
         let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
-        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
+        guard.index_size().map_err(logged("library", AppError::Rag))
     }
 
     pub fn clear_rag_index_internal(&self) -> Result<RagIndexSize, AppError> {
         self.workspace_runs.invalidate();
         let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
-        guard.clear().map_err(|e| AppError::Rag(e.to_string()))?;
-        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
+        guard.clear().map_err(logged("library", AppError::Rag))?;
+        guard.index_size().map_err(logged("library", AppError::Rag))
     }
 
     pub fn search_rag_internal(
@@ -939,7 +961,7 @@ impl CloakRuntime {
         let wanted: HashSet<String> = folders.iter().map(|f| norm(f)).collect();
         let allowed_ids: HashSet<String> = guard
             .list_folders()
-            .map_err(|e| AppError::Rag(e.to_string()))?
+            .map_err(logged("library", AppError::Rag))?
             .into_iter()
             .filter(|f| wanted.contains(&norm(&f.id)) || wanted.contains(&norm(&f.path)))
             .map(|f| f.id)
@@ -1048,7 +1070,7 @@ impl CloakRuntime {
         let record = records
             .iter_mut()
             .find(|r| r.id == app_id)
-            .ok_or_else(|| AppError::NotFound(format!("connected app '{app_id}'")))?;
+            .ok_or_else(|| AppError::NotFound("That app isn't connected anymore.".to_string()))?;
         change(&mut record.policy);
         let policy = record.policy.clone();
         self.save_apps_snapshot(&records)?;
@@ -1120,7 +1142,7 @@ impl CloakRuntime {
 
     pub fn wire_coding_tool_internal(&self, tool_id: &str) -> Result<WireOutcome, AppError> {
         let spec = LocalToolDetector::spec_by_id(tool_id)
-            .ok_or_else(|| AppError::NotFound(format!("Unknown coding tool '{tool_id}'")))?;
+            .ok_or_else(|| AppError::NotFound("Cloak doesn't know that coding tool.".to_string()))?;
 
         let port = self.door_port();
         let base_url = format!("http://127.0.0.1:{port}");
@@ -1160,18 +1182,18 @@ impl CloakRuntime {
             &self.home_dir,
             Some(&backups),
         )
-        .map_err(|e| AppError::AgentWire(e.to_string()))?;
+        .map_err(logged("apps", AppError::AgentWire))?;
 
         Ok(WireOutcome::from(outcome))
     }
 
     pub fn unwire_coding_tool_internal(&self, tool_id: &str) -> Result<bool, AppError> {
         let spec = LocalToolDetector::spec_by_id(tool_id)
-            .ok_or_else(|| AppError::NotFound(format!("Unknown coding tool '{tool_id}'")))?;
+            .ok_or_else(|| AppError::NotFound("Cloak doesn't know that coding tool.".to_string()))?;
 
         let backups = self.backups_dir();
         let config_restored = AgentAutoWirer::unwire(spec.id, &self.home_dir, Some(&backups))
-            .map_err(|e| AppError::AgentWire(e.to_string()))?;
+            .map_err(logged("apps", AppError::AgentWire))?;
         let app_removed = self.remove_apps_matching_tool(spec.id, spec.name)?;
         Ok(config_restored || app_removed)
     }
@@ -1372,12 +1394,7 @@ impl CloakRuntime {
                         .to_string(),
                 )
             })?,
-            _ => origin_addr_opt.ok_or_else(|| {
-                AppError::Bridge(format!(
-                    "Create or open your {} wallet in Private Cloud first.",
-                    request.origin.short_label()
-                ))
-            })?,
+            _ => origin_addr_opt.ok_or_else(|| missing_bridge_wallet(request.origin))?,
         };
 
         let recipient = if let Some(custom) = custom_recipient {
@@ -1450,9 +1467,7 @@ impl CloakRuntime {
     ) -> Result<BridgeTransferRecordDto, AppError> {
         let trimmed_id = request.request_id.trim();
         if !is_valid_relay_request_id(trimmed_id) {
-            return Err(AppError::InvalidInput(
-                "Invalid Relay bridge quote requestId.".to_string(),
-            ));
+            return Err(AppError::InvalidInput(BAD_QUOTE_WORDS.to_string()));
         }
 
         let cached = {
@@ -1461,17 +1476,13 @@ impl CloakRuntime {
                 .lock()
                 .map_err(|_| AppError::StateLock)?;
             cache.get(trimmed_id).cloned().ok_or_else(|| {
-                AppError::Bridge(
-                    "Bridge quote expired or was not validated on this PC. Fetch a fresh quote first."
-                        .to_string(),
-                )
+                AppError::Bridge("This quote expired. Get a new quote.".to_string())
             })?
         };
 
         if cached.origin != request.origin || cached.destination != request.destination {
             return Err(AppError::Bridge(
-                "Bridge route changed after quoting. Fetch a fresh quote before confirming."
-                    .to_string(),
+                "The networks changed after this quote. Get a new quote.".to_string(),
             ));
         }
         if let Some(custom) = request
@@ -1482,8 +1493,7 @@ impl CloakRuntime {
             && !custom.eq_ignore_ascii_case(&cached.recipient)
         {
             return Err(AppError::Bridge(
-                "Recipient changed after quoting. Fetch a fresh quote before confirming."
-                    .to_string(),
+                "The recipient changed after this quote. Get a new quote.".to_string(),
             ));
         }
 
@@ -1520,12 +1530,7 @@ impl CloakRuntime {
             guard
                 .wallet_private_key_for_kind(origin_wallet_kind)
                 .map(str::to_string)
-                .ok_or_else(|| {
-                    AppError::Bridge(format!(
-                        "No local {} signing wallet found in encrypted credentials.",
-                        cached.origin.short_label()
-                    ))
-                })?
+                .ok_or_else(|| missing_bridge_wallet(cached.origin))?
         };
 
         let sender = match self.ensure_sender_client().await {
@@ -1589,7 +1594,12 @@ impl CloakRuntime {
             let mut journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
             journal
                 .record(record.clone())
-                .map_err(|e| AppError::Storage(format!("Could not persist bridge journal: {e}")))?;
+                .map_err(|_| {
+                    AppError::Storage(
+                        "The bridge was sent, but Cloak couldn't save it in your history. Check free space."
+                            .to_string(),
+                    )
+                })?;
         }
         if let Ok(mut fees) = self.bridge_fee_cache.lock() {
             fees.insert(record.request_id.clone(), cached.fee_usd.clone());
@@ -1640,16 +1650,15 @@ impl CloakRuntime {
         &self,
         request_id: &str,
     ) -> Result<BridgeTransferRecordDto, AppError> {
+        const MISSING: &str = "Couldn't find this bridge transfer.";
         let trimmed = request_id.trim();
         if !is_valid_relay_request_id(trimmed) {
-            return Err(AppError::InvalidInput("Couldn't find this bridge transfer.".to_string()));
+            return Err(AppError::InvalidInput(MISSING.to_string()));
         }
         {
             let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
             if journal.get(trimmed).is_none() {
-                return Err(AppError::NotFound(format!(
-                    "Bridge transfer '{trimmed}' was not found in the local journal."
-                )));
+                return Err(AppError::NotFound(MISSING.to_string()));
             }
         }
 
@@ -1669,10 +1678,13 @@ impl CloakRuntime {
                     status.in_tx_hashes.first().cloned(),
                     status.tx_hashes.first().cloned(),
                 )
-                .map_err(|e| AppError::Storage(format!("Could not update bridge journal: {e}")))?
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("Bridge transfer '{trimmed}' not found."))
+                .map_err(|_| {
+                    AppError::Storage(
+                        "Couldn't save this transfer's status. Check free space, then try again."
+                            .to_string(),
+                    )
                 })?
+                .ok_or_else(|| AppError::NotFound(MISSING.to_string()))?
         };
 
         let cached_fee = self
@@ -1686,7 +1698,7 @@ impl CloakRuntime {
     pub fn list_gguf_catalog_internal(&self) -> Result<GgufCatalogSnapshotDto, AppError> {
         let models_dir = default_models_dir(&self.data_dir);
         let installed =
-            scan_installed_models(&models_dir, None).map_err(|e| AppError::Model(e.to_string()))?;
+            scan_installed_models(&models_dir, None).map_err(logged("model", AppError::Model))?;
         let llama_status = self.managed_llama.status();
         let llama_path = locate_llama_server();
 
@@ -1703,9 +1715,7 @@ impl CloakRuntime {
     pub fn delete_gguf_model_internal(&self, model_id: &str) -> Result<bool, AppError> {
         let trimmed = model_id.trim();
         if !is_safe_model_id(trimmed) {
-            return Err(AppError::InvalidInput(format!(
-                "Unsafe model identifier '{trimmed}'."
-            )));
+            return Err(AppError::Model(ModelError::UnsafePath(trimmed.to_string()).to_string()));
         }
 
         // Stop managed llama-server first if it is currently serving this model.
@@ -1717,7 +1727,7 @@ impl CloakRuntime {
 
         let models_dir = default_models_dir(&self.data_dir);
         let deleted =
-            delete_model_files(&models_dir, trimmed).map_err(|e| AppError::Model(e.to_string()))?;
+            delete_model_files(&models_dir, trimmed).map_err(logged("model", AppError::Model))?;
         self.clear_model_stop(trimmed);
         Ok(deleted)
     }
@@ -1780,9 +1790,10 @@ impl CloakRuntime {
                     .to_string(),
             ));
         }
-        self.tor_manager
-            .start()
-            .map_err(|e| AppError::Runtime(e.to_string()))?;
+        self.tor_manager.start().map_err(|e| {
+            session_log::note("tor", format!("the detail: {e:?}"));
+            AppError::Runtime(e.to_string())
+        })?;
         Ok(self.phase3_runtime_status())
     }
 
@@ -1800,9 +1811,10 @@ impl CloakRuntime {
             ));
         }
 
-        let vm = self.hyperv_supervisor
-            .start()
-            .map_err(|e| AppError::Runtime(e.to_string()))?;
+        let vm = self.hyperv_supervisor.start().map_err(|e| {
+            session_log::note("vm", format!("the detail: {e:?}"));
+            AppError::Runtime(e.to_string())
+        })?;
 
         #[cfg(windows)]
         if vm.zkapi_ready {
@@ -1847,6 +1859,14 @@ fn wallet_kind_for_asset(asset: BridgeAsset) -> Option<WalletKind> {
         BridgeAsset::TempoUsdce => Some(WalletKind::Tempo),
         BridgeAsset::EthereumEth => None,
     }
+}
+
+/// Said when the wallet a bridge sends from isn't on this PC.
+fn missing_bridge_wallet(asset: BridgeAsset) -> AppError {
+    AppError::Bridge(format!(
+        "Create or open your {} wallet in Private Cloud first.",
+        asset.short_label()
+    ))
 }
 
 /// Explicitly overwrites a temporary heap secret buffer before freeing it.
@@ -1990,23 +2010,22 @@ async fn update_firewall_rule(
         && mode == FirewallRewriteMode::Off
     {
         return Err(AppError::SecurityProfileBlocked(
-            "Prompt rewriting stays locked ON under 'zkAPI only'.".to_string(),
+            "Rewrite wording stays on under zkAPI only.".to_string(),
         ));
     }
     if patch.token_tor == Some(false) && profile.enforces_tor_and_cover() {
         return Err(AppError::SecurityProfileBlocked(
-            "Tor routing stays locked ON under 'zkAPI only'.".to_string(),
+            "Tor for Boundless & Venice stays on under zkAPI only.".to_string(),
         ));
     }
     if patch.cover == Some(false) && profile.enforces_tor_and_cover() {
         return Err(AppError::SecurityProfileBlocked(
-            "Cover traffic stays locked ON under 'zkAPI only'.".to_string(),
+            "Cover traffic stays on under zkAPI only.".to_string(),
         ));
     }
     if patch.boundless_attribution == Some(true) && !profile.allows_boundless_attribution() {
         return Err(AppError::SecurityProfileBlocked(
-            "Boundless attribution is blocked unless Allowed connections is set to 'Cloud allowed'."
-                .to_string(),
+            "Boundless attribution is off unless Allowed connections is Cloud allowed.".to_string(),
         ));
     }
 
@@ -2281,7 +2300,9 @@ async fn reveal_ledger_backup(
         .ok_or_else(|| AppError::NotFound("No spending ledger backup.".to_string()))?;
     app.opener()
         .reveal_item_in_dir(&backup)
-        .map_err(|e| AppError::Window(format!("Could not show the backup: {e}")))
+        .map_err(|_| {
+            AppError::Runtime("Couldn't show the backup in File Explorer. Try again.".to_string())
+        })
 }
 
 /// Starts a new, empty spending ledger after a quarantine; the backup stays on disk.
@@ -2502,7 +2523,7 @@ async fn restore_defaults(
     let rt = Arc::clone(&runtime);
     let forgotten = tokio::task::spawn_blocking(move || rt.forget_rag_folders())
         .await
-        .map_err(|e| AppError::Rag(format!("RAG remove worker failed: {e}")))
+        .map_err(AppError::from)
         .and_then(std::convert::identity);
     let moved = runtime.move_door(DEFAULT_DOOR_PORT).await;
     let login = login_item::turn(false).map(|_| ());
@@ -2626,8 +2647,7 @@ async fn detect_coding_tools(
             .map(DetectedCodingTool::from)
             .collect::<Vec<_>>()
     })
-    .await
-    .map_err(|e| AppError::AgentWire(format!("Tool detection worker failed: {e}")))?;
+    .await?;
 
     Ok(tools)
 }
@@ -2640,8 +2660,7 @@ async fn wire_coding_tool(
 ) -> Result<WireOutcome, AppError> {
     let rt = Arc::clone(&runtime);
     let outcome = tokio::task::spawn_blocking(move || rt.wire_coding_tool_internal(&tool_id))
-        .await
-        .map_err(|e| AppError::AgentWire(format!("Wire worker failed: {e}")))??;
+        .await??;
 
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -2656,8 +2675,7 @@ async fn unwire_coding_tool(
 ) -> Result<bool, AppError> {
     let rt = Arc::clone(&runtime);
     let removed = tokio::task::spawn_blocking(move || rt.unwire_coding_tool_internal(&tool_id))
-        .await
-        .map_err(|e| AppError::AgentWire(format!("Unwire worker failed: {e}")))??;
+        .await??;
 
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -2999,7 +3017,8 @@ async fn prepare_turn<'r>(
     let spend_snap = runtime.door_state.spend_snapshot();
     if core_route.uses_spend_ledger() && spend_snap.corruption.is_some() {
         return Err(AppError::SecurityProfileBlocked(
-            "Spend ledger quarantined fail-closed (HTTP 503 spend_ledger_corrupted).".to_string(),
+            "Paid cloud requests stay blocked until you reset the ledger in Apps & Firewall."
+                .to_string(),
         ));
     }
 
@@ -3075,7 +3094,7 @@ fn prepare_cloud_request(
         "messages": messages,
         "stream": request.route == DoorRoute::Venice
     }))
-    .map_err(|e| AppError::InvalidInput(format!("Could not encode chat payload: {e}")))?;
+    .map_err(|_| AppError::InvalidInput("Couldn't send this message. Try again.".to_string()))?;
 
     let mut shield_policy = cfg.privacy_shield_policy();
     if request.allow_scrub_and_send {
@@ -3213,11 +3232,9 @@ async fn answer_chat_turn(
                 request.route.display_name()
             ),
             destination_host: request.route.destination_host().to_string(),
-            privacy_mode: "Fail-closed Privacy Shield".to_string(),
+            privacy_mode: "Blocked before sending".to_string(),
             signature_status: None,
-            redacted_wire_preview: format!(
-                "[BLOCKED BEFORE SEND] Detected [{kinds_joined}]; 0 bytes transmitted."
-            ),
+            redacted_wire_preview: format!("Found {kinds_joined}. Nothing was sent."),
         });
 
         if fw.tripwire_hud {
@@ -3252,10 +3269,7 @@ async fn answer_chat_turn(
             restored_count: 0,
             near_signature: None,
             sent_request: None,
-            guarantees: vec![
-                "0 bytes sent to cloud".to_string(),
-                "Raw secret never logged or persisted".to_string(),
-            ],
+            guarantees: vec!["Nothing sent".to_string(), "Secret never saved".to_string()],
             timestamp: now,
             citations,
             attestation_summary: None,
@@ -3294,7 +3308,7 @@ async fn answer_chat_turn(
             .await
             .unwrap_or_else(|| LocalReply::stopped(&request.model));
         if let Some(ref cites) = citations {
-            guarantees.push(format!("{} local citation(s)", cites.len()));
+            guarantees.push(citations_chip(cites.len()));
         }
 
         runtime.record_ui_activity(ActivityEntryDto {
@@ -3317,9 +3331,7 @@ async fn answer_chat_turn(
             destination_host: DoorRoute::Local.destination_host().to_string(),
             privacy_mode: guarantees.join(" · "),
             signature_status: None,
-            redacted_wire_preview:
-                "Local loopback turn on 127.0.0.1 — zero external network connections opened."
-                    .to_string(),
+            redacted_wire_preview: "Answered on this PC. Nothing left this PC.".to_string(),
         });
 
         let snapshot = runtime.snapshot();
@@ -3388,17 +3400,12 @@ async fn answer_chat_turn(
                 .near_api_key()
                 .map(str::to_string);
 
-            let mut g = vec!["NEAR E2EE v4 whole-request encryption".to_string()];
-            if fw.near_tor {
-                g.push("Tor routing enforced".to_string());
-            } else {
-                g.push("Direct HTTPS to attested TEE".to_string());
-            }
+            let mut g = vec!["Encrypted end to end".to_string(), transport_chip(fw.near_tor)];
             if masked_count > 0 {
-                g.push(format!("{masked_count} detail(s) alias-masked"));
+                g.push(masked_chip(masked_count));
             }
             if let Some(ref cites) = citations {
-                g.push(format!("{} local citation(s)", cites.len()));
+                g.push(citations_chip(cites.len()));
             }
 
             match (near_key, NearSidecarClient::discover()) {
@@ -3470,17 +3477,17 @@ async fn answer_chat_turn(
                                         "Cloak blocked this NEAR reply before showing it."
                                             .to_string(),
                                         g,
-                                        "NEAR TEE reply blocked by its signature check".to_string(),
+                                        "NEAR reply blocked by its signature check".to_string(),
                                     )
                                 },
                                 None => CloudReply::failed(
                                     failure,
                                     format!(
-                                        "NEAR TEE request stopped before completing: {}\n\nCheck your NEAR API key, model name (`{}`), or Tor setting in Private Cloud.",
-                                        stop.failure.message, requested_model
+                                        "NEAR stopped before it answered. {}\n\nCheck your NEAR key, the model, or the Tor setting in Private Cloud.",
+                                        stop.failure.message
                                     ),
                                     g,
-                                    format!("NEAR TEE error ({})", stop.failure.code),
+                                    "NEAR didn't answer".to_string(),
                                 ),
                             }
                         }
@@ -3488,12 +3495,9 @@ async fn answer_chat_turn(
                 }
                 (None, _) => CloudReply::failed(
                     ChatTurnFailure::NotSent,
-                    format!(
-                        "NEAR API key is not saved yet.\n\nOpen **Private Cloud → NEAR AI · Confidential TEE**, paste your NEAR AI Cloud API key (encrypted at rest via Windows DPAPI / AEAD), and verify TEE attestation. Redacted wire preview: \"{}\"",
-                        truncate_preview(&scrub.scrubbed, 160)
-                    ),
+                    NEAR_KEY_WORDS.to_string(),
                     g,
-                    "NEAR API key required".to_string(),
+                    "No NEAR key".to_string(),
                 ),
                 (Some(_), Err(err)) => {
                     runtime.trust_state.check_stopped(&requested_model, err.code);
@@ -3510,19 +3514,15 @@ async fn answer_chat_turn(
             }
         }
         DoorRoute::Venice => {
-            let mut g = vec![if fw.token_tor {
-                "Tor SOCKS5 routing enforced".to_string()
-            } else {
-                "Direct HTTPS zero-retention rail".to_string()
-            }];
+            let mut g = vec![transport_chip(fw.token_tor), "Zero retention".to_string()];
             if pays == VenicePays::Wallet {
                 g.push("Pays per prompt in USDC on Base".to_string());
             }
             if masked_count > 0 {
-                g.push(format!("{masked_count} detail(s) alias-masked"));
+                g.push(masked_chip(masked_count));
             }
             if let Some(ref cites) = citations {
-                g.push(format!("{} local citation(s)", cites.len()));
+                g.push(citations_chip(cites.len()));
             }
 
             let client =
@@ -3590,23 +3590,20 @@ async fn answer_chat_turn(
                                         err.message
                                     } else {
                                         format!(
-                                            "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+                                            "Venice stopped before it answered. {}\n\nCheck your Venice key or the Tor setting in Private Cloud.",
                                             err.message
                                         )
                                     },
                                     g,
-                                    format!("Venice error ({})", err.code),
+                                    "Venice didn't answer".to_string(),
                                 ),
                             }
                         }
                         None => CloudReply::failed(
                             ChatTurnFailure::NotSent,
-                            format!(
-                                "Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: \"{}\"",
-                                truncate_preview(&scrub.scrubbed, 160)
-                            ),
+                            VENICE_KEY_WORDS.to_string(),
                             g,
-                            "Venice API key required".to_string(),
+                            "No Venice key".to_string(),
                         ),
                     }
                 }
@@ -3628,7 +3625,7 @@ async fn answer_chat_turn(
                             ChatTurnFailure::NotSent,
                             "Create a Venice wallet in Private Cloud.".to_string(),
                             g,
-                            "Venice wallet required".to_string(),
+                            "No Venice wallet".to_string(),
                         ),
                         Some((address, mut key)) => {
                             let out = match runtime.ensure_sender_client().await {
@@ -3650,24 +3647,27 @@ async fn answer_chat_turn(
                                     match asked.await {
                                         None => stopped_reply("Direct Venice", g),
                                         Some(Ok(raw)) => answered(raw, g),
-                                        Some(Err(stop)) => CloudReply::failed(
-                                            if stop.sent {
-                                                ChatTurnFailure::MayHaveSent
-                                            } else {
-                                                ChatTurnFailure::NotSent
-                                            },
-                                            format!("{}: {}", stop.kind.title(), stop.kind.words()),
-                                            g,
-                                            format!("Venice wallet stopped ({})", stop.detail),
-                                        ),
+                                        Some(Err(stop)) => {
+                                            session_log::note("venice", stop.detail);
+                                            CloudReply::failed(
+                                                if stop.sent {
+                                                    ChatTurnFailure::MayHaveSent
+                                                } else {
+                                                    ChatTurnFailure::NotSent
+                                                },
+                                                stop.kind.words().to_string(),
+                                                g,
+                                                stop.kind.title().to_string(),
+                                            )
+                                        }
                                     }
                                 }
                                 Err(_) => CloudReply::failed(
                                     ChatTurnFailure::NotSent,
-                                    "Cloak's payment helper did not start. Restart Cloak, then try again."
+                                    "Venice couldn't start on this PC. Restart Cloak, then try again."
                                         .to_string(),
                                     g,
-                                    "Payment helper did not start".to_string(),
+                                    "Venice couldn't start".to_string(),
                                 ),
                             };
                             wipe_secret_string(&mut key);
@@ -3686,18 +3686,14 @@ async fn answer_chat_turn(
                 .map(str::to_string);
 
             let mut g = vec![
-                if fw.token_tor {
-                    "Tor routing enforced".to_string()
-                } else {
-                    "Direct HTTPS".to_string()
-                },
+                transport_chip(fw.token_tor),
                 "Pays per prompt in USDC.e on Tempo".to_string(),
             ];
             if masked_count > 0 {
-                g.push(format!("{masked_count} detail(s) alias-masked"));
+                g.push(masked_chip(masked_count));
             }
             if let Some(ref cites) = citations {
-                g.push(format!("{} local citation(s)", cites.len()));
+                g.push(citations_chip(cites.len()));
             }
 
             let out = match tempo_key.as_deref() {
@@ -3763,11 +3759,11 @@ async fn answer_chat_turn(
                             Err(err) => CloudReply::failed(
                                 ChatTurnFailure::MayHaveSent,
                                 format!(
-                                    "Boundless Tempo request failed: {}\n\nCheck your Tempo USDC.e balance or Tor in Private Cloud.",
+                                    "Boundless stopped before it answered. {}\n\nCheck your Tempo wallet balance or the Tor setting in Private Cloud.",
                                     err.message
                                 ),
                                 g,
-                                format!("Boundless Tempo error ({})", err.code),
+                                "Boundless didn't answer".to_string(),
                             ),
                         }
                     }
@@ -3789,13 +3785,13 @@ async fn answer_chat_turn(
             let mut g = vec![
                 "Runs in the Sealed VM, which has no network card".to_string(),
                 "Tor and Cover Traffic always on".to_string(),
-                "Zero linkable account or wallet".to_string(),
+                "Nothing links to your account or wallet".to_string(),
             ];
             if masked_count > 0 {
-                g.push(format!("{masked_count} detail(s) alias-masked"));
+                g.push(masked_chip(masked_count));
             }
             if let Some(ref cites) = citations {
-                g.push(format!("{} local citation(s)", cites.len()));
+                g.push(citations_chip(cites.len()));
             }
 
             match runtime.current_zkapi_client() {
@@ -3831,11 +3827,11 @@ async fn answer_chat_turn(
                         Err(err) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
                             format!(
-                                "zkAPI request failed: {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.",
+                                "zkAPI stopped before it answered. {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.",
                                 err.message
                             ),
                             g,
-                            format!("zkAPI error ({})", err.code),
+                            "zkAPI didn't answer".to_string(),
                         ),
                     }
                 }
@@ -3946,11 +3942,10 @@ impl CloudReply {
         let failure = answer.is_none().then_some(ChatTurnFailure::MayHaveSent);
         Self {
             activity_summary: match answer {
-                Some(_) => format!("Answered live via {rail} ({model})"),
-                None => format!("{rail} returned no answer ({model})"),
+                Some(_) => format!("Answered by {rail} ({model})"),
+                None => format!("{rail} didn't answer ({model})"),
             },
-            reply: answer
-                .unwrap_or_else(|| format!("{rail} returned an empty completion payload.")),
+            reply: answer.unwrap_or_else(|| format!("{rail} sent an empty reply. Try again.")),
             tokens: None,
             restored_count: 0,
             near_signature,
@@ -4002,6 +3997,30 @@ impl CloudReply {
     }
 }
 
+/// The chip under a reply that never left this PC.
+const STAYED_LOCAL: &str = "Stayed on this PC";
+
+/// The chip under a cloud reply for how it travelled.
+fn transport_chip(via_tor: bool) -> String {
+    if via_tor { "Over Tor" } else { "Direct connection" }.to_string()
+}
+
+/// The chip under a cloud reply for the personal details replaced before it was sent.
+fn masked_chip(count: usize) -> String {
+    match count {
+        1 => "1 personal detail replaced".to_string(),
+        n => format!("{n} personal details replaced"),
+    }
+}
+
+/// The chip under a reply grounded in notes from the Library.
+fn citations_chip(count: usize) -> String {
+    match count {
+        1 => "1 Library note".to_string(),
+        n => format!("{n} Library notes"),
+    }
+}
+
 /// What Local AI produced for one Chat turn.
 struct LocalReply {
     reply: String,
@@ -4018,10 +4037,7 @@ impl LocalReply {
         Self {
             reply: String::new(),
             model: model.to_string(),
-            guarantees: vec![
-                "100% on-device (0 bytes left this PC)".to_string(),
-                "$0.00 spend".to_string(),
-            ],
+            guarantees: vec![STAYED_LOCAL.to_string(), "$0.00".to_string()],
             failure: Some(ChatTurnFailure::MayHaveSent),
             stopped: true,
         }
@@ -4373,9 +4389,9 @@ async fn dispatch_local_loopback(
         ))
         .unwrap_or_default();
         let guarantees = vec![
-            "100% on-device (0 bytes left this PC)".to_string(),
-            format!("{kind} loopback ({base_url})"),
-            "$0.00 spend".to_string(),
+            STAYED_LOCAL.to_string(),
+            format!("{kind} on this PC"),
+            "$0.00".to_string(),
         ];
 
         return match client.stream_chat_completions(&body, on_text).await {
@@ -4383,8 +4399,7 @@ async fn dispatch_local_loopback(
                 let answer = Some(text).filter(|text| !text.trim().is_empty());
                 LocalReply {
                     failure: answer.is_none().then_some(ChatTurnFailure::MayHaveSent),
-                    reply: answer
-                        .unwrap_or_else(|| format!("{kind} returned an empty completion payload.")),
+                    reply: answer.unwrap_or_else(|| format!("{kind} sent an empty reply. Try again.")),
                     model,
                     guarantees,
                     stopped: false,
@@ -4400,21 +4415,21 @@ async fn dispatch_local_loopback(
         };
     }
 
-    let secret_note = if local_secret_count > 0 {
-        format!(" ({local_secret_count} detected secret(s) stayed strictly on this PC)")
-    } else {
-        String::new()
+    let secret_note = match local_secret_count {
+        0 => String::new(),
+        1 => " The secret Cloak found stayed on this PC.".to_string(),
+        n => format!(" The {n} secrets Cloak found stayed on this PC."),
     };
 
     LocalReply {
         reply: format!(
-            "No model on this PC is running{secret_note}.\n\nStart one in **Local Models**, or choose one there from a server on this PC such as Ollama or LM Studio."
+            "No model on this PC is running.{secret_note}\n\nStart one in **Local Models**, or choose one there from a server on this PC such as Ollama or LM Studio."
         ),
         model: requested_model.to_string(),
         guarantees: vec![
-            "100% on-device (0 bytes left this PC)".to_string(),
-            "Waiting for 127.0.0.1 local server".to_string(),
-            "$0.00 spend".to_string(),
+            STAYED_LOCAL.to_string(),
+            "No local server yet".to_string(),
+            "$0.00".to_string(),
         ],
         failure: Some(ChatTurnFailure::NotSent),
         stopped: false,
@@ -4479,8 +4494,7 @@ async fn list_rag_folders(
 ) -> Result<Vec<RagFolderDto>, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.list_rag_folders_internal())
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4490,8 +4504,7 @@ async fn add_rag_folder(
 ) -> Result<RagFolderDto, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.add_rag_folder_internal(&path))
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG index worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4501,8 +4514,7 @@ async fn remove_rag_folder(
 ) -> Result<bool, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.remove_rag_folder_internal(&folder_id))
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG remove worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4512,8 +4524,7 @@ async fn reindex_rag_folder(
 ) -> Result<RagFolderDto, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.reindex_rag_folder_internal(&folder_id))
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG reindex worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4522,8 +4533,7 @@ async fn get_rag_index_size(
 ) -> Result<RagIndexSize, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.rag_index_size_internal())
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG size worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4532,8 +4542,7 @@ async fn clear_rag_index(
 ) -> Result<RagIndexSize, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.clear_rag_index_internal())
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG clear worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4545,8 +4554,7 @@ async fn search_rag(
     let rt = Arc::clone(&runtime);
     let max_hits = limit.unwrap_or(6).clamp(1, 50);
     let hits = tokio::task::spawn_blocking(move || rt.search_rag_internal(&query, max_hits))
-        .await
-        .map_err(|e| AppError::Rag(format!("RAG search worker failed: {e}")))??;
+        .await??;
     Ok(hits.into_iter().map(RagHitDto::from).collect())
 }
 
@@ -4556,8 +4564,7 @@ async fn get_provider_credentials_status(
 ) -> Result<ProviderCredentialsStatusDto, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.provider_credentials_status())
-        .await
-        .map_err(|e| AppError::Storage(format!("Status worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4576,8 +4583,7 @@ async fn set_near_api_key(
         }
         rt.provider_credentials_status()
     })
-    .await
-    .map_err(|e| AppError::Storage(format!("Credential worker failed: {e}")))?
+    .await?
 }
 
 #[tauri::command]
@@ -4692,8 +4698,7 @@ async fn set_venice_api_key(
         }
         rt.provider_credentials_status()
     })
-    .await
-    .map_err(|e| AppError::Storage(format!("Credential worker failed: {e}")))?
+    .await?
 }
 
 #[tauri::command]
@@ -4845,9 +4850,11 @@ async fn create_local_wallet(
             .map_err(|e| AppError::Vault(e.to_string()))?;
         Ok(VaultWalletDto::from(summary))
     })
-    .await
-    .map_err(|e| AppError::Vault(format!("Wallet worker failed: {e}")))?
+    .await?
 }
+
+/// Said when a backup is read with no file chosen.
+const NO_BACKUP_FILE: &str = "Choose a backup file.";
 
 #[tauri::command]
 async fn export_cloakvault(
@@ -4857,9 +4864,7 @@ async fn export_cloakvault(
 ) -> Result<VaultExportResultDto, AppError> {
     let trimmed = destination_path.trim().to_string();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput(
-            "Destination path cannot be empty.".to_string(),
-        ));
+        return Err(AppError::InvalidInput("Choose where to save the backup.".to_string()));
     }
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || {
@@ -4869,8 +4874,7 @@ async fn export_cloakvault(
             .map_err(|e| AppError::Vault(e.to_string()))?;
         Ok(VaultExportResultDto::from(summary))
     })
-    .await
-    .map_err(|e| AppError::Vault(format!("Vault export worker failed: {e}")))?
+    .await?
 }
 
 #[tauri::command]
@@ -4880,17 +4884,14 @@ async fn inspect_cloakvault(
 ) -> Result<VaultInspectResultDto, AppError> {
     let trimmed = source_path.trim().to_string();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput(
-            "Source vault path cannot be empty.".to_string(),
-        ));
+        return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string()));
     }
     tokio::task::spawn_blocking(move || {
         let summary = EncryptedCredentialStore::inspect_cloakvault(Path::new(&trimmed), &passphrase)
             .map_err(|e| AppError::Vault(e.to_string()))?;
         Ok(VaultInspectResultDto::from(summary))
     })
-    .await
-    .map_err(|e| AppError::Vault(format!("Vault inspect worker failed: {e}")))?
+    .await?
 }
 
 #[tauri::command]
@@ -4901,9 +4902,7 @@ async fn import_cloakvault(
 ) -> Result<VaultImportResultDto, AppError> {
     let trimmed = source_path.trim().to_string();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput(
-            "Source vault path cannot be empty.".to_string(),
-        ));
+        return Err(AppError::InvalidInput(NO_BACKUP_FILE.to_string()));
     }
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || {
@@ -4913,8 +4912,7 @@ async fn import_cloakvault(
             .map_err(|e| AppError::Vault(e.to_string()))?;
         Ok(VaultImportResultDto::from(summary))
     })
-    .await
-    .map_err(|e| AppError::Vault(format!("Vault import worker failed: {e}")))?
+    .await?
 }
 
 // ---------------------------------------------------------------------------
@@ -4973,8 +4971,7 @@ async fn list_gguf_catalog(
 ) -> Result<GgufCatalogSnapshotDto, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || rt.list_gguf_catalog_internal())
-        .await
-        .map_err(|e| AppError::Model(format!("Catalog scan worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -4984,7 +4981,7 @@ async fn download_gguf_model(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<GgufModelStatusDto, AppError> {
     let spec =
-        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
     let models_dir = default_models_dir(&runtime.data_dir);
     let on_disk = || {
         GgufModelStatusDto::from(&inspect_model_on_disk(&models_dir, spec.clone())).downloaded_bytes
@@ -5002,7 +4999,7 @@ async fn download_unfiltered_adapter(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<UnfilteredAdapterDto, AppError> {
     let spec =
-        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
     let adapter = spec.unfiltered_lora.ok_or_else(|| {
         AppError::InvalidInput(format!("{} has no Unfiltered adapter.", spec.display_name))
     })?;
@@ -5154,9 +5151,8 @@ async fn run_download(
                 let dir = models_dir.clone();
                 let id = id.to_string();
                 tokio::task::spawn_blocking(move || delete_model_files(&dir, &id))
-                    .await
-                    .map_err(|e| AppError::Model(format!("Cancel download worker failed: {e}")))?
-                    .map_err(|e| AppError::Model(e.to_string()))?;
+                    .await?
+                    .map_err(logged("model", AppError::Model))?;
             }
             let (phase, message, kept) = match stop {
                 DownloadStop::Pause => ("paused", format!("Paused {name}"), on_disk()),
@@ -5244,8 +5240,7 @@ async fn delete_gguf_model(
 ) -> Result<bool, AppError> {
     let rt = Arc::clone(&runtime);
     let deleted = tokio::task::spawn_blocking(move || rt.delete_gguf_model_internal(&model_id))
-        .await
-        .map_err(|e| AppError::Model(format!("Delete model worker failed: {e}")))??;
+        .await??;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(deleted)
@@ -5260,12 +5255,13 @@ async fn show_gguf_model(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let spec =
-        find_curated_model(model_id.trim(), None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(model_id.trim(), None).map_err(logged("model", AppError::Model))?;
     let models_dir = default_models_dir(&runtime.data_dir);
     let dir = cloak_core::models::installed_model_dir(&models_dir, &spec);
-    app.opener()
-        .reveal_item_in_dir(&dir)
-        .map_err(|e| AppError::Window(format!("Could not show the model: {e}")))
+    app.opener().reveal_item_in_dir(&dir).map_err(|e| {
+        session_log::note("model", format!("could not show {}: {e:?}", spec.display_name));
+        AppError::Model("Cloak couldn't open the model's folder. Try again.".to_string())
+    })
 }
 
 /// The programs Cloak started, each with its arguments, as last started since Cloak
@@ -5298,7 +5294,7 @@ async fn start_managed_llama(
     runtime.set_model_stop(None);
     let trimmed = model_id.trim().to_string();
     let spec =
-        find_curated_model(&trimmed, None).map_err(|e| AppError::Model(e.to_string()))?;
+        find_curated_model(&trimmed, None).map_err(logged("model", AppError::Model))?;
     let models_dir = default_models_dir(&runtime.data_dir);
     let inspected = inspect_model_on_disk(&models_dir, spec.clone());
 
@@ -5306,10 +5302,7 @@ async fn start_managed_llama(
         (true, Some(path)) => path,
         _ => {
             runtime.set_model_stop(Some(ModelStopDto::missing(&spec.id, &spec.display_name)));
-            return Err(AppError::Model(format!(
-                "{} is not downloaded yet. Click Download first to fetch and verify its SHA-256 weights.",
-                spec.display_name
-            )));
+            return Err(AppError::Model(format!("Download {} to start it.", spec.display_name)));
         }
     };
 
@@ -5329,8 +5322,7 @@ async fn start_managed_llama(
         cloak_core::models::verify_installed_model(&models_dir, &verify_spec)
             .map(|()| adapter.map(|a| verify_adapter(&models_dir, &a.spec)).transpose())
     })
-    .await
-    .map_err(|e| AppError::Model(e.to_string()))?;
+    .await?;
     // A model file that no longer matches has Repair as its fix; the adapter's is said as it came.
     let lora_path = checked
         .inspect_err(|err| {
@@ -5339,7 +5331,7 @@ async fn start_managed_llama(
             }
         })
         .and_then(|adapter| adapter)
-        .map_err(|e| AppError::Model(e.to_string()))?;
+        .map_err(logged("model", AppError::Model))?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.lora_path = lora_path;
@@ -5347,7 +5339,7 @@ async fn start_managed_llama(
     cfg.sleep_idle = runtime.door_state.config().free_memory.after();
 
     let status = runtime.managed_llama.start(cfg).await.map_err(|e| {
-        session_log::note("model", format!("could not start {}: {e}", spec.display_name));
+        session_log::note("model", format!("could not start {}: {e:?}", spec.display_name));
         AppError::Model(e.to_string())
     })?;
     session_log::note("model", format!("started {}", spec.display_name));
@@ -5366,8 +5358,7 @@ async fn stop_managed_llama(
     runtime.workspace_runs.invalidate();
     let rt = Arc::clone(&runtime);
     let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop())
-        .await
-        .map_err(|e| AppError::Model(format!("Stop llama worker failed: {e}")))?;
+        .await?;
     session_log::note("model", "stopped");
     runtime.point_local_upstream()?;
 
@@ -5380,8 +5371,7 @@ async fn get_phase3_runtime_status(
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
     let rt = Arc::clone(&runtime);
     tokio::task::spawn_blocking(move || Ok(rt.phase3_runtime_status()))
-        .await
-        .map_err(|e| AppError::Runtime(format!("Phase 3 status worker failed: {e}")))?
+        .await?
 }
 
 #[tauri::command]
@@ -5412,8 +5402,7 @@ async fn run_tor(
             Ok(rt.stop_tor_daemon_internal())
         }
     })
-    .await
-    .map_err(|e| AppError::Runtime(format!("Tor worker failed: {e}")))?;
+    .await?;
     match (&status, start) {
         (Ok(_), true) => session_log::note("tor", "started"),
         (Ok(_), false) => session_log::note("tor", "stopped"),
@@ -5460,8 +5449,7 @@ async fn run_vm(
             Err(AppError::Runtime(status.vm_summary))
         }
     })
-    .await
-    .map_err(|e| AppError::Runtime(format!("Hyper-V VM worker failed: {e}")))?;
+    .await?;
     match (&status, start) {
         (Ok(_), true) => session_log::note("vm", "started the Sealed VM"),
         (Ok(_), false) => session_log::note("vm", "stopped the Sealed VM"),
@@ -5493,15 +5481,13 @@ fn present_tripwire_hud(
 
     let window = app
         .get_webview_window("tripwire")
-        .ok_or_else(|| AppError::Window("tripwire window not configured".to_string()))?;
+        .ok_or(AppError::Window)?;
 
     position_tripwire_window(&window);
     configure_tripwire_non_activating(&window);
 
     let _ = app.emit_to("tripwire", EVENT_TRIPWIRE_PROMPT, &prompt);
-    window
-        .show()
-        .map_err(|e| AppError::Window(e.to_string()))?;
+    window.show()?;
     Ok(())
 }
 
@@ -5515,8 +5501,7 @@ async fn toggle_quick_bar(app: AppHandle) -> Result<(), AppError> {
 #[tauri::command]
 async fn open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> {
     show_main_window(&app);
-    app.emit_to("main", EVENT_CHAT_COMPOSE, text)
-        .map_err(|e| AppError::Window(e.to_string()))
+    Ok(app.emit_to("main", EVENT_CHAT_COMPOSE, text)?)
 }
 
 /// The tray panel's ways into the main window, each on one of the tray's screens (the Mac
@@ -5537,8 +5522,7 @@ async fn open_main_window(app: AppHandle, screen: String) -> Result<(), AppError
 #[tauri::command]
 async fn open_new_chat(app: AppHandle, route: DoorRoute) -> Result<(), AppError> {
     show_main_window(&app);
-    app.emit_to("main", EVENT_CHAT_NEW, route)
-        .map_err(|e| AppError::Window(e.to_string()))
+    Ok(app.emit_to("main", EVENT_CHAT_NEW, route)?)
 }
 
 #[tauri::command]
@@ -5578,7 +5562,7 @@ async fn resolve_tripwire_decision(
                 "blocked",
                 DoorRoute::Venice,
                 format!(
-                    "Blocked {} secret(s) from {} before leaving PC",
+                    "Blocked {} secret(s) from {} before they left this PC",
                     prompt.secret_kinds.len(),
                     prompt.app_name
                 ),
@@ -5595,10 +5579,7 @@ async fn resolve_tripwire_decision(
             TripwireDecision::RerouteLocal => (
                 "allowed",
                 DoorRoute::Local,
-                format!(
-                    "Rerouted {} locally on this PC (0 bytes to cloud)",
-                    prompt.app_name
-                ),
+                format!("Rerouted {} to this PC", prompt.app_name),
             ),
         };
         let default_model = runtime.door_state.config().default_model;
@@ -5619,11 +5600,9 @@ async fn resolve_tripwire_decision(
             cost_micro_usd: 0,
             summary,
             destination_host: route.destination_host().to_string(),
-            privacy_mode: "Secret Tripwire HUD".to_string(),
+            privacy_mode: "Secret alert".to_string(),
             signature_status: None,
-            redacted_wire_preview:
-                "Tripwire decision recorded — raw secret values are structurally never logged."
-                    .to_string(),
+            redacted_wire_preview: "Your choice was recorded. Secrets are never saved.".to_string(),
         });
     }
 
@@ -5657,16 +5636,15 @@ fn open_screen(app: &AppHandle, screen: &str) {
 fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
     let win = app
         .get_webview_window("quickbar")
-        .ok_or_else(|| AppError::Window("quickbar window not configured".to_string()))?;
+        .ok_or(AppError::Window)?;
 
     if win.is_visible().unwrap_or(false) {
         // Hiding stops and clears the Quick Bar, as the Mac's `dismiss` does (`QuickPrompt.swift:219`).
-        win.hide().map_err(|e| AppError::Window(e.to_string()))?;
-        app.emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ())
-            .map_err(|e| AppError::Window(e.to_string()))?;
+        win.hide()?;
+        app.emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ())?;
     } else {
         let _ = win.center();
-        win.show().map_err(|e| AppError::Window(e.to_string()))?;
+        win.show()?;
         let _ = win.set_focus();
     }
     Ok(())
@@ -5831,7 +5809,7 @@ fn pinned_app_cloud(
             PinnedAppCloud::Switch {
                 enabled: true,
                 can_switch: true,
-                detail: format!("{} fallback", resolved.provider_name()),
+                detail: format!("{} instead", resolved.provider_name()),
             }
         }
     } else {
@@ -6085,7 +6063,7 @@ fn setup_tray(
     let menu = tray_menu(app, &contents)?;
     app.manage(TrayShown(Mutex::new(contents)));
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Regents Cloak — Local & Cloud AI Firewall")
+        .tooltip("Regents Cloak")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -6938,14 +6916,14 @@ mod tests {
                     && !providers.contains(&cloak_core::DoorRoute::Near)
         ));
 
-        // Enabling zkAPI as allowed alternative resolves to "zkAPI fallback".
+        // Enabling zkAPI as allowed alternative resolves to "zkAPI instead".
         policy.allowed_alternatives = vec![cloak_core::DoorRoute::Zkapi];
         assert_eq!(
             pinned_app_cloud(&policy, &cfg, &[]),
             PinnedAppCloud::Switch {
                 enabled: true,
                 can_switch: true,
-                detail: "zkAPI fallback".to_string(),
+                detail: "zkAPI instead".to_string(),
             }
         );
     }

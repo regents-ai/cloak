@@ -15,11 +15,11 @@ use zeroize::Zeroize;
 
 #[derive(Debug, Error)]
 pub enum StorageError {
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't read or save a file. Check free space, then try again.")]
     Io(#[from] io::Error),
-    #[error("secret protection failed: {0}")]
+    #[error("Cloak couldn't lock or unlock a saved secret. Try again.")]
     Crypto(String),
-    #[error("failed to apply owner-only permissions: {0}")]
+    #[error("Cloak couldn't keep a file private to your account. Try again.")]
     Permissions(String),
 }
 

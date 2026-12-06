@@ -30,9 +30,7 @@ const NOT_YET_READ: &[&str] = &[
 /// The text or image payload of the file at `path`, read strictly on this PC.
 #[tauri::command]
 pub async fn read_chat_attachment(path: String) -> Result<ChatAttachment, AppError> {
-    tauri::async_runtime::spawn_blocking(move || read(Path::new(&path)))
-        .await
-        .map_err(|e| AppError::Runtime(e.to_string()))?
+    tokio::task::spawn_blocking(move || read(Path::new(&path))).await?
 }
 
 fn clamp_text(raw: &str) -> (String, bool) {

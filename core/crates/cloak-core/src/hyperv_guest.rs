@@ -120,27 +120,36 @@ pub fn validate_socks5_greeting(bytes: &[u8]) -> bool {
     bytes[2..].iter().all(|&m| m == 0x00 || m == 0x02)
 }
 
+/// Why the Sealed VM didn't start or answer, in plain words. The detail shows in `{:?}`.
 #[derive(Debug, Error)]
 pub enum HyperVError {
-    #[error("Windows HCS / Hyper-V sealed guest is only supported on Windows 10/11 hosts (detected {0:?}).")]
+    #[error("{}", Reason::UnsupportedHardware)]
     UnsupportedPlatform(PlatformKind),
-    #[error("Hyper-V preflight failed: {0}")]
+    /// What this PC is missing, from `HyperVPreflightReport::missing_items`.
+    #[error("{0}")]
     PreflightFailed(String),
-    #[error("vsock port {0} is not in Cloak's 6-port allowlist")]
+    #[error("{}", UNREACHABLE_WORDS)]
     PortNotAllowed(u32),
-    #[error("sealed guest VM is not running")]
+    #[error("The Sealed VM isn't running. Start it in Private Cloud.")]
     NotRunning,
-    #[error("Your Windows account needs permission to manage sealed VMs. Ask an administrator to add your account to Hyper-V Administrators, then sign out and back in.")]
+    #[error("Your Windows account needs permission to start the Sealed VM. Ask an administrator to add your account to Hyper-V Administrators, then sign out and back in.")]
     ManagementPermission,
-    #[error("HCS API error: {0}")]
+    #[error("Windows couldn't control the Sealed VM. Try again, or restart this PC.")]
     Hcs(String),
-    #[error("guest boot files: {0}")]
+    #[error("{}", Reason::GuestFailed)]
     BootFiles(#[from] std::io::Error),
-    #[error("AF_HYPERV socket error: {0}")]
+    #[error("{}", UNREACHABLE_WORDS)]
     Socket(String),
-    #[error("guest readiness check failed: {0}")]
+    #[error("{}", Reason::CheckFailed)]
     CheckFailed(String),
 }
+
+/// Said when Virtual Machine Platform is off or can't run.
+const VM_PLATFORM_WORDS: &str =
+    "Turn on Virtual Machine Platform in Windows Features, then restart this PC.";
+
+/// Said when Cloak can't open a channel to the running Sealed VM.
+const UNREACHABLE_WORDS: &str = "Cloak couldn't reach the Sealed VM. Start it again in Private Cloud.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,13 +316,13 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
     let mut missing_items = Vec::new();
     let mut remediation_commands = Vec::new();
 
+    let os_words =
+        format!("The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}.");
     if !supported_os {
-        missing_items.push(format!(
-            "Windows 10/11 (build 19041+) required for HCS / Hyper-V (detected {os_version})"
-        ));
+        missing_items.push(os_words.clone());
     }
     if supported_os && !computecore_available {
-        missing_items.push("Host Compute Service (computecore.dll / vmcompute) unavailable".to_string());
+        missing_items.push(VM_PLATFORM_WORDS.to_string());
         remediation_commands.push(
             "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart"
                 .to_string(),
@@ -323,23 +332,14 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
                 .to_string(),
         );
     } else if supported_os && !vm_platform_enabled {
-        missing_items.push("Windows Virtual Machine Platform / Hyper-V hypervisor not enabled".to_string());
+        missing_items.push(VM_PLATFORM_WORDS.to_string());
         remediation_commands.push(
             "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart"
                 .to_string(),
         );
     }
-    if !kernel_image_present {
-        missing_items.push(format!(
-            "Linux guest kernel missing ({})",
-            guest_dir.join("Image").display()
-        ));
-    }
-    if !initrd_present {
-        missing_items.push(format!(
-            "Linux guest initramfs missing ({})",
-            guest_dir.join("initrd.gz").display()
-        ));
+    if !kernel_image_present || !initrd_present {
+        missing_items.push(Reason::PartMissing.to_string());
     }
     let ready_to_boot = supported_os
         && computecore_available
@@ -350,17 +350,7 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
     let summary = if ready_to_boot {
         "This PC is ready to start the Sealed VM.".to_string()
     } else if !supported_os {
-        match platform {
-            PlatformKind::Macos => {
-                "macOS host detected — macOS uses Apple Virtualization.framework; Windows HCS / Hyper-V runs on Windows 10/11.".to_string()
-            }
-            PlatformKind::Linux => {
-                "Linux host detected — Windows HCS / Hyper-V runs on Windows 10/11.".to_string()
-            }
-            PlatformKind::Windows => format!(
-                "The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}."
-            ),
-        }
+        os_words
     } else {
         "This PC isn't ready for the Sealed VM yet.".to_string()
     };
@@ -569,7 +559,7 @@ impl HyperVGuestSupervisor {
                 let reason = if preflight.missing_items.is_empty() {
                     preflight.summary.clone()
                 } else {
-                    preflight.missing_items.join("; ")
+                    preflight.missing_items.join(" ")
                 };
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.state = VmState::Unavailable;

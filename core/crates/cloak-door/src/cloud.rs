@@ -24,6 +24,10 @@ use crate::zkapi::ZkApiClient;
 
 pub const DEFAULT_VENICE_BASE_URL: &str = "https://api.venice.ai/api/v1";
 pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
+/// Said when a NEAR turn has no key to send with.
+pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud.";
+/// Said when a Venice turn has no key to send with.
+pub const VENICE_KEY_WORDS: &str = "Add your Venice key in Private Cloud.";
 const DEFAULT_TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
 const SEALED_VM_WORDS: &str =
@@ -331,7 +335,7 @@ impl NearSidecarClient {
             return Err(not_sent(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "near_api_key_missing",
-                "Add your NEAR key in Private Cloud.",
+                NEAR_KEY_WORDS,
             )));
         }
         let body_val: Value = serde_json::from_slice(openai_body)
@@ -740,7 +744,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Add your Venice key in Private Cloud.",
+                VENICE_KEY_WORDS,
             ));
         }
         let (http, via_tor) = self.build_http_client()?;
@@ -792,7 +796,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Add your Venice key in Private Cloud.",
+                VENICE_KEY_WORDS,
             ));
         }
         let (http, via_tor) = self.build_http_client()?;
@@ -971,7 +975,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Add your Venice key in Private Cloud.",
+                VENICE_KEY_WORDS,
             ));
         }
         let (http, _) = self.build_http_client()?;
@@ -1334,7 +1338,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         return Err(DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "venice_api_key_missing",
-                            "Add your Venice key in Private Cloud.",
+                            VENICE_KEY_WORDS,
                         ));
                     }
                     let s = self.current_settings();
@@ -1379,7 +1383,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "near_api_key_missing",
-                            "Add your NEAR key in Private Cloud.",
+                            NEAR_KEY_WORDS,
                         )
                     })?;
                     let model = serde_json::from_slice::<Value>(&openai_body)
@@ -1407,7 +1411,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "venice_api_key_missing",
-                            "Add your Venice key in Private Cloud.",
+                            VENICE_KEY_WORDS,
                         )
                     })?;
                     let client = self.build_venice_client(s.token_tor);

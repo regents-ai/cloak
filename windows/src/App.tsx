@@ -265,7 +265,7 @@ function MainShell() {
 
   useEffect(() => {
     const label = NAV_ITEMS.find((n) => n.id === section)?.label ?? "Regents Cloak";
-    document.title = `${label} — Regents Cloak`;
+    document.title = `${label} · Regents Cloak`;
   }, [section]);
 
   const handleSelectProfile = async (profile: SecurityProfile) => {

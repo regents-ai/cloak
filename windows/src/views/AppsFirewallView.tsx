@@ -710,7 +710,7 @@ export function AppsFirewallView({
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{lastWire.summary}</p>
                   <p className="font-mono-cloak text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                    Config: {lastWire.configPath}
+                    File: {lastWire.configPath}
                   </p>
                 </div>
               </div>
@@ -1031,7 +1031,7 @@ export function AppsFirewallView({
         <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
           {activePreset
             ? FIREWALL_PRESET_META[activePreset].summary
-            : "Custom mix of firewall rules — pick a preset above or review individual toggles below."}
+            : "Your own mix of rules. Pick a preset above, or change single rules below."}
         </p>
 
         {state.firewallCustomHighlights.length > 0 && (

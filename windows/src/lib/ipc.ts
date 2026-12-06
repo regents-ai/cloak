@@ -96,7 +96,7 @@ import type {
   ZkApiWalletStatusDto,
   ZkApiWithdrawalFee,
 } from "../types/cloak";
-import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
+import { BRIDGE_ASSET_META, DOOR_ROUTE_META, SECURITY_PROFILE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 import { NEAR_DEFAULT_MODEL, type CloudRoute } from "./models";
 
@@ -148,9 +148,9 @@ export async function pickFolderDialog(): Promise<string | null> {
 export async function saveVaultDialog(): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const selected = await save({
-    title: "Export encrypted .cloakvault backup",
+    title: "Export Backup",
     defaultPath: "regents-cloak-backup.cloakvault",
-    filters: [{ name: "Cloak Vault", extensions: ["cloakvault"] }],
+    filters: [{ name: "Cloak Backup", extensions: ["cloakvault"] }],
   });
   return typeof selected === "string" && selected.length > 0 ? selected : null;
 }
@@ -163,8 +163,8 @@ export async function openVaultDialog(): Promise<string | null> {
   const selected = await open({
     directory: false,
     multiple: false,
-    title: "Select .cloakvault backup file",
-    filters: [{ name: "Cloak Vault", extensions: ["cloakvault"] }],
+    title: "Import Backup",
+    filters: [{ name: "Cloak Backup", extensions: ["cloakvault"] }],
   });
   if (typeof selected === "string") return selected;
   if (Array.isArray(selected)) return selected[0] ?? null;
@@ -250,7 +250,7 @@ function customHighlights(s: FirewallSettingsSnapshot): string[] {
   if (!s.blockSecrets) notes.push("Secret blocking off");
   else if (!s.tripwireHud) notes.push("Tripwire banner off");
   if (!s.maskEntities) notes.push("Personal detail masking off");
-  if (!s.neuralPiiFailurePolicyIsBlock) notes.push("Degraded regex-only fallback");
+  if (!s.neuralPiiFailurePolicyIsBlock) notes.push("Personal detail check relaxed");
   if (!s.spendGuardEnabled) notes.push("Spend cap off");
   if (!s.tokenTor) notes.push("Direct HTTPS (no Tor) on Boundless/Venice");
   if (!s.cover) notes.push("Cover traffic off");
@@ -407,25 +407,25 @@ function waitUnlessStopped(ms: number, stop: AbortSignal): Promise<boolean> {
 
 /** Where each route sends a turn, as the back end names it. */
 const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
-  local: "127.0.0.1 (Local loopback AI)",
-  near: "cloud-api.near.ai (Intel TDX + GPU TEE)",
-  venice: "api.venice.ai (Zero-retention)",
-  tempo: "api.boundless.computer (Tempo MPP)",
-  zkapi: "zkapi.regents.sh (Tor + 1-time ZK key)",
+  local: "This PC",
+  near: "cloud-api.near.ai",
+  venice: "api.venice.ai",
+  tempo: "api.boundless.computer",
+  zkapi: "zkapi.regents.sh",
 };
 
 /** How each route pays for a turn, as the back end words it. */
 const PREVIEW_SPENDING: Record<Exclude<DoorRoute, "venice">, [string, string]> = {
   local: ["None", "Answered on this PC."],
-  near: ["NEAR API key", "Billed to your configured NEAR AI account."],
-  tempo: ["Tempo USDC.e wallet (Boundless)", "Paid per request from your local Tempo deposit."],
-  zkapi: ["Ethereum ETH deposit (zkAPI)", "Fresh one-time ZK ticket per turn from your zkAPI deposit."],
+  near: ["NEAR key", "Billed to your NEAR AI account."],
+  tempo: ["Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."],
+  zkapi: ["zkAPI deposit", "Each message uses a fresh one-time key from your zkAPI deposit."],
 };
 
 /** How a Venice turn pays, by the chat's choice, as the back end words it. */
 const PREVIEW_VENICE_SPENDING: Record<VenicePays, [string, string]> = {
-  key: ["Venice API key", "Billed to your configured Venice key."],
-  wallet: ["Base USDC wallet (Venice)", "Paid per request from your local Base USDC balance."],
+  key: ["Venice key", "Billed to your Venice key."],
+  wallet: ["Venice wallet", "Paid per message in USDC from your Venice wallet on Base."],
 };
 
 /** Each provider's model list as the provider answers it, with entries Chat leaves out. */
@@ -770,7 +770,7 @@ class BrowserMockBackend {
             service: "Codex (WSL2) · Qwen3.8-27B",
             network: "base",
             asset: "USDC",
-            leavesThisPc: "Encrypted TEE payload only",
+            leavesThisPc: "Masked prompt",
             authorizedMaxMicroUsd: 250_000,
             actualChargeMicroUsd: 240_000,
             status: "settled",
@@ -781,7 +781,7 @@ class BrowserMockBackend {
             service: "Claude Code · Venice",
             network: "base",
             asset: "USDC",
-            leavesThisPc: "Scrubbed prompt over Tor",
+            leavesThisPc: "Prompt only",
             authorizedMaxMicroUsd: 200_000,
             actualChargeMicroUsd: 180_000,
             status: "settled",
@@ -837,12 +837,11 @@ class BrowserMockBackend {
         entitiesMasked: 2,
         secretKinds: ["AWS Access Key"],
         costMicroUsd: 0,
-        summary: "Blocked 1 secret before cloud dispatch ($0 spent)",
-        destinationHost: "api.venice.ai (Zero-retention)",
-        privacyMode: "Fail-closed Privacy Shield · Tripwire",
+        summary: "Blocked 1 secret(s) before Direct Venice",
+        destinationHost: "api.venice.ai",
+        privacyMode: "Blocked before sending",
         signatureStatus: null,
-        redactedWirePreview:
-          "[BLOCKED BEFORE SEND] Detected [AWS Access Key] in tool_result payload; 0 bytes transmitted.",
+        redactedWirePreview: "Found AWS Access Key. Nothing was sent.",
       },
       {
         id: "act-2",
@@ -855,9 +854,9 @@ class BrowserMockBackend {
         entitiesMasked: 3,
         secretKinds: [],
         costMicroUsd: 240_000,
-        summary: "Masked 3 personal details · NEAR E2EE v4",
-        destinationHost: "cloud-api.near.ai (Intel TDX + GPU TEE)",
-        privacyMode: "NEAR E2EE v4 · Direct TEE",
+        summary: "Answered by NEAR TEE (Qwen/Qwen3.8-27B)",
+        destinationHost: "cloud-api.near.ai",
+        privacyMode: "Encrypted end to end · Direct connection · 3 personal details replaced",
         signatureStatus: "Model signature verified",
         redactedWirePreview:
           "Refactor [PATH_1]\\src\\billing.rs for [ORG_1] and verify contact [EMAIL_1].",
@@ -873,12 +872,11 @@ class BrowserMockBackend {
         entitiesMasked: 0,
         secretKinds: [],
         costMicroUsd: 0,
-        summary: "Answered locally on this PC · 0 bytes sent to cloud",
-        destinationHost: "127.0.0.1 (Local llama.cpp)",
-        privacyMode: "100% Local PC · llama.cpp",
+        summary: "Answered locally on this PC · $0.00",
+        destinationHost: "This PC",
+        privacyMode: "Stayed on this PC · llama.cpp on this PC · $0.00",
         signatureStatus: null,
-        redactedWirePreview:
-          "Local loopback turn on 127.0.0.1 — no external network connection opened.",
+        redactedWirePreview: "Answered on this PC. Nothing left this PC.",
       },
     ];
 
@@ -1137,6 +1135,14 @@ class BrowserMockBackend {
         remediationPowershell:
           "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform,Microsoft-Hyper-V -All -NoRestart",
         summary: "This PC is ready to start the Sealed VM.",
+        checks: [
+          { id: "os", label: "Windows version", ok: true, detail: "Windows 11 Pro 24H2 (Build 26100)" },
+          { id: "vmcompute", label: "Virtual Machine Platform", ok: true, detail: "On" },
+          { id: "guest", label: "VM files", ok: true, detail: "Installed" },
+          { id: "tor", label: "Tor", ok: true, detail: "Installed" },
+          { id: "disk", label: "Payment disk", ok: true, detail: "Ready" },
+          { id: "nicless", label: "Network card", ok: true, detail: "None. All traffic goes over Tor." },
+        ],
       },
       vmState: "stopped",
       vmSummary: "The Sealed VM is stopped.",
@@ -1563,21 +1569,22 @@ class BrowserMockBackend {
 
   wireCodingTool(toolId: string): WireOutcome {
     const tool = this.tools.find((t) => t.id === toolId);
-    if (!tool) throw new Error(`Unknown coding tool '${toolId}'`);
+    if (!tool) throw new Error("Cloak doesn't know that coding tool.");
     tool.wired = true;
     const keyPrefix = `ck_win_${Math.random().toString(16).slice(2, 6)}…`;
     const label = tool.wsl ? `${tool.name} (WSL2)` : tool.name;
     this.apps = this.apps.filter((a) => a.name !== label && a.name !== tool.name);
     this.apps.push(this.newApp(`app-${tool.id}`, label, keyPrefix));
     this.recompute();
+    const configPath = tool.wsl
+      ? `\\\\wsl$\\Ubuntu\\home\\dev\\.${tool.id}\\config.json`
+      : `%USERPROFILE%\\.${tool.id}\\settings.json`;
     return {
       toolId: tool.id,
       toolName: tool.name,
       mode: tool.wsl ? "wsl2-config" : "windows-config",
-      configPath: tool.wsl
-        ? `\\\\wsl$\\Ubuntu\\home\\dev\\.${tool.id}\\config.json`
-        : `%USERPROFILE%\\.${tool.id}\\settings.json`,
-      summary: `Wired ${tool.name} to http://127.0.0.1:${this.state.doorPort} with scoped key ${keyPrefix}. Original config backed up for 1-click restore.`,
+      configPath,
+      summary: `Saved owner-only Cloak profile to ${configPath}.`,
       launchHint:
         tool.id === "claude-code"
           ? `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:${this.state.doorPort}"; claude`
@@ -1636,13 +1643,13 @@ class BrowserMockBackend {
 
   setAppPinned(appId: string, pinned: boolean): void {
     const app = this.apps.find((a) => a.id === appId);
-    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    if (!app) throw new Error("That app isn't connected anymore.");
     app.pinned = pinned;
   }
 
   setAppPaused(appId: string, paused: boolean): void {
     const app = this.apps.find((a) => a.id === appId);
-    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    if (!app) throw new Error("That app isn't connected anymore.");
     app.paused = paused;
   }
 
@@ -1668,7 +1675,7 @@ class BrowserMockBackend {
           cloud = { kind: "switch", enabled: false, canSwitch: true, detail: "On this PC only" };
         } else {
           const name = DOOR_ROUTE_META[resolved].shortLabel;
-          cloud = { kind: "switch", enabled: true, canSwitch: true, detail: resolved === primary ? name : `${name} fallback` };
+          cloud = { kind: "switch", enabled: true, canSwitch: true, detail: resolved === primary ? name : `${name} instead` };
         }
         return { id: app.id, name: app.name, cloud };
       });
@@ -1676,7 +1683,7 @@ class BrowserMockBackend {
 
   setPinnedAppCloud(appId: string, cloud: boolean, provider: DoorRoute | null): void {
     const app = this.apps.find((a) => a.id === appId);
-    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    if (!app) throw new Error("That app isn't connected anymore.");
     app.localOnly = !cloud;
     if (provider) app.route = provider;
     this.recompute();
@@ -1684,7 +1691,7 @@ class BrowserMockBackend {
 
   setAppRules(appId: string, rules: AppRulesDto): void {
     const app = this.apps.find((a) => a.id === appId);
-    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    if (!app) throw new Error("That app isn't connected anymore.");
     if (rules.localOnly !== null) app.localOnly = rules.localOnly;
     app.route = rules.route;
     const model = rules.modelOverride.trim();
@@ -1840,11 +1847,11 @@ class BrowserMockBackend {
         entitiesMasked: scrub.entityCount,
         secretKinds: scrub.secretKinds,
         costMicroUsd: 0,
-        summary: `Blocked ${scrub.secretCount} secret(s) before cloud send`,
+        summary: `Blocked ${scrub.secretCount} secret(s) before ${DOOR_ROUTE_META[request.route].label}`,
         destinationHost: request.route === "near" ? "cloud-api.near.ai" : "api.venice.ai",
-        privacyMode: "Fail-closed Privacy Shield",
+        privacyMode: "Blocked before sending",
         signatureStatus: null,
-        redactedWirePreview: `[BLOCKED BEFORE SEND] Detected [${scrub.secretKinds.join(", ")}]; 0 bytes transmitted.`,
+        redactedWirePreview: `Found ${scrub.secretKinds.join(", ")}. Nothing was sent.`,
       });
       return {
         id,
@@ -1861,7 +1868,7 @@ class BrowserMockBackend {
         restoredCount: 0,
         nearSignature: null,
         sentRequest: null,
-        guarantees: ["0 bytes sent to cloud", "Raw secret never logged or persisted"],
+        guarantees: ["Nothing sent", "Secret never saved"],
         timestamp,
         failure: null,
         stopped: false,
@@ -1892,7 +1899,11 @@ class BrowserMockBackend {
           : fw.tokenTor && this.phase3Status.torState !== "running"
             ? "mayHaveSent"
             : null;
-    const veniceGuarantees = [fw.tokenTor ? "Tor SOCKS5 routing enforced" : "Direct HTTPS zero-retention rail"];
+    const veniceGuarantees = [
+      fw.tokenTor ? "Over Tor" : "Direct connection",
+      "Zero retention",
+      ...(venicePays === "wallet" ? ["Pays per prompt in USDC on Base"] : []),
+    ];
     if (veniceFailure === "notSent") {
       return {
         id,
@@ -1900,7 +1911,7 @@ class BrowserMockBackend {
         model: request.model,
         reply:
           venicePays === "key"
-            ? `Venice API key is not saved yet.\n\nOpen **Private Cloud → Direct Venice**, save your API key (encrypted at rest), and click **Test Venice Key**. Redacted wire preview: "${scrub.scrubbed.slice(0, 160)}"`
+            ? "Add your Venice key in Private Cloud."
             : "Create a Venice wallet in Private Cloud.",
         blocked: false,
         blockReason: null,
@@ -1922,20 +1933,18 @@ class BrowserMockBackend {
     const isLocal = request.route === "local";
     const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
     const guarantees = isLocal
-      ? ["100% on-device (0 bytes left this PC)", "llama.cpp b12858 loopback engine", "$0.00 spend"]
+      ? ["Stayed on this PC", "llama.cpp on this PC", "$0.00"]
       : request.route === "near"
-        ? ["NEAR E2EE v4 whole-request encryption"]
+        ? ["Encrypted end to end", fw.nearTor ? "Over Tor" : "Direct connection"]
         : request.route === "zkapi"
           ? [
               "Runs in the Sealed VM, which has no network card",
-              "Fresh 1-time ZK key over Tor + Cover Traffic",
+              "Tor and Cover Traffic always on",
+              "Nothing links to your account or wallet",
             ]
           : request.route === "tempo"
-            ? [
-                "Pays per prompt in USDC.e on Tempo",
-                fw.tokenTor ? "Routed over Tor" : "Direct HTTPS",
-              ]
-            : [fw.tokenTor ? "Routed over Tor" : "Direct HTTPS zero-retention"];
+            ? [fw.tokenTor ? "Over Tor" : "Direct connection", "Pays per prompt in USDC.e on Tempo"]
+            : veniceGuarantees;
 
     // A turn starts after 300 ms, a cloud one announcing what it sends. Local AI
     // and Venice then write their reply in pieces; the others answer whole.
@@ -1954,7 +1963,7 @@ class BrowserMockBackend {
         id,
         route: request.route,
         model: request.model,
-        reply: "Direct Venice request failed: Tor stopped before Venice answered.\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+        reply: "Venice stopped before it answered. Tor stopped before Venice answered.\n\nCheck your Venice key or the Tor setting in Private Cloud.",
         blocked: false,
         blockReason: null,
         secretsDetected: scrub.secretCount,
@@ -2022,7 +2031,7 @@ class BrowserMockBackend {
     // A cloud provider answers with the placeholders it was sent, and Cloak puts the masked text back.
     const { text: reply, restored } = isLocal
       ? {
-          text: `Local AI (${request.model}) processed your prompt entirely on this PC.${citations ? " Grounded in your attached local notes (0 bytes sent to cloud)." : ""}\n\n${earlier}\n\nPreview mode reply — connect cloak-door + llama-worker for live CUDA/Vulkan streaming.\n\n${PREVIEW_FORMATTING}`,
+          text: `Local AI (${request.model}) answered on this PC.${citations ? " It used your Library notes, and nothing left this PC." : ""}\n\n${earlier}\n\nThis is a preview reply.\n\n${PREVIEW_FORMATTING}`,
           restored: 0,
         }
       : browserRestore(
@@ -2059,8 +2068,8 @@ class BrowserMockBackend {
       costMicroUsd: cost,
       summary: isLocal
         ? "Answered locally on this PC · $0.00"
-        : `Sent via ${request.route.toUpperCase()} · ${scrub.entityCount} detail(s) masked`,
-      destinationHost: isLocal ? "127.0.0.1 (Local llama.cpp)" : request.route,
+        : `Answered by ${DOOR_ROUTE_META[request.route].label} (${request.model})`,
+      destinationHost: isLocal ? "This PC" : request.route,
       privacyMode: guarantees.join(" · "),
       signatureStatus:
         nearSignature?.state === "modelVerified"
@@ -2123,7 +2132,7 @@ class BrowserMockBackend {
       secretKinds: scrub.secretKinds,
       costMicroUsd: 0,
       summary: `Stopped before ${DOOR_ROUTE_META[request.route].label} ${isLocal ? "finished" : "answered"}`,
-      destinationHost: isLocal ? "127.0.0.1 (Local llama.cpp)" : request.route,
+      destinationHost: isLocal ? "This PC" : request.route,
       privacyMode: guarantees.join(" · "),
       signatureStatus: null,
       redactedWirePreview: scrub.scrubbed.slice(0, 220),
@@ -2186,7 +2195,7 @@ class BrowserMockBackend {
     if (baseUrl !== null) {
       const parsed = new URL(baseUrl);
       if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-        throw new Error("Non-loopback local server URL rejected fail-closed.");
+        throw new Error(`Refused non-loopback local server address '${baseUrl}'. External local servers must listen on 127.0.0.1 only.`);
       }
     }
     this.state.localServerUrl = baseUrl;
@@ -2208,7 +2217,7 @@ class BrowserMockBackend {
 
   addRagFolder(path: string): RagFolderDto {
     const trimmed = path.trim();
-    if (!trimmed) throw new Error("Folder path cannot be empty.");
+    if (!trimmed) throw new Error("Choose a folder.");
     const parts = trimmed.split(/[\\/]/).filter(Boolean);
     const name = parts[parts.length - 1] ?? "LocalFolder";
     const folder: RagFolderDto = {
@@ -2234,7 +2243,7 @@ class BrowserMockBackend {
 
   reindexRagFolder(folderId: string): RagFolderDto {
     const folder = this.ragFolders.find((f) => f.id === folderId);
-    if (!folder) throw new Error(`Folder '${folderId}' not found.`);
+    if (!folder) throw new Error("That folder isn't in the Library anymore.");
     folder.lastIndexedAt = new Date().toISOString();
     if (folder.fileCount === 0) {
       Object.assign(folder, { fileCount: 14, chunkCount: 92, tagCount: 7, wikilinkCount: 18 });
@@ -2412,7 +2421,7 @@ class BrowserMockBackend {
       throw new Error("Passphrase must be at least 12 characters.");
     }
     if (!destinationPath.trim()) {
-      throw new Error("Destination path is required.");
+      throw new Error("Choose where to save the backup.");
     }
     const entries = structuredClone(this.vaultWallets);
     const exportedAt = new Date().toISOString();
@@ -2574,20 +2583,20 @@ class BrowserMockBackend {
   quoteChainBridge(request: BridgeQuoteRequestDto): BridgeQuoteDto {
     if (this.state.securityProfile !== "privateCloud") {
       throw new Error(
-        "Bridging needs Allowed connections set to Cloud allowed."
+        `Bridging to other chains is disabled under ${SECURITY_PROFILE_META[this.state.securityProfile].title}. Switch to Cloud allowed in General to enable bridging.`
       );
     }
     if (request.origin === request.destination) {
-      throw new Error("Origin and destination chains must differ.");
+      throw new Error("Choose two different networks to bridge between.");
     }
     const amt = Number(request.amountText.trim());
     if (!Number.isFinite(amt) || amt <= 0) {
-      throw new Error("Enter a valid positive amount.");
+      throw new Error(`Enter a valid positive ${BRIDGE_ASSET_META[request.origin].symbol} amount.`);
     }
     if (request.customRecipient) {
       const r = request.customRecipient.trim();
       if (!/^0x[a-fA-F0-9]{40}$/.test(r)) {
-        throw new Error("Custom recipient must be a valid 42-character 0x EVM address.");
+        throw new Error("Enter a recipient address that starts with 0x.");
       }
     }
 
@@ -2629,10 +2638,10 @@ class BrowserMockBackend {
       gaslessPermit: request.origin === "baseUSDC",
       depositAddress: "0xa5f565650890fba1824ee0f21ebbbf660a179934",
       privacyNotice:
-        "Public on-chain settlement via Relay.link solver. Origin and destination addresses may be linkable on public explorers; use zkAPI for unlinkable inference.",
-      circleNote: isArcBasePair
-        ? "Alternative: Circle CCTP V2 / Gateway also bridges Arc ↔ Base USDC with zero solver fee (takes ~15s)."
-        : null,
+        isEthIn || isEthOut
+          ? "This bridge runs in public through Relay.link. Bridging to or from Ethereum links your wallet addresses where anyone can see. zkAPI's privacy starts once you deposit ETH into zkAPI."
+          : `This bridge runs in public through Relay.link (${BRIDGE_ASSET_META[request.origin].shortLabel} to ${BRIDGE_ASSET_META[request.destination].shortLabel}). Anyone can see both wallet addresses.`,
+      circleNote: isArcBasePair ? "Circle Gateway also moves USDC between Arc and Base." : null,
     };
   }
 
@@ -2664,7 +2673,7 @@ class BrowserMockBackend {
 
   refreshBridgeTransferStatus(requestId: string): BridgeTransferRecordDto {
     const rec = this.bridgeTransfers.find((r) => r.requestId === requestId);
-    if (!rec) throw new Error(`Bridge transfer '${requestId}' not found.`);
+    if (!rec) throw new Error("Couldn't find this bridge transfer.");
     rec.status = "completed";
     rec.updatedAt = new Date().toISOString();
     rec.summary = `Completed ${rec.amountInFormatted} ${rec.amountInSymbol} → ${rec.amountOutFormatted} ${rec.amountOutSymbol}`;
@@ -2677,7 +2686,7 @@ class BrowserMockBackend {
 
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
-    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    if (!target) throw new Error("That model isn't in Cloak's list.");
     await this.runDownload(modelId, target.name, target.filename, target);
     if (target.installed) target.localPath = `${this.ggufCatalog.modelsDir}\\${target.filename}`;
     return structuredClone(target);
@@ -2685,7 +2694,7 @@ class BrowserMockBackend {
 
   async downloadUnfilteredAdapter(modelId: string): Promise<UnfilteredAdapterDto> {
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
-    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    if (!target) throw new Error("That model isn't in Cloak's list.");
     const adapter = target.unfiltered;
     if (!adapter) throw new Error(`${target.name} has no Unfiltered adapter.`);
     await this.runDownload(adapter.id, "Unfiltered adapter", "Inkling-2-Mini-Uncensored-LoRA.gguf", adapter);
@@ -2798,7 +2807,7 @@ class BrowserMockBackend {
   startManagedLlama(modelId: string): ManagedLlamaStatusDto {
     this.managedLlama.stop = null;
     const target = this.ggufCatalog.models.find((m) => m.id === modelId);
-    if (!target) throw new Error(`Unknown GGUF model '${modelId}'`);
+    if (!target) throw new Error("That model isn't in Cloak's list.");
     if (!target.installed) {
       this.managedLlama.stop = {
         modelId: target.id,
@@ -2806,12 +2815,10 @@ class BrowserMockBackend {
         remedy: "Its download may not have finished. Download the model, then start again.",
         fix: "download",
       };
-      throw new Error(`Download ${target.name} before starting llama-server.`);
+      throw new Error(`Download ${target.name} to start it.`);
     }
     if (this.state.unfilteredLocal && target.unfiltered && !target.unfiltered.installed) {
-      throw new Error(
-        `Local model error: Download the Unfiltered adapter to start ${target.name}, or turn Unfiltered off.`
-      );
+      throw new Error(`Download the Unfiltered adapter to start ${target.name}, or turn Unfiltered off.`);
     }
     this.managedLlama = {
       running: true,
@@ -2885,7 +2892,7 @@ class BrowserMockBackend {
   private offlineDataset(id: string) {
     const dataset = OFFLINE_STAND_IN.find((d) => d.id === id);
     const state = this.offline.get(id);
-    if (!dataset || !state) throw new Error(`Not found: No offline dataset ${id}.`);
+    if (!dataset || !state) throw new Error(`No offline dataset ${id}.`);
     return { dataset, state, level: (level: number) => Math.min(Math.max(level, 1), dataset.tiers.length) };
   }
 

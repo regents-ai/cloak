@@ -87,15 +87,15 @@ const INDEXABLE_EXTENSIONS: &[&str] = &[
 
 #[derive(Debug, Error)]
 pub enum RagError {
-    #[error("SQLite error: {0}")]
+    #[error("Cloak couldn't read the Library. Try again.")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't read a file in that folder. Try again.")]
     Io(#[from] std::io::Error),
-    #[error("Folder does not exist or is not a directory: {0}")]
+    #[error("That folder doesn't exist. Choose another folder.")]
     InvalidFolder(String),
-    #[error("RAG folder not found: {0}")]
+    #[error("That folder isn't in the Library anymore.")]
     FolderNotFound(String),
-    #[error("Watcher error: {0}")]
+    #[error("Cloak couldn't watch that folder for changes. Try again.")]
     Watch(String),
 }
 

@@ -14,9 +14,7 @@ pub async fn synthesize_speech(text: String) -> Result<tauri::ipc::Response, App
             "There is nothing to read aloud.".to_string(),
         ));
     }
-    let wav = tauri::async_runtime::spawn_blocking(move || speak(&text))
-        .await
-        .map_err(|e| AppError::Runtime(e.to_string()))??;
+    let wav = tokio::task::spawn_blocking(move || speak(&text)).await??;
     Ok(tauri::ipc::Response::new(wav))
 }
 

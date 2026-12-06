@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use cloak_core::control::Reason;
 use cloak_core::{GpuBackend, ProcessJobObject, command_line, detect_gpu_backend};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,23 +13,21 @@ const DEFAULT_LLAMA_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Error)]
 pub enum LlamaRuntimeError {
-    #[error(
-        "llama-server binary was not found. Bundle llama-server / cloak-rewriter-llama or set CLOAK_LLAMA_SERVER_BIN."
-    )]
+    #[error("{}", Reason::PartMissing)]
     BinaryNotFound,
-    #[error("model weights file does not exist: {0}")]
+    #[error("This model's file is missing. Download the model again.")]
     MissingWeights(PathBuf),
-    #[error("vision mmproj file does not exist: {0}")]
+    #[error("This model's vision file is missing. Download the model again.")]
     MissingMmproj(PathBuf),
-    #[error("failed to allocate loopback port for llama-server: {0}")]
+    #[error("Cloak couldn't start the model. Try again.")]
     PortAllocation(String),
-    #[error("failed to spawn llama-server: {0}")]
+    #[error("Cloak couldn't start the model. Try again.")]
     SpawnFailed(String),
-    #[error("llama-server exited before becoming healthy ({0})")]
+    #[error("The model stopped while loading. This PC may be short of memory. Try a smaller model.")]
     ExitedEarly(String),
     #[error("Model startup was stopped.")]
     Cancelled,
-    #[error("llama-server did not answer /health within {0}s")]
+    #[error("The model took too long to load. Try again, or pick a smaller model.")]
     HealthTimeout(u64),
 }
 
@@ -506,8 +505,7 @@ impl ActiveLlamaInner {
         } else if self.binary_path.is_some() {
             "Local engine ready. Start a downloaded model to chat offline.".to_owned()
         } else {
-            "llama-server binary not found (install llama.cpp or connect an external local server)"
-                .to_string()
+            "The local engine is missing. Reinstall Cloak, or connect a local server.".to_string()
         };
 
         ManagedLlamaStatus {

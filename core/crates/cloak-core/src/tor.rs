@@ -19,19 +19,20 @@ const EMBEDDED_COVER_JSON: &str = include_str!("../../../../reference/cover.json
 /// Default maximum time Tor has to bootstrap to 100%, matching `CloakHost/Tor.swift`.
 pub const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// Why Tor didn't start, in the words of its stop reason. The detail shows in `{:?}`.
 #[derive(Debug, Error)]
 pub enum TorError {
-    #[error("Tor binary was not found. Bundle tor.exe / tor or set CLOAK_TOR_BIN.")]
+    #[error("{}", Reason::PartMissing)]
     BinaryNotFound,
-    #[error("failed to create owner-only Tor data directory: {0}")]
+    #[error("{}", Reason::TorUnavailable)]
     DataDir(String),
-    #[error("failed to allocate loopback SOCKS5 port: {0}")]
+    #[error("{}", Reason::TorUnavailable)]
     PortAllocation(String),
-    #[error("failed to spawn Tor process: {0}")]
+    #[error("{}", Reason::TorUnavailable)]
     SpawnFailed(String),
-    #[error("Tor exited before completing bootstrap: {0}")]
+    #[error("{}", Reason::TorUnavailable)]
     ExitedEarly(String),
-    #[error("Tor did not reach 100% bootstrap within {0} seconds")]
+    #[error("{}", Reason::TorUnavailable)]
     BootstrapTimeout(u64),
 }
 
@@ -309,7 +310,7 @@ impl TorManager {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.state = TorState::Failed;
             guard.socks_addr = None;
-            guard.last_error = Some(err.to_string());
+            guard.last_error = Some(format!("{err:?}"));
             guard.failure = Reason::TorUnavailable;
         })
     }

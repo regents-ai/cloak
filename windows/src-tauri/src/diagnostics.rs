@@ -86,7 +86,7 @@ fn find_latest_crash(dumps_dir: &Path) -> Option<CrashNoticeDto> {
 pub async fn check_latest_crash() -> Result<Option<CrashNoticeDto>, AppError> {
     tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|dir| find_latest_crash(&dir)))
         .await
-        .map_err(|e| AppError::Runtime(e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -102,9 +102,9 @@ pub async fn generate_diagnostic_report(
     let vm = runtime.hyperv_supervisor.status();
     let activity = runtime.door_state.list_recent_activity();
 
-    let crash = tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|dir| find_latest_crash(&dir)))
-        .await
-        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    let crash =
+        tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|dir| find_latest_crash(&dir)))
+            .await?;
 
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())

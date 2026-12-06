@@ -366,9 +366,9 @@ pub struct WireOutcome {
 
 #[derive(Debug, Error)]
 pub enum AgentError {
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't change that app's settings file. Close the app, then try again.")]
     Io(#[from] std::io::Error),
-    #[error("JSON error: {0}")]
+    #[error("That app's settings file couldn't be read. Fix or remove it, then try again.")]
     Json(#[from] serde_json::Error),
 }
 
@@ -571,8 +571,8 @@ impl AgentAutoWirer {
                     tool_name: tool.name.clone(),
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
-                    summary: "Configured ~/.claude/settings.json with Cloak's local Anthropic endpoint and nonessential telemetry disabled.".to_string(),
-                    launch_hint: Some("Run `claude` in any terminal — requests now route through Cloak automatically.".to_string()),
+                    summary: "Set ~/.claude/settings.json to send Claude Code through Cloak, with nonessential telemetry off.".to_string(),
+                    launch_hint: Some("Run `claude` in any terminal. Requests now go through Cloak.".to_string()),
                 })
             }
             "opencode" => {
@@ -607,10 +607,10 @@ impl AgentAutoWirer {
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
                     summary: format!(
-                        "Added Cloak's localhost OpenAI configuration block to {}.",
+                        "Added Cloak's OpenAI settings to {}.",
                         target.display()
                     ),
-                    launch_hint: Some("Run `goose session` — requests now route through Cloak.".to_string()),
+                    launch_hint: Some("Run `goose session`. Requests now go through Cloak.".to_string()),
                 })
             }
             "codex" => {
@@ -647,7 +647,7 @@ impl AgentAutoWirer {
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
                     summary: format!(
-                        "Added `[model_providers.cloak]` to {} and saved scoped env to {}.",
+                        "Added `[model_providers.cloak]` to {} and saved a Cloak profile to {}.",
                         target.display(),
                         env_path.display()
                     ),
@@ -668,7 +668,7 @@ impl AgentAutoWirer {
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
                     summary: "Added the `cloak` provider to ~/.prime/agent/models.json (owner-only).".to_string(),
-                    launch_hint: Some("Run `prime-agent --provider cloak --model cloak` — requests now route through Cloak.".to_string()),
+                    launch_hint: Some("Run `prime-agent --provider cloak --model cloak`. Requests now go through Cloak.".to_string()),
                 })
             }
             "fx" => {
@@ -694,7 +694,7 @@ impl AgentAutoWirer {
                     mode: WiringMode::NativeConfig,
                     config_path: target.to_string_lossy().to_string(),
                     summary: format!(
-                        "Added the `cloak` provider to {} and saved scoped key to {}.",
+                        "Added the `cloak` provider to {} and saved a Cloak profile to {}.",
                         target.display(),
                         env_path.display()
                     ),

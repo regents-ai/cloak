@@ -160,6 +160,8 @@ function modelStopWords({ title, fix }: ModelStop): string {
   return fix === "repair" ? `${title} Repair it to ask.` : `${title} Download it to ask.`;
 }
 
+/** The tip on a provider that Allowed connections turns off. */
+const ROUTE_OFF = "Off under Allowed connections in General.";
 /** A message sent with files and no words asks for this, as on the Mac. */
 const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
 /** A message sent with photos and no words asks for this (`ChatView.swift`). */
@@ -725,23 +727,23 @@ export function ChatView({
         route: "local",
         label: "Local AI",
         enabled: true,
-        tooltip: "100% on-device llama.cpp / loopback local server ($0)",
+        tooltip: "Answered on this PC, for free.",
       },
       {
         route: "near",
         label: "NEAR TEE",
         enabled: routeAllowedInProfile("near", state.securityProfile),
         tooltip: routeAllowedInProfile("near", state.securityProfile)
-          ? "Confidential Intel TDX + GPU enclave (E2EE v4)"
-          : "Disabled by current Security Profile",
+          ? "NEAR's sealed hardware, encrypted end to end."
+          : ROUTE_OFF,
       },
       {
         route: "venice",
         label: "Direct Venice",
         enabled: routeAllowedInProfile("venice", state.securityProfile),
         tooltip: routeAllowedInProfile("venice", state.securityProfile)
-          ? "Zero-retention Venice inference"
-          : "Disabled by current Security Profile",
+          ? "Venice, which keeps nothing you send."
+          : ROUTE_OFF,
       },
     ];
 
@@ -752,8 +754,8 @@ export function ChatView({
         label: "Boundless",
         enabled: tempoAllowed,
         tooltip: tempoAllowed
-          ? "Boundless Tempo USDC.e (MPP pay-per-prompt via cloak-sender)"
-          : "Disabled by current Security Profile",
+          ? "Boundless, paid per prompt in USDC.e."
+          : ROUTE_OFF,
       });
     }
 
@@ -764,10 +766,10 @@ export function ChatView({
       enabled: zkAllowed && zkapiReady,
       badge: zkapiReady ? "Live" : "VM stopped",
       tooltip: !zkAllowed
-        ? "Disabled by Local PC only profile"
+        ? ROUTE_OFF
         : zkapiReady
-          ? "Anonymous inference via Tor + Sealed Hyper-V MicroVM"
-          : "Start Tor + Sealed Hyper-V MicroVM in Private Cloud to unlock zkAPI",
+          ? "Anonymous, over Tor through the Sealed VM."
+          : "Start Tor and the Sealed VM in Private Cloud to use zkAPI.",
     });
 
     return modes;
@@ -1329,115 +1331,78 @@ export function ChatView({
           },
         ]
       : [];
+    const shield = {
+      label: "Privacy Shield",
+      value: fw.blockSecrets
+        ? fw.maskEntities
+          ? "Blocks secrets, replaces details"
+          : "Blocks secrets"
+        : "Secret blocking off",
+      ok: fw.blockSecrets,
+    };
+    const dailyCap = {
+      label: "Daily cap",
+      value: state.spendPolicy.enabled
+        ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}`
+        : "Spend cap off",
+      ok: state.spendPolicy.enabled,
+    };
     if (route === "local") {
       const activeServer = localServers.find((s) => s.active);
       return [
         ...projectItem,
-        { label: "Network egress", value: "0 bytes leave this PC", ok: true },
+        { label: "Network", value: "Nothing leaves this PC", ok: true },
         {
           label: "Engine",
-          value: activeServer
-            ? `${activeServer.kind} (${activeServer.baseUrl})`
-            : "llama.cpp b12858 (CUDA / Vulkan / CPU)",
+          value: `${activeServer ? activeServer.kind : "llama.cpp"} on this PC`,
           ok: true,
         },
         {
-          label: "Local notes RAG",
+          label: "Library",
           value:
             ragFolders.length > 0 && useRag
-              ? `Active (${ragFolders.length} folder${ragFolders.length === 1 ? "" : "s"} · SQLite FTS5)`
+              ? `On (${ragFolders.length} folder${ragFolders.length === 1 ? "" : "s"})`
               : ragFolders.length > 0
-                ? "Paused for this turn"
-                : "No folders attached",
+                ? "Off for this message"
+                : "No folders added",
           ok: true,
         },
-        { label: "Cost", value: "$0.00 (offline)", ok: true },
+        { label: "Cost", value: "$0.00", ok: true },
       ];
     }
     if (route === "zkapi") {
       return [
         ...projectItem,
-        { label: "Guest isolation", value: "NIC-less Hyper-V microVM (AF_HYPERV)", ok: true },
-        { label: "Anonymity", value: "Fresh 1-time ZK key · Tor + Cover Traffic locked ON", ok: true },
-        { label: "Prompt rewriting", value: "Local on-device rewriter locked ON", ok: true },
-        { label: "Payment ledger", value: "Sealed LUKS2 payment-disk.vhdx", ok: true },
+        { label: "Isolation", value: "Sealed VM with no network card", ok: true },
+        { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true },
+        shield,
+        { label: "Payments", value: "Encrypted payment disk", ok: true },
       ];
     }
     if (route === "near") {
       return [
         ...projectItem,
-        { label: "Encryption", value: "NEAR E2EE v4 whole-request encryption", ok: true },
+        { label: "Encryption", value: "End to end", ok: true },
         {
-          label: "Attestation",
-          value: fw.nearRequireSignature
-            ? "Intel TDX + Ed25519 signature required"
-            : "Intel TDX + GPU enclave verified",
+          label: "Hardware",
+          value: fw.nearRequireSignature ? "Verified, signed replies required" : "Verified",
           ok: true,
         },
-        {
-          label: "Transport",
-          value: fw.nearTor ? "Routed through Tor" : "Direct HTTPS (fast)",
-          ok: true,
-        },
-        {
-          label: "Privacy Shield",
-          value: fw.blockSecrets
-            ? fw.maskEntities
-              ? "Blocks secrets + masks details"
-              : "Blocks secrets"
-            : "Secret blocking off",
-          ok: fw.blockSecrets,
-        },
-        {
-          label: "Daily spend cap",
-          value: state.spendPolicy.enabled
-            ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}`
-            : "Spend cap off",
-          ok: state.spendPolicy.enabled,
-        },
+        { label: "Transport", value: fw.nearTor ? "Over Tor" : "Direct connection", ok: true },
+        shield,
+        dailyCap,
       ];
     }
     return [
       ...projectItem,
       {
         label: "Provider",
-        value:
-          route === "tempo"
-            ? "Boundless Tempo USDC.e (MPP pay-per-prompt)"
-            : "Venice zero-retention inference",
+        value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : "Venice, zero retention",
         ok: true,
       },
-      {
-        label: "Transport",
-        value: fw.tokenTor ? "Routed through Tor (IP hidden)" : "Direct HTTPS",
-        ok: fw.tokenTor,
-      },
-      {
-        label: "Privacy Shield",
-        value: fw.blockSecrets
-          ? fw.maskEntities
-            ? "Blocks secrets + masks details"
-            : "Blocks secrets"
-          : "Secret blocking off",
-        ok: fw.blockSecrets,
-      },
-      {
-        label: "Prompt rewriting",
-        value:
-          fw.rewriteMode === "automatic"
-            ? "Automatic on-device"
-            : fw.rewriteMode === "review"
-              ? "Review before send"
-              : "Off",
-        ok: fw.rewriteMode !== "off",
-      },
-      {
-        label: "Daily spend cap",
-        value: state.spendPolicy.enabled
-          ? `${formatMicroUsd(state.spendSnapshot.spentTodayMicroUsd)} / ${formatMicroUsd(state.spendPolicy.dailyLimitMicroUsd)}`
-          : "Spend cap off",
-        ok: state.spendPolicy.enabled,
-      },
+      { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor },
+      shield,
+      dailyCap,
     ];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
 
@@ -1555,7 +1520,7 @@ export function ChatView({
       }
       await onRefreshState();
       if (resp.blocked) {
-        onAnnounce("Secret blocked before cloud dispatch");
+        onAnnounce("Secret blocked before it was sent");
       } else if (resp.stopped) {
         onAnnounce("Stopped");
       } else if (resp.failure) {
@@ -1784,14 +1749,14 @@ export function ChatView({
     torRule === "nearTor"
       ? torOn
         ? torReady
-          ? "Tor is ON for NEAR — NEAR and Intel see a Tor exit IP (slower). Click to turn off."
-          : "Tor is ON for NEAR (start Tor in Private Cloud to send). Click to switch back to direct."
-        : "Tor is OFF for NEAR — NEAR and Intel see this PC's IP. Click to route through Tor."
+          ? "Tor is on for NEAR, so NEAR sees a Tor address, not yours. It's slower. Click to turn it off."
+          : "Tor is on for NEAR. Start Tor in Private Cloud to send. Click to go direct."
+        : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor."
       : torOn
         ? torReady
-          ? `Tor is ON — hides your IP from ${route === "venice" ? "Venice" : "Boundless"} (slower). Click to switch to direct HTTPS.`
-          : "Tor is ON (start Tor in Private Cloud to send). Click to switch to direct HTTPS."
-        : "Tor is OFF — faster direct HTTPS (provider sees your IP). Click to route through Tor.";
+          ? `Tor is on, so ${route === "venice" ? "Venice" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.`
+          : "Tor is on. Start Tor in Private Cloud to send. Click to go direct."
+        : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.";
 
   return (
     <div className="flex h-full min-h-0 gap-4">
@@ -1999,8 +1964,8 @@ export function ChatView({
                     </h1>
                     <p className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
                       {route === "local"
-                        ? "Runs 100% locally on this PC. Zero bytes leave your machine."
-                        : "Cloak Privacy Shield scans every prompt locally before cloud dispatch."}
+                        ? "Answered on this PC. Zero bytes leave it."
+                        : "Privacy Shield checks every message on this PC before it is sent."}
                     </p>
                   </div>
                   <div className="flex flex-wrap justify-center gap-2 max-w-lg">
@@ -2567,7 +2532,7 @@ export function ChatView({
                       type="button"
                       aria-pressed={useRag}
                       onClick={() => setUseRag((v) => !v)}
-                      title="Attach local SQLite FTS5 excerpts from your indexed folders (local only)"
+                      title="Add matching passages from your Library folders. They stay on this PC."
                       className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150"
                       style={
                         useRag
@@ -2601,7 +2566,7 @@ export function ChatView({
                     <PrivacyToggle
                       label="Cover Traffic"
                       on
-                      tip="Cover Traffic is always ON for zkAPI — the Sealed VM sends random public Tor fetches to blur prompt timing."
+                      tip="Cover Traffic is always on for zkAPI. The Sealed VM visits random public pages over Tor, so your timing is hard to read."
                       icon={<AudioWaveform aria-hidden="true" className="h-3.5 w-3.5" />}
                     />
                   )}
@@ -2729,7 +2694,7 @@ export function ChatView({
                       waitingWords(cloudStop.part, cloudStop.stop)
                     ) : (
                       <>
-                        Start Tor and the Sealed Hyper-V VM in <strong>Private Cloud</strong> to unlock <code className="font-mono-cloak">zkAPI</code>.
+                        Start Tor and the Sealed VM in <strong>Private Cloud</strong> to use zkAPI.
                       </>
                     )}
                   </p>

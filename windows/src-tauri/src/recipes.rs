@@ -200,7 +200,7 @@ pub async fn recipe_send(
         .lock()
         .map_err(|_| "Credentials unavailable.")?
         .near_api_key()
-        .ok_or("Add your NEAR key in Private Cloud.")?
+        .ok_or(cloak_door::NEAR_KEY_WORDS)?
         .to_owned();
     let helper = app
         .path()

@@ -18,10 +18,10 @@ pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
 pub use chat_stream::{ChatStreamError, StreamedReply, Tokens};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DEFAULT_VENICE_BASE_URL,
-    NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,
-    NearSidecarClient, NearSignatureBlock, NearSigner, VeniceClient, VeniceKeyCreditBalance,
-    VeniceModelsResult, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer,
-    parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
+    NEAR_KEY_WORDS, NearAskStop, NearAttestationProof, NearCompletionResult, NearResponseSignature,
+    NearSidecarClient, NearSignatureBlock, NearSigner, VENICE_KEY_WORDS, VeniceClient,
+    VeniceKeyCreditBalance, VeniceModelsResult, locate_near_sidecar, locate_sender_sidecar,
+    parse_near_ask_answer, parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
 };
 pub use cover::{
     CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,

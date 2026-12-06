@@ -20,13 +20,13 @@ const CREDENTIALS_ENTROPY: &[u8] = b"regents-cloak-credentials-v1";
 
 #[derive(Debug, Error)]
 pub enum CredentialError {
-    #[error("Storage error: {0}")]
+    #[error("{0}")]
     Storage(#[from] StorageError),
-    #[error("Vault error: {0}")]
+    #[error("{0}")]
     Vault(#[from] VaultError),
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't read or save your wallets. Check free space, then try again.")]
     Io(#[from] std::io::Error),
-    #[error("Credential store could not be decoded: {0}")]
+    #[error("Your saved wallets couldn't be read. Import a backup to restore them.")]
     CorruptedStore(String),
 }
 

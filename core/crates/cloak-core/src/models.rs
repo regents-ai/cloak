@@ -17,15 +17,15 @@ pub const DEFAULT_HUGGINGFACE_BASE_URL: &str = "https://huggingface.co";
 
 #[derive(Debug, Error)]
 pub enum ModelError {
-    #[error("failed to parse models manifest: {0}")]
+    #[error("Cloak's model list couldn't be read. Reinstall Cloak.")]
     Manifest(String),
-    #[error("model '{0}' not found in catalog")]
+    #[error("That model isn't in Cloak's list.")]
     NotFound(String),
-    #[error("unsafe model identifier or file path '{0}'")]
+    #[error("That model name isn't allowed.")]
     UnsafePath(String),
-    #[error("HTTP download failed for '{path}': {detail}")]
+    #[error("The download stopped. Check your connection, then try again.")]
     Download { path: String, detail: String },
-    #[error("SHA-256 verification failed for '{path}': expected {expected}, got {actual}")]
+    #[error("The downloaded file didn't match. Delete the model and download it again.")]
     ChecksumMismatch {
         path: String,
         expected: String,
@@ -33,7 +33,7 @@ pub enum ModelError {
     },
     #[error("Model file '{0}' failed verification. Delete the model and download it again.")]
     ModifiedModel(String),
-    #[error("I/O error: {0}")]
+    #[error("Cloak couldn't read or save the model. Check free space, then try again.")]
     Io(#[from] io::Error),
 }
 

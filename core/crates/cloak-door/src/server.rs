@@ -1158,7 +1158,7 @@ async fn process_completion_request(
                 asset: asset.to_string(),
                 max_micro_usd: hold,
                 leaves_this_device: if shield_policy.mask_entities {
-                    "Alias-shielded prompt".to_string()
+                    "Masked prompt".to_string()
                 } else {
                     "Prompt only".to_string()
                 },

@@ -221,6 +221,13 @@ impl Reason {
     }
 }
 
+/// The title, then the remedy.
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.title(), self.remedy())
+    }
+}
+
 /// The one thing to do next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

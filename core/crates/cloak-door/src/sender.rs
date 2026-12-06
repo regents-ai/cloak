@@ -15,7 +15,7 @@ use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 #[cfg(unix)]
 use cloak_core::make_owner_only_dir;
 use cloak_core::{
-    BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject,
+    BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject,
     RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
     RelayPermitReceipt, SecurityProfile, SpendPolicy, is_valid_evm_address,
     is_valid_relay_request_id,
@@ -39,7 +39,6 @@ pub const SENDER_FRAME_ANSWER: u8 = b'A';
 pub const SENDER_MAX_FRAME_BYTES: usize = 16 << 20;
 
 const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180);
-const BAD_QUOTE_WORDS: &str = "This bridge quote can't be used. Get a new quote.";
 
 /// Reads a single `[kind: u8][len: u32 BE][payload]` frame, rejecting lengths `> 16 MiB`.
 pub fn read_wire_frame<R: Read>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {

@@ -591,49 +591,7 @@ export function PrivateCloudView({
     : (phase3Status?.vmSummary ?? "Checking this PC…");
 
   const preflight = phase3Status?.hypervPreflight ?? null;
-  const preflightChecklist = preflight
-    ? preflight.checks && preflight.checks.length > 0
-      ? preflight.checks
-      : [
-          {
-            id: "os",
-            label: "Windows version",
-            ok: preflight.osSupported,
-            detail: preflight.osVersion,
-          },
-          {
-            id: "vmcompute",
-            label: "Virtual Machine Platform",
-            ok: preflight.vmComputeAvailable && preflight.computeCoreDllFound,
-            detail: preflight.vmComputeAvailable
-              ? "Turned on"
-              : "Turn on Virtual Machine Platform or Hyper-V",
-          },
-          {
-            id: "guest",
-            label: "VM files",
-            ok: preflight.guestKernelFound && preflight.guestInitrdFound,
-            detail:
-              preflight.guestKernelFound && preflight.guestInitrdFound
-                ? "Installed"
-                : "Not found",
-          },
-          {
-            id: "disk",
-            label: "Payment disk",
-            ok: preflight.paymentDiskFound,
-            detail: preflight.paymentDiskFound
-              ? "Encrypted and ready"
-              : "Not created yet",
-          },
-          {
-            id: "nicless",
-            label: "No network card",
-            ok: preflight.niclessGuaranteed,
-            detail: "All VM traffic goes over Tor",
-          },
-        ]
-    : [];
+  const preflightChecklist = preflight?.checks ?? [];
 
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">

@@ -353,23 +353,28 @@ pub struct RelayPermitReceipt {
     pub amount_micros: String,
 }
 
+/// Said when a bridge quote can't be used as it came back.
+pub const BAD_QUOTE_WORDS: &str = "This bridge quote can't be used. Get a new quote.";
+
+/// Why a bridge was refused, in the Mac's words (`CrossRailBridge.swift`). What was wrong with
+/// a quote that can't be used shows in `{:?}`.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum CrossRailBridgeViolation {
-    #[error("Cross-chain bridging requires Cloud allowed mode (currently {0:?}).")]
+    #[error("Bridging to other chains is disabled under {}. Switch to Cloud allowed in General to enable bridging.", .0.title())]
     ProfileBlocked(SecurityProfile),
-    #[error("Origin and destination chains must be different ({0:?}).")]
+    #[error("Choose two different networks to bridge between.")]
     SameChain(BridgeAsset),
-    #[error("{0:?} is disabled in Spend Guard allowed networks.")]
+    #[error("Blocked by Spend Guardrails: {} is disabled under Allowed networks.", .0.name())]
     NetworkBlocked(PaymentNetworkId),
-    #[error("Recipient must be a valid 0x EVM address.")]
+    #[error("Enter a recipient address that starts with 0x.")]
     InvalidRecipient,
-    #[error("Relay quote returned zero output amount.")]
+    #[error("This quote would deliver nothing. Get a new quote.")]
     ZeroOutput,
-    #[error("Bridge fee (${fee_usd:.2}) exceeds Cloak's ${cap_usd:.0} safety ceiling.")]
+    #[error("The estimated bridge fee (${fee_usd:.2}) is over Cloak's safety cap of ${cap_usd:.0}.")]
     FeeExceedsHardCap { fee_usd: f64, cap_usd: f64 },
-    #[error("Bridge fee ({fee_percent:.1}%) exceeds Cloak's {limit_percent:.0}% safety limit for this transfer size.")]
+    #[error("The estimated bridge fee ({fee_percent:.1}%) is too high for this amount. Cloak allows {limit_percent:.0}%. Try a larger amount.")]
     FeeRatioTooHigh { fee_percent: f64, limit_percent: f64 },
-    #[error("Malformed Relay execution payload: {0}")]
+    #[error("{}", BAD_QUOTE_WORDS)]
     MalformedExecutionTarget(String),
 }
 
@@ -516,10 +521,10 @@ impl CrossRailBridgePolicy {
 
     pub fn privacy_notice(origin: BridgeAsset, destination: BridgeAsset) -> String {
         if origin == BridgeAsset::EthereumEth || destination == BridgeAsset::EthereumEth {
-            return "Public on-chain bridge via Relay Protocol. Bridging to/from Ethereum links the funding addresses publicly on-chain; zkAPI's ZK privacy begins only after ETH is deposited into the private zkAPI note.".to_string();
+            return "This bridge runs in public through Relay.link. Bridging to or from Ethereum links your wallet addresses where anyone can see. zkAPI's privacy starts once you deposit ETH into zkAPI.".to_string();
         }
         format!(
-            "Public on-chain bridge via Relay Protocol ({} → {}). Your origin and destination wallet addresses are publicly visible on-chain.",
+            "This bridge runs in public through Relay.link ({} to {}). Anyone can see both wallet addresses.",
             origin.chain_name(),
             destination.chain_name()
         )
@@ -532,11 +537,11 @@ impl CrossRailBridgePolicy {
         match (origin, destination) {
             (BridgeAsset::ArcUsdc, BridgeAsset::BaseUsdc)
             | (BridgeAsset::BaseUsdc, BridgeAsset::ArcUsdc) => Some(
-                "Tip: Arc ↔ Base USDC also supports Circle CCTP V2 / Gateway directly if you prefer Circle's native attestation.".to_string(),
+                "Circle Gateway also moves USDC between Arc and Base.".to_string(),
             ),
             (BridgeAsset::ArcUsdc, BridgeAsset::EthereumEth)
             | (BridgeAsset::BaseUsdc, BridgeAsset::EthereumEth) => Some(
-                "Relay converts USDC directly into native Ethereum ETH so you can fund zkAPI without holding ETH for gas first.".to_string(),
+                "Relay turns your USDC into ETH, so you can fund zkAPI without holding ETH for fees first.".to_string(),
             ),
             _ => None,
         }

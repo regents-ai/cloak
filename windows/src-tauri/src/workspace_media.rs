@@ -279,8 +279,8 @@ pub async fn search_windows_media(
                 Some(33) => {
                     "Windows could not grant the media worker access to its temporary files."
                 }
-                Some(34) => "Windows could not launch the media worker inside its AppContainer.",
-                Some(35) => "The isolated QVAC runtime stopped before it returned its results.",
+                Some(34) => "Windows could not start the media worker.",
+                Some(35) => "The media worker stopped before it returned its results.",
                 Some(36) => {
                     "Offline media search stopped on this Windows Server. Open the collection in Cloak on Windows 11, or use Library here to search indexed text."
                 }
