@@ -652,7 +652,6 @@ impl CloakRuntime {
         self.guest_tor.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
-        self.composite_upstream.set_tor_socks_override(None);
         if let Ok(mut guard) = self.helper.try_lock() {
             *guard = None;
         }
@@ -2046,14 +2045,11 @@ impl CloakRuntime {
             session_log::note("tor", format!("the detail: {e:?}"));
             AppError::Runtime(e.to_string())
         })?;
-        self.composite_upstream
-            .set_tor_socks_override(self.tor_manager.socks_addr());
         Ok(self.phase3_runtime_status())
     }
 
     pub fn stop_tor_daemon_internal(&self) -> Phase3RuntimeStatusDto {
         let _ = self.tor_manager.stop();
-        self.composite_upstream.set_tor_socks_override(None);
         self.phase3_runtime_status()
     }
 

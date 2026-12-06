@@ -1489,7 +1489,7 @@ impl CompositeUpstreamAdapter {
             Some(source) => source().await?,
             None => NearSidecarClient::discover()?,
         };
-        Ok(client.with_tor_socks_override(self.current_tor_socks_override()))
+        Ok(client)
     }
 
     /// The way a connected app's NEAR request goes now, as the Mac's `nearModels` and

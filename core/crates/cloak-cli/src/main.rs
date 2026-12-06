@@ -1702,7 +1702,6 @@ fn run_trust(args: TrustArgs) -> ExitCode {
             let exe = std::env::current_exe().ok();
             let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
             let tor_binary = locate_tor_binary();
-            let tor_socks = probe_local_tor_socks(Duration::from_millis(250));
             let catalog = formal_verification_catalog();
             let doc = TrustStatusCliDocument {
                 version: env!("CARGO_PKG_VERSION"),
@@ -1715,7 +1714,7 @@ fn run_trust(args: TrustArgs) -> ExitCode {
                     .title()
                     .to_string(),
                 tor_binary_found: tor_binary.is_some(),
-                tor_socks_addr: tor_socks.map(|a| a.to_string()),
+                tor_socks_addr: None,
                 formal_verification: catalog,
             };
 

@@ -253,9 +253,9 @@ function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
   return from !== to && (from === "venice" || from === "tempo") && (to === "venice" || to === "tempo");
 }
 
-/** zkAPI and Boundless chats have the agent, its model requests paid as theirs are (`Chat.Kind.hasAgent`). */
-function hasAgent(route: DoorRoute): route is "zkapi" | "tempo" {
-  return route === "zkapi" || route === "tempo";
+/** zkAPI, Boundless, and Venice chats have the agent, its model requests paid as theirs are (`Chat.Kind.hasAgent`). */
+function hasAgent(route: DoorRoute): route is "zkapi" | "tempo" | "venice" {
+  return route === "zkapi" || route === "tempo" || route === "venice";
 }
 
 /** The Smart Private Cloud presets in the Mac's order under Suggestions (`ChatView.swift:3648`). */
@@ -2034,7 +2034,7 @@ export function ChatView({
    * through the door, paid as the chat's are; the task is kept as it starts, and its steps and
    * answer once it ends (`Chat.run`, `Agent.run`).
    */
-  const runTask = async (chatId: string, taskRoute: "zkapi" | "tempo", model: string, text: string) => {
+  const runTask = async (chatId: string, taskRoute: "zkapi" | "tempo" | "venice", model: string, text: string) => {
     const turn = history.beginTurn(chatId, crypto.randomUUID(), taskRoute, model, true);
     setError(null);
     const task: ChatMessage = { id: crypto.randomUUID(), role: "user", text, route: taskRoute, model, agent: true };
@@ -2130,7 +2130,6 @@ export function ChatView({
    */
   const submitTask = async () => {
     cancelDictation();
-    const startChatId = chat.id;
     const text = prompt.trim();
     if (!text || busy || runBlock !== null || !hasAgent(route)) return;
     const chatId = chat.id;
@@ -2141,7 +2140,7 @@ export function ChatView({
   };
 
   /** Runs a task that ended without an answer again, as a new task, once Cloak is running (`Chat.runAgain`). */
-  const runAgain = async (taskRoute: "zkapi" | "tempo", model: string, text: string) => {
+  const runAgain = async (taskRoute: "zkapi" | "tempo" | "venice", model: string, text: string) => {
     const chatId = chat.id;
     const cloakStopped = await cloakFirst(chatId, taskRoute, true);
     if (cloakStopped === null) await runTask(chatId, taskRoute, model, text);
@@ -2151,7 +2150,6 @@ export function ChatView({
   /** The message box as it would go now, or null when there is nothing to send now. */
   const boxDraft = (allowScrubAndSend: boolean): BoxDraft | null => {
     cancelDictation();
-    const startChatId = chat.id;
     const files = draftFiles;
     if (visionBlocked) return null;
     const defaultPrompt = files.every((f) => f.kind === "audio" || f.kind === "video")

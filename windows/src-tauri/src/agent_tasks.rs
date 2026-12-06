@@ -171,7 +171,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentTaskRequest {
     chat_id: Uuid,
-    /// The chat's provider, which pays the task's model requests: zkAPI or Boundless.
+    /// The chat's provider, which pays the task's model requests: zkAPI, Boundless, or Venice.
     route: DoorRoute,
     /// The chat's model, as the provider lists it.
     model: String,
@@ -198,9 +198,12 @@ pub async fn start_agent_task(
     request: AgentTaskRequest,
     on_update: Channel<TaskUpdate>,
 ) -> Result<TaskEnd, AppError> {
-    if !matches!(request.route, DoorRoute::Zkapi | DoorRoute::Tempo) {
+    if !matches!(
+        request.route,
+        DoorRoute::Zkapi | DoorRoute::Tempo | DoorRoute::Venice
+    ) {
         return Err(AppError::InvalidInput(
-            "Agent tasks run in zkAPI and Boundless chats.".to_string(),
+            "Agent tasks run in zkAPI, Boundless, and Venice chats.".to_string(),
         ));
     }
     let chat = request.chat_id;
