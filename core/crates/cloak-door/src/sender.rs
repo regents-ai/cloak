@@ -1420,14 +1420,15 @@ impl SenderSidecarClient {
         Err(DoorFailure::invalid_upstream())
     }
 
-    /// Sends a live Boundless Tempo MPP `/v1/chat/completions` turn (`op: "send"`),
-    /// invoking `on_deposit_keep` whenever `cloak-sender` emits an `S` frame before sending `K`.
+    /// Sends a live Boundless Tempo MPP `/v1/chat/completions` turn (`op: "send"`) as the Tor
+    /// identity `identity`, invoking `on_deposit_keep` whenever `cloak-sender` emits an `S`
+    /// frame before sending `K`.
     pub async fn boundless_chat_completion<F>(
         &self,
         private_key_hex: &str,
         deposit: Option<Value>,
         openai_body: &[u8],
-        identity: Option<&str>,
+        identity: &str,
         attribute_cloak: bool,
         on_deposit_keep: F,
     ) -> Result<Vec<u8>, DoorFailure>
@@ -1437,12 +1438,6 @@ impl SenderSidecarClient {
         let normalized_key = normalize_b256_hex(private_key_hex)?;
         let body_str = std::str::from_utf8(openai_body)
             .map_err(|_| DoorFailure::unreadable_request("the Boundless chat body is not UTF-8"))?;
-        let tor_identity = match identity {
-            Some(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                id.to_string()
-            }
-            _ => fresh_64_hex_identity(),
-        };
 
         let ok = self
             .call_op(
@@ -1451,7 +1446,7 @@ impl SenderSidecarClient {
                     "key": normalized_key,
                     "deposit": deposit,
                     "body": body_str,
-                    "identity": tor_identity,
+                    "identity": identity,
                     "attribute_cloak": attribute_cloak,
                 }),
                 on_deposit_keep,
@@ -2445,7 +2440,7 @@ mod tests {
                 key,
                 None,
                 br#"{"model":"qwen","messages":[]}"#,
-                None,
+                &fresh_64_hex_identity(),
                 false,
                 move |data| {
                     kept_capture.lock().unwrap().push(data.to_vec());

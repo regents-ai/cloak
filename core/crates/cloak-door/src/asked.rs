@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::cloud::cloak_stopped;
 use crate::error::DoorFailure;
 use crate::rewrite::{MAX_CHARACTERS, RewriteStop, characters, grouped};
+use crate::sender::fresh_64_hex_identity;
 use crate::server::Reworder;
 
 /// The roles the provider takes (`Asked.roles`).
@@ -239,10 +240,12 @@ impl Draft {
 }
 
 /// What the door remembers of one app's, or one agent conversation's, last request, in
-/// memory only (`Memory`): each message's digest, and each user message as it was sent,
-/// reworded. No message as written is kept.
+/// memory only (`Memory`): the conversation's Tor identity, each message's digest, and each
+/// user message as it was sent, reworded. No message as written is kept.
 #[derive(Default)]
 pub(crate) struct Memory {
+    /// `None` before the first request, and after a rotate.
+    identity: Option<String>,
     transcript: Vec<Entry>,
 }
 
@@ -253,21 +256,28 @@ struct Entry {
 }
 
 impl Memory {
-    /// `Memory.rewrite`: each user message replayed as reworded before when the last
-    /// request's messages begin this one, else reworded through `reword`, one call per
-    /// message; every other message as written. Returns the messages to send; the transcript
-    /// after them is kept only once every message is done.
+    /// `Memory.identity(for:)`, then `Memory.rewrite`: when the last request's messages begin
+    /// this one, the last Tor identity, and each user message replayed as reworded before;
+    /// else a new identity, and each user message reworded through `reword`, one call per
+    /// message; every other message as written. Returns the identity and the messages to
+    /// send; both identity and transcript are kept only once every message is done. The
+    /// transcript's digests are the Mac's `digests`.
     pub async fn rewrite(
         &mut self,
         asked: &Asked,
         reword: &Reworder,
-    ) -> Result<Vec<Value>, DoorFailure> {
+    ) -> Result<(String, Vec<Value>), DoorFailure> {
         let continues = self.transcript.len() <= asked.messages.len()
             && self
                 .transcript
                 .iter()
                 .zip(&asked.messages)
                 .all(|(entry, message)| entry.digest == message.digest);
+        let identity = match &self.identity {
+            Some(identity) if continues => identity.clone(),
+            // 32 random bytes, as hex, as Chat's conversations have.
+            _ => fresh_64_hex_identity(),
+        };
         let (mut messages, mut transcript, mut size) = (Vec::new(), Vec::new(), 0);
         for (index, message) in asked.messages.iter().enumerate() {
             if !message.user {
@@ -305,8 +315,15 @@ impl Memory {
                 user: Some(user),
             });
         }
+        self.identity = Some(identity.clone());
         self.transcript = transcript;
-        Ok(messages)
+        Ok((identity, messages))
+    }
+
+    /// `Memory.rotateIdentity`: the next request goes on a fresh Tor circuit, its turns
+    /// replayed as reworded before.
+    pub fn rotate_identity(&mut self) {
+        self.identity = None;
     }
 
     /// The last user message as it was sent (`Door.reworded(for:)`, `Door.text(ofUser:)`): its
