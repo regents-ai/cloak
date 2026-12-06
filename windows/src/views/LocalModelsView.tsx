@@ -76,7 +76,7 @@ function roleLabel(role: string): string {
 }
 
 /** "1.2 of 9.1 GB", as the Mac's download row reads. */
-function formatBytesProgress(downloaded: number, total: number): string {
+export function formatBytesProgress(downloaded: number, total: number): string {
   const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(1);
   return `${toGb(downloaded)} of ${toGb(total)} GB`;
 }
@@ -89,7 +89,7 @@ function formatFileSize(bytes: number): string {
 }
 
 /** The word a download's state shows beside its amount (`DownloadSection.status` on the Mac). */
-function downloadWord(phase: string | undefined): string {
+export function downloadWord(phase: string | undefined): string {
   switch (phase) {
     case "verifying":
       return "Checking";

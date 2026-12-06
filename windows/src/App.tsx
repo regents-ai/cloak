@@ -40,6 +40,7 @@ import { useChatHistory } from "./lib/chatHistory";
 import { LocalModelsView } from "./views/LocalModelsView";
 import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
+import { TrayPanelWindow } from "./windows/TrayPanelWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 import { WelcomeTour } from "./components/WelcomeTour";
 import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
@@ -74,6 +75,9 @@ export function App() {
 
   if (windowKind === "quickbar") {
     return <QuickBarWindow />;
+  }
+  if (windowKind === "traypanel") {
+    return <TrayPanelWindow />;
   }
   if (windowKind === "tripwire") {
     return <TripwireHudWindow />;
@@ -215,7 +219,8 @@ function MainShell() {
     };
   }, []);
 
-  // The tray's screens, and Tor started or stopped from the tray, as on the Mac (`Menu.swift:333`).
+  // The tray's screens, the tray panel's "Try a cloud model…", and Tor started or stopped
+  // from the tray, as on the Mac (`Menu.swift:333`, `MenuPanel.swift:735`).
   useEffect(() => {
     let current = true;
     const stops: (() => void)[] = [];
@@ -230,6 +235,12 @@ function MainShell() {
           setSection("general");
           setCheckUpdates(true);
         } else setSection(screen);
+      })
+      .then(keep);
+    void cloakIpc
+      .onChatNew((route) => {
+        setChatRequest({ kind: "new", route });
+        setSection("chat");
       })
       .then(keep);
     void cloakIpc
