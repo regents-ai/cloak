@@ -620,6 +620,16 @@ pub struct VeniceModelsResult {
     pub latency_ms: u64,
 }
 
+/// Venice API key credit balance from `GET /api_keys/rate_limits` (`Venice.swift:443`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceKeyCreditBalance {
+    pub usd: Option<f64>,
+    pub diem: Option<f64>,
+    pub can_spend: bool,
+    pub via_tor: bool,
+}
+
 /// Direct HTTPS / Tor (`socks5h://`) Venice AI client with strict header allowlist
 /// and zero redirects. Never logs the API key.
 #[derive(Debug, Clone)]
@@ -734,6 +744,58 @@ impl VeniceClient {
             model_ids,
             via_tor,
             latency_ms,
+        })
+    }
+
+    /// Venice's API key USD and DIEM credit balances (`GET /api_keys/rate_limits`, `Venice.swift:443`).
+    pub async fn fetch_api_key_balance(
+        &self,
+        api_key: &str,
+    ) -> Result<VeniceKeyCreditBalance, DoorFailure> {
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Err(DoorFailure::new(
+                StatusCode::UNAUTHORIZED,
+                "venice_api_key_missing",
+                "Venice API key is not configured. Add your Venice key in Private Cloud.",
+            ));
+        }
+        let (http, via_tor) = self.build_http_client()?;
+        let endpoint = format!("{}/api_keys/rate_limits", self.base_url);
+        let resp = http
+            .get(&endpoint)
+            .header("Authorization", format!("Bearer {key}"))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(venice_send_failure)?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
+        if !status.is_success() {
+            return Err(map_venice_http_error(status));
+        }
+        let root: Value =
+            serde_json::from_slice(&bytes).map_err(|_| DoorFailure::invalid_upstream())?;
+        let data = root.get("data").unwrap_or(&root);
+        let balances = data.get("balances");
+        let parse_num = |v: Option<&Value>| -> Option<f64> {
+            match v {
+                Some(Value::Number(n)) => n.as_f64(),
+                Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            }
+        };
+        let usd = parse_num(balances.and_then(|b| b.get("USD")));
+        let diem = parse_num(balances.and_then(|b| b.get("DIEM")));
+        let can_spend = data
+            .get("accessPermitted")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        Ok(VeniceKeyCreditBalance {
+            usd,
+            diem,
+            can_spend,
+            via_tor,
         })
     }
 

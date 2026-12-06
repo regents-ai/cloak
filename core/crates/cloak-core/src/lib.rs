@@ -20,8 +20,10 @@
 //! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
 
 pub mod agents;
+pub mod attachments;
 pub mod bridge;
 pub mod credentials;
+pub mod diagnostics;
 pub mod firewall;
 pub mod hyperv_guest;
 #[cfg(windows)]
@@ -29,6 +31,7 @@ mod hyperv_boot_files;
 pub mod mcp_firewall;
 pub mod models;
 pub mod privacy_shield;
+pub mod projects;
 pub mod rag;
 pub mod library_archive;
 pub mod scrub_engine;
@@ -43,6 +46,10 @@ pub use agents::{
     AgentAutoWirer, AgentError, DetectedCodingTool, LocalToolDetector, TargetShell, ToolSpec,
     WireOutcome, WiringMode,
 };
+pub use attachments::{
+    MAX_VISION_IMAGE_BYTES, extract_docx_text, extract_odt_text, extract_pdf_text,
+    extract_rtf_text, inspect_image_attachment,
+};
 pub use bridge::{
     BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
     ChainBalanceInputs, ChainBalanceRow, ChainBalanceSummary, ChainId, CrossRailBridgePolicy,
@@ -54,6 +61,7 @@ pub use credentials::{
     VaultImportSummary, VaultInspectSummary, VaultWalletSummary, derive_eip55_address,
     generate_secp256k1_evm_keypair, to_eip55_checksum,
 };
+pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};
 pub use firewall::{
     FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallSettingsSnapshot,
 };
@@ -78,6 +86,10 @@ pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,
     RequestProtection, SecretFinding, StreamingUnscrubber,
 };
+pub use projects::{
+    PROJECT_LOCAL_NOTES_LIMIT, ProjectProfile, ProjectRoutePreference, effective_door_model,
+    merged_private_terms_raw,
+};
 pub use rag::{
     LocalFolderRagIndex, MarkdownNoteMetadata, RagCitation, RagError, RagFolderSummary, RagHit,
     RagWatcher, extract_safe_query_terms, is_allowed_rag_file,
@@ -90,10 +102,11 @@ pub use spend_guard::{
     parse_usd_to_micro,
 };
 pub use state::{
-    ActivityEntryDto, AppStateSnapshot, ChatTurnRequest, ChatTurnResponse, CloakConfig,
-    ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord, CreatedAppResponse,
-    DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, ResponseEffort, ScrubPreviewResult,
-    SpendPolicyDto, SpendPolicyPatch, constant_time_eq, generate_app_api_key, hash_api_key,
+    ActivityEntryDto, AppStateSnapshot, CURRENT_WALLET_TERMS_VERSION, ChatTurnRequest,
+    ChatTurnResponse, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
+    CreatedAppResponse, DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, ResponseEffort,
+    ScrubPreviewResult, SpendPolicyDto, SpendPolicyPatch, constant_time_eq, generate_app_api_key,
+    hash_api_key,
 };
 pub use storage::{
     ProcessJobObject, SecretStore, StorageError, append_owner_only_line, default_data_dir,
