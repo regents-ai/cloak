@@ -21,6 +21,7 @@ import {
 import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
+const TrustProofsDialog = lazy(() => import("../components/TrustProofsDialog"));
 
 interface GeneralViewProps {
   state: AppStateSnapshot;
@@ -62,6 +63,8 @@ export function GeneralView({
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
+  const [trustProofsOpen, setTrustProofsOpen] = useState(false);
+  const closeTrustProofs = useCallback(() => setTrustProofsOpen(false), []);
   const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;
@@ -372,6 +375,20 @@ export function GeneralView({
           About
         </h2>
         <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-3">
+          <div>
+            <p className="text-[13.5px] font-medium">Trust &amp; Proofs</p>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Hardware checks, build fingerprint, formal specs, expiry tracking, and receipt verification.
+            </p>
+          </div>
+          <button type="button" className="cloak-btn-secondary" onClick={() => setTrustProofsOpen(true)}>
+            Open…
+          </button>
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
           <p className="text-[13.5px] font-medium">Welcome Tour</p>
           <button type="button" className="cloak-btn-secondary" onClick={onOpenTour}>
             Open Tour…
@@ -393,6 +410,11 @@ export function GeneralView({
       {creditsOpen && (
         <Suspense fallback={<p role="status">Opening Credits…</p>}>
           <CreditsDialog onClose={closeCredits} />
+        </Suspense>
+      )}
+      {trustProofsOpen && (
+        <Suspense fallback={<p role="status">Opening Trust &amp; Proofs…</p>}>
+          <TrustProofsDialog onClose={closeTrustProofs} onAnnounce={onAnnounce} />
         </Suspense>
       )}
     </div>
