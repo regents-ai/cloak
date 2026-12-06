@@ -439,6 +439,26 @@ async function run(exe, proofDir) {
       restart: async () => { await current.close(); current = await launchInstalled(exe); },
     });
     if (toolsError) throw toolsError;
+    // `cloak start` opens a closed Cloak in the tray and returns its answer. Under Local PC only that
+    // answer is a refusal, so nothing else starts.
+    await page().evaluate(() => window.__TAURI_INTERNALS__.invoke("set_security_profile", { profile: "localOnly" }));
+    await current.close();
+    current = undefined;
+    const started = await runProcess(cloak, ["start", "--json"]).catch(error => error);
+    try {
+      assert.equal(started.code, 1, "cloak start was not refused under Local PC only: " + started.stdout);
+      const answer = JSON.parse(started.stdout);
+      assert.equal(answer.refusal, "local_only", "cloak start did not open Cloak and return its refusal: " + started.stdout);
+      const opened = JSON.parse((await runProcess(cloak, ["status", "--json"])).stdout);
+      assert.equal(opened.status.state, "paused", "The Cloak that cloak start opened did not stay open.");
+    } finally {
+      // Cloak was closed before `cloak start`, so every Cloak running now is the one it opened.
+      const running = (await runProcess("tasklist", ["/FI", "IMAGENAME eq regents-cloak.exe", "/FO", "CSV", "/NH"])).stdout;
+      for (const [, pid] of running.matchAll(/^"regents-cloak\.exe","(\d+)"/gm)) {
+        await runProcess("taskkill", ["/PID", pid, "/T", "/F"]);
+      }
+    }
+    record("cloak start opened a closed Cloak in the tray, returned its answer and left it open");
     proof.passed = true;
   } catch (error) {
     proof.error = error.message;

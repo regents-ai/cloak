@@ -4,6 +4,9 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, `cloak start` now opens Cloak in the tray when it is closed, then starts it, as on the Mac.
+- On Windows, the Start and Stop buttons for Tor and the Sealed VM and the `cloak` command now agree on what Cloak is doing, and when Tor or the Sealed VM stops by itself Cloak notices straight away, stops the rest and says why.
+- On Windows, the `cloak` command checks that the Cloak answering belongs to your Windows account before it sends anything.
 - On Windows, a left click on the tray icon opens a small Cloak panel beside it, as on the Mac: what Cloak is doing with **Start Again** beside a stop, **Pause apps**, downloads with **Cancel**, the running model with **Stop**, each pinned app's private cloud switch, the latest requests, and an **Ask Cloak…** box that opens your text in Chat. A right click still opens the menu.
 - Windows **Private Cloud** now says why Tor or the Sealed VM stopped and what to do, shows when the Sealed VM's last startup check passed or failed, and puts **Start Again** beside every stop it can fix, in Private Cloud, Chat and the zkAPI wallet.
 - Windows **Trust & Proofs** lists this run's NEAR sessions.
