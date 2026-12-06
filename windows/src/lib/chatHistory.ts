@@ -14,22 +14,30 @@ import { cloakIpc } from "./ipc";
 /** What a failed turn needs to ask the same question again. */
 export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend" | "attachments">;
 
-/** A file attached to a sent message, as saved: its name, never its text. */
+/** A file or image attached to a sent message, as saved: metadata only, never its text or pixels. */
 export interface SentAttachment {
   id: string;
   name: string;
   /** Only the first part of the file was sent. */
   truncated: boolean;
+  kind?: ChatAttachment["kind"];
+  detail?: string | null;
 }
 
-// Sent files' text, by id, held in memory only and cleared when Cloak closes, as on the Mac.
+// Sent files' text and image payloads, by id, held in memory only and cleared when Cloak closes, as on the Mac.
 const attachmentTexts = new Map<string, ChatAttachment>();
 
-/** Holds a sent file's text in memory and returns what is saved of it. */
+/** Holds a sent file's text/pixels in memory and returns only the metadata saved to history. */
 export function holdAttachment(file: ChatAttachment): SentAttachment {
   const id = crypto.randomUUID();
   attachmentTexts.set(id, file);
-  return { id, name: file.name, truncated: file.truncated };
+  return {
+    id,
+    name: file.name,
+    truncated: file.truncated,
+    kind: file.kind,
+    detail: file.detail ?? null,
+  };
 }
 
 /** A sent file with its text, while Cloak still holds it. */

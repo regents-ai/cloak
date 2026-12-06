@@ -207,6 +207,15 @@ pub fn review_voice_suggestion(
     Ok(note)
 }
 
+#[tauri::command]
+pub fn delete_voice_note(runtime: State<'_, Arc<CloakRuntime>>, id: Uuid) -> Result<()> {
+    let root = &runtime.data_dir;
+    let db = database(root)?;
+    db.execute("DELETE FROM voice_notes WHERE id=?1", [id.to_string()])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) fn system_powershell() -> Result<std::path::PathBuf> {
     #[link(name = "kernel32")]

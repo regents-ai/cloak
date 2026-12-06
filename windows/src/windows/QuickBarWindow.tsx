@@ -12,10 +12,12 @@ import {
   FolderCheck,
   Laptop,
   MessageSquare,
+  Mic,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -27,6 +29,8 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { recordVoice } from "../lib/voiceCapture";
+import { mergeDictation } from "../lib/voiceText";
 import { NEAR_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
 import { AnswerText } from "../components/AnswerText";
@@ -133,11 +137,59 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const [folderCount, setFolderCount] = useState(0);
   /** Search Folders stays on across questions until pressed again, as on the Mac. */
   const [searchFolders, setSearchFolders] = useState(false);
+  /** Local offline dictation state (`QuickPrompt.swift`, plan row 29). */
+  const [dictating, setDictating] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const stopDictationRef = useRef<((keep: boolean) => void) | null>(null);
   // Pieces and results of a turn that was stopped by closing are dropped.
   const currentTurn = useRef<string | null>(null);
 
+  const cancelDictation = () => {
+    stopDictationRef.current?.(false);
+    stopDictationRef.current = null;
+    setDictating(false);
+  };
+
+  const toggleDictation = async () => {
+    if (dictating) {
+      stopDictationRef.current?.(true);
+      stopDictationRef.current = null;
+      setDictating(false);
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const stopper = await recordVoice(
+        (wav) => {
+          setDictating(false);
+          stopDictationRef.current = null;
+          setTranscribing(true);
+          void cloakIpc
+            .transcribeVoiceWav(wav)
+            .then((text) => {
+              if (text.trim()) setInput((prev) => mergeDictation(prev, text));
+              else setNotice("No speech heard. Try again.");
+            })
+            .catch((err) => setError(String(err)))
+            .finally(() => setTranscribing(false));
+        },
+        (err) => {
+          setDictating(false);
+          stopDictationRef.current = null;
+          if (err) setError(err);
+        }
+      );
+      stopDictationRef.current = stopper;
+      setDictating(true);
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
   /** Hides the Quick Bar, stopping its answer and clearing it, as on the Mac (`QuickPrompt.swift:219`). */
   const dismiss = async () => {
+    cancelDictation();
     const running = currentTurn.current;
     currentTurn.current = null;
     if (running !== null) cloakIpc.stopChatTurn(running).catch((err) => setError(String(err)));
@@ -269,6 +321,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
 
   /** Asks the typed text with the clipboard text attached, if any (`QuickPrompt.swift:318`). */
   const ask = async (draft: string, clipboard: string | null) => {
+    cancelDictation();
     const question = composedPrompt(draft, clipboard);
     if (!question || turn !== null || !state) return;
     const id = crypto.randomUUID();
@@ -466,7 +519,13 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
               void handleSubmit();
             }
           }}
-          placeholder="Ask Cloak anything privately…"
+          placeholder={
+            dictating
+              ? "Listening offline on this PC…"
+              : transcribing
+                ? "Transcribing on this PC…"
+                : "Ask Cloak anything privately…"
+          }
           className="cloak-input w-full resize-none"
         />
 
@@ -546,6 +605,31 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={turn !== null || transcribing}
+              aria-pressed={dictating}
+              aria-label={dictating ? "Stop dictating" : "Dictate offline"}
+              title={dictating ? "Stop dictating" : "Dictate offline on this PC"}
+              onClick={() => void toggleDictation()}
+              className="cloak-btn-secondary inline-flex items-center gap-1"
+              style={
+                dictating
+                  ? {
+                      borderColor: "var(--status-red-border)",
+                      background: "var(--status-red-bg)",
+                      color: "var(--status-red)",
+                    }
+                  : undefined
+              }
+            >
+              {dictating ? (
+                <Square aria-hidden="true" className="h-3.5 w-3.5" />
+              ) : (
+                <Mic aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
+              {dictating ? "Stop" : transcribing ? "…" : "Voice"}
+            </button>
             <button
               type="button"
               disabled={!prompt}

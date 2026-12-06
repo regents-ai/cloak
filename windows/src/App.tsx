@@ -40,6 +40,7 @@ import { PrivateCloudView } from "./views/PrivateCloudView";
 import { QuickBarWindow } from "./windows/QuickBarWindow";
 import { TripwireHudWindow } from "./windows/TripwireHudWindow";
 import { WelcomeTour } from "./components/WelcomeTour";
+import { ClipboardGuardToast } from "./components/ClipboardGuardToast";
 import { chatBlockedReason, shortcutFor, type ShortcutRoute } from "./lib/shortcuts";
 
 type NavSection = "chat" | "apps" | "local" | "websites" | "workspaceTools" | "library" | "cloud" | "general";
@@ -554,9 +555,11 @@ function MainShell() {
         {section === "general" && (
           <GeneralView
             state={state}
+            ragFolders={ragFolders}
             launchAtLogin={launchAtLogin}
             saveChatHistory={history.saving}
             historyBusy={history.busy}
+            onStateUpdated={setState}
             onChangeLaunchAtLogin={(v) => {
               setLaunchAtLogin(v);
               announce(v ? "Launch at login enabled" : "Launch at login disabled");
@@ -603,7 +606,13 @@ function MainShell() {
 
         {section === "workspaceTools" && (
           <Suspense fallback={<p role="status">Opening Voice &amp; media…</p>}>
-            <WindowsWorkspaceTools folders={ragFolders} />
+            <WindowsWorkspaceTools
+              folders={ragFolders}
+              onOpenInChat={(text) => {
+                setChatRequest({ kind: "compose", text });
+                setSection("chat");
+              }}
+            />
           </Suspense>
         )}
 
@@ -622,6 +631,7 @@ function MainShell() {
             credentialsStatus={credentialsStatus}
             phase3Status={phase3Status}
             onRefreshState={refreshAll}
+            onStateUpdated={setState}
             onRefreshLocalServers={refreshLocalServers}
             onUpdateRule={handleUpdateRule}
             onSetResponseEffort={handleSetResponseEffort}
@@ -649,15 +659,23 @@ function MainShell() {
         {section === "cloud" && (
           <PrivateCloudView
             state={state}
+            chats={history.chats}
             phase3Status={phase3Status}
+            onStateUpdated={setState}
             onPhase3StatusUpdated={setPhase3Status}
             onCredentialsUpdated={setCredentialsStatus}
             onUpdateRule={handleUpdateRule}
             onOpenGeneral={() => setSection("general")}
+            onOpenChat={(chatId) => {
+              history.select(chatId);
+              setSection("chat");
+            }}
             onAnnounce={announce}
           />
         )}
       </main>
+
+      <ClipboardGuardToast onAnnounce={announce} />
 
       {/* Polite Screen-Reader & Visual Toast Status Region */}
       <div role="status" aria-live="polite" className="fixed bottom-4 left-6 z-40 pointer-events-none">

@@ -491,6 +491,95 @@ impl From<&CoreSpendSnapshot> for SpendSnapshot {
     }
 }
 
+/// Route preference saved on a project profile (`ProjectProfile.RoutePreference`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectRoutePreferenceDto {
+    #[default]
+    KeepCurrent,
+    Local,
+    Near,
+    Venice,
+    Tempo,
+    Zkapi,
+}
+
+impl From<cloak_core::ProjectRoutePreference> for ProjectRoutePreferenceDto {
+    fn from(r: cloak_core::ProjectRoutePreference) -> Self {
+        match r {
+            cloak_core::ProjectRoutePreference::KeepCurrent => Self::KeepCurrent,
+            cloak_core::ProjectRoutePreference::Local => Self::Local,
+            cloak_core::ProjectRoutePreference::Near => Self::Near,
+            cloak_core::ProjectRoutePreference::Venice => Self::Venice,
+            cloak_core::ProjectRoutePreference::Tempo => Self::Tempo,
+            cloak_core::ProjectRoutePreference::Zkapi => Self::Zkapi,
+        }
+    }
+}
+
+impl From<ProjectRoutePreferenceDto> for cloak_core::ProjectRoutePreference {
+    fn from(r: ProjectRoutePreferenceDto) -> Self {
+        match r {
+            ProjectRoutePreferenceDto::KeepCurrent => Self::KeepCurrent,
+            ProjectRoutePreferenceDto::Local => Self::Local,
+            ProjectRoutePreferenceDto::Near => Self::Near,
+            ProjectRoutePreferenceDto::Venice => Self::Venice,
+            ProjectRoutePreferenceDto::Tempo => Self::Tempo,
+            ProjectRoutePreferenceDto::Zkapi => Self::Zkapi,
+        }
+    }
+}
+
+/// Saved project profile DTO (`CloakChat/ProjectProfile.swift`, plan row 25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectProfileDto {
+    pub id: String,
+    pub name: String,
+    pub approved_folders: Vec<String>,
+    pub private_terms: String,
+    pub route: ProjectRoutePreferenceDto,
+    pub door_model_override: String,
+    pub local_notes: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<&cloak_core::ProjectProfile> for ProjectProfileDto {
+    fn from(p: &cloak_core::ProjectProfile) -> Self {
+        Self {
+            id: p.id.to_string(),
+            name: p.name.clone(),
+            approved_folders: p.approved_folders.clone(),
+            private_terms: p.private_terms.clone(),
+            route: p.route.into(),
+            door_model_override: p.door_model_override.clone(),
+            local_notes: p.local_notes.clone(),
+            created_at: p.created_at.to_rfc3339(),
+            updated_at: p.updated_at.to_rfc3339(),
+        }
+    }
+}
+
+/// Input payload for `upsert_project_profile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectProfileInputDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub approved_folders: Vec<String>,
+    #[serde(default)]
+    pub private_terms: String,
+    #[serde(default)]
+    pub route: ProjectRoutePreferenceDto,
+    #[serde(default)]
+    pub door_model_override: String,
+    #[serde(default)]
+    pub local_notes: String,
+}
+
 /// Master application state returned by `get_app_state` and mutating commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -515,6 +604,20 @@ pub struct AppStateSnapshot {
     pub response_effort: ResponseEffort,
     /// The welcome tour has been shown once.
     pub welcomed: bool,
+    /// Saved project profiles and currently active project id (`ProjectProfile.swift`, row 25).
+    pub project_profiles: Vec<ProjectProfileDto>,
+    pub active_project_id: Option<String>,
+    /// Opt-in NEAR AI Gateway trace export (`NearTraces.swift`, row 26).
+    pub near_share_traces: bool,
+    /// Local-only AI context flags (`LocalContext.swift`, rows 57 & 58).
+    pub local_use_memory: bool,
+    pub local_sync_hermes_memory: bool,
+    pub local_share_machine_info: bool,
+    /// Local wallet Terms of Service & Privacy Policy acceptance (`WalletTermsGate.swift`, row 69).
+    pub wallet_terms_accepted: bool,
+    pub wallet_terms_accepted_at: Option<String>,
+    /// zkAPI auto-withdraw preference (`zkAPI`, row 74).
+    pub zkapi_auto_withdraw: bool,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,
@@ -616,6 +719,8 @@ pub struct ConnectedAppDto {
     pub daily_limit_micro_usd: Option<u64>,
     pub monthly_limit_micro_usd: Option<u64>,
     pub per_request_limit_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub created_at: String,
 }
 
@@ -631,6 +736,8 @@ pub struct AppRulesDto {
     pub daily_limit_micro_usd: Option<u64>,
     pub monthly_limit_micro_usd: Option<u64>,
     pub per_request_limit_micro_usd: Option<u64>,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub paused: bool,
 }
 
@@ -672,6 +779,7 @@ impl ConnectedAppDto {
             daily_limit_micro_usd: app.policy.daily_limit_micro_usd,
             monthly_limit_micro_usd: app.policy.monthly_limit_micro_usd,
             per_request_limit_micro_usd: app.policy.per_request_limit_micro_usd,
+            project_id: app.policy.project_id.map(|id| id.to_string()),
             created_at: app.added_at.to_rfc3339(),
         }
     }
@@ -778,15 +886,39 @@ pub enum ChatRole {
     Assistant,
 }
 
-/// A text file attached to a Chat message, read on this PC
-/// (`read_chat_attachment`). Its text goes only to a Local AI chat.
+/// Kind of local attachment read on this PC (`CloakChat/LocalContext.swift`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatAttachmentKind {
+    #[default]
+    Text,
+    Pdf,
+    Document,
+    Image,
+}
+
+/// A local file or image attached to a Chat message, read strictly on this PC
+/// (`read_chat_attachment`). Its contents go only to a Local AI chat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatAttachment {
     pub name: String,
+    #[serde(default)]
     pub text: String,
     /// Only the first part of the file is kept.
+    #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub kind: ChatAttachmentKind,
+    /// Optional human-readable detail (e.g. `"3 pages"`, `"640×480"`, `"DOCX"`).
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// In-memory base64 image payload for Local AI vision models only (never saved to SQLite).
+    #[serde(default)]
+    pub image_data_base64: Option<String>,
+    /// Verified image MIME type (e.g. `"image/png"`).
+    #[serde(default)]
+    pub image_mime_type: Option<String>,
 }
 
 /// An earlier message of the conversation, sent with each new Chat turn.

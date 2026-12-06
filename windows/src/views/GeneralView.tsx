@@ -16,17 +16,23 @@ import {
   SECURITY_PROFILE_META,
   type AppStateSnapshot,
   type FirewallPreset,
+  type RagFolderDto,
   type SecurityProfile,
 } from "../types/cloak";
+import { cloakIpc } from "../lib/ipc";
 import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { LocalMemoryModal } from "../components/LocalMemoryModal";
+import { ProjectsModal } from "../components/ProjectsModal";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
 
 interface GeneralViewProps {
   state: AppStateSnapshot;
+  ragFolders: RagFolderDto[];
   launchAtLogin: boolean;
   saveChatHistory: boolean;
   historyBusy: boolean;
+  onStateUpdated: (next: AppStateSnapshot) => void;
   onChangeLaunchAtLogin: (v: boolean) => void;
   onChangeSaveChatHistory: (v: boolean) => void;
   onChangeLocalVoiceAutoSpeak: (v: boolean) => void;
@@ -44,9 +50,11 @@ interface GeneralViewProps {
 
 export function GeneralView({
   state,
+  ragFolders,
   launchAtLogin,
   saveChatHistory,
   historyBusy,
+  onStateUpdated,
   onChangeLaunchAtLogin,
   onChangeSaveChatHistory,
   onChangeLocalVoiceAutoSpeak,
@@ -61,7 +69,23 @@ export function GeneralView({
   onUpdatesChecked,
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
+  const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
+
+  const updateLocalContext = async (opts: {
+    useMemory?: boolean;
+    syncHermes?: boolean;
+    shareMachineInfo?: boolean;
+  }) => {
+    try {
+      const next = await cloakIpc.setLocalContextSettings(opts);
+      onStateUpdated(next);
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
   const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;
@@ -365,6 +389,100 @@ export function GeneralView({
           />
         </div>
       </section>
+
+      <section aria-labelledby="local-context-heading" className="cloak-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-3">
+          <div>
+            <h2 id="local-context-heading" className="text-[14px] font-semibold">
+              Local Context
+            </h2>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Shared only with Local AI on this PC — never sent to cloud providers.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="cloak-btn-secondary" onClick={() => setMemoryOpen(true)}>
+              Edit Memory…
+            </button>
+            <button type="button" className="cloak-btn-secondary" onClick={() => setProjectsOpen(true)}>
+              Projects…
+            </button>
+          </div>
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <p className="text-[13.5px] font-medium">Active project</p>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {activeProject
+                ? `${activeProject.name} (${activeProject.approvedFolders.length || "All"} folder${activeProject.approvedFolders.length === 1 ? "" : "s"})`
+                : "All folders (Default)"}
+            </p>
+          </div>
+          <button type="button" className="cloak-btn-secondary" onClick={() => setProjectsOpen(true)}>
+            Switch…
+          </button>
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="local-memory-switch" className="text-[13.5px] font-medium block">
+              Local memory (USER.md &amp; MEMORY.md)
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Adds your local profile and notes to Local AI turns.
+            </p>
+          </div>
+          <Switch
+            id="local-memory-switch"
+            label="Local memory"
+            checked={state.localUseMemory}
+            onChange={(useMemory) => void updateLocalContext({ useMemory })}
+          />
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="hermes-sync-switch" className="text-[13.5px] font-medium block">
+              Sync with ~/.hermes
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Mirrors USER.md and MEMORY.md with ~/.hermes/memories on this PC.
+            </p>
+          </div>
+          <Switch
+            id="hermes-sync-switch"
+            label="Sync with ~/.hermes"
+            checked={state.localSyncHermesMemory}
+            onChange={(syncHermes) => void updateLocalContext({ syncHermes })}
+          />
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="pc-info-switch" className="text-[13.5px] font-medium block">
+              Share basic PC info
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Gives Local AI current time, OS, CPU cores, and RAM — never usernames, serials, or IP addresses.
+            </p>
+          </div>
+          <Switch
+            id="pc-info-switch"
+            label="Share basic PC info"
+            checked={state.localShareMachineInfo}
+            onChange={(shareMachineInfo) => void updateLocalContext({ shareMachineInfo })}
+          />
+        </div>
+      </section>
       <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} />
 
       <section aria-labelledby="about-heading" className="cloak-card">
@@ -395,6 +513,21 @@ export function GeneralView({
           <CreditsDialog onClose={closeCredits} />
         </Suspense>
       )}
+
+      <LocalMemoryModal
+        open={memoryOpen}
+        onAnnounce={onAnnounce}
+        onClose={() => setMemoryOpen(false)}
+      />
+
+      <ProjectsModal
+        open={projectsOpen}
+        state={state}
+        ragFolders={ragFolders}
+        onStateUpdated={onStateUpdated}
+        onAnnounce={onAnnounce}
+        onClose={() => setProjectsOpen(false)}
+      />
     </div>
   );
 }

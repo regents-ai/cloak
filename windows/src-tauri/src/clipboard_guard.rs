@@ -1,0 +1,179 @@
+//! Local-only Clipboard Secret Guard (`ClipboardSecretGuard.swift`, plan row 34).
+//!
+//! When opted in (`firewall_snapshot.clipboard_secret_guard`), polls the local
+//! clipboard every 1,200 ms, ignores text under 12 bytes or over 256 KB, runs
+//! `PrivacyShield::detect_secrets`, never logs or stores the secret text, and
+//! emits `cloak://clipboard-secret-detected` so the UI offers 1-click Scrub or Clear.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cloak_core::PrivacyShield;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+use crate::{AppError, CloakRuntime};
+
+pub const EVENT_CLIPBOARD_SECRET: &str = "cloak://clipboard-secret-detected";
+const MIN_CLIPBOARD_BYTES: usize = 12;
+const MAX_CLIPBOARD_BYTES: usize = 262_144;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardSecretAlertDto {
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardScrubResultDto {
+    pub scrubbed_count: usize,
+}
+
+#[derive(Default)]
+pub struct ClipboardGuardState {
+    last_hash: Mutex<Option<[u8; 32]>>,
+}
+
+impl ClipboardGuardState {
+    fn hash_text(text: &str) -> [u8; 32] {
+        let digest = Sha256::digest(text.as_bytes());
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        out
+    }
+
+    pub fn mark_seen(&self, text: &str) {
+        if let Ok(mut guard) = self.last_hash.lock() {
+            *guard = Some(Self::hash_text(text));
+        }
+    }
+
+    pub fn clear_seen(&self) {
+        if let Ok(mut guard) = self.last_hash.lock() {
+            *guard = None;
+        }
+    }
+
+    fn is_new(&self, text: &str) -> bool {
+        let hash = Self::hash_text(text);
+        if let Ok(mut guard) = self.last_hash.lock() {
+            if *guard == Some(hash) {
+                return false;
+            }
+            *guard = Some(hash);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Detects secret kinds in clipboard text following Mac's exact 12 B – 256 KB bounds.
+pub fn detect_clipboard_secret_kinds(text: &str) -> Vec<String> {
+    let len = text.len();
+    if !(MIN_CLIPBOARD_BYTES..=MAX_CLIPBOARD_BYTES).contains(&len) {
+        return Vec::new();
+    }
+    let mut kinds: Vec<String> = PrivacyShield::detect_secrets(text)
+        .into_iter()
+        .map(|f| f.kind)
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds
+}
+
+/// Spawns the background clipboard watcher tied to `CloakRuntime`.
+/// Snapshots the clipboard when first enabled so it never triggers retroactively.
+pub fn spawn_clipboard_secret_guard(
+    app: AppHandle,
+    runtime: Arc<CloakRuntime>,
+    guard_state: Arc<ClipboardGuardState>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut was_enabled = false;
+        let mut interval = tokio::time::interval(Duration::from_millis(1_200));
+        loop {
+            interval.tick().await;
+            let enabled = runtime.door_state.config().firewall_snapshot.clipboard_secret_guard;
+            if !enabled {
+                if was_enabled {
+                    guard_state.clear_seen();
+                    was_enabled = false;
+                }
+                continue;
+            }
+            let Ok(text) = app.clipboard().read_text() else {
+                was_enabled = true;
+                continue;
+            };
+            if !was_enabled {
+                // Snapshot existing clipboard without firing retroactively (`ClipboardSecretGuard.swift:100`).
+                guard_state.mark_seen(&text);
+                was_enabled = true;
+                continue;
+            }
+            if !guard_state.is_new(&text) {
+                continue;
+            }
+            let kinds = detect_clipboard_secret_kinds(&text);
+            if !kinds.is_empty() {
+                let _ = app.emit(EVENT_CLIPBOARD_SECRET, ClipboardSecretAlertDto { kinds });
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn scrub_clipboard_secrets(
+    app: AppHandle,
+    guard_state: State<'_, Arc<ClipboardGuardState>>,
+) -> Result<ClipboardScrubResultDto, AppError> {
+    let text = app
+        .clipboard()
+        .read_text()
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    let (scrubbed, scrubbed_count) = PrivacyShield::scrub_secrets(&text);
+    if scrubbed_count > 0 {
+        guard_state.mark_seen(&scrubbed);
+        app.clipboard()
+            .write_text(scrubbed)
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+    }
+    Ok(ClipboardScrubResultDto { scrubbed_count })
+}
+
+#[tauri::command]
+pub async fn clear_clipboard(
+    app: AppHandle,
+    guard_state: State<'_, Arc<ClipboardGuardState>>,
+) -> Result<(), AppError> {
+    guard_state.mark_seen("");
+    app.clipboard()
+        .clear()
+        .map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_clipboard_length_bounds_and_detects_api_keys() {
+        assert!(detect_clipboard_secret_kinds("short").is_empty());
+        let huge = "a".repeat(MAX_CLIPBOARD_BYTES + 1);
+        assert!(detect_clipboard_secret_kinds(&huge).is_empty());
+
+        let token = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let kinds = detect_clipboard_secret_kinds(&token);
+        assert!(!kinds.is_empty());
+
+        let state = ClipboardGuardState::default();
+        state.mark_seen(&token);
+        assert!(!state.is_new(&token));
+        assert!(state.is_new("different text value"));
+    }
+}

@@ -12,6 +12,7 @@ import {
   Lock,
   Play,
   Plus,
+  QrCode,
   RefreshCw,
   ShieldCheck,
   Slash,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   VAULT_WALLET_KIND_META,
+  formatMicroUsd,
   formatRelativeTime,
   type AppStateSnapshot,
   type ChainBalanceSummaryDto,
@@ -35,7 +37,9 @@ import {
   type VaultWalletDto,
   type VaultWalletKind,
   type VeniceConnectionCheckDto,
+  type VeniceCreditBalanceDto,
 } from "../types/cloak";
+import type { Chat } from "../lib/chatHistory";
 import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
 import { NEAR_CATALOG, NEAR_DEFAULT_MODEL } from "../lib/models";
 import {
@@ -46,24 +50,39 @@ import {
   Switch,
 } from "../components/Controls";
 import { BridgeModal } from "../components/BridgeModal";
+import { NearTracesModal } from "../components/NearTracesModal";
+import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTermsGate";
+import {
+  ArcTransfersModal,
+  PrivateKeyRevealModal,
+  VeniceTopUpModal,
+  WalletQrModal,
+  ZkApiFundsSection,
+} from "../components/FundsModals";
 
 interface PrivateCloudViewProps {
   state: AppStateSnapshot;
+  chats: Chat[];
   phase3Status: Phase3RuntimeStatusDto | null;
+  onStateUpdated: (next: AppStateSnapshot) => void;
   onPhase3StatusUpdated: (next: Phase3RuntimeStatusDto) => void;
   onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onOpenGeneral: () => void;
+  onOpenChat: (chatId: string) => void;
   onAnnounce: (msg: string) => void;
 }
 
 export function PrivateCloudView({
   state,
+  chats,
   phase3Status,
+  onStateUpdated,
   onPhase3StatusUpdated,
   onCredentialsUpdated,
   onUpdateRule,
   onOpenGeneral,
+  onOpenChat,
   onAnnounce,
 }: PrivateCloudViewProps) {
   const [openAdvanced, setOpenAdvanced] = useState<Record<string, boolean>>({});
@@ -72,6 +91,15 @@ export function PrivateCloudView({
   const [balances, setBalances] = useState<ChainBalanceSummaryDto | null>(null);
   const [refreshingBalances, setRefreshingBalances] = useState(false);
   const [showBridgeModal, setShowBridgeModal] = useState(false);
+  const [showArcModal, setShowArcModal] = useState(false);
+  const [showTracesModal, setShowTracesModal] = useState(false);
+  const [showTermsModal, setShowTermsModal] = useState(false);
+  const [qrTarget, setQrTarget] = useState<{ title: string; address: string; assetHint: string } | null>(null);
+  const [revealKeyWallet, setRevealKeyWallet] = useState<VaultWalletDto | null>(null);
+  const [veniceCredit, setVeniceCredit] = useState<VeniceCreditBalanceDto | null>(null);
+  const [showVeniceTopUp, setShowVeniceTopUp] = useState(false);
+  const [boundlessBusy, setBoundlessBusy] = useState(false);
+  const [boundlessNote, setBoundlessNote] = useState<string | null>(null);
 
   // Phase 3 Tor + Hyper-V controls
   const [torBusy, setTorBusy] = useState(false);
@@ -121,36 +149,48 @@ export function PrivateCloudView({
 
   const fw = state.firewallSnapshot;
   const profile = state.securityProfile;
+  const termsAccepted = state.walletTermsAccepted;
 
   const refreshBalances = useCallback(async () => {
+    if (!termsAccepted) return;
     setRefreshingBalances(true);
     try {
-      const next = await cloakIpc.getWalletBalances();
+      const [next, vCredit] = await Promise.all([
+        cloakIpc.getWalletBalances(),
+        profile === "privateCloud"
+          ? cloakIpc.getVeniceCreditBalance().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setBalances(next);
+      if (vCredit) setVeniceCredit(vCredit);
     } catch {
       // Fail gracefully if backend isn't ready yet
     } finally {
       setRefreshingBalances(false);
     }
-  }, []);
+  }, [termsAccepted, profile]);
 
   const refreshCloudState = useCallback(async () => {
-    const [status, list, bal, p3] = await Promise.all([
+    const [status, list, bal, vCredit, p3] = await Promise.all([
       cloakIpc.getProviderCredentialsStatus(),
       cloakIpc.listVaultWallets(),
-      cloakIpc.getWalletBalances().catch(() => null),
+      termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null),
+      termsAccepted && profile === "privateCloud"
+        ? cloakIpc.getVeniceCreditBalance().catch(() => null)
+        : Promise.resolve(null),
       cloakIpc.getPhase3RuntimeStatus().catch(() => null),
     ]);
     setCreds(status);
     onCredentialsUpdated(status);
     setWallets(list);
     if (bal) setBalances(bal);
+    if (vCredit) setVeniceCredit(vCredit);
     if (p3) onPhase3StatusUpdated(p3);
-  }, [onCredentialsUpdated, onPhase3StatusUpdated]);
+  }, [onCredentialsUpdated, onPhase3StatusUpdated, termsAccepted, profile]);
 
   useEffect(() => {
     void refreshCloudState();
-  }, [refreshCloudState, profile]);
+  }, [refreshCloudState, profile, termsAccepted]);
 
   const toggleAdv = (id: string) =>
     setOpenAdvanced((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -471,8 +511,17 @@ export function PrivateCloudView({
 
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
-      <header className="space-y-1">
+      <header className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-[22px] font-semibold tracking-tight">Private Cloud</h1>
+        {termsAccepted && (
+          <button
+            type="button"
+            onClick={() => setShowTermsModal(true)}
+            className="cloak-btn-secondary text-[12px]"
+          >
+            Terms &amp; Privacy
+          </button>
+        )}
       </header>
 
       {profile === "localOnly" && (
@@ -510,9 +559,18 @@ export function PrivateCloudView({
       )}
 
       {/* ================================================================
-          0. macOS v0.6.4 1:1 Per-Chain Wallet Balances Card
+          0. Wallet Terms Gate & macOS v0.6.4 Per-Chain Wallet Balances Card
          ================================================================ */}
-      {profile !== "localOnly" && (
+      {profile !== "localOnly" && !termsAccepted && (
+        <WalletTermsGateCard
+          onAccepted={(next) => {
+            onStateUpdated(next);
+          }}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {profile !== "localOnly" && termsAccepted && (
         <section aria-label="Wallet balances by chain" className="cloak-card p-5 space-y-3">
           <div className="flex flex-wrap items-baseline justify-between gap-3">
             <div className="flex flex-wrap items-baseline gap-2">
@@ -529,16 +587,25 @@ export function PrivateCloudView({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {profile === "privateCloud" && (
-                <button
-                  type="button"
-                  onClick={() => setShowBridgeModal(true)}
-                  className="cloak-btn-primary inline-flex items-center gap-1.5"
-                >
-                  <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
-                  Bridge to other chains…
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowBridgeModal(true)}
+                    className="cloak-btn-primary inline-flex items-center gap-1.5"
+                  >
+                    <ArrowLeftRight aria-hidden="true" className="h-3.5 w-3.5" />
+                    Bridge…
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowArcModal(true)}
+                    className="cloak-btn-secondary"
+                  >
+                    Arc &amp; Gateway…
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -759,18 +826,27 @@ export function PrivateCloudView({
               ))}
             </select>
           </div>
-          <button
-            type="button"
-            disabled={verifyingNear || profile !== "privateCloud"}
-            onClick={() => void handleVerifyNearTee()}
-            className="cloak-btn-secondary inline-flex items-center gap-1.5"
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 ${verifyingNear ? "animate-spin" : ""}`}
-            />
-            {verifyingNear ? "Verifying…" : "Verify Now"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowTracesModal(true)}
+              className="cloak-btn-secondary"
+            >
+              Traces &amp; Usage…
+            </button>
+            <button
+              type="button"
+              disabled={verifyingNear || profile !== "privateCloud"}
+              onClick={() => void handleVerifyNearTee()}
+              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 ${verifyingNear ? "animate-spin" : ""}`}
+              />
+              {verifyingNear ? "Verifying…" : "Verify Now"}
+            </button>
+          </div>
         </div>
 
         {nearError && (
@@ -915,6 +991,36 @@ export function PrivateCloudView({
             </button>
           </div>
         </form>
+
+        {termsAccepted && profile === "privateCloud" && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[12px]"
+            style={{ borderTop: "1px solid var(--border-hairline)" }}
+          >
+            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+              <span style={{ color: "var(--text-secondary)" }}>Venice credit:</span>
+              <span className="font-semibold">
+                {veniceCredit?.walletCreditUsd !== null && veniceCredit?.walletCreditUsd !== undefined
+                  ? `$${veniceCredit.walletCreditUsd.toFixed(2)}`
+                  : veniceCredit?.apiKeyUsd !== null && veniceCredit?.apiKeyUsd !== undefined
+                    ? `$${veniceCredit.apiKeyUsd.toFixed(2)}`
+                    : "—"}
+              </span>
+              {veniceCredit?.walletBaseUsdcMicro !== null && veniceCredit?.walletBaseUsdcMicro !== undefined && (
+                <span style={{ color: "var(--text-muted)" }}>
+                  · Base USDC: {formatMicroUsd(veniceCredit.walletBaseUsdcMicro)}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowVeniceTopUp(true)}
+              className="cloak-btn-secondary"
+            >
+              Top Up…
+            </button>
+          </div>
+        )}
 
         {veniceError && (
           <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
@@ -1192,6 +1298,18 @@ export function PrivateCloudView({
             </p>
           )}
         </div>
+
+        {termsAccepted && profile !== "localOnly" && (
+          <ZkApiFundsSection
+            ethAddress={balances?.chains.find((c) => c.id === "ethereum")?.address ?? null}
+            vmRunning={phase3Status?.vmState === "running"}
+            autoWithdraw={state.zkapiAutoWithdraw}
+            onStateUpdated={onStateUpdated}
+            onBalancesChanged={refreshBalances}
+            onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })}
+            onAnnounce={onAnnounce}
+          />
+        )}
       </ProviderCard>
 
       {/* ================================================================
@@ -1232,7 +1350,70 @@ export function PrivateCloudView({
             />
           </div>
         }
-      />
+      >
+        {termsAccepted && profile === "privateCloud" && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                Close an open Tempo deposit channel to return unspent USDC.e to your Tempo wallet.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={boundlessBusy}
+                  onClick={async () => {
+                    setBoundlessBusy(true);
+                    setBoundlessNote(null);
+                    try {
+                      await cloakIpc.closeBoundlessChannel({}, "");
+                      await refreshBalances();
+                      setBoundlessNote("Channel close submitted.");
+                      onAnnounce("Boundless channel close submitted");
+                    } catch (err) {
+                      setBoundlessNote(String(err));
+                    } finally {
+                      setBoundlessBusy(false);
+                    }
+                  }}
+                  className="cloak-btn-secondary"
+                >
+                  Close Channel
+                </button>
+                <button
+                  type="button"
+                  disabled={boundlessBusy}
+                  onClick={async () => {
+                    setBoundlessBusy(true);
+                    setBoundlessNote(null);
+                    try {
+                      const receipt = await cloakIpc.withdrawBoundlessChannel({});
+                      await refreshBalances();
+                      setBoundlessNote(
+                        receipt.txHash
+                          ? `Withdrawal submitted (${receipt.txHash.slice(0, 12)}…).`
+                          : "Withdrawal submitted."
+                      );
+                      onAnnounce("Boundless withdrawal submitted");
+                    } catch (err) {
+                      setBoundlessNote(String(err));
+                    } finally {
+                      setBoundlessBusy(false);
+                    }
+                  }}
+                  className="cloak-btn-secondary"
+                >
+                  Withdraw
+                </button>
+              </div>
+            </div>
+            {boundlessNote && (
+              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                {boundlessNote}
+              </p>
+            )}
+          </div>
+        )}
+      </ProviderCard>
 
       {/* ================================================================
           5. Wallets and backup
@@ -1340,10 +1521,20 @@ export function PrivateCloudView({
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {formatRelativeTime(w.createdAt)}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setQrTarget({ title: w.label, address: w.address, assetHint: meta.rail })}
+                      aria-label={`Show QR code for ${w.label}`}
+                      title="Show QR code"
+                      className="cloak-btn-secondary inline-flex items-center gap-1"
+                    >
+                      <QrCode aria-hidden="true" className="h-3.5 w-3.5" />
+                      QR
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleCopyAddress(w)}
@@ -1358,10 +1549,20 @@ export function PrivateCloudView({
                       ) : (
                         <>
                           <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                          Copy address
+                          Copy
                         </>
                       )}
                     </button>
+                    {termsAccepted && (
+                      <button
+                        type="button"
+                        onClick={() => setRevealKeyWallet(w)}
+                        aria-label={`Export private key for ${w.label}`}
+                        className="cloak-btn-secondary"
+                      >
+                        Export Key…
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1380,6 +1581,50 @@ export function PrivateCloudView({
         onClose={() => setShowBridgeModal(false)}
         onBalancesChanged={refreshBalances}
         onAnnounce={onAnnounce}
+      />
+
+      <ArcTransfersModal
+        open={showArcModal}
+        onBalancesChanged={refreshBalances}
+        onAnnounce={onAnnounce}
+        onClose={() => setShowArcModal(false)}
+      />
+
+      <VeniceTopUpModal
+        open={showVeniceTopUp}
+        credit={veniceCredit}
+        onRefresh={refreshBalances}
+        onAnnounce={onAnnounce}
+        onClose={() => setShowVeniceTopUp(false)}
+      />
+
+      <NearTracesModal
+        open={showTracesModal}
+        chats={chats}
+        onOpenChat={onOpenChat}
+        onAnnounce={onAnnounce}
+        onClose={() => setShowTracesModal(false)}
+      />
+
+      <WalletTermsModal
+        open={showTermsModal}
+        acceptedAt={state.walletTermsAcceptedAt}
+        onClose={() => setShowTermsModal(false)}
+      />
+
+      <WalletQrModal
+        open={qrTarget !== null}
+        title={qrTarget?.title ?? ""}
+        address={qrTarget?.address ?? ""}
+        assetHint={qrTarget?.assetHint ?? ""}
+        onAnnounce={onAnnounce}
+        onClose={() => setQrTarget(null)}
+      />
+
+      <PrivateKeyRevealModal
+        wallet={revealKeyWallet}
+        onAnnounce={onAnnounce}
+        onClose={() => setRevealKeyWallet(null)}
       />
 
       <Modal

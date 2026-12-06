@@ -5,6 +5,8 @@ import type {
   ActivityEntryDto,
   AppRulesDto,
   AppStateSnapshot,
+  ArcTransferReceipt,
+  BoundlessWithdrawReceipt,
   BridgeExecuteRequestDto,
   BridgeQuoteDto,
   BridgeQuoteRequestDto,
@@ -15,9 +17,17 @@ import type {
   ChatTurnRequest,
   ChatTurnResponse,
   ChatTurnReview,
+  CircleGatewayDepositReceipt,
+  CircleGatewayEstimate,
+  CircleGatewayStatus,
+  CircleGatewayTransferReceipt,
+  ClipboardScrubResultDto,
+  ClipboardSecretAlertDto,
   ConnectedAppDto,
+  CrashNoticeDto,
   CreatedAppResponse,
   DetectedCodingTool,
+  DiagnosticReportDto,
   DiscoveredLocalServerDto,
   DoorConnectionCheck,
   DoorRoute,
@@ -27,16 +37,23 @@ import type {
   FirewallSettingsSnapshot,
   GgufCatalogSnapshotDto,
   GgufModelStatusDto,
+  LocalMemorySnapshotDto,
   ManagedLlamaStatusDto,
   ModelDownloadProgressEvent,
   NearAttestationResultDto,
   NearSignature,
+  NearTraceFileDto,
+  NearTraceTurnInput,
+  NearTracesSnapshotDto,
   Phase3RuntimeStatusDto,
+  ProjectProfileDto,
+  ProjectProfileInputDto,
   ProviderCredentialsStatusDto,
   RagCitationDto,
   RagFolderDto,
   RagHitDto,
   ResponseEffort,
+  RevealedPrivateKeyDto,
   ScrubPreviewResult,
   SecurityProfile,
   SentRequest,
@@ -49,7 +66,10 @@ import type {
   VaultWalletDto,
   VaultWalletKind,
   VeniceConnectionCheckDto,
+  VeniceCreditBalanceDto,
+  VeniceTopUpReceipt,
   WireOutcome,
+  ZkApiWalletStatusDto,
 } from "../types/cloak";
 import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
@@ -62,6 +82,7 @@ export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
 export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
 export const EVENT_OPEN_SCREEN = "cloak://open-screen";
 export const EVENT_TOR_CHANGED = "cloak://tor-changed";
+export const EVENT_CLIPBOARD_SECRET = "cloak://clipboard-secret-detected";
 
 /** Where a tray item takes the main window. */
 export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
@@ -127,7 +148,23 @@ const PREVIEW_ATTACHMENT_PATH = "C:\\Users\\Preview\\Documents\\meeting-notes.md
 /** Files picked to attach to a Chat message; none when the picker is cancelled. */
 export async function pickAttachmentFiles(): Promise<string[]> {
   if (!isTauriRuntime()) return [PREVIEW_ATTACHMENT_PATH];
-  const selected = await open({ directory: false, multiple: true, title: "Attach files" });
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title: "Attach files or photos",
+    filters: [
+      {
+        name: "Supported files & photos",
+        extensions: [
+          "txt", "md", "markdown", "json", "yaml", "yml", "toml", "csv", "log", "xml",
+          "rs", "ts", "tsx", "js", "jsx", "py", "swift", "go", "java", "c", "cpp", "h",
+          "pdf", "docx", "odt", "rtf",
+          "png", "jpg", "jpeg", "webp", "gif", "bmp",
+        ],
+      },
+      { name: "All files", extensions: ["*"] },
+    ],
+  });
   if (typeof selected === "string") return [selected];
   return selected ?? [];
 }
@@ -462,6 +499,11 @@ class BrowserMockBackend {
   private downloadListeners = new Set<(ev: ModelDownloadProgressEvent) => void>();
   private outgoingListeners = new Set<(sent: SentRequest) => void>();
   private composeListeners = new Set<(text: string) => void>();
+  private clipboardListeners = new Set<(alert: ClipboardSecretAlertDto) => void>();
+  private exportedTraces = new Map<string, NearTraceFileDto>();
+  private localUserMd = "";
+  private localMemoryMd = "";
+  private veniceCreditUsd = 4.85;
   /** Chat turns being answered, by turn id. */
   private chatStops = new Map<string, AbortController>();
   // Saved chats live in this page's memory only.
@@ -503,6 +545,15 @@ class BrowserMockBackend {
       localVoiceAutoSpeak: false,
       responseEffort: "medium",
       welcomed: false,
+      projectProfiles: [],
+      activeProjectId: null,
+      nearShareTraces: false,
+      localUseMemory: false,
+      localSyncHermesMemory: false,
+      localShareMachineInfo: false,
+      walletTermsAccepted: false,
+      walletTermsAcceptedAt: null,
+      zkapiAutoWithdraw: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -909,18 +960,55 @@ class BrowserMockBackend {
     return () => this.composeListeners.delete(cb);
   }
 
+  subscribeClipboardSecret(cb: (alert: ClipboardSecretAlertDto) => void): UnlistenFn {
+    this.clipboardListeners.add(cb);
+    return () => this.clipboardListeners.delete(cb);
+  }
+
   openChatWithDraft(text: string): void {
     this.composeListeners.forEach((cb) => cb(text));
   }
 
-  /** Sample notes standing in for a text file read on this PC. */
+  /** Sample notes or photo standing in for a file read on this PC. */
   async readChatAttachment(path: string): Promise<ChatAttachment> {
     await new Promise((resolve) => setTimeout(resolve, 150));
     const name = path.split(/[\\/]/).pop() ?? path;
+    const ext = name.split(".").pop()?.toLowerCase() ?? "";
+    if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+      return {
+        name,
+        text: "",
+        truncated: false,
+        kind: "image",
+        detail: "1×1",
+        imageDataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        imageMimeType: "image/png",
+      };
+    }
+    if (ext === "pdf") {
+      return {
+        name,
+        text: "--- Page 1 of 1 ---\nSample PDF text extracted locally on this PC.",
+        truncated: false,
+        kind: "pdf",
+        detail: "1 page",
+      };
+    }
+    if (["docx", "odt", "rtf"].includes(ext)) {
+      return {
+        name,
+        text: "Sample document text extracted locally on this PC.",
+        truncated: false,
+        kind: "document",
+        detail: ext.toUpperCase(),
+      };
+    }
     return {
       name,
       text: "Meeting notes\n\n- Ship the Windows build on Friday.\n- Ask Dana for the signing certificate.\n- Budget review moves to next week.",
       truncated: false,
+      kind: "text",
+      detail: null,
     };
   }
 
@@ -1242,6 +1330,7 @@ class BrowserMockBackend {
     app.dailyLimitMicroUsd = rules.dailyLimitMicroUsd;
     app.monthlyLimitMicroUsd = rules.monthlyLimitMicroUsd;
     app.perRequestLimitMicroUsd = rules.perRequestLimitMicroUsd;
+    app.projectId = rules.projectId ?? null;
     app.paused = rules.paused;
     const wanted = app.route ?? this.state.defaultRoute;
     app.effectiveRoute =
@@ -1270,6 +1359,7 @@ class BrowserMockBackend {
       dailyLimitMicroUsd: null,
       monthlyLimitMicroUsd: null,
       perRequestLimitMicroUsd: null,
+      projectId: null,
       createdAt: new Date().toISOString(),
     };
   }
@@ -1279,7 +1369,7 @@ class BrowserMockBackend {
   }
 
   scrubPreview(text: string, maskEntities: boolean): ScrubPreviewResult {
-    return browserScrub(text, maskEntities, this.state.privateWords);
+    return browserScrub(text, maskEntities, this.effectivePrivateWords());
   }
 
   readChats(): SavedChats {
@@ -1335,7 +1425,7 @@ class BrowserMockBackend {
     return browserScrub(
       [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
       this.state.firewallSnapshot.maskEntities,
-      this.state.privateWords,
+      this.effectivePrivateWords(),
     );
   }
 
@@ -1355,7 +1445,7 @@ class BrowserMockBackend {
     const sent = this.sentRequestFor(request, scrub);
     const earlier = request.history.map((m) => ({
       role: m.role,
-      content: browserScrub(m.content, this.state.firewallSnapshot.maskEntities, this.state.privateWords).scrubbed,
+      content: browserScrub(m.content, this.state.firewallSnapshot.maskEntities, this.effectivePrivateWords()).scrubbed,
     }));
     const fingerprint = JSON.stringify([sent.route, sent.viaTor, sent.model, sent.message, earlier]);
     return { state: "ready", request: sent, earlier, fingerprint };
@@ -2324,6 +2414,248 @@ class BrowserMockBackend {
     };
     this.tripwireListeners.forEach((cb) => cb(prompt));
   }
+
+  // Parity browser stand-in methods (Projects, NEAR Traces, Clipboard Guard, Local Memory, Diagnostics, Funds)
+  private effectivePrivateWords(): string {
+    const active = this.state.projectProfiles.find((p) => p.id === this.state.activeProjectId);
+    return [this.state.privateWords.trim(), active?.privateTerms.trim() ?? ""]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  upsertProjectProfile(input: ProjectProfileInputDto): AppStateSnapshot {
+    const name = input.name.trim();
+    if (!name) throw new Error("Project name cannot be empty.");
+    const now = new Date().toISOString();
+    const id = input.id?.trim() || crypto.randomUUID();
+    const existing = this.state.projectProfiles.find((p) => p.id === id);
+    const next: ProjectProfileDto = {
+      id,
+      name,
+      approvedFolders: [...new Set(input.approvedFolders.map((f) => f.trim()).filter(Boolean))],
+      privateTerms: input.privateTerms.trim(),
+      route: input.route,
+      doorModelOverride: input.doorModelOverride.trim(),
+      localNotes: input.localNotes.slice(0, 1500),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (existing) {
+      this.state.projectProfiles = this.state.projectProfiles.map((p) => (p.id === id ? next : p));
+    } else {
+      this.state.projectProfiles = [...this.state.projectProfiles, next];
+    }
+    return this.recompute();
+  }
+
+  deleteProjectProfile(projectId: string): AppStateSnapshot {
+    this.state.projectProfiles = this.state.projectProfiles.filter((p) => p.id !== projectId);
+    if (this.state.activeProjectId === projectId) this.state.activeProjectId = null;
+    this.apps.forEach((a) => {
+      if (a.projectId === projectId) a.projectId = null;
+    });
+    return this.recompute();
+  }
+
+  setActiveProjectProfile(projectId: string | null): AppStateSnapshot {
+    this.state.activeProjectId = projectId;
+    return this.recompute();
+  }
+
+  listNearTraces(): NearTracesSnapshotDto {
+    return {
+      shareTraces: this.state.nearShareTraces,
+      tracesDir: "C:\\Users\\Preview\\AppData\\Local\\RegentsCloak\\Traces",
+      exported: [...this.exportedTraces.values()],
+    };
+  }
+
+  exportNearTrace(chatId: string, _model: string, _createdMs: number, turns: NearTraceTurnInput[]): NearTracesSnapshotDto {
+    const eligible = turns.filter((t) => t.sent.trim() && t.answer.trim());
+    if (eligible.length === 0) throw new Error("Wait for at least one reply before exporting this chat.");
+    const bytes = new TextEncoder().encode(JSON.stringify(eligible)).length + 120;
+    this.exportedTraces.set(chatId, {
+      chatId,
+      turnCount: eligible.length,
+      bytes,
+      exportedAt: new Date().toISOString(),
+    });
+    if (!this.state.nearShareTraces) {
+      this.state.nearShareTraces = true;
+      this.recompute();
+    }
+    return this.listNearTraces();
+  }
+
+  removeNearTrace(chatId: string): NearTracesSnapshotDto {
+    this.exportedTraces.delete(chatId);
+    return this.listNearTraces();
+  }
+
+  setNearShareTraces(enabled: boolean, deleteFiles: boolean): NearTracesSnapshotDto {
+    this.state.nearShareTraces = enabled;
+    if (!enabled && deleteFiles) this.exportedTraces.clear();
+    this.recompute();
+    return this.listNearTraces();
+  }
+
+  scrubClipboardSecrets(): ClipboardScrubResultDto {
+    return { scrubbedCount: 1 };
+  }
+
+  readLocalMemory(): LocalMemorySnapshotDto {
+    return {
+      userMd: this.localUserMd,
+      memoryMd: this.localMemoryMd,
+      userLimit: 1375,
+      memoryLimit: 2200,
+      hasHermesMemories: true,
+      memoriesDir: "C:\\Users\\Preview\\AppData\\Local\\RegentsCloak\\memories",
+      useMemory: this.state.localUseMemory,
+      syncHermes: this.state.localSyncHermesMemory,
+      shareMachineInfo: this.state.localShareMachineInfo,
+    };
+  }
+
+  saveLocalMemory(userMd: string, memoryMd: string): LocalMemorySnapshotDto {
+    this.localUserMd = userMd.slice(0, 1375);
+    this.localMemoryMd = memoryMd.slice(0, 2200);
+    return this.readLocalMemory();
+  }
+
+  importHermesMemory(): LocalMemorySnapshotDto {
+    this.localUserMd = "Role: Windows developer testing Regents Cloak.\nPreferences: concise answers.";
+    this.localMemoryMd = "Current project: Cloak Windows parity verification.";
+    return this.readLocalMemory();
+  }
+
+  setLocalContextSettings(opts: { useMemory?: boolean; syncHermes?: boolean; shareMachineInfo?: boolean }): AppStateSnapshot {
+    if (opts.useMemory !== undefined) this.state.localUseMemory = opts.useMemory;
+    if (opts.syncHermes !== undefined) this.state.localSyncHermesMemory = opts.syncHermes;
+    if (opts.shareMachineInfo !== undefined) this.state.localShareMachineInfo = opts.shareMachineInfo;
+    return this.recompute();
+  }
+
+  checkLatestCrash(): CrashNoticeDto | null {
+    return null;
+  }
+
+  generateDiagnosticReport(): DiagnosticReportDto {
+    const now = new Date().toISOString();
+    return {
+      generatedAt: now,
+      hasCrash: false,
+      text: [
+        "=== Regents Cloak Diagnostic Report ===",
+        `Generated: ${now}`,
+        "Telemetry: none (local user-initiated export)",
+        "",
+        "[System & App]",
+        "Release: 0.6.11 (Browser Stand-in Preview)",
+        `Door: running on 127.0.0.1:${this.state.doorPort}`,
+        `Security Profile: ${this.state.securityProfile}`,
+        `Firewall Level: ${this.state.firewallLevel}`,
+      ].join("\n"),
+    };
+  }
+
+  readLicenseNotices(): string {
+    return "# Regents Cloak License\n\nApache-2.0 / MIT (see LICENSE and THIRD_PARTY_NOTICES.md in the Regents Cloak bundle).";
+  }
+
+  acceptWalletTerms(): AppStateSnapshot {
+    this.state.walletTermsAccepted = true;
+    this.state.walletTermsAcceptedAt = new Date().toISOString();
+    return this.recompute();
+  }
+
+  revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    const wallet = this.vaultWallets.find((w) => w.id === walletId);
+    if (!wallet) throw new Error("Wallet not found.");
+    return {
+      walletId: wallet.id,
+      address: wallet.address,
+      privateKeyHex: "0x1111111111111111111111111111111111111111111111111111111111111111",
+    };
+  }
+
+  setZkapiAutoWithdraw(enabled: boolean): AppStateSnapshot {
+    this.state.zkapiAutoWithdraw = enabled;
+    return this.recompute();
+  }
+
+  getZkapiWalletStatus(): ZkApiWalletStatusDto {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    const running = this.phase3Status.vmState === "running";
+    return {
+      vmRunning: running,
+      hasNote: running,
+      noteId: running ? 42 : null,
+      noteStatus: running ? "active" : null,
+      expiryTs: running ? Math.floor(Date.now() / 1000) + 18 * 86400 : null,
+      expiryBand: running ? "far" : "none",
+      daysUntilExpiry: running ? 18 : null,
+      chainPaused: false,
+      pendingRequest: false,
+      fundingBalanceWei: running ? "15000000000000000" : null,
+      autoWithdraw: this.state.zkapiAutoWithdraw,
+      activeReminders: running ? ["10d", "5d", "2d", "24h"] : [],
+      rawView: null,
+    };
+  }
+
+  getVeniceCreditBalance(): VeniceCreditBalanceDto {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    return {
+      apiKeyUsd: this.credentialsStatus.hasVeniceKey ? this.veniceCreditUsd : null,
+      apiKeyDiem: this.credentialsStatus.hasVeniceKey ? 1.2 : null,
+      apiKeyCanSpend: this.credentialsStatus.hasVeniceKey ? true : null,
+      walletCreditUsd: this.veniceCreditUsd,
+      walletCanConsume: true,
+      walletBaseUsdcMicro: 12_500_000,
+      viaTor: this.state.firewallSnapshot.tokenTor,
+    };
+  }
+
+  topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    this.veniceCreditUsd = Number((this.veniceCreditUsd + amountMicroUsd / 1_000_000).toFixed(2));
+    return { amountMicroUsd, newBalanceUsd: this.veniceCreditUsd };
+  }
+
+  withdrawBoundlessChannel(): BoundlessWithdrawReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    return { txHash: "0xmockboundlesswithdraw0001", amountMicroUsd: 3_400_000 };
+  }
+
+  sendArcUsdc(to: string, amountMicroUsd: number): ArcTransferReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    return { txHash: "0xmockarctransfer0001", to, amountMicroUsd };
+  }
+
+  circleGatewayDeposit(sourceDomain: number, amountMicroUsd: number): CircleGatewayDepositReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    return { txHash: "0xmockgwdeposit0001", sourceDomain, amountMicroUsd };
+  }
+
+  circleGatewayEstimate(amountMicroUsd: number): CircleGatewayEstimate {
+    return { feeMicroUsd: 50_000, totalMicroUsd: amountMicroUsd + 50_000, raw: {} };
+  }
+
+  circleGatewayTransfer(): CircleGatewayTransferReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    return { transferId: "gw-preview-001", mintTxHash: "0xmockgwmint0001", status: "complete", raw: {} };
+  }
+
+  circleGatewayStatus(transferId: string): CircleGatewayStatus {
+    return { transferId, status: "complete", raw: {} };
+  }
+
+  async transcribeVoiceWav(): Promise<string> {
+    await new Promise((r) => setTimeout(r, 350));
+    return "Dictated locally on this PC (browser stand-in preview).";
+  }
 }
 
 const mock = new BrowserMockBackend();
@@ -2820,4 +3152,234 @@ export const cloakIpc = {
     }
     return mock.subscribeTripwire(handler);
   },
+
+  // -------------------------------------------------------------------------
+  // Parity IPC Commands (100–138: Voice, Projects, NEAR Traces, Clipboard, Memory, Diagnostics, Funds)
+  // -------------------------------------------------------------------------
+
+  transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> =>
+    isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : mock.transcribeVoiceWav(),
+
+  deleteVoiceNote: (id: string): Promise<boolean> =>
+    isTauriRuntime() ? invoke("delete_voice_note", { id }) : Promise.resolve(true),
+
+  upsertProjectProfile: (input: ProjectProfileInputDto): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("upsert_project_profile", { input })
+      : Promise.resolve(mock.upsertProjectProfile(input)),
+
+  deleteProjectProfile: (projectId: string): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("delete_project_profile", { projectId })
+      : Promise.resolve(mock.deleteProjectProfile(projectId)),
+
+  setActiveProjectProfile: (projectId: string | null): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_active_project_profile", { projectId })
+      : Promise.resolve(mock.setActiveProjectProfile(projectId)),
+
+  listNearTraces: (): Promise<NearTracesSnapshotDto> =>
+    isTauriRuntime() ? invoke("list_near_traces") : Promise.resolve(mock.listNearTraces()),
+
+  exportNearTrace: (
+    chatId: string,
+    model: string,
+    createdMs: number,
+    turns: NearTraceTurnInput[]
+  ): Promise<NearTracesSnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("export_near_trace", { chatId, model, createdMs, turns })
+      : Promise.resolve(mock.exportNearTrace(chatId, model, createdMs, turns)),
+
+  removeNearTrace: (chatId: string): Promise<NearTracesSnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("remove_near_trace", { chatId })
+      : Promise.resolve(mock.removeNearTrace(chatId)),
+
+  setNearShareTraces: (enabled: boolean, deleteFiles: boolean): Promise<NearTracesSnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("set_near_share_traces", { enabled, deleteFiles })
+      : Promise.resolve(mock.setNearShareTraces(enabled, deleteFiles)),
+
+  openNearTracesFolder: (): Promise<void> =>
+    isTauriRuntime() ? invoke("open_near_traces_folder") : Promise.resolve(),
+
+  scrubClipboardSecrets: (): Promise<ClipboardScrubResultDto> =>
+    isTauriRuntime()
+      ? invoke("scrub_clipboard_secrets")
+      : Promise.resolve(mock.scrubClipboardSecrets()),
+
+  clearClipboard: (): Promise<void> =>
+    isTauriRuntime() ? invoke("clear_clipboard") : Promise.resolve(),
+
+  onClipboardSecretDetected: async (
+    handler: (alert: ClipboardSecretAlertDto) => void
+  ): Promise<UnlistenFn> => {
+    if (isTauriRuntime()) {
+      return listen<ClipboardSecretAlertDto>(EVENT_CLIPBOARD_SECRET, (event) =>
+        handler(event.payload)
+      );
+    }
+    return mock.subscribeClipboardSecret(handler);
+  },
+
+  readLocalMemory: (): Promise<LocalMemorySnapshotDto> =>
+    isTauriRuntime() ? invoke("read_local_memory") : Promise.resolve(mock.readLocalMemory()),
+
+  saveLocalMemory: (userMd: string, memoryMd: string): Promise<LocalMemorySnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("save_local_memory", { userMd, memoryMd })
+      : Promise.resolve(mock.saveLocalMemory(userMd, memoryMd)),
+
+  importHermesMemory: (): Promise<LocalMemorySnapshotDto> =>
+    isTauriRuntime()
+      ? invoke("import_hermes_memory")
+      : Promise.resolve(mock.importHermesMemory()),
+
+  openLocalMemoryFolder: (): Promise<void> =>
+    isTauriRuntime() ? invoke("open_local_memory_folder") : Promise.resolve(),
+
+  setLocalContextSettings: (opts: {
+    useMemory?: boolean;
+    syncHermes?: boolean;
+    shareMachineInfo?: boolean;
+  }): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_local_context_settings", opts)
+      : Promise.resolve(mock.setLocalContextSettings(opts)),
+
+  checkLatestCrash: (): Promise<CrashNoticeDto | null> =>
+    isTauriRuntime() ? invoke("check_latest_crash") : Promise.resolve(mock.checkLatestCrash()),
+
+  generateDiagnosticReport: (): Promise<DiagnosticReportDto> =>
+    isTauriRuntime()
+      ? invoke("generate_diagnostic_report")
+      : Promise.resolve(mock.generateDiagnosticReport()),
+
+  readLicenseNotices: (): Promise<string> =>
+    isTauriRuntime()
+      ? invoke("read_license_notices")
+      : Promise.resolve(mock.readLicenseNotices()),
+
+  acceptWalletTerms: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime() ? invoke("accept_wallet_terms") : Promise.resolve(mock.acceptWalletTerms()),
+
+  revealWalletPrivateKey: (walletId: string): Promise<RevealedPrivateKeyDto> =>
+    isTauriRuntime()
+      ? invoke("reveal_wallet_private_key", { walletId })
+      : Promise.resolve(mock.revealWalletPrivateKey(walletId)),
+
+  setZkapiAutoWithdraw: (enabled: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_zkapi_auto_withdraw", { enabled })
+      : Promise.resolve(mock.setZkapiAutoWithdraw(enabled)),
+
+  getZkapiWalletStatus: (): Promise<ZkApiWalletStatusDto> =>
+    isTauriRuntime()
+      ? invoke("get_zkapi_wallet_status")
+      : Promise.resolve(mock.getZkapiWalletStatus()),
+
+  quoteZkapiDeposit: (microUsd: number): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("quote_zkapi_deposit", { microUsd })
+      : Promise.resolve({
+          quote_id: "q-dep-preview",
+          micro_usd: microUsd,
+          amount_eth: ((microUsd / 1_000_000) / 3000).toFixed(5),
+          fee_eth: "0.00020",
+          expires_in_sec: 30,
+        }),
+
+  approveZkapiDeposit: (quoteId: string): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("approve_zkapi_deposit", { quoteId })
+      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
+
+  estimateZkapiWithdrawalFee: (): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("estimate_zkapi_withdrawal_fee")
+      : Promise.resolve({ fee_wei: "500000000000000", fee_eth: "0.00050" }),
+
+  quoteZkapiWithdrawal: (destination: string, noteId: number): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("quote_zkapi_withdrawal", { destination, noteId })
+      : Promise.resolve({ quote_id: "q-wd-preview", destination, note_id: noteId, fee_eth: "0.00050" }),
+
+  approveZkapiWithdrawal: (quoteId: string): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("approve_zkapi_withdrawal", { quoteId })
+      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
+
+  quoteZkapiSendEth: (destination: string, amountWei: string): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("quote_zkapi_send_eth", { destination, amountWei })
+      : Promise.resolve({ quote_id: "q-eth-preview", destination, amount_wei: amountWei, fee_eth: "0.00015" }),
+
+  approveZkapiSendEth: (quoteId: string): Promise<Record<string, unknown>> =>
+    isTauriRuntime()
+      ? invoke("approve_zkapi_send_eth", { quoteId })
+      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
+
+  getVeniceCreditBalance: (): Promise<VeniceCreditBalanceDto> =>
+    isTauriRuntime()
+      ? invoke("get_venice_credit_balance")
+      : Promise.resolve(mock.getVeniceCreditBalance()),
+
+  topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpReceipt> =>
+    isTauriRuntime()
+      ? invoke("top_up_venice_credit", { amountMicroUsd })
+      : Promise.resolve(mock.topUpVeniceCredit(amountMicroUsd)),
+
+  closeBoundlessChannel: (deposit: Record<string, unknown>, model: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("close_boundless_channel", { deposit, model })
+      : Promise.resolve(),
+
+  withdrawBoundlessChannel: (deposit: Record<string, unknown>): Promise<BoundlessWithdrawReceipt> =>
+    isTauriRuntime()
+      ? invoke("withdraw_boundless_channel", { deposit })
+      : Promise.resolve(mock.withdrawBoundlessChannel()),
+
+  sendArcUsdc: (to: string, amountMicroUsd: number): Promise<ArcTransferReceipt> =>
+    isTauriRuntime()
+      ? invoke("send_arc_usdc", { to, amountMicroUsd })
+      : Promise.resolve(mock.sendArcUsdc(to, amountMicroUsd)),
+
+  circleGatewayDeposit: (
+    sourceDomain: number,
+    amountMicroUsd: number
+  ): Promise<CircleGatewayDepositReceipt> =>
+    isTauriRuntime()
+      ? invoke("circle_gateway_deposit", { sourceDomain, amountMicroUsd })
+      : Promise.resolve(mock.circleGatewayDeposit(sourceDomain, amountMicroUsd)),
+
+  circleGatewayEstimate: (params: {
+    sourceDomain: number;
+    destinationDomain: number;
+    recipient: string;
+    amountMicroUsd: number;
+    maxFeeMicroUsd: number;
+    enableForwarder: boolean;
+  }): Promise<CircleGatewayEstimate> =>
+    isTauriRuntime()
+      ? invoke("circle_gateway_estimate", params)
+      : Promise.resolve(mock.circleGatewayEstimate(params.amountMicroUsd)),
+
+  circleGatewayTransfer: (params: {
+    sourceDomain: number;
+    destinationDomain: number;
+    recipient: string;
+    amountMicroUsd: number;
+    maxFeeMicroUsd: number;
+    enableForwarder: boolean;
+    executeMint: boolean;
+  }): Promise<CircleGatewayTransferReceipt> =>
+    isTauriRuntime()
+      ? invoke("circle_gateway_transfer", params)
+      : Promise.resolve(mock.circleGatewayTransfer()),
+
+  circleGatewayStatus: (transferId: string): Promise<CircleGatewayStatus> =>
+    isTauriRuntime()
+      ? invoke("circle_gateway_status", { transferId })
+      : Promise.resolve(mock.circleGatewayStatus(transferId)),
 };

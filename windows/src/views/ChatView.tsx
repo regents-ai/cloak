@@ -9,6 +9,7 @@ import {
   CircleStop,
   Cloud,
   Cpu,
+  Download,
   Eraser,
   Eye,
   Gauge,
@@ -16,11 +17,13 @@ import {
   Hash,
   LoaderCircle,
   Lock,
+  Mic,
   Paperclip,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
   Undo2,
@@ -54,6 +57,10 @@ import {
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
+import { recordVoice } from "../lib/voiceCapture";
+import { mergeDictation } from "../lib/voiceText";
+import { extractNearTraceTurns } from "../components/NearTracesModal";
+import { ProjectsModal } from "../components/ProjectsModal";
 import {
   BOUNDLESS_DEFAULT_MODEL,
   NEAR_CATALOG,
@@ -112,6 +119,7 @@ interface ChatViewProps {
   credentialsStatus: ProviderCredentialsStatusDto | null;
   phase3Status: Phase3RuntimeStatusDto | null;
   onRefreshState: () => Promise<void>;
+  onStateUpdated: (next: AppStateSnapshot) => void;
   onRefreshLocalServers: () => Promise<DiscoveredLocalServerDto[]>;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onSetResponseEffort: (effort: ResponseEffort) => Promise<void>;
@@ -132,6 +140,30 @@ const CLOUD_DROP_NOTICE =
 
 /** A message sent with files and no words asks for this, as on the Mac. */
 const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
+/** A message sent with photos and no words asks for this (`ChatView.swift`). */
+const IMAGES_ONLY_PROMPT = "Describe what you see in the attached image.";
+
+function localModelSupportsVision(
+  modelName: string,
+  builtIns: GgufModelStatusDto[],
+  managed: ManagedLlamaStatusDto | null,
+): boolean {
+  const builtIn = builtIns.find((m) => m.name === modelName || m.id === modelName);
+  if (builtIn) return builtIn.hasVisionMmproj;
+  if (managed?.running && managed.modelName === modelName) return managed.hasVisionMmproj;
+  const lower = modelName.toLowerCase();
+  return (
+    lower.includes("vision") ||
+    lower.includes("-vl") ||
+    lower.includes("vl:") ||
+    lower.includes("llava") ||
+    lower.includes("gemma-3") ||
+    lower.includes("gemma3") ||
+    lower.includes("qwen3.5") ||
+    lower.includes("qwen3.8") ||
+    lower.includes("inkling")
+  );
+}
 
 /** Each cloud provider's models as it last listed them; `null` until a list reads. */
 interface ModelLists {
@@ -448,6 +480,7 @@ export function ChatView({
   credentialsStatus,
   phase3Status,
   onRefreshState,
+  onStateUpdated,
   onRefreshLocalServers,
   onUpdateRule,
   onSetResponseEffort,
@@ -540,9 +573,80 @@ export function ChatView({
   const [attaching, setAttaching] = useState(0);
   /** Files are being dragged over the message box. */
   const [dropping, setDropping] = useState(false);
+  /** Projects modal & exported NEAR trace ids (`ProjectProfile.swift`, `NearTraces.swift`). */
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [exportedTraceIds, setExportedTraceIds] = useState<Set<string>>(() => new Set());
+  const [traceBusy, setTraceBusy] = useState(false);
+  /** Local offline dictation (`ChatView.swift`, plan row 15). */
+  const [dictating, setDictating] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const stopDictationRef = useRef<((keep: boolean) => void) | null>(null);
 
-  // Reading stops when another chat opens or the chat screen closes.
-  useEffect(() => stopReading, [chat.id]);
+  const cancelDictation = useCallback(() => {
+    stopDictationRef.current?.(false);
+    stopDictationRef.current = null;
+    setDictating(false);
+  }, []);
+
+  const toggleDictation = async () => {
+    if (dictating) {
+      stopDictationRef.current?.(true);
+      stopDictationRef.current = null;
+      setDictating(false);
+      return;
+    }
+    setError(null);
+    try {
+      const stopper = await recordVoice(
+        (wav) => {
+          setDictating(false);
+          stopDictationRef.current = null;
+          setTranscribing(true);
+          void cloakIpc
+            .transcribeVoiceWav(wav)
+            .then((text) => {
+              if (text.trim()) {
+                setPrompt((prev) => mergeDictation(prev, text));
+                composerRef.current?.focus();
+              } else {
+                onAnnounce("No speech heard. Try again.");
+              }
+            })
+            .catch((err) => setError({ chat: chat.id, text: String(err) }))
+            .finally(() => setTranscribing(false));
+        },
+        (err) => {
+          setDictating(false);
+          stopDictationRef.current = null;
+          if (err) setError({ chat: chat.id, text: err });
+        },
+      );
+      stopDictationRef.current = stopper;
+      setDictating(true);
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    }
+  };
+
+  // Stop dictation and reading when switching chat or route.
+  useEffect(() => {
+    stopReading();
+    cancelDictation();
+  }, [chat.id, route, cancelDictation]);
+
+  // Load exported NEAR trace ids for badges and per-chat Export/Remove button.
+  useEffect(() => {
+    let active = true;
+    void cloakIpc
+      .listNearTraces()
+      .then((snap) => {
+        if (active) setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [state.nearShareTraces]);
 
   // Reading also stops when the window is hidden.
   useEffect(() => {
@@ -971,6 +1075,7 @@ export function ChatView({
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     const ctrlOnly = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    const ctrlShift = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey;
     if (ctrlOnly && e.key.toLowerCase() === "n" && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       startNewChat();
@@ -978,6 +1083,9 @@ export function ChatView({
       // Ctrl+. stops, as Command-period does on the Mac.
       e.preventDefault();
       stopTurn();
+    } else if (ctrlShift && e.key.toLowerCase() === "d" && !document.querySelector("dialog[open]")) {
+      e.preventDefault();
+      void toggleDictation();
     }
   });
 
@@ -1045,8 +1153,56 @@ export function ChatView({
     const at = listedChats.findIndex((c) => c.id === id);
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
-    if (await history.remove(id)) onAnnounce("Chat deleted");
+    const removed = await history.remove(id);
+    if (removed) {
+      if (exportedTraceIds.has(id.toLowerCase())) {
+        void cloakIpc.removeNearTrace(id).then((snap) => {
+          setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
+        }).catch(() => {});
+      }
+      onAnnounce("Chat deleted");
+    }
   };
+
+  const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
+
+  const handleSelectProject = async (id: string | null) => {
+    try {
+      const next = await cloakIpc.setActiveProjectProfile(id);
+      onStateUpdated(next);
+      const label = id ? next.projectProfiles.find((p) => p.id === id)?.name ?? "Project" : "All folders";
+      onAnnounce(`Active project: ${label}`);
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    }
+  };
+
+  const nearTraceTurns = useMemo(
+    () => (route === "near" ? extractNearTraceTurns(chat) : []),
+    [route, chat],
+  );
+  const chatTraceExported = exportedTraceIds.has(chat.id.toLowerCase());
+
+  const handleToggleChatTrace = async () => {
+    setTraceBusy(true);
+    try {
+      const snap = chatTraceExported
+        ? await cloakIpc.removeNearTrace(chat.id)
+        : await cloakIpc.exportNearTrace(chat.id, activeModel, chat.created, nearTraceTurns);
+      setExportedTraceIds(new Set(snap.exported.map((f) => f.chatId.toLowerCase())));
+      onAnnounce(chatTraceExported ? "Removed exported NEAR trace" : "Exported NEAR trace to this PC");
+    } catch (err) {
+      setError({ chat: chat.id, text: String(err) });
+    } finally {
+      setTraceBusy(false);
+    }
+  };
+
+  const hasDraftImages = draftFiles.some((f) => f.kind === "image");
+  const activeSupportsVision =
+    route === "local" && localModelSupportsVision(activeModel, builtIns, managed);
+  const visionBlocked = route === "local" && hasDraftImages && !activeSupportsVision;
+  const installedVisionBuiltIn = builtIns.find((m) => m.installed && m.hasVisionMmproj) ?? null;
 
   useEffect(() => {
     if (focusAfterDelete === null) return;
@@ -1080,9 +1236,27 @@ export function ChatView({
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
+    const projectItem = activeProject
+      ? [
+          {
+            label: "Project",
+            value: [
+              activeProject.name,
+              activeProject.approvedFolders.length > 0
+                ? `${activeProject.approvedFolders.length} folder${activeProject.approvedFolders.length === 1 ? "" : "s"}`
+                : null,
+              activeProject.privateTerms ? "extra private words" : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            ok: true,
+          },
+        ]
+      : [];
     if (route === "local") {
       const activeServer = localServers.find((s) => s.active);
       return [
+        ...projectItem,
         { label: "Network egress", value: "0 bytes leave this PC", ok: true },
         {
           label: "Engine",
@@ -1106,6 +1280,7 @@ export function ChatView({
     }
     if (route === "zkapi") {
       return [
+        ...projectItem,
         { label: "Guest isolation", value: "NIC-less Hyper-V microVM (AF_HYPERV)", ok: true },
         { label: "Anonymity", value: "Fresh 1-time ZK key · Tor + Cover Traffic locked ON", ok: true },
         { label: "Prompt rewriting", value: "Local on-device rewriter locked ON", ok: true },
@@ -1114,6 +1289,7 @@ export function ChatView({
     }
     if (route === "near") {
       return [
+        ...projectItem,
         { label: "Encryption", value: "NEAR E2EE v4 whole-request encryption", ok: true },
         {
           label: "Attestation",
@@ -1146,6 +1322,7 @@ export function ChatView({
       ];
     }
     return [
+      ...projectItem,
       {
         label: "Provider",
         value:
@@ -1186,7 +1363,7 @@ export function ChatView({
         ok: state.spendPolicy.enabled,
       },
     ];
-  }, [route, state, localServers, ragFolders.length, useRag]);
+  }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
 
   /** The request for `resend`, with the transcript `before` the model may see again. */
   const turnRequest = (
@@ -1289,8 +1466,13 @@ export function ChatView({
 
   /** The turn in the message box, or null when there is nothing to send now. */
   const draftTurn = async (allowScrubAndSend: boolean): Promise<DraftTurn | null> => {
+    cancelDictation();
     const files = draftFiles;
-    const trimmed = prompt.trim() || (files.length > 0 ? ATTACHMENTS_ONLY_PROMPT : "");
+    if (visionBlocked) return null;
+    const defaultPrompt = files.some((f) => f.kind === "image")
+      ? IMAGES_ONLY_PROMPT
+      : ATTACHMENTS_ONLY_PROMPT;
+    const trimmed = prompt.trim() || (files.length > 0 ? defaultPrompt : "");
     if (!trimmed || sending || history.busy) return null;
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
@@ -1446,6 +1628,11 @@ export function ChatView({
         openId={chat.id}
         newChatOpen={isEmptyChat(chat)}
         busy={history.busy}
+        projects={state.projectProfiles}
+        activeProjectId={state.activeProjectId}
+        exportedTraceIds={exportedTraceIds}
+        onSelectProject={(id) => void handleSelectProject(id)}
+        onManageProjects={() => setProjectsOpen(true)}
         onNewChat={startNewChat}
         onSelect={history.select}
         onDelete={setDeleting}
@@ -1549,6 +1736,22 @@ export function ChatView({
                   </option>
                 )}
               </select>
+              {route === "near" && nearTraceTurns.length > 0 && (
+                <button
+                  type="button"
+                  disabled={traceBusy}
+                  onClick={() => void handleToggleChatTrace()}
+                  title={
+                    chatTraceExported
+                      ? "Remove this chat's exported trace from the Traces folder"
+                      : "Export this NEAR chat as a local trace file"
+                  }
+                  className="cloak-btn-secondary inline-flex items-center gap-1.5"
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  {chatTraceExported ? "Remove Trace" : "Export Trace"}
+                </button>
+              )}
               <button
                 type="button"
                 className="cloak-btn-secondary inline-flex items-center gap-1.5"
@@ -1744,6 +1947,8 @@ export function ChatView({
                               key={file.id}
                               name={file.name}
                               truncated={file.truncated}
+                              kind={file.kind}
+                              detail={file.detail}
                               file={heldAttachment(file.id)}
                             />
                           ))}
@@ -1981,10 +2186,68 @@ export function ChatView({
                       key={file.name}
                       name={file.name}
                       truncated={file.truncated}
+                      kind={file.kind}
+                      detail={file.detail}
                       file={file}
                       onRemove={() => removeDraft(file.name)}
                     />
                   ))}
+                </div>
+              )}
+              {visionBlocked && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-3 py-2 text-[12px]"
+                  style={{
+                    background: "var(--status-amber-bg)",
+                    border: "1px solid var(--status-amber-border)",
+                  }}
+                >
+                  <span>
+                    <strong>{localModelName(activeModel)}</strong> can’t read photos yet. Switch to a Vision model to send attached photos locally.
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {installedVisionBuiltIn && (
+                      <button
+                        type="button"
+                        onClick={() => void handleModelChange(`builtin::${installedVisionBuiltIn.id}`)}
+                        className="cloak-btn-primary text-[11.5px]"
+                      >
+                        Switch to {installedVisionBuiltIn.name.split(" (")[0]}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onOpenLocalModels}
+                      className="cloak-btn-secondary text-[11.5px]"
+                    >
+                      Models…
+                    </button>
+                  </div>
+                </div>
+              )}
+              {(dictating || transcribing) && (
+                <div
+                  role="status"
+                  className="flex items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[12px]"
+                  style={{
+                    background: "var(--status-green-bg)",
+                    border: "1px solid var(--status-green-border)",
+                    color: "var(--status-green)",
+                  }}
+                >
+                  <span className="font-medium">
+                    {dictating ? "Listening offline on this PC…" : "Transcribing locally…"}
+                  </span>
+                  {dictating && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleDictation()}
+                      className="cloak-btn-secondary text-[11.5px]"
+                    >
+                      Finish
+                    </button>
+                  )}
                 </div>
               )}
               {draftNotice !== null && (
@@ -2037,7 +2300,7 @@ export function ChatView({
                     <button
                       type="button"
                       onClick={() => void pickFiles()}
-                      title="Attach text or code files, or drop them on the message box."
+                      title="Attach text, PDF, DOCX, ODT, RTF, or photo files (or drop them here)."
                       className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
                       style={{
                         background: "var(--bg-card-subtle)",
@@ -2049,6 +2312,35 @@ export function ChatView({
                       {attaching > 0 ? "Reading…" : "Attach"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    disabled={sending || transcribing}
+                    aria-pressed={dictating}
+                    aria-label={dictating ? "Stop dictating" : "Dictate offline"}
+                    title="Dictate offline on this PC (Ctrl+Shift+D)"
+                    onClick={() => void toggleDictation()}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    style={
+                      dictating
+                        ? {
+                            background: "var(--status-red-bg)",
+                            border: "1px solid var(--status-red-border)",
+                            color: "var(--status-red)",
+                          }
+                        : {
+                            background: "var(--bg-card-subtle)",
+                            border: "1px solid var(--border-hairline)",
+                            color: "var(--text-secondary)",
+                          }
+                    }
+                  >
+                    {dictating ? (
+                      <Square aria-hidden="true" className="h-3.5 w-3.5" />
+                    ) : (
+                      <Mic aria-hidden="true" className="h-3.5 w-3.5" />
+                    )}
+                    {dictating ? "Stop" : transcribing ? "…" : "Dictate"}
+                  </button>
                   {ragFolders.length > 0 && chat.continuedFrom === null && (
                     <button
                       type="button"
@@ -2131,7 +2423,7 @@ export function ChatView({
                   ) : (
                     <button
                       type="submit"
-                      disabled={sending || history.busy || (!prompt.trim() && draftFiles.length === 0)}
+                      disabled={sending || history.busy || visionBlocked || (!prompt.trim() && draftFiles.length === 0)}
                       className="cloak-btn-primary inline-flex items-center gap-1.5"
                     >
                       <Send aria-hidden="true" className="h-3.5 w-3.5" />
@@ -2268,6 +2560,15 @@ export function ChatView({
         signature={sentReply?.nearSignature}
         waiting={sentReply === undefined}
         onClose={closeSent}
+      />
+
+      <ProjectsModal
+        open={projectsOpen}
+        state={state}
+        ragFolders={ragFolders}
+        onStateUpdated={onStateUpdated}
+        onAnnounce={onAnnounce}
+        onClose={() => setProjectsOpen(false)}
       />
     </div>
   );
