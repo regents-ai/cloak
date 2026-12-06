@@ -336,6 +336,13 @@ export interface DiscoveredLocalServerDto {
 /** The Mac's Quick, Standard and Thorough. */
 export type ResponseEffort = "low" | "medium" | "high";
 
+/** The Mac's response efforts (`LocalLlama.swift:82`). */
+export const RESPONSE_EFFORT_META: Record<ResponseEffort, { title: string; detail: string }> = {
+  low: { title: "Quick", detail: "Brief reasoning for quick everyday replies" },
+  medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing" },
+  high: { title: "Thorough", detail: "Thorough reasoning for hard math, debugging, and architecture" },
+};
+
 /** The Mac's Free memory choices. */
 export type FreeMemory = "fiveMinutes" | "fifteenMinutes" | "oneHour" | "never";
 

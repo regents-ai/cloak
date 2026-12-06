@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import {
   DOOR_ROUTE_META,
+  RESPONSE_EFFORT_META,
   formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
@@ -377,16 +378,13 @@ function PrivacyToggle({
   );
 }
 
-/** The Mac's response efforts (`LocalLlama.swift:82`), with its symbols. */
-const EFFORTS: Record<ResponseEffort, { title: string; detail: string; icon: typeof Zap }> = {
-  low: { title: "Quick", detail: "Brief reasoning for quick everyday replies", icon: Zap },
-  medium: { title: "Standard", detail: "Standard reasoning for everyday coding and writing", icon: Gauge },
-  high: { title: "Thorough", detail: "Thorough reasoning for hard math, debugging, and architecture", icon: Brain },
-};
+/** The Mac's symbols for each response effort (`LocalLlama.swift:82`). */
+const EFFORT_ICONS: Record<ResponseEffort, typeof Zap> = { low: Zap, medium: Gauge, high: Brain };
 
 /** The Mac's Response effort menu (`ChatView.swift:2822`), for a local model that reads one. */
 function EffortMenu({ effort, onChange }: { effort: ResponseEffort; onChange: (effort: ResponseEffort) => void }) {
-  const { detail, icon: Icon } = EFFORTS[effort];
+  const { detail } = RESPONSE_EFFORT_META[effort];
+  const Icon = EFFORT_ICONS[effort];
   return (
     <span className="relative inline-flex items-center">
       <Icon
@@ -406,9 +404,9 @@ function EffortMenu({ effort, onChange }: { effort: ResponseEffort; onChange: (e
           color: "var(--text-secondary)",
         }}
       >
-        {(Object.keys(EFFORTS) as ResponseEffort[]).map((value) => (
+        {(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => (
           <option key={value} value={value}>
-            {EFFORTS[value].title}
+            {RESPONSE_EFFORT_META[value].title}
           </option>
         ))}
       </select>

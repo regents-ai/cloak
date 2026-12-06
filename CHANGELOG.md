@@ -76,6 +76,7 @@ All notable changes to Cloak are documented in this file.
 - With approved folders, press **Search Folders** in the Windows Quick Bar to use them in the answer. The Quick Bar no longer searches your folders unless it is on.
 - In Windows **Local Models**, press **Pause** or **Cancel** while a model downloads. **Continue** picks up a paused download where it stopped, also after restarting Cloak, and **Cancel** deletes what was downloaded after you confirm.
 - Windows **Local Models → Free Memory** unloads the built-in model after 5 minutes, 15 minutes or an hour unused, or never, as on the Mac. The next question loads it again. The default is 15 minutes, and a change applies the next time the model starts.
+- Windows **Local Models** has **Thinking Depth**: Quick, Standard or Thorough, as on the Mac. It is the same choice as Chat's response effort menu.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

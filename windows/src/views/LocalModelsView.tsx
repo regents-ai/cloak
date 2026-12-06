@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  RESPONSE_EFFORT_META,
   formatRelativeTime,
   type AppStateSnapshot,
   type DiscoveredLocalServerDto,
@@ -29,6 +30,7 @@ import {
   type ModelDownloadProgressEvent,
   type RagFolderDto,
   type RagHitDto,
+  type ResponseEffort,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
 import { Disclosure, Modal, SegmentedControl, StatusPill } from "../components/Controls";
@@ -250,6 +252,14 @@ export function LocalModelsView({
     if (!model) return;
     try {
       if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`);
+    } catch (err) {
+      setCatalogError(String(err));
+    }
+  };
+
+  const handleThinkingDepth = async (next: ResponseEffort) => {
+    try {
+      onStateUpdated(await cloakIpc.setResponseEffort(next));
     } catch (err) {
       setCatalogError(String(err));
     }
@@ -693,7 +703,27 @@ export function LocalModelsView({
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
+            <p className="text-[13px] font-medium">Thinking Depth</p>
+            <p className="mt-0.5 truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {RESPONSE_EFFORT_META[state.responseEffort].detail}
+            </p>
+          </div>
+          <div className="w-[300px] max-w-full">
+            <SegmentedControl<ResponseEffort>
+              ariaLabel="Thinking depth"
+              value={state.responseEffort}
+              onChange={(next) => void handleThinkingDepth(next)}
+              options={(Object.keys(RESPONSE_EFFORT_META) as ResponseEffort[]).map((value) => ({
+                value,
+                label: RESPONSE_EFFORT_META[value].title,
+              }))}
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <p className="text-[13px] font-medium">Free Memory</p>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
               Unloads the model after idle time. Applies from its next start.
