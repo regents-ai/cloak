@@ -250,8 +250,16 @@ async function run(exe, proofDir) {
   }
   try {
     input = await prepareInputs(proofDir);
+    // The `cloak` command is installed beside the app and talks to it only while it is open.
+    const cloak = path.join(path.dirname(exe), "binaries", "cloak.exe");
+    const closed = await runProcess(cloak, ["status", "--json"]).catch(error => error);
+    assert.equal(closed.code, 1, "The cloak command did not exit 1 while the app was closed.");
+    assert.equal(JSON.parse(closed.stdout).error, "not_running", "The cloak command did not report a closed app.");
     await launchLibrary();
     record("Installed Tauri Library opened");
+    const open = JSON.parse((await runProcess(cloak, ["status", "--json"])).stdout);
+    assert.equal(open.status.state, "paused", "A freshly opened app did not report Paused to the cloak command.");
+    record("The installed cloak command reported a closed app, then read the open app's status");
     await chooseNative(current.app, () => button("Add folder").click(), input.fixtureDir, "Select local folder or Obsidian vault");
     const collection = page().getByRole("combobox", { name: "Collection", exact: true });
     const fixtureOption = collection.getByRole("option", { name: /Agreements/i });

@@ -1279,7 +1279,17 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "clap",
+    "version": "4.6.10",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "clap",
     "version": "4.6.7",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "clap_builder",
+    "version": "4.6.10",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -1290,6 +1300,11 @@ export const RUST: CreditEntry[] = [
   {
     "name": "clap_lex",
     "version": "1.1.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "clap_lex",
+    "version": "1.1.2",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3081,6 +3096,11 @@ export const RUST: CreditEntry[] = [
     "name": "tao",
     "version": "0.35.3",
     "licence": "Apache-2.0"
+  },
+  {
+    "name": "tar",
+    "version": "0.4.46",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "tauri",

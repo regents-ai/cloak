@@ -33,3 +33,10 @@ execFileSync("cargo", ["build", "--release", "--locked", "--target-dir", fileURL
 const binaries = new URL("../src-tauri/target/cloud-binaries/", import.meta.url);
 await mkdir(binaries, { recursive: true });
 await copyFile(new URL("release/cloak-near.exe", nearTarget), new URL("cloak-near.exe", binaries));
+
+// The `cloak` command, which reaches the running app over its control channel.
+const core = new URL("../../core/", import.meta.url);
+const cliTarget = new URL("../src-tauri/target/cli-build/", import.meta.url);
+execFileSync("cargo", ["build", "--release", "--locked", "--package", "cloak-cli", "--target-dir", fileURLToPath(cliTarget)],
+  { cwd: fileURLToPath(core), stdio: "inherit" });
+await copyFile(new URL("release/cloak.exe", cliTarget), new URL("cloak.exe", binaries));

@@ -6,11 +6,11 @@
 Reads only this checkout and this machine, and downloads nothing:
 
 - Rust: what `cargo tree` resolves from the lock file of each Rust program the installer
-  ships, for the target it is built for: the app and its two cloud sidecars for x64
-  Windows, the sealed VM's sender for x64 Linux, and Firecrawl Local for x64 Windows from
-  the crate `cargo install` left in Cargo's registry. Each licence is the one the crate's
-  Cargo.toml states. Crates only used to build (build scripts and procedural macros) or
-  to test are left out.
+  ships, for the target it is built for: the app, the `cloak` command and the two cloud
+  sidecars for x64 Windows, the sealed VM's sender for x64 Linux, and Firecrawl Local for
+  x64 Windows from the crate `cargo install` left in Cargo's registry. Each licence is the
+  one the crate's Cargo.toml states. Crates only used to build (build scripts and
+  procedural macros) or to test are left out.
 - npm: the packages the window's script is built from, read from windows/node_modules.
 - Models: the Windows model catalog in cloak-core with its entries in reference/.
 - Programs and the sealed VM: the outside programs the installer stages and the parts
@@ -66,6 +66,7 @@ def rust_builds() -> list[tuple[Path, str]]:
     firecrawl = first(r"firecrawl-local-(\d+(?:\.\d+)+)\.crate", ROOT / "web-tools/build.py")
     return [
         (WINDOWS / "src-tauri/Cargo.toml", WINDOWS_TRIPLE),
+        (ROOT / "core/crates/cloak-cli/Cargo.toml", WINDOWS_TRIPLE),
         (ROOT / "guest/near/Cargo.toml", WINDOWS_TRIPLE),
         (ROOT / "guest/sender/Cargo.toml", WINDOWS_TRIPLE),
         (ROOT / "guest/sender/Cargo.toml", LINUX_TRIPLE),
