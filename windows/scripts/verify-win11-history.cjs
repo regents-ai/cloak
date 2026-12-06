@@ -276,14 +276,16 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(gateway.doorRunning, true, "The gateway for connected apps is not running.");
     assert.equal(gateway.doorPaused, false, "Connected apps are paused as a whole.");
     const connected = await invoke("create_connected_app", { name: "Cloak QA app" });
-    const askGateway = async () => {
+    const askGatewayWith = async request => {
       const answer = await fetch("http://127.0.0.1:" + gateway.doorPort + "/v1/chat/completions", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: "Bearer " + connected.oneTimeApiKey },
-        body: JSON.stringify({ model: "cloak-local", messages: [{ role: "user", content: makePrompt() }] }),
+        body: JSON.stringify(request),
       });
-      return { status: answer.status, body: await answer.text() };
+      return { status: answer.status, type: answer.headers.get("content-type") ?? "", body: await answer.text() };
     };
+    const gatewayMessages = () => [{ role: "user", content: makePrompt() }];
+    const askGateway = () => askGatewayWith({ model: "cloak-local", messages: gatewayMessages() });
     const rules = {
       localOnly: null, route: null, modelOverride: "", allowedAlternatives: [],
       dailyLimitMicroUsd: null, monthlyLimitMicroUsd: 2500000, perRequestLimitMicroUsd: 100000, paused: true,
@@ -296,6 +298,21 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const allowed = await askGateway();
     assert.equal(allowed.status, 200, "A resumed app was not answered: " + allowed.body);
     assert.ok(JSON.parse(allowed.body).choices[0].message.content.trim(), "A resumed app got an empty answer.");
+
+    // The gateway refuses a request that names no model, and answers a streaming app in one piece.
+    const unnamed = await askGatewayWith({ messages: gatewayMessages() });
+    assert.equal(unnamed.status, 400, "A request without a model was not refused: " + unnamed.body);
+    assert.ok(unnamed.body.includes("model is required."), "A request without a model got another answer: " + unnamed.body);
+    const streamed = await askGatewayWith({ model: "cloak-local", messages: gatewayMessages(), stream: true });
+    assert.equal(streamed.status, 200, "A streaming app was not answered: " + streamed.body);
+    assert.ok(streamed.type.startsWith("text/event-stream"), "A streaming app was answered as " + streamed.type);
+    const events = streamed.body.split("\n\n").filter(Boolean);
+    assert.equal(events.length, 2, "A streaming app did not get one piece and an end: " + streamed.body);
+    assert.equal(events[1], "data: [DONE]", "A streamed answer did not end: " + streamed.body);
+    const piece = JSON.parse(events[0].slice("data: ".length));
+    assert.equal(piece.object, "chat.completion.chunk", "A streamed answer was not a piece: " + events[0]);
+    assert.ok(piece.choices[0].delta.content.trim(), "A streamed answer was empty.");
+    proof.checks.push("The gateway refused a request without a model, and answered a streaming app with one piece and an end.");
 
     // Attached files are read on this PC, answered by the local model, and refused on a cloud provider before sending.
     const attachDir = await fs.mkdtemp(path.join(os.tmpdir(), "cloak-qa-attach-"));
