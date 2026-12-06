@@ -23,7 +23,8 @@ use chrono::Utc;
 use cloak_core::{
     AgentAutoWirer, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal, BridgeTransferRecord,
     ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy, ConnectedAppRecord,
-    CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation, EncryptedCredentialStore,
+    CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation, DEFAULT_DOOR_PORT,
+    EncryptedCredentialStore,
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
@@ -638,6 +639,39 @@ impl CloakRuntime {
         };
 
         Ok(RagFolderDto::from_core(summary, watching))
+    }
+
+    /// Puts every setting back to its default, as the Mac's Restore Defaults
+    /// (`AppSettings.restore`, `RegentsCloak/AppSettings.swift:1553`), but the door's
+    /// port, which `move_door` changes. Chat's model for each provider but NEAR stays,
+    /// as the Mac keeps its Venice and V models, and so does the welcome tour's mark.
+    /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
+    fn restore_settings(&self) -> Result<(), AppError> {
+        self.local_upstream
+            .set_local_server_url(None)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        let updated_cfg = self.door_state.update_config(|cfg| {
+            let mut chat_models = std::mem::take(&mut cfg.chat_models);
+            chat_models.remove(&cloak_core::DoorRoute::Near);
+            let mut restored = CloakConfig {
+                door_port: cfg.door_port,
+                welcomed: cfg.welcomed,
+                chat_models,
+                spend_policy: cfg.spend_policy.clone(),
+                ..CloakConfig::default()
+            };
+            restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
+            *cfg = restored;
+        });
+        self.save_config_and_sync(&updated_cfg)
+    }
+
+    /// Forgets every approved folder and Cloak's index of it; the folders themselves stay.
+    fn forget_rag_folders(&self) -> Result<(), AppError> {
+        for folder in self.list_rag_folders_internal()? {
+            self.remove_rag_folder_internal(&folder.id)?;
+        }
+        Ok(())
     }
 
     pub fn remove_rag_folder_internal(&self, folder_id: &str) -> Result<bool, AppError> {
@@ -1936,6 +1970,27 @@ async fn set_proof_freshness(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Puts every setting back to its default and forgets the approved folders, as the
+/// Mac's Restore Defaults; wallets, keys, chats, connected apps, downloaded models and
+/// spending stay. The door moves to its default port last, so a port another app holds
+/// is refused once everything else is back.
+#[tauri::command]
+async fn restore_defaults(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    runtime.restore_settings()?;
+    let rt = Arc::clone(&runtime);
+    let forgotten = tokio::task::spawn_blocking(move || rt.forget_rag_folders())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG remove worker failed: {e}")))
+        .and_then(std::convert::identity);
+    let moved = runtime.move_door(DEFAULT_DOOR_PORT).await;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    forgotten.and(moved).map(|()| snapshot)
 }
 
 /// Records that the welcome tour has been shown, so it opens by itself only once.
@@ -5138,6 +5193,7 @@ pub fn run() {
             set_door_model,
             set_venice_all_tiers,
             set_proof_freshness,
+            restore_defaults,
             mark_welcomed,
             set_chat_model,
             set_default_route,
@@ -5416,6 +5472,31 @@ mod tests {
             serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
         assert_eq!(restored_json["theme"], "dark");
         assert!(restored_json["env"]["ANTHROPIC_BASE_URL"].is_null());
+    }
+
+    #[test]
+    fn restore_defaults_keeps_spending_limits() {
+        let tmp = TempDirGuard::new("restore");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let chosen = rt.door_state.update_config(|cfg| {
+            cfg.apply_spend_policy_patch(CoreSpendPatch {
+                enabled: Some(false),
+                daily_limit_micro_usd: Some(1_000_000),
+                per_call_limit_micro_usd: Some(10_000),
+                ..CoreSpendPatch::default()
+            });
+            cfg.door_paused = true;
+            cfg.private_words = "Acme".to_string();
+        });
+
+        rt.restore_settings().expect("restore settings");
+
+        let restored = rt.door_state.config();
+        assert_eq!(restored.spend_policy, chosen.spend_policy);
+        assert!(!restored.firewall_snapshot.spend_guard_enabled);
+        assert!(!restored.door_paused);
+        assert!(restored.private_words.is_empty());
+        assert_eq!(CloakConfig::load_or_default(&rt.config_path()), restored);
     }
 
     #[tokio::test]

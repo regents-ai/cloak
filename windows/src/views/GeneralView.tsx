@@ -18,7 +18,7 @@ import {
   type FirewallPreset,
   type SecurityProfile,
 } from "../types/cloak";
-import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
 
@@ -36,6 +36,7 @@ interface GeneralViewProps {
   onOpenQuickBar: () => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
   onOpenTour: () => void;
+  onRestoreDefaults: () => Promise<void>;
   onAnnounce: (msg: string) => void;
   /** The tray's Check for Updates… asked for a check. */
   checkUpdates: boolean;
@@ -56,12 +57,19 @@ export function GeneralView({
   onOpenQuickBar,
   onPreviewTripwire,
   onOpenTour,
+  onRestoreDefaults,
   onAnnounce,
   checkUpdates,
   onUpdatesChecked,
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
+  const [restoring, setRestoring] = useState(false);
+  const closeRestore = useCallback(() => setRestoring(false), []);
+  const restore = async () => {
+    setRestoring(false);
+    await onRestoreDefaults();
+  };
   const profileMeta = SECURITY_PROFILE_META[state.securityProfile];
   const activePreset: FirewallPreset | null =
     state.firewallLevel === "custom" ? null : state.firewallLevel;
@@ -389,6 +397,32 @@ export function GeneralView({
       </section>
 
       <Feedback onAnnounce={onAnnounce} />
+
+      <section aria-labelledby="defaults-heading" className="cloak-card">
+        <div className="flex items-center justify-between gap-4 p-4">
+          <h2 id="defaults-heading" className="text-[14px] font-semibold">
+            Defaults
+          </h2>
+          <button type="button" className="cloak-btn-secondary" onClick={() => setRestoring(true)}>
+            Restore Defaults…
+          </button>
+        </div>
+      </section>
+
+      <Modal open={restoring} title="Restore Defaults" onClose={closeRestore} maxWidth="max-w-sm">
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          Every setting and the port go back to their defaults, and approved folders are forgotten.
+          Your wallets, keys, chats, connected apps, spending limits and downloaded models stay.
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={closeRestore} data-autofocus>
+            Cancel
+          </button>
+          <button type="button" className="cloak-btn-primary" onClick={() => void restore()}>
+            Restore
+          </button>
+        </div>
+      </Modal>
 
       {creditsOpen && (
         <Suspense fallback={<p role="status">Opening Credits…</p>}>

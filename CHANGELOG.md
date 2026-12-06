@@ -79,6 +79,7 @@ All notable changes to Cloak are documented in this file.
 - With **Smart Private Cloud failover** on in Windows, a cloud provider that just failed is tried last for exactly the failures that do so on the Mac: for 5 minutes after it runs out of funds, and 2 minutes after an outage. A model the provider can't use, or Boundless not running yet, no longer sends it to the back.
 - Turn on **All tiers** under Advanced in the Venice card of Windows **Private Cloud** to list Venice's Anonymous models in Chat and for connected apps, as on the Mac. The company that runs each one can read your messages.
 - Pick how long a passed NEAR hardware check counts in Windows: **Hardware check** under Advanced in the NEAR card of **Private Cloud**, as on the Mac. By default a check counts for 10 minutes, so NEAR messages answer faster; before, every Windows NEAR message checked again.
+- **Restore Defaults…** at the end of Windows **General** puts every setting and the port back and forgets approved folders, as on the Mac. Wallets, keys, chats, connected apps, spending limits and downloaded models stay.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

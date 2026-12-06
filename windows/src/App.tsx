@@ -316,6 +316,16 @@ function MainShell() {
     }
   };
 
+  const handleRestoreDefaults = async () => {
+    try {
+      setState(await cloakIpc.restoreDefaults());
+      announce("Settings restored");
+    } catch (err) {
+      announce(String(err));
+    }
+    await refreshRagFolders();
+  };
+
   const handleSetResponseEffort = async (effort: ResponseEffort) => {
     try {
       setState(await cloakIpc.setResponseEffort(effort));
@@ -589,6 +599,7 @@ function MainShell() {
             onOpenAppsFirewall={() => setSection("apps")}
             onOpenQuickBar={handleOpenQuickBar}
             onPreviewTripwire={handlePreviewTripwire}
+            onRestoreDefaults={handleRestoreDefaults}
             onOpenTour={() => setTourOpen(true)}
             onAnnounce={announce}
             checkUpdates={checkUpdates}

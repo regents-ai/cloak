@@ -1107,6 +1107,22 @@ class BrowserMockBackend {
     return this.recompute();
   }
 
+  /** Puts the stand-in's settings back as `restore_defaults` does. */
+  restoreDefaults(): AppStateSnapshot {
+    const chatModels = { ...this.state.chatModels };
+    delete chatModels.near;
+    this.state = {
+      ...new BrowserMockBackend().state,
+      welcomed: this.state.welcomed,
+      chatModels,
+      spendPolicy: this.state.spendPolicy,
+      spendSnapshot: this.state.spendSnapshot,
+    };
+    this.state.firewallSnapshot.spendGuardEnabled = this.state.spendPolicy.enabled;
+    this.ragFolders = [];
+    return this.setLocalServer(null);
+  }
+
   markWelcomed(): AppStateSnapshot {
     this.state.welcomed = true;
     return this.recompute();
@@ -2424,6 +2440,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_proof_freshness", { freshness })
       : Promise.resolve(mock.setProofFreshness(freshness)),
+
+  /** Puts every setting back to its default and forgets the approved folders. */
+  restoreDefaults: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("restore_defaults")
+      : Promise.resolve(mock.restoreDefaults()),
 
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>
