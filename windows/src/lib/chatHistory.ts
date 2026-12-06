@@ -419,13 +419,27 @@ export function useChatHistory() {
     return find(chatId);
   }
 
+  /** Collects session receipt turn IDs associated with a chat so deleting it prunes its receipts. */
+  function receiptTurnIds(chat: Chat): string[] {
+    const ids: string[] = [];
+    for (const m of chat.messages) {
+      if (m.sentRequest?.turnId) ids.push(m.sentRequest.turnId);
+    }
+    if (chat.pending?.turnId) ids.push(chat.pending.turnId);
+    return ids;
+  }
+
   /** Removes the chat at once, then from this PC. A chat still being written is deleted after it. */
   async function remove(id: string): Promise<boolean> {
     const chat = find(id);
     if (!chat || latest.current.busy) return false;
+    if (chat.pending) {
+      void cloakIpc.stopChatTurn(chat.pending.turnId).catch(() => {});
+    }
+    const turnIds = receiptTurnIds(chat);
     commit(s => without(s, id));
     try {
-      await write(() => cloakIpc.deleteChat(id));
+      await write(() => cloakIpc.deleteChat(id, turnIds));
       forgetAttachments([chat]);
       return true;
     } catch {
@@ -438,9 +452,16 @@ export function useChatHistory() {
   /** Turning saving off deletes every saved chat, here and on this PC. */
   async function change(saving: boolean): Promise<boolean> {
     commit(s => ({ ...s, busy: true }));
+    const storedChats = !saving ? latest.current.list.filter(c => c.stored) : [];
+    const turnIds = storedChats.flatMap(receiptTurnIds);
+    for (const chat of storedChats) {
+      if (chat.pending) {
+        void cloakIpc.stopChatTurn(chat.pending.turnId).catch(() => {});
+      }
+    }
     try {
-      await write(() => cloakIpc.setChatSaving(saving));
-      if (!saving) forgetAttachments(latest.current.list.filter(c => c.stored));
+      await write(() => cloakIpc.setChatSaving(saving, turnIds));
+      if (!saving) forgetAttachments(storedChats);
       commit(s => (saving ? { ...s, saving } : keepOnly({ ...s, saving }, c => !c.stored)));
       setError("");
       return true;

@@ -25,6 +25,7 @@
         { "url": "https://x.com/regents_sh" },
         { "url": "https://github.com/regents-ai/cloak" },
         { "url": "https://github.com/regents-ai/cloak/releases" },
+        { "url": "https://github.com/regents-ai/cloak/issues/new" },
         { "url": "https://huggingface.co/*" },
         { "url": "https://github.com/tudor-city-ventures/tinfoil-kit" },
         { "url": "https://library.kiwix.org/" },

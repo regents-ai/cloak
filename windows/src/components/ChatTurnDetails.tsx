@@ -400,11 +400,13 @@ export function ReviewDialog({
 export function SentDialog({
   request,
   signature,
+  restoredCount,
   waiting,
   onClose,
 }: {
   request: SentRequest | undefined;
   signature: NearSignature | undefined;
+  restoredCount?: number;
   waiting: boolean;
   onClose: () => void;
 }) {
@@ -413,7 +415,11 @@ export function SentDialog({
   const exportReceipt = async () => {
     if (!request) return;
     try {
-      const digest = await cloakIpc.exportChatReceipt(request, signature ?? null);
+      const digest = await cloakIpc.exportChatReceipt(
+        request,
+        signature ?? null,
+        restoredCount ?? null,
+      );
       if (digest !== null) setSaved(`Saved (${digest}…)`);
     } catch {
       setSaved("Export failed");

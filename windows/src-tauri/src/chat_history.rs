@@ -208,17 +208,57 @@ pub async fn create_chat(
     create(&db, &id, created, sealed_link.as_deref()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn delete_chat(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<()> {
-    runtime.forget_chat_identity(&id);
-    let db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
-    delete(&db, &id).map_err(|e| e.to_string())
+fn message_ids_for_chat(db: &Connection, chat_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare("SELECT id FROM chat_messages WHERE chat = ?1")?;
+    let rows = stmt.query_map([chat_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn all_saved_message_ids(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare("SELECT id FROM chat_messages")?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect()
 }
 
 #[tauri::command]
-pub async fn set_chat_saving(runtime: State<'_, Arc<CloakRuntime>>, saving: bool) -> Result<()> {
+pub async fn delete_chat(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    id: String,
+    turn_ids: Option<Vec<String>>,
+) -> Result<()> {
+    runtime.forget_chat_identity(&id);
+    let db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
+    let mut ids = message_ids_for_chat(&db, &id).unwrap_or_default();
+    if let Some(extra) = turn_ids {
+        ids.extend(extra);
+    }
+    delete(&db, &id).map_err(|e| e.to_string())?;
+    runtime.trust_state.remove_receipts_by_str(&ids);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_chat_saving(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    saving: bool,
+    turn_ids: Option<Vec<String>>,
+) -> Result<()> {
     let mut db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
-    set_saving(&mut db, saving).map_err(|e| e.to_string())
+    let mut saved_ids = if !saving {
+        all_saved_message_ids(&db).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !saving
+        && let Some(extra) = turn_ids
+    {
+        saved_ids.extend(extra);
+    }
+    set_saving(&mut db, saving).map_err(|e| e.to_string())?;
+    if !saving {
+        runtime.trust_state.remove_receipts_by_str(&saved_ids);
+    }
+    Ok(())
 }
 
 #[tauri::command]

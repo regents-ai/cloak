@@ -249,9 +249,13 @@ impl LocalToolDetector {
                     ));
                 }
             }
-            let output = std::process::Command::new("wsl.exe")
-                .args(["--", "sh", "-lc", &script])
-                .output();
+            let mut cmd = std::process::Command::new("wsl.exe");
+            cmd.args(["--", "sh", "-lc", &script]);
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let output = cmd.output();
             if let Ok(out) = output
                 && out.status.success()
             {

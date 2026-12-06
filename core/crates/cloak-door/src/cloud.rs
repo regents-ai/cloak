@@ -65,13 +65,14 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
     let bin_name = sidecar_filename(stem);
 
     // The installed app keeps its helpers in `binaries`, beside it; the `cloak` command sits
-    // in `cli`, beside that folder.
+    // in `cli`, beside that folder. Development builds also place helpers beside the executable.
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
         let beside = parent.join("binaries").join(&bin_name);
         let from_cli = parent.with_file_name("binaries").join(&bin_name);
-        for candidate in [beside, from_cli] {
+        let sibling = parent.join(&bin_name);
+        for candidate in [beside, from_cli, sibling] {
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -528,6 +529,9 @@ impl NearSidecarClient {
             )
             .with_detail(format!("starting cloak-near: {err}"))
         })?;
+        let job = child
+            .id()
+            .and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
         let stdin = child.stdin.take().ok_or_else(|| io_failure("stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io_failure("stdout"))?;
         Ok(RunningHelper {
@@ -535,7 +539,18 @@ impl NearSidecarClient {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            _job: job,
         })
+    }
+}
+
+/// Stops the persistent `cloak-near` helper immediately (used before app exit
+/// and before Windows NSIS update installation so the binary is never locked).
+pub fn shutdown_near_helper() {
+    if let Ok(mut slot) = NEAR_HELPER.try_lock()
+        && let Some(mut helper) = slot.take()
+    {
+        let _ = helper.child.start_kill();
     }
 }
 
@@ -550,6 +565,7 @@ struct RunningHelper {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    _job: Option<cloak_core::ProcessJobObject>,
 }
 
 fn fresh_tor_identity() -> String {
@@ -1307,6 +1323,7 @@ pub struct CompositeUpstreamAdapter {
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     settings: Arc<Mutex<CloudRouteSettings>>,
     near_client: Option<NearClientSource>,
+    tor_socks_override: Mutex<Option<SocketAddr>>,
     sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
@@ -1324,6 +1341,7 @@ impl CompositeUpstreamAdapter {
             credentials,
             settings,
             near_client: None,
+            tor_socks_override: Mutex::new(None),
             sender_client: Mutex::new(None),
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
@@ -1333,6 +1351,28 @@ impl CompositeUpstreamAdapter {
 
     pub fn with_near_client(mut self, source: NearClientSource) -> Self {
         self.near_client = Some(source);
+        self
+    }
+
+    pub fn with_tor_socks_override(self, addr: Option<SocketAddr>) -> Self {
+        self.set_tor_socks_override(addr);
+        self
+    }
+
+    pub fn set_tor_socks_override(&self, addr: Option<SocketAddr>) {
+        if let Ok(mut guard) = self.tor_socks_override.lock() {
+            *guard = addr;
+        }
+    }
+
+    fn current_tor_socks_override(&self) -> Option<SocketAddr> {
+        self.tor_socks_override.lock().ok().and_then(|g| *g)
+    }
+
+    pub fn with_sender_client(self, client: Option<Arc<SenderSidecarClient>>) -> Self {
+        if let Ok(mut guard) = self.sender_client.lock() {
+            *guard = client;
+        }
         self
     }
 
@@ -1391,10 +1431,11 @@ impl CompositeUpstreamAdapter {
     }
 
     async fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
-        match &self.near_client {
-            Some(source) => source().await,
-            None => NearSidecarClient::discover(),
-        }
+        let client = match &self.near_client {
+            Some(source) => source().await?,
+            None => NearSidecarClient::discover()?,
+        };
+        Ok(client.with_tor_socks_override(self.current_tor_socks_override()))
     }
 
     fn near_api_key(&self) -> Option<String> {

@@ -48,7 +48,8 @@ export default function WindowsUpdates({
     const update = candidate.current;
     try {
       if (update) {
-        setStatus("Downloading and verifying the update…");
+        setStatus("Stopping local helpers and installing the update…");
+        await cloakIpc.prepareForUpdate().catch(() => {});
         await update.downloadAndInstall();
       } else {
         setStatus("Checking for a Windows update…");

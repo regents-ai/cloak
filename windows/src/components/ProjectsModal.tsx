@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, FolderKanban, Plus, Trash2 } from "lucide-react";
 import type {
   AppStateSnapshot,
@@ -46,6 +46,13 @@ export function ProjectsModal({
   const [localNotes, setLocalNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setEditingId(null);
+      setError(null);
+    }
+  }, [open]);
 
   const startNew = () => {
     setEditingId("new");

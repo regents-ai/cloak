@@ -1915,6 +1915,8 @@ pub struct GgufCatalogSnapshotDto {
     pub llama_server_path: Option<String>,
     /// This PC's installed memory in whole GB; `None` when Windows doesn't report it.
     pub memory_gb: Option<u64>,
+    #[serde(default)]
+    pub active_downloads: Vec<String>,
     pub models: Vec<GgufModelStatusDto>,
 }
 

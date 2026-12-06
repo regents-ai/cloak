@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Eraser, Hand, Laptop, ShieldAlert } from "lucide-react";
 import type { TripwireDecision, TripwirePromptEvent } from "../types/cloak";
-import { cloakIpc } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 
 const DEFAULT_SAMPLE_PROMPT: TripwirePromptEvent = {
   id: "preview-sample",
@@ -21,8 +21,8 @@ export function TripwireHudWindow({
   initialPrompt,
   onResolvedBrowserPreview,
 }: TripwireHudWindowProps) {
-  const [prompt, setPrompt] = useState<TripwirePromptEvent>(
-    initialPrompt ?? DEFAULT_SAMPLE_PROMPT
+  const [prompt, setPrompt] = useState<TripwirePromptEvent | null>(
+    () => initialPrompt ?? (isTauriRuntime() ? null : DEFAULT_SAMPLE_PROMPT)
   );
   const [remainingMs, setRemainingMs] = useState(
     (initialPrompt?.timeoutSeconds ?? DEFAULT_SAMPLE_PROMPT.timeoutSeconds) * 1000
@@ -31,31 +31,45 @@ export function TripwireHudWindow({
 
   const decide = useCallback(
     async (decision: TripwireDecision) => {
-      if (resolvedRef.current) return;
+      if (!prompt || resolvedRef.current) return;
       resolvedRef.current = true;
-      await cloakIpc.resolveTripwireDecision(prompt.id, decision);
-      onResolvedBrowserPreview?.(decision);
+      try {
+        await cloakIpc.resolveTripwireDecision(prompt.id, decision);
+        if (isTauriRuntime()) {
+          setPrompt(null);
+        }
+        onResolvedBrowserPreview?.(decision);
+      } catch {
+        resolvedRef.current = false;
+      }
     },
-    [prompt.id, onResolvedBrowserPreview]
+    [prompt, onResolvedBrowserPreview]
   );
 
   // Listen for new live Tripwire prompts emitted from Rust
   useEffect(() => {
+    let active = true;
     let unlisten: (() => void) | undefined;
     void cloakIpc
       .onTripwirePrompt((incoming) => {
+        if (!active) return;
         resolvedRef.current = false;
         setPrompt(incoming);
         setRemainingMs(Math.max(2, incoming.timeoutSeconds) * 1000);
       })
       .then((fn) => {
-        unlisten = fn;
+        if (active) unlisten = fn;
+        else fn();
       });
-    return () => unlisten?.();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, []);
 
   // Fail-closed Escape handler -> always resolves to Block
   useEffect(() => {
+    if (!prompt) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -64,10 +78,11 @@ export function TripwireHudWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [decide]);
+  }, [prompt, decide]);
 
   // Smooth countdown timer (fails closed to Block at 0ms)
   useEffect(() => {
+    if (!prompt) return;
     const startedAt = performance.now();
     const totalMs = Math.max(2, prompt.timeoutSeconds) * 1000;
     resolvedRef.current = false;
@@ -83,7 +98,9 @@ export function TripwireHudWindow({
     }, 60);
 
     return () => window.clearInterval(interval);
-  }, [prompt.id, prompt.timeoutSeconds, decide]);
+  }, [prompt, decide]);
+
+  if (!prompt) return null;
 
   const totalMs = Math.max(2, prompt.timeoutSeconds) * 1000;
   const progress = Math.max(0, Math.min(1, remainingMs / totalMs));

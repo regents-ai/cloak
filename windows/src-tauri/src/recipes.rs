@@ -16,8 +16,6 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const UNPREPARED: &str = "Cloak couldn't prepare this brief. Try again.";
-const NO_HELPER: &str =
-    "Cloak's NEAR helper is missing. Install Cloak again to put it back, then try again.";
 const SHELF_UNREADABLE: &str =
     "Cloak couldn't read your saved recipes. Restart Cloak, then try again.";
 const UNSAVED: &str = "Cloak couldn't save this recipe. Try again.";
@@ -210,13 +208,14 @@ pub async fn recipe_send(
         .near_api_key()
         .ok_or(cloak_door::NEAR_KEY_WORDS)?
         .to_owned();
-    let helper = app
+    let candidate = app
         .path()
         .resource_dir()
-        .map_err(noted("recipes", NO_HELPER))?
-        .join("binaries")
-        .join("cloak-near.exe");
-    let helper = pins::checked(pins::NEAR, Some(helper))
+        .ok()
+        .map(|dir| dir.join("binaries").join("cloak-near.exe"))
+        .filter(|p| p.is_file())
+        .or_else(cloak_door::locate_near_sidecar);
+    let helper = pins::checked(pins::NEAR, candidate)
         .await
         .map_err(|(reason, detail)| {
             session_log::note("recipes", detail);

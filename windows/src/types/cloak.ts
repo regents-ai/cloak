@@ -776,6 +776,8 @@ export interface GgufCatalogSnapshotDto {
   /** This PC's installed memory in whole GB; null when Windows doesn't report it. */
   memoryGb: number | null;
   models: GgufModelStatusDto[];
+  /** Model / adapter IDs whose download or cancel cleanup is currently in progress. */
+  activeDownloads?: string[];
 }
 
 export interface ModelDownloadProgressEvent {
