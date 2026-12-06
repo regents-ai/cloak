@@ -100,6 +100,10 @@ struct ProjectsPane: View {
                 HStack {
                     Text("Profiles")
                     Spacer()
+                    Button("Open in Library") {
+                        AppDelegate.current?.showLocalWorkspace()
+                    }
+                    .controlSize(.small)
                     SymbolButton("New Project", symbol: "plus") {
                         creatingNew = true
                     }
@@ -112,13 +116,17 @@ struct ProjectsPane: View {
         }
         .sheet(isPresented: $creatingNew) {
             ProjectProfileEditorSheet(profile: nil) { saved in
+                KnowledgeSnapshotCoordinator.capture(reason: "Before creating project \(saved.name)", settings: settings)
                 settings.saveProjectProfile(saved)
                 settings.activateProjectProfile(saved.id)
+                KnowledgeSnapshotCoordinator.capture(reason: "Created project \(saved.name)", settings: settings)
             }
         }
         .sheet(item: $editingProfile) { profile in
             ProjectProfileEditorSheet(profile: profile) { saved in
+                KnowledgeSnapshotCoordinator.capture(reason: "Before editing project \(saved.name)", settings: settings)
                 settings.saveProjectProfile(saved)
+                KnowledgeSnapshotCoordinator.capture(reason: "Edited project \(saved.name)", settings: settings)
             }
         }
         .confirmationDialog(
@@ -127,7 +135,9 @@ struct ProjectsPane: View {
             presenting: deletingProfile
         ) { target in
             Button("Delete Project", role: .destructive) {
+                KnowledgeSnapshotCoordinator.capture(reason: "Before deleting project \(target.name)", settings: settings)
                 settings.deleteProjectProfile(target.id)
+                KnowledgeSnapshotCoordinator.capture(reason: "Deleted project \(target.name)", settings: settings)
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
@@ -136,7 +146,7 @@ struct ProjectsPane: View {
     }
 }
 
-private struct ProjectProfileEditorSheet: View {
+struct ProjectProfileEditorSheet: View {
     let existing: ProjectProfile?
     let onSave: (ProjectProfile) -> Void
     @Environment(\.dismiss) private var dismiss

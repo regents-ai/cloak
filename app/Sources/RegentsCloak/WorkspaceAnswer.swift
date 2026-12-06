@@ -28,18 +28,32 @@ enum WorkspaceAnswerStage: Sendable, Equatable {
     }
 }
 
+/// One source passage paired with the exact 1-based bracket number `[N]` used inside the answer text.
+struct WorkspaceCitedSource: Identifiable, Sendable, Equatable {
+    let number: Int
+    let hit: LocalFolderRAGHit
+    var id: String { "\(number)-\(hit.id)" }
+}
+
 struct WorkspaceGroundedResult: Sendable, Equatable {
     let answer: String
     let thinking: String?
-    let citedHits: [LocalFolderRAGHit]
-    let checkedHits: [LocalFolderRAGHit]
+    let citedSources: [WorkspaceCitedSource]
+    let checkedSources: [WorkspaceCitedSource]
     let modelLabel: String
     let usedAgentSelection: Bool
 
+    var citedHits: [LocalFolderRAGHit] { citedSources.map(\.hit) }
+    var checkedHits: [LocalFolderRAGHit] { checkedSources.map(\.hit) }
+
+    var displaySources: [WorkspaceCitedSource] {
+        citedSources.isEmpty ? checkedSources : citedSources
+    }
+
     var formattedWithCitations: String {
-        let sources = citedHits.isEmpty ? checkedHits : citedHits
+        let sources = displaySources
         guard !sources.isEmpty else { return answer }
-        let list = sources.enumerated().map { "[\($0.offset + 1)] \($0.element.formattedHeader)" }.joined(separator: "\n")
+        let list = sources.map { "[\($0.number)] \($0.hit.formattedHeader)" }.joined(separator: "\n")
         return "\(answer)\n\nSources:\n\(list)"
     }
 }
@@ -88,11 +102,12 @@ enum WorkspaceAnswer {
                 chat: chat
             )
             if chosen.isEmpty {
+                let checked = verifiedHits.enumerated().map { WorkspaceCitedSource(number: $0.offset + 1, hit: $0.element) }
                 return WorkspaceGroundedResult(
                     answer: "The matching passages don’t contain enough evidence to answer this question.",
                     thinking: nil,
-                    citedHits: [],
-                    checkedHits: verifiedHits,
+                    citedSources: [],
+                    checkedSources: checked,
                     modelLabel: scope.model.label,
                     usedAgentSelection: true
                 )
@@ -127,13 +142,18 @@ enum WorkspaceAnswer {
         _ = try await verifyAllHits(chosenHits, scope: scope)
 
         let citedIndices = LocalLibraryGrounding.extractCitationIndices(from: reply.text, upperBound: chosenHits.count)
-        let citedHits = citedIndices.map { chosenHits[$0 - 1] }
+        let citedSources = citedIndices.map { idx in
+            WorkspaceCitedSource(number: idx, hit: chosenHits[idx - 1])
+        }
+        let checkedSources = chosenHits.enumerated().map { idx, hit in
+            WorkspaceCitedSource(number: idx + 1, hit: hit)
+        }
         let finalText = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return WorkspaceGroundedResult(
             answer: finalText.isEmpty ? "No answer returned." : finalText,
             thinking: reply.thinking,
-            citedHits: citedHits,
-            checkedHits: chosenHits,
+            citedSources: citedSources,
+            checkedSources: checkedSources,
             modelLabel: scope.model.label,
             usedAgentSelection: usedAgentSelection
         )
@@ -180,7 +200,89 @@ enum WorkspaceAnswer {
         return selectedHits.map { "\($0.formattedHeader)\n\($0.passage)" }.joined(separator: "\n\n")
     }
 
+    /// Extracts candidate Portable AI Profile items from one locally exported ChatGPT or Claude
+    /// conversation using Cloak's built-in local model. Secrets are scrubbed before analysis and
+    /// every returned item starts in `.pending` for explicit user review.
+    static func extractProfileCandidates(
+        from conversation: ImportedConversation,
+        chat: Chat,
+        onStage: (@MainActor @Sendable (LocalAnswerStage) -> Void)? = nil
+    ) async throws -> [AIProfileItem] {
+        let model = try readyBuiltInModel(chat: chat)
+        let (transcript, secretsRedacted) = conversation.transcriptForExtraction { text in
+            PrivacyShield.scrubSecrets(in: text)
+        }
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+
+        let prompt = AIProfileExtractor.extractionPrompt(for: conversation, transcript: transcript)
+        let reply = try await runSupervisor(
+            [.user(prompt)],
+            model: model.model,
+            lora: model.lora,
+            effort: .fast,
+            chat: chat,
+            onStage: onStage,
+            onPartial: nil
+        )
+        try Task.checkCancellation()
+        return AIProfileExtractor.parseCandidates(
+            response: reply.text,
+            conversation: conversation,
+            scrubbedTranscript: transcript,
+            secretsRedacted: secretsRedacted,
+            detectSecrets: { PrivacyShield.detectSecrets(in: $0).map(\.kind) }
+        )
+    }
+
+    /// Drafts a local `RenewalRecipe` strictly on this Mac using Cloak's built-in local model.
+    static func draftRecipeLocally(
+        brief: String,
+        chat: Chat,
+        onStage: (@MainActor @Sendable (LocalAnswerStage) -> Void)? = nil
+    ) async throws -> RenewalRecipe {
+        let clean = brief.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.count <= 2_000 else {
+            throw RecipeError("Describe the recipe in 1–2,000 characters.")
+        }
+        let model = try readyBuiltInModel(chat: chat)
+        let prompt = RenewalRecipe.draftingPrompt(brief: clean)
+        let reply = try await runSupervisor(
+            [.user(prompt)],
+            model: model.model,
+            lora: model.lora,
+            effort: .fast,
+            chat: chat,
+            onStage: onStage,
+            onPartial: nil
+        )
+        try Task.checkCancellation()
+        return try RenewalRecipe.parseDraft(reply.text)
+    }
+
     // MARK: - Private Helpers
+
+    private static func readyBuiltInModel(chat: Chat) throws -> (model: Manifest.Model, lora: Manifest.Model.Adapter?) {
+        let settings = chat.settings
+        guard settings.externalLocalSelection == nil else {
+            throw WorkspaceStop("Select a built-in local model in Models so data stays inside Cloak.")
+        }
+        guard let download = chat.answerDownload else {
+            throw WorkspaceStop("Choose a local model in Settings → Local Models.")
+        }
+        guard download.fits else {
+            throw WorkspaceStop("This Mac can’t run \(download.model.label). Choose a smaller model in Settings → Local Models.")
+        }
+        guard download.state == .installed else {
+            throw WorkspaceStop("\(download.model.label) is not downloaded yet. Open Models to install it.")
+        }
+        let lora = chat.activeUnfilteredLora
+        if let lora, let adapterDownload = chat.adapterDownloads[lora.name], adapterDownload.state != .installed {
+            throw WorkspaceStop("Download the Unfiltered adapter in Settings → Local Models, or switch Unfiltered off.")
+        }
+        return (download.model, lora)
+    }
 
     @MainActor
     private final class ScopeMonitor {

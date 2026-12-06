@@ -55,6 +55,8 @@ final class AppSettings {
         case localShareMacInfo
         case localUseMemory
         case localSyncHermesMemory
+        case localUseAIProfile
+        case localSharedProfileCategories
         case localApprovedFolders
         case localUseCalendar
         case localUseReminders
@@ -947,6 +949,37 @@ final class AppSettings {
         }
     }
 
+    /// Includes selected approved Portable AI Profile categories strictly in Local Mode chats.
+    /// Off by default; never read by cloud modes.
+    var localUseAIProfile: Bool {
+        get {
+            access(keyPath: \.localUseAIProfile)
+            return defaults.bool(forKey: Key.localUseAIProfile.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.localUseAIProfile) {
+                defaults.set(newValue, forKey: Key.localUseAIProfile.rawValue)
+            }
+        }
+    }
+
+    /// Selected subset of Portable AI Profile categories shared with Local Mode when `localUseAIProfile` is on.
+    var localSharedProfileCategories: Set<AIProfileCategory> {
+        get {
+            access(keyPath: \.localSharedProfileCategories)
+            guard let raw = defaults.stringArray(forKey: Key.localSharedProfileCategories.rawValue) else {
+                return Set(AIProfileCategory.allCases)
+            }
+            return Set(raw.compactMap(AIProfileCategory.init(rawValue:)))
+        }
+        set {
+            let ordered = AIProfileCategory.allCases.filter { newValue.contains($0) }.map(\.rawValue)
+            withMutation(keyPath: \.localSharedProfileCategories) {
+                defaults.set(ordered, forKey: Key.localSharedProfileCategories.rawValue)
+            }
+        }
+    }
+
     /// User-approved read-only folder paths searched locally in Local Mode.
     var localApprovedFolders: [String] {
         get {
@@ -1008,6 +1041,8 @@ final class AppSettings {
             shareMacInfo: localShareMacInfo,
             useMemory: localUseMemory,
             syncHermesMemory: localSyncHermesMemory,
+            useAIProfile: localUseAIProfile,
+            sharedProfileCategories: localSharedProfileCategories,
             approvedFolders: ProjectProfileResolver.effectiveApprovedFolders(
                 active: activeProjectProfile,
                 globalFolders: localApprovedFolders),
@@ -1023,6 +1058,11 @@ final class AppSettings {
             names.append("Project: \(project.name)")
         }
         if localShareMacInfo { names.append("Mac info") }
+        if localUseAIProfile && !localSharedProfileCategories.isEmpty {
+            let total = AIProfileCategory.allCases.count
+            let count = localSharedProfileCategories.count
+            names.append(count == total ? "AI Profile" : "AI Profile (\(count)/\(total))")
+        }
         if localUseMemory { names.append("Memory") }
         let folders = ProjectProfileResolver.effectiveApprovedFolders(
             active: activeProjectProfile,
@@ -1680,6 +1720,8 @@ final class AppSettings {
             case .localShareMacInfo: withMutation(keyPath: \.localShareMacInfo, remove)
             case .localUseMemory: withMutation(keyPath: \.localUseMemory, remove)
             case .localSyncHermesMemory: withMutation(keyPath: \.localSyncHermesMemory, remove)
+            case .localUseAIProfile: withMutation(keyPath: \.localUseAIProfile, remove)
+            case .localSharedProfileCategories: withMutation(keyPath: \.localSharedProfileCategories, remove)
             case .localApprovedFolders: withMutation(keyPath: \.localApprovedFolders, remove)
             case .localUseCalendar: withMutation(keyPath: \.localUseCalendar, remove)
             case .localUseReminders: withMutation(keyPath: \.localUseReminders, remove)

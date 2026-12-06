@@ -1,5 +1,5 @@
-import Foundation
 import CloakControl
+import Foundation
 
 /// Executable recipes contain search phrases only. Collection access and execution stay in Cloak.
 public struct RenewalRecipe: Codable, Equatable, Sendable, Identifiable {
@@ -7,34 +7,88 @@ public struct RenewalRecipe: Codable, Equatable, Sendable, Identifiable {
     public let phrases: [String]
     public var id: String { title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
 
+    public init(title: String, phrases: [String]) {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.phrases = phrases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
     public static let builtIn = RenewalRecipe(title: "Renewal review", phrases: [
         "renew", "notice of nonrenewal", "roll over", "rolls over", "extends automatically",
-        "automatically extends", "successive terms", "notice of cancellation"
+        "automatically extends", "successive terms", "notice of cancellation",
     ])
+
+    /// Safe fictional starter briefs for trying Demo 04 without typing personal contract text.
+    public static let sampleBriefs: [(label: String, brief: String)] = [
+        (
+            "Renewal deadlines",
+            "Find auto-renewal clauses, renewal notice windows, and cancellation deadlines across sample residential leases and policies."
+        ),
+        (
+            "Fees & deductibles",
+            "Find monthly rent, late fee terms, deductible amounts, and price increase clauses in fictional service agreements."
+        ),
+        (
+            "Termination & liability",
+            "Find early termination penalties, indemnification, and liability caps across sample vendor contracts."
+        ),
+    ]
+
+    public static func validate(title: String, phrases: [String]) throws -> RenewalRecipe {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen = Set<String>()
+        let cleanPhrases = phrases
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        guard !cleanTitle.isEmpty,
+              cleanTitle.count <= 80,
+              (1...12).contains(cleanPhrases.count),
+              ([cleanTitle] + cleanPhrases).allSatisfy({ value in
+                  !value.isEmpty && value.count <= 100
+                      && value.rangeOfCharacter(from: .controlCharacters) == nil
+              })
+        else {
+            throw RecipeError("The draft needs a title and 1–12 short search phrases. Only those two fields are supported.")
+        }
+        return RenewalRecipe(title: cleanTitle, phrases: cleanPhrases)
+    }
 
     public static func parseDraft(_ text: String) throws -> Self {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let objectText: String
-        if trimmed.hasPrefix("\u{60}\u{60}\u{60}"), trimmed.hasSuffix("\u{60}\u{60}\u{60}"), let firstLine = trimmed.firstIndex(of: "\n") {
-            objectText = String(trimmed[trimmed.index(after: firstLine)..<trimmed.index(trimmed.endIndex, offsetBy: -3)])
-        } else { objectText = trimmed }
-        let data = Data(objectText.utf8)
-        guard data.count <= 12_000, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == Set(["title","phrases"]),
-              let recipe = try? JSONDecoder().decode(Self.self, from: data),
-              !recipe.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              recipe.title.count <= 80, (1...12).contains(recipe.phrases.count),
-              ([recipe.title] + recipe.phrases).allSatisfy({ value in
-                  !value.trimmingCharacters(in: .whitespaces).isEmpty && value.count <= 100
-                      && value.rangeOfCharacter(from: .controlCharacters) == nil
-              }) else { throw RecipeError("The draft needs a title and 1–12 short search phrases. Only those two fields are supported.") }
-        return Self(title: recipe.title.trimmingCharacters(in: .whitespaces), phrases: recipe.phrases.map { $0.trimmingCharacters(in: .whitespaces) })
+        let candidateText: String
+        if let fenceStart = trimmed.range(of: "```") {
+            let afterStart = trimmed[fenceStart.upperBound...]
+            let bodyStart = afterStart.firstIndex(of: "\n").map { afterStart.index(after: $0) } ?? afterStart.startIndex
+            if let fenceEnd = trimmed[bodyStart...].range(of: "```") {
+                candidateText = String(trimmed[bodyStart..<fenceEnd.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                candidateText = trimmed
+            }
+        } else if let openBrace = trimmed.firstIndex(of: "{"),
+                  let closeBrace = trimmed.lastIndex(of: "}"),
+                  openBrace < closeBrace
+        {
+            candidateText = String(trimmed[openBrace...closeBrace])
+        } else {
+            candidateText = trimmed
+        }
+
+        let data = Data(candidateText.utf8)
+        guard data.count <= 12_000,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == Set(["title", "phrases"]),
+              let recipe = try? JSONDecoder().decode(Self.self, from: data)
+        else {
+            throw RecipeError("The draft needs a title and 1–12 short search phrases. Only those two fields are supported.")
+        }
+        return try validate(title: recipe.title, phrases: recipe.phrases)
     }
 
     /// No collection, computer information, project, file paths or chat history enters this builder.
     public static func draftingPrompt(brief: String) -> String {
         """
-        Draft a local renewal-review recipe for this brief.
+        Draft a local document-review recipe for this brief.
         \(brief)
 
         Fictional example: “This sample agreement renews annually. Written notice of nonrenewal is due 30 days before expiry.”
@@ -92,14 +146,43 @@ public struct RecipeError: LocalizedError, Sendable {
         return try JSONDecoder().decode([RenewalRecipe].self, from: Data(contentsOf: file))
     }
 
-    public func save(_ recipe: RenewalRecipe) throws {
-        guard recipe.id != RenewalRecipe.builtIn.id else { throw RecipeError("Choose a name different from the built-in recipe.") }
-        var recipes = try load()
-        if let existing = recipes.first(where: { $0.id == recipe.id }) {
-            if existing == recipe { return }
-            throw RecipeError("A different recipe already has this name. Give the new recipe its own name.")
+    public func save(_ recipe: RenewalRecipe, replacing existingID: String? = nil) throws {
+        let validated = try RenewalRecipe.validate(title: recipe.title, phrases: recipe.phrases)
+        guard validated.id != RenewalRecipe.builtIn.id else {
+            throw RecipeError("Choose a name different from the built-in recipe.")
         }
-        recipes.append(recipe)
+        var recipes = try load()
+        if let replacingID = existingID,
+           let replaceIdx = recipes.firstIndex(where: { $0.id == replacingID })
+        {
+            if validated.id != replacingID, recipes.contains(where: { $0.id == validated.id }) {
+                throw RecipeError("A different recipe already has this name. Give the recipe its own name.")
+            }
+            recipes[replaceIdx] = validated
+        } else if let existing = recipes.first(where: { $0.id == validated.id }) {
+            if existing == validated { return }
+            throw RecipeError("A different recipe already has this name. Give the new recipe its own name.")
+        } else {
+            recipes.append(validated)
+        }
+        try persist(recipes)
+    }
+
+    public func delete(id: String) throws {
+        guard id != RenewalRecipe.builtIn.id else {
+            throw RecipeError("The built-in recipe cannot be deleted.")
+        }
+        var recipes = try load()
+        recipes.removeAll { $0.id == id }
+        try persist(recipes)
+    }
+
+    public func replaceAll(_ recipes: [RenewalRecipe]) throws {
+        let filtered = recipes.filter { $0.id != RenewalRecipe.builtIn.id }
+        try persist(filtered)
+    }
+
+    private func persist(_ recipes: [RenewalRecipe]) throws {
         try Places.makeOwnerOnly(file.deletingLastPathComponent())
         try Places.writeOwnerOnlyAtomically(try JSONEncoder().encode(recipes), to: file)
     }

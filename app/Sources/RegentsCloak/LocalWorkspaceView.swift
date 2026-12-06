@@ -10,6 +10,8 @@ struct LocalWorkspaceView: View {
     private enum Page: String, CaseIterable, Identifiable {
         case overview = "Overview"
         case library = "Library"
+        case aiProfile = "AI Profile"
+        case memoryProjects = "Memory & Projects"
         case voice = "Voice Inbox"
         case recipes = "Recipes & offline"
         case media = "Media search"
@@ -22,6 +24,8 @@ struct LocalWorkspaceView: View {
             switch self {
             case .overview: "laptopcomputer"
             case .library: "books.vertical"
+            case .aiProfile: "person.text.rectangle"
+            case .memoryProjects: "tray.full"
             case .voice: "waveform"
             case .recipes: "list.bullet.rectangle"
             case .media: "photo.on.rectangle"
@@ -32,15 +36,27 @@ struct LocalWorkspaceView: View {
     }
 
     @State private var page: Page? = .overview
+    @State private var profileSummary = PortableAIProfileStore.shared.load()
+    @State private var snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
 
     var body: some View {
         NavigationSplitView {
             List(Page.allCases.filter { $0 != .media || Places.isDev }, selection: $page) { item in
-                Label(item.rawValue, systemImage: item.symbol)
-                    .sidebarHover(selected: page == item)
+                HStack(spacing: 6) {
+                    Label(item.rawValue, systemImage: item.symbol)
+                    if item == .aiProfile, profileSummary.pendingCount > 0 {
+                        Spacer()
+                        Text("\(profileSummary.pendingCount)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.22), in: Capsule())
+                    }
+                }
+                .sidebarHover(selected: page == item)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 195, max: 235)
         } detail: {
             switch page ?? .overview {
             case .overview:
@@ -49,6 +65,12 @@ struct LocalWorkspaceView: View {
                 LibraryAnswersView(chat: chat) {
                     AppDelegate.current?.showLocalModelsSettings(.models)
                 }
+            case .aiProfile:
+                AIProfileView(chat: chat) {
+                    AppDelegate.current?.showLocalModelsSettings(.models)
+                }
+            case .memoryProjects:
+                MemoryProjectsView(settings: chat.settings)
             case .voice:
                 VoiceNotesView(
                     supervisor: chat.supervisor,
@@ -64,15 +86,21 @@ struct LocalWorkspaceView: View {
                 RecipesWorkspaceView(
                     chat: chat,
                     showChat: showChat,
+                    openLibrary: { page = .library },
+                    openModels: { AppDelegate.current?.showLocalModelsSettings(.models) },
                     runWithAgent: { folder, question in
                         try await runApprovedRecipe(folder: folder, question: question) { hits in
                             try await WorkspaceAnswer.cited(question, hits: hits, chat: chat)
                         }
                     },
-                    compareWithAgent: { folder, question in
-                        try await runApprovedRecipe(folder: folder, question: question) { hits in
-                            try await WorkspaceAnswer.answer(question, hits: hits, chat: chat).formattedWithCitations
-                        }
+                    compareWithAgent: { folder, question, existingHits, onStage, onPartial in
+                        try await runApprovedRecipeComparison(
+                            folder: folder,
+                            question: question,
+                            existingHits: existingHits,
+                            onStage: onStage,
+                            onPartial: onPartial
+                        )
                     }
                 )
             case .media:
@@ -83,7 +111,16 @@ struct LocalWorkspaceView: View {
                 LibraryArchiveView(settings: chat.settings)
             }
         }
-        .frame(minWidth: 760, minHeight: 480)
+        .frame(minWidth: 820, minHeight: 520)
+        .onAppear { refreshCounts() }
+        .onReceive(NotificationCenter.default.publisher(for: KnowledgeSnapshotCoordinator.notification)) { _ in
+            refreshCounts()
+        }
+    }
+
+    private func refreshCounts() {
+        profileSummary = PortableAIProfileStore.shared.load()
+        snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
     }
 
     private func runApprovedRecipe(
@@ -100,6 +137,34 @@ struct LocalWorkspaceView: View {
         return try await body(hits)
     }
 
+    private func runApprovedRecipeComparison(
+        folder: URL,
+        question: String,
+        existingHits: [LocalFolderRAGHit],
+        onStage: (@MainActor @Sendable (WorkspaceAnswerStage) -> Void)?,
+        onPartial: (@MainActor @Sendable (String) -> Void)?
+    ) async throws -> WorkspaceGroundedResult {
+        let approved = Set(chat.settings.localContextOptions.approvedFolders.map(LocalFolderRAGIndex.canonicalPath))
+        let targetFolder = LocalFolderRAGIndex.canonicalPath(folder.path)
+        guard approved.contains(targetFolder) else { throw WorkspaceStop("Choose an approved folder.") }
+
+        let hits: [LocalFolderRAGHit]
+        if !existingHits.isEmpty {
+            hits = existingHits
+        } else {
+            hits = await Task.detached {
+                LocalFolderRAGIndex.shared.search(query: question, folders: [targetFolder])
+            }.value
+        }
+        return try await WorkspaceAnswer.answer(
+            question,
+            hits: hits,
+            chat: chat,
+            onStage: onStage,
+            onPartial: onPartial
+        )
+    }
+
     private var overview: some View {
         Form {
             Section("Local chat model") {
@@ -112,17 +177,48 @@ struct LocalWorkspaceView: View {
                     LabeledContent("Selected model", value: download.model.label)
                     LabeledContent("Model files") {
                         switch download.state {
-                        case .installed: Text("Downloaded")
-                        case .downloading: Text("Downloading…")
-                        case .waitingForNetwork: Text("Waiting for network")
-                        case .retrying: Text("Waiting to retry")
-                        case .stopped: Text("Download needed")
+                        case .installed: StatusPill("Downloaded", .ready)
+                        case .downloading: StatusPill("Downloading", .working)
+                        case .waitingForNetwork: StatusPill("Waiting", .attention)
+                        case .retrying: StatusPill("Retrying", .working)
+                        case .stopped: StatusPill("Download needed", .attention)
                         }
                     }
                 } else {
                     LabeledContent("Selected model", value: "None")
                 }
                 Button("Manage models…") { AppDelegate.current?.showLocalModelsSettings(.models) }
+            }
+
+            Section("Personal intelligence") {
+                LabeledContent("Portable AI Profile") {
+                    HStack(spacing: 6) {
+                        Text("\(profileSummary.approvedCount) approved")
+                            .monospacedDigit()
+                        if profileSummary.pendingCount > 0 {
+                            StatusPill("\(profileSummary.pendingCount) to review", .attention)
+                        }
+                    }
+                }
+                LabeledContent("Saved projects", value: chat.settings.projectProfiles.count.formatted())
+                if let project = chat.settings.activeProjectProfile {
+                    LabeledContent("Active project", value: project.name)
+                }
+                LabeledContent("Version snapshots", value: snapshotCount.formatted())
+                HStack(spacing: 8) {
+                    Button("Open AI Profile") { page = .aiProfile }
+                    Button("Memory & Projects") { page = .memoryProjects }
+                }
+            }
+
+            Section("Documents & recipes") {
+                LabeledContent("Privacy mode", value: chat.settings.securityProfile.title)
+                LabeledContent("Approved Library folders", value: chat.settings.localContextOptions.approvedFolders.count.formatted())
+                HStack(spacing: 8) {
+                    Button("Open Library") { page = .library }
+                    Button("Recipes & offline") { page = .recipes }
+                    Button("Manage local access…") { AppDelegate.current?.showLocalModelsSettings(.localAccess) }
+                }
             }
 
             Section("Local chat activity") {
@@ -134,18 +230,6 @@ struct LocalWorkspaceView: View {
                     LabeledContent("Local conversations in Chat") {
                         Button("Open Chat to load history…", action: showChat)
                     }
-                }
-            }
-
-            Section("Data access") {
-                LabeledContent("Privacy mode", value: chat.settings.securityProfile.title)
-                if let project = chat.settings.activeProjectProfile {
-                    LabeledContent("Current project", value: project.name)
-                }
-                LabeledContent("Approved Library folders", value: chat.settings.localContextOptions.approvedFolders.count.formatted())
-                HStack {
-                    Button("Open Library") { page = .library }
-                    Button("Manage local access…") { AppDelegate.current?.showLocalModelsSettings(.localAccess) }
                 }
             }
         }

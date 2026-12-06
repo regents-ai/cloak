@@ -115,9 +115,9 @@ extension Chat {
 
         let localExclusionNote: String = {
             if let sourceTitle = conversation.continuedFromTitle, !sourceTitle.isEmpty {
-                return "Linked continuation from local chat “\(sourceTitle)”. Local files, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied."
+                return "Linked continuation from local chat “\(sourceTitle)”. Local files, AI Profile, USER.md, MEMORY.md, approved folders, and earlier local turns were not copied."
             }
-            return "Local files, USER.md, MEMORY.md, and approved folders are not included."
+            return "Local files, AI Profile, USER.md, MEMORY.md, and approved folders are not included."
         }()
         let includedContext = CloudIncludedContext(
             priorTurnCount: priorTurnCount,

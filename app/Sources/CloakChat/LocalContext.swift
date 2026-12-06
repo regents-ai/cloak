@@ -1425,6 +1425,8 @@ public struct LocalContextOptions: Equatable, Sendable {
     public var shareMacInfo: Bool
     public var useMemory: Bool
     public var syncHermesMemory: Bool
+    public var useAIProfile: Bool
+    public var sharedProfileCategories: Set<AIProfileCategory>
     public var approvedFolders: [String]
     public var useCalendar: Bool
     public var useReminders: Bool
@@ -1434,6 +1436,8 @@ public struct LocalContextOptions: Equatable, Sendable {
         shareMacInfo: Bool = false,
         useMemory: Bool = false,
         syncHermesMemory: Bool = false,
+        useAIProfile: Bool = false,
+        sharedProfileCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         approvedFolders: [String] = [],
         useCalendar: Bool = false,
         useReminders: Bool = false,
@@ -1442,6 +1446,8 @@ public struct LocalContextOptions: Equatable, Sendable {
         self.shareMacInfo = shareMacInfo
         self.useMemory = useMemory
         self.syncHermesMemory = syncHermesMemory
+        self.useAIProfile = useAIProfile
+        self.sharedProfileCategories = sharedProfileCategories
         self.approvedFolders = approvedFolders
         self.useCalendar = useCalendar
         self.useReminders = useReminders
@@ -1449,7 +1455,13 @@ public struct LocalContextOptions: Equatable, Sendable {
     }
 
     public var hasAnyEnabled: Bool {
-        shareMacInfo || useMemory || !approvedFolders.isEmpty || useCalendar || useReminders || useContacts
+        shareMacInfo
+            || useMemory
+            || (useAIProfile && !sharedProfileCategories.isEmpty)
+            || !approvedFolders.isEmpty
+            || useCalendar
+            || useReminders
+            || useContacts
     }
 }
 
@@ -1463,6 +1475,7 @@ public enum LocalContextBuilder {
         attachments: [LocalAttachment] = [],
         visionIncluded: Bool = false,
         memoryStore: LocalMemoryStore = LocalMemoryStore(),
+        profileStore: PortableAIProfileStore = .shared,
         now: Date = .now
     ) async -> String? {
         guard options.hasAnyEnabled || !attachments.isEmpty else { return nil }
@@ -1471,6 +1484,13 @@ public enum LocalContextBuilder {
 
         if options.shareMacInfo {
             sections.append("## This Mac\n" + MacSnapshot.current(now: now))
+        }
+
+        if options.useAIProfile, !options.sharedProfileCategories.isEmpty {
+            let profile = profileStore.load()
+            if let block = profile.contextBlock(categories: options.sharedProfileCategories) {
+                sections.append("## Portable AI Profile\n" + block)
+            }
         }
 
         if options.useMemory {

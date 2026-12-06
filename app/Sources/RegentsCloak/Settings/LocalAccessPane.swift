@@ -22,10 +22,17 @@ struct LocalAccessPane: View {
     var body: some View {
         Form {
             Section {
-                Label("Only Local chats use what you turn on here. NEAR AI, Private Cloud and Anon Inference never read it.", systemImage: "checkmark.shield.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Label("Only Local chats use what you turn on here. NEAR AI, Private Cloud and Anon Inference never read it.", systemImage: "checkmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Open Library…") {
+                        AppDelegate.current?.showLocalWorkspace()
+                    }
+                    .controlSize(.small)
+                }
             }
 
             Section("Context") {
@@ -34,6 +41,13 @@ struct LocalAccessPane: View {
                     note: "Shares the date, time, timezone, Mac model, chip, RAM, macOS version and free disk space with Local. Never serial numbers, usernames or network addresses."
                 ) {
                     Switch("Mac info", isOn: $settings.localShareMacInfo)
+                }
+
+                Row(
+                    "Portable AI Profile",
+                    note: "Shares approved items from selected AI Profile categories with Local chats. Manage items, ChatGPT/Claude imports, and Version History in Library."
+                ) {
+                    Switch("Portable AI Profile", isOn: $settings.localUseAIProfile)
                 }
 
                 Row(
@@ -266,10 +280,12 @@ struct LocalAccessPane: View {
 
     private func saveMemory() {
         do {
+            KnowledgeSnapshotCoordinator.capture(reason: "Before editing Memory", settings: settings)
             try memoryStore.save(
                 LocalMemoryStore.Contents(user: userMemory, memory: notesMemory),
                 syncHermes: settings.localSyncHermesMemory)
             memoryDirty = false
+            KnowledgeSnapshotCoordinator.capture(reason: "Saved Memory", settings: settings)
             memoryStatus = (settings.localSyncHermesMemory ? "Synced" : "Saved", .ready)
         } catch {
             memoryStatus = ("Not saved", .attention)
@@ -278,10 +294,12 @@ struct LocalAccessPane: View {
 
     private func importHermes() {
         do {
+            KnowledgeSnapshotCoordinator.capture(reason: "Before importing Hermes Memory", settings: settings)
             if let imported = try memoryStore.importFromHermes() {
                 userMemory = imported.user
                 notesMemory = imported.memory
                 memoryDirty = false
+                KnowledgeSnapshotCoordinator.capture(reason: "Imported Hermes Memory", settings: settings)
                 memoryStatus = ("Imported", .ready)
             } else {
                 memoryStatus = ("No Hermes files", .off)

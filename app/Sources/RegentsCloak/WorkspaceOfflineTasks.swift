@@ -86,7 +86,7 @@ enum WorkspaceOfflineTasks {
 
     @concurrent
     static func checkDocuments(folder: URL, recipe: RenewalRecipe?, index: LocalFolderRAGIndex = .shared) async throws -> String {
-        let roots = [folder.standardizedFileURL.path]
+        let roots = [LocalFolderRAGIndex.canonicalPath(folder.path)]
         let documents = try index.documents(folders: roots, check: { try Task.checkCancellation() })
         guard !documents.isEmpty else { throw RecipeError("No indexed documents in \(folder.lastPathComponent).") }
         var samples: [LocalFolderRAGHit] = []

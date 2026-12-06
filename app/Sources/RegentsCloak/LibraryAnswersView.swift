@@ -17,8 +17,15 @@ struct LibraryAnswersView: View {
         ) async throws -> WorkspaceGroundedResult
     )?
 
+    private static let starterPrompts: [String] = [
+        "Renewal notice deadlines",
+        "Monthly rent and payment terms",
+        "Deductible and coverage limits",
+    ]
+
     @State private var query = ""
     @State private var searchedQuery = ""
+    @State private var activeQuery = ""
     @State private var hits: [LocalFolderRAGHit] = []
     @State private var result: WorkspaceGroundedResult?
     @State private var partialAnswer = ""
@@ -33,6 +40,7 @@ struct LibraryAnswersView: View {
     @State private var indexing = false
     @State private var indexReport: LocalFolderRAGIndexReport?
     @State private var pickingFolder = false
+    @State private var dropTargeted = false
     @State private var source: LocalFolderRAGHit?
     @State private var work: Task<Void, Never>?
     @State private var indexTask: Task<Void, Never>?
@@ -51,6 +59,7 @@ struct LibraryAnswersView: View {
                 foldersSection
                 if !folders.isEmpty {
                     searchBar
+                    starterPromptBar
                     statusBanner
                     if searching {
                         HStack(spacing: 8) {
@@ -68,15 +77,7 @@ struct LibraryAnswersView: View {
                     passagesSection
                 } else {
                     statusBanner
-                    ContentUnavailableView {
-                        Label("No Folders", systemImage: "folder.badge.plus")
-                    } description: {
-                        Text("Documents stay on this Mac. Add a folder to search text, Markdown, code, and PDFs or ask your local model with citations.")
-                    } actions: {
-                        Button("Add Folder…") { pickingFolder = true }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 220)
+                    emptyDropCard
                 }
             }
             .padding(18)
@@ -101,7 +102,7 @@ struct LibraryAnswersView: View {
             source = nil
         }
         .onChange(of: query) {
-            if trimmedQuery != searchedQuery {
+            if trimmedQuery != searchedQuery && trimmedQuery != activeQuery {
                 resetQueryResults()
             }
         }
@@ -124,6 +125,40 @@ struct LibraryAnswersView: View {
             Spacer()
             modelStatusPill
             Button("Add Folder…") { pickingFolder = true }
+        }
+    }
+
+    private var emptyDropCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: dropTargeted ? "folder.fill.badge.plus" : "folder.badge.plus")
+                .font(.system(size: 34))
+                .foregroundStyle(dropTargeted ? Color.accentColor : .secondary)
+                .accessibilityHidden(true)
+            Text("No Folders")
+                .font(.title3.weight(.semibold))
+            Text("Drop a folder of contracts, notes, or PDFs here, or choose Add Folder. Documents stay on this Mac and hidden files such as .env are never indexed.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+            Button("Add Folder…") { pickingFolder = true }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, minHeight: 240)
+        .background(
+            dropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(
+                    dropTargeted ? Color.accentColor : Color.secondary.opacity(0.24),
+                    style: StrokeStyle(lineWidth: dropTargeted ? 2 : 1, dash: [6, 4])
+                )
+        )
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            handleDroppedFolders(providers)
         }
     }
 
@@ -210,8 +245,17 @@ struct LibraryAnswersView: View {
                     }
                 }
                 .padding(8)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                .background(
+                    dropTargeted ? Color.accentColor.opacity(0.08) : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.24), lineWidth: dropTargeted ? 2 : 1)
+                )
+                .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+                    handleDroppedFolders(providers)
+                }
 
                 if let report = indexReport {
                     if report.hasAccessIssues {
@@ -333,6 +377,27 @@ struct LibraryAnswersView: View {
     }
 
     @ViewBuilder
+    private var starterPromptBar: some View {
+        if trimmedQuery.isEmpty, (indexReport?.stats.fileCount ?? 0) > 0, !searching, !asking {
+            HStack(spacing: 6) {
+                Text("Try:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(Self.starterPrompts, id: \.self) { prompt in
+                    Button(prompt) {
+                        activeQuery = prompt
+                        query = prompt
+                        search()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    @ViewBuilder
     private var statusBanner: some View {
         if !message.isEmpty {
             HStack(spacing: 8) {
@@ -377,8 +442,8 @@ struct LibraryAnswersView: View {
     }
 
     private func answerCard(_ result: WorkspaceGroundedResult) -> some View {
-        let sourcesToShow = result.citedHits.isEmpty ? result.checkedHits : result.citedHits
-        let sourceHeading = result.citedHits.isEmpty ? "Checked sources" : "Cited sources"
+        let sourcesToShow = result.displaySources
+        let sourceHeading = result.citedSources.isEmpty ? "Checked sources" : "Cited sources"
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Answer")
@@ -424,19 +489,19 @@ struct LibraryAnswersView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(sourcesToShow.enumerated()), id: \.element.id) { index, hit in
+                    ForEach(sourcesToShow) { entry in
                         Button {
-                            source = hit
+                            source = entry.hit
                         } label: {
                             HStack(spacing: 6) {
-                                Text("[\(index + 1)]")
+                                Text("[\(entry.number)]")
                                     .font(.caption.monospacedDigit().weight(.semibold))
-                                Text(hit.formattedHeader)
+                                Text(entry.hit.formattedHeader)
                                     .font(.caption)
                             }
                         }
                         .buttonStyle(.link)
-                        .accessibilityLabel("Open citation \(index + 1): \(hit.formattedHeader)")
+                        .accessibilityLabel("Open citation \(entry.number): \(entry.hit.formattedHeader)")
                     }
                 }
             }
@@ -491,6 +556,7 @@ struct LibraryAnswersView: View {
         work?.cancel()
         work = nil
         searchedQuery = ""
+        activeQuery = ""
         hits = []
         result = nil
         partialAnswer = ""
@@ -510,42 +576,72 @@ struct LibraryAnswersView: View {
         answerStage = nil
     }
 
+    private func handleDroppedFolders(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return false }
+        for provider in matching {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let direct = item as? URL {
+                    url = direct
+                } else {
+                    url = nil
+                }
+                guard let url else { return }
+                Task { @MainActor in
+                    addFolderURLs([url])
+                }
+            }
+        }
+        return true
+    }
+
     private func handlePickedFolders(_ picked: Result<[URL], Error>) {
-        message = ""
-        needsPrivacyShortcut = false
         do {
-            let urls = try picked.get()
-            var validPaths: [String] = []
-            var deniedNames: [String] = []
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let canonical = LocalFolderRAGIndex.canonicalPath(url.path)
-                guard !canonical.isEmpty else { continue }
-                switch LocalFolderRAGIndex.probeFolderAccess(canonical) {
-                case .readable:
-                    validPaths.append(canonical)
-                case .permissionDenied:
-                    deniedNames.append(url.lastPathComponent)
-                case .missing, .notDirectory:
-                    message = "“\(url.lastPathComponent)” is not a readable folder."
-                    messageTone = .attention
-                }
-            }
-            if !validPaths.isEmpty {
-                saveFolders { current in
-                    ProjectProfile.deduplicatedPaths(current.map(LocalFolderRAGIndex.canonicalPath) + validPaths)
-                }
-            }
-            if !deniedNames.isEmpty {
-                let joined = deniedNames.joined(separator: ", ")
-                message = "macOS blocked folder access for \(joined). Grant permission in Privacy & Security."
-                messageTone = .blocked
-                needsPrivacyShortcut = true
-            }
+            addFolderURLs(try picked.get())
         } catch {
             message = error.localizedDescription
             messageTone = .blocked
+        }
+    }
+
+    private func addFolderURLs(_ urls: [URL]) {
+        message = ""
+        needsPrivacyShortcut = false
+        var validPaths: [String] = []
+        var deniedNames: [String] = []
+        var notFolderNames: [String] = []
+
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let canonical = LocalFolderRAGIndex.canonicalPath(url.path)
+            guard !canonical.isEmpty else { continue }
+            switch LocalFolderRAGIndex.probeFolderAccess(canonical) {
+            case .readable:
+                validPaths.append(canonical)
+            case .permissionDenied:
+                deniedNames.append(url.lastPathComponent)
+            case .missing, .notDirectory:
+                notFolderNames.append(url.lastPathComponent)
+            }
+        }
+        if !validPaths.isEmpty {
+            saveFolders { current in
+                ProjectProfile.deduplicatedPaths(current.map(LocalFolderRAGIndex.canonicalPath) + validPaths)
+            }
+        }
+        if !deniedNames.isEmpty {
+            let joined = deniedNames.joined(separator: ", ")
+            message = "macOS blocked folder access for \(joined). Grant permission in Privacy & Security."
+            messageTone = .blocked
+            needsPrivacyShortcut = true
+        } else if !notFolderNames.isEmpty {
+            let joined = notFolderNames.joined(separator: ", ")
+            message = "Drop a folder to add it to Library. “\(joined)” is not a readable folder."
+            messageTone = .attention
         }
     }
 
@@ -595,6 +691,7 @@ struct LibraryAnswersView: View {
         let text = trimmedQuery
         guard !folders.isEmpty, !text.isEmpty, !searching, !asking else { return }
         resetQueryResults()
+        activeQuery = text
         searching = true
         let roots = folders
         work = Task {
@@ -631,8 +728,9 @@ struct LibraryAnswersView: View {
         showThinking = false
         let roots = folders
         let existingHits = hasSearchedCurrentQuery ? hits : nil
+        activeQuery = text
         asking = true
-        answerStage = existingHits == nil ? .verifyingSources : nil
+        answerStage = .verifyingSources
         work = Task {
             defer {
                 if !Task.isCancelled {
@@ -642,27 +740,48 @@ struct LibraryAnswersView: View {
                 }
             }
             do {
-                let sources: [LocalFolderRAGHit]
+                var sources: [LocalFolderRAGHit]
                 if let existingHits {
-                    sources = existingHits
-                } else {
-                    let report = await Task.detached(priority: .userInitiated) {
-                        LocalFolderRAGIndex.shared.indexReport(folders: roots)
+                    let stillValid = await Task.detached(priority: .userInitiated) {
+                        existingHits.allSatisfy { LocalLibraryOriginal.read($0, folders: roots) != nil }
                     }.value
                     guard !Task.isCancelled, trimmedQuery == text, folders == roots else { return }
-                    indexReport = report
-                    let found = await Task.detached(priority: .userInitiated) {
-                        LocalFolderRAGIndex.shared.search(
+                    if stillValid {
+                        sources = existingHits
+                    } else {
+                        // A document changed on disk since the last search; refresh approved roots once.
+                        let refreshed = await Task.detached(priority: .userInitiated) {
+                            let report = LocalFolderRAGIndex.shared.indexReport(folders: roots)
+                            let found = LocalFolderRAGIndex.shared.search(
+                                query: text,
+                                folders: roots,
+                                refreshIndex: false,
+                                includeWikilinkNeighbors: false
+                            )
+                            return (report, found)
+                        }.value
+                        guard !Task.isCancelled, trimmedQuery == text, folders == roots else { return }
+                        indexReport = refreshed.0
+                        searchedQuery = text
+                        hits = refreshed.1
+                        sources = refreshed.1
+                    }
+                } else {
+                    let refreshed = await Task.detached(priority: .userInitiated) {
+                        let report = LocalFolderRAGIndex.shared.indexReport(folders: roots)
+                        let found = LocalFolderRAGIndex.shared.search(
                             query: text,
                             folders: roots,
                             refreshIndex: false,
                             includeWikilinkNeighbors: false
                         )
+                        return (report, found)
                     }.value
                     guard !Task.isCancelled, trimmedQuery == text, folders == roots else { return }
+                    indexReport = refreshed.0
                     searchedQuery = text
-                    hits = found
-                    sources = found
+                    hits = refreshed.1
+                    sources = refreshed.1
                 }
 
                 guard !sources.isEmpty else {
@@ -678,7 +797,7 @@ struct LibraryAnswersView: View {
                 guard valid else {
                     hits = []
                     searchedQuery = ""
-                    message = "A source changed. Find the passages again."
+                    message = "A source changed or became unreadable. Re-index and search again."
                     messageTone = .attention
                     return
                 }
@@ -720,16 +839,31 @@ struct LibraryAnswersView: View {
 struct LibrarySourceView: View {
     let hit: LocalFolderRAGHit
     @State private var settings = AppSettings.standard
+    @State private var copiedExcerpt = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let verified = LocalLibraryOriginal.read(hit, folders: settings.localContextOptions.approvedFolders)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(hit.formattedHeader)
                     .font(.headline)
                     .textSelection(.enabled)
                 Spacer()
-                if let url = hit.sourceURL, LocalLibraryOriginal.read(hit, folders: settings.localContextOptions.approvedFolders) != nil {
+                if verified != nil {
+                    Button {
+                        Clipboard.copy("\(hit.formattedHeader)\n\(hit.passage)")
+                        copiedExcerpt = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copiedExcerpt = false
+                        }
+                    } label: {
+                        Label(copiedExcerpt ? "Copied" : "Copy Excerpt", systemImage: copiedExcerpt ? "checkmark" : "doc.on.doc")
+                    }
+                    .controlSize(.small)
+                }
+                if let url = hit.sourceURL, verified != nil {
                     Button("Reveal in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     }
@@ -738,7 +872,7 @@ struct LibrarySourceView: View {
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            switch LocalLibraryOriginal.read(hit, folders: settings.localContextOptions.approvedFolders) {
+            switch verified {
             case .pdf(let doc, let selection):
                 LibraryPDFReader(document: doc, selection: selection)
             case .text(let text, let range):
@@ -752,7 +886,7 @@ struct LibrarySourceView: View {
             }
         }
         .padding()
-        .frame(minWidth: 540, minHeight: 400)
+        .frame(minWidth: 560, minHeight: 420)
     }
 }
 
@@ -771,12 +905,39 @@ private struct LibraryPDFReader: NSViewRepresentable {
 private struct LibraryTextReader: NSViewRepresentable {
     let text: String
     let range: NSRange
-    func makeNSView(context: Context) -> NSScrollView { NSTextView.scrollableTextView() }
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isRichText = false
+            view.textContainerInset = NSSize(width: 10, height: 10)
+            view.font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        }
+        return scroll
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
         view.isEditable = false
-        view.string = text
-        view.setSelectedRange(range)
-        view.scrollRangeToVisible(range)
+        let attributed = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+                .foregroundColor: NSColor.textColor,
+            ]
+        )
+        let clampedLocation = min(max(0, range.location), attributed.length)
+        let clampedLength = min(max(0, range.length), attributed.length - clampedLocation)
+        let safeRange = NSRange(location: clampedLocation, length: clampedLength)
+        if safeRange.length > 0 {
+            attributed.addAttribute(
+                .backgroundColor,
+                value: NSColor.systemYellow.withAlphaComponent(0.28),
+                range: safeRange
+            )
+        }
+        view.textStorage?.setAttributedString(attributed)
+        view.setSelectedRange(safeRange)
+        view.scrollRangeToVisible(safeRange)
     }
 }
