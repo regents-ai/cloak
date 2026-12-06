@@ -80,6 +80,7 @@ All notable changes to Cloak are documented in this file.
 - Turn on **All tiers** under Advanced in the Venice card of Windows **Private Cloud** to list Venice's Anonymous models in Chat and for connected apps, as on the Mac. The company that runs each one can read your messages.
 - Pick how long a passed NEAR hardware check counts in Windows: **Hardware check** under Advanced in the NEAR card of **Private Cloud**, as on the Mac. By default a check counts for 10 minutes, so NEAR messages answer faster; before, every Windows NEAR message checked again.
 - **Restore Defaults…** at the end of Windows **General** puts every setting and the port back and forgets approved folders, as on the Mac. Wallets, keys, chats, connected apps, spending limits and downloaded models stay.
+- Windows **Credits** lists what runs inside the Sealed VM and the open-source parts of the web tools and the VM's sender, each with its license, and no longer lists parts a Windows build leaves out.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

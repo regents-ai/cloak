@@ -1,11 +1,11 @@
 // Written by scripts/windows_credits.py from the lock files, Cargo's registry,
-// windows/node_modules and the model catalog. Run it again instead of editing.
+// windows/node_modules, the model catalog and the pinned sources. Run it again instead of editing.
 
 export interface CreditEntry {
   name: string;
-  /** A version, or a model's Hugging Face repository. */
+  /** A version, a pinned commit, or a model's Hugging Face repository. */
   version: string;
-  /** `null` when the part's licence was not on the machine that wrote this file. */
+  /** `null` when the part's own Cargo.toml or package.json states no licence. */
   licence: string | null;
 }
 
@@ -33,6 +33,49 @@ export const PROGRAMS: CreditEntry[] = [
   {
     "name": "Browser Use",
     "version": "1.0.9",
+    "licence": "MIT"
+  }
+];
+
+export const SEALED_VM: CreditEntry[] = [
+  {
+    "name": "Node.js",
+    "version": "24.22.2",
+    "licence": "MIT"
+  },
+  {
+    "name": "Pi",
+    "version": "1.3.0",
+    "licence": "MIT"
+  },
+  {
+    "name": "SoL-Pi",
+    "version": "097fad01",
+    "licence": "MIT"
+  },
+  {
+    "name": "Everystate",
+    "version": "0.4.4",
+    "licence": "MIT"
+  },
+  {
+    "name": "zkapi-clientd",
+    "version": "0fb263b0",
+    "licence": "MIT"
+  },
+  {
+    "name": "zkapi-clientd",
+    "version": "cda02d83",
+    "licence": "MIT"
+  },
+  {
+    "name": "zkapi-walletd",
+    "version": "20aa542a",
+    "licence": "MIT"
+  },
+  {
+    "name": "zkAPI protocol",
+    "version": "8b2d4e3d",
     "licence": "MIT"
   }
 ];
@@ -700,6 +743,11 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "aes",
+    "version": "0.9.4",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "ahash",
     "version": "0.8.12",
     "licence": "MIT OR Apache-2.0"
@@ -720,8 +768,18 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause"
   },
   {
+    "name": "alloc-no-stdlib",
+    "version": "3.0.0",
+    "licence": "BSD-3-Clause"
+  },
+  {
     "name": "alloc-stdlib",
     "version": "0.2.4",
+    "licence": "BSD-3-Clause"
+  },
+  {
+    "name": "alloc-stdlib",
+    "version": "0.3.0",
     "licence": "BSD-3-Clause"
   },
   {
@@ -795,11 +853,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "alloy-ens",
-    "version": "2.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "alloy-genesis",
     "version": "2.5.0",
     "licence": "MIT OR Apache-2.0"
@@ -845,11 +898,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "alloy-rlp-derive",
-    "version": "0.3.17",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "alloy-rpc-client",
     "version": "2.5.0",
     "licence": "MIT OR Apache-2.0"
@@ -885,21 +933,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "alloy-sol-macro",
-    "version": "1.7.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "alloy-sol-macro-expander",
-    "version": "1.7.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "alloy-sol-macro-input",
-    "version": "1.7.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "alloy-sol-type-parser",
     "version": "1.7.3",
     "licence": "MIT OR Apache-2.0"
@@ -925,14 +958,39 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "alloy-tx-macros",
-    "version": "2.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "ambient-authority",
     "version": "0.0.2",
     "licence": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
+  },
+  {
+    "name": "anstream",
+    "version": "1.0.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "anstyle",
+    "version": "1.0.14",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "anstyle-parse",
+    "version": "1.0.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "anstyle-query",
+    "version": "1.1.5",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "anstyle-wincon",
+    "version": "3.0.11",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "anydoc",
+    "version": "0.2.5",
+    "licence": "MIT"
   },
   {
     "name": "anyhow",
@@ -945,144 +1003,9 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "arbitrary",
-    "version": "1.5.0",
-    "licence": null
-  },
-  {
     "name": "arboard",
     "version": "3.7.0",
     "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-bls12-381",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-bn254",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ec",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff",
-    "version": "0.3.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff",
-    "version": "0.4.2",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff",
-    "version": "0.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff-asm",
-    "version": "0.3.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff-asm",
-    "version": "0.4.2",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff-asm",
-    "version": "0.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff-asm",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff-macros",
-    "version": "0.3.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff-macros",
-    "version": "0.4.2",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-ff-macros",
-    "version": "0.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-ff-macros",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-poly",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-serialize",
-    "version": "0.3.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-serialize",
-    "version": "0.4.2",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-serialize",
-    "version": "0.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-serialize",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-serialize-derive",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "ark-std",
-    "version": "0.3.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-std",
-    "version": "0.4.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-std",
-    "version": "0.5.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "ark-std",
-    "version": "0.6.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "arrayref",
-    "version": "0.3.9",
-    "licence": "BSD-2-Clause"
   },
   {
     "name": "arrayvec",
@@ -1095,34 +1018,24 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-2-Clause OR MIT"
   },
   {
+    "name": "async-compression",
+    "version": "0.4.52",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "async-stream",
     "version": "0.3.6",
     "licence": "MIT"
   },
   {
-    "name": "async-stream-impl",
-    "version": "0.3.6",
+    "name": "async-tungstenite",
+    "version": "0.32.1",
     "licence": "MIT"
-  },
-  {
-    "name": "async-trait",
-    "version": "0.1.92",
-    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "atomic-waker",
     "version": "1.1.2",
     "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "aurora-engine-modexp",
-    "version": "1.3.0",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "auto_impl",
-    "version": "1.4.0",
-    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "aws-lc-rs",
@@ -1175,49 +1088,9 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "bit-set",
-    "version": "0.8.0",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "bit-vec",
-    "version": "0.8.0",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "bitcoin-consensus-encoding",
-    "version": "1.3.0",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "bitcoin-internals",
-    "version": "0.7.0",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "bitcoin-io",
-    "version": "0.1.101",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "bitcoin_hashes",
-    "version": "0.14.101",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "bitflags",
-    "version": "1.3.2",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
     "name": "bitflags",
     "version": "2.13.2",
     "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "bitvec",
-    "version": "1.1.1",
-    "licence": "MIT"
   },
   {
     "name": "blake3",
@@ -1240,23 +1113,18 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "blst",
-    "version": "0.3.17",
-    "licence": "Apache-2.0"
-  },
-  {
-    "name": "borsh",
-    "version": "1.8.1",
+    "name": "block-padding",
+    "version": "0.4.2",
     "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "borsh-derive",
-    "version": "1.8.1",
-    "licence": "Apache-2.0"
   },
   {
     "name": "brotli",
     "version": "8.0.4",
+    "licence": "BSD-3-Clause AND MIT"
+  },
+  {
+    "name": "brotli",
+    "version": "9.1.1",
     "licence": "BSD-3-Clause AND MIT"
   },
   {
@@ -1265,9 +1133,19 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause/MIT"
   },
   {
-    "name": "bs58",
-    "version": "0.5.1",
-    "licence": "MIT/Apache-2.0"
+    "name": "brotli-decompressor",
+    "version": "6.3.1",
+    "licence": "BSD-3-Clause/MIT"
+  },
+  {
+    "name": "bstr",
+    "version": "0.2.17",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "bumpalo",
+    "version": "3.20.3",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "byte-slice-cast",
@@ -1310,16 +1188,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "c-kzg",
-    "version": "2.1.8",
-    "licence": "Apache-2.0"
-  },
-  {
-    "name": "camino",
-    "version": "1.2.6",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "cap-primitives",
     "version": "3.4.6",
     "licence": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
@@ -1330,19 +1198,19 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
   },
   {
-    "name": "cargo-platform",
-    "version": "0.1.9",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "cargo_metadata",
-    "version": "0.19.2",
-    "licence": "MIT"
-  },
-  {
     "name": "cbc",
     "version": "0.1.2",
     "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "cbc",
+    "version": "0.2.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "cfb",
+    "version": "0.14.0",
+    "licence": "MIT"
   },
   {
     "name": "cfb",
@@ -1375,6 +1243,26 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
+    "name": "chromiumoxide",
+    "version": "0.9.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "chromiumoxide_cdp",
+    "version": "0.9.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "chromiumoxide_pdl",
+    "version": "0.9.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "chromiumoxide_types",
+    "version": "0.9.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "chrono",
     "version": "0.4.45",
     "licence": "MIT OR Apache-2.0"
@@ -1390,6 +1278,21 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "clap",
+    "version": "4.6.7",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "clap_builder",
+    "version": "4.6.7",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "clap_lex",
+    "version": "1.1.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "clipboard-win",
     "version": "5.4.3",
     "licence": "BSL-1.0"
@@ -1400,17 +1303,12 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "combine",
-    "version": "4.6.9",
-    "licence": "MIT"
-  },
-  {
-    "name": "commonware-codec",
-    "version": "2026.10.0",
+    "name": "colorchoice",
+    "version": "1.0.5",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "commonware-codec-macros",
+    "name": "commonware-codec",
     "version": "2026.10.0",
     "licence": "MIT OR Apache-2.0"
   },
@@ -1430,11 +1328,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "commonware-macros-impl",
-    "version": "2026.10.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "commonware-math",
     "version": "2026.10.0",
     "licence": "MIT OR Apache-2.0"
@@ -1447,6 +1340,16 @@ export const RUST: CreditEntry[] = [
   {
     "name": "commonware-utils",
     "version": "2026.10.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "compression-codecs",
+    "version": "0.4.47",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "compression-core",
+    "version": "0.4.34",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -1470,19 +1373,14 @@ export const RUST: CreditEntry[] = [
     "licence": "Zlib"
   },
   {
-    "name": "const_format_proc_macros",
-    "version": "0.2.37",
-    "licence": "Zlib"
-  },
-  {
     "name": "constant_time_eq",
     "version": "0.4.2",
     "licence": "CC0-1.0 OR MIT-0 OR Apache-2.0"
   },
   {
-    "name": "convert_case",
-    "version": "0.10.0",
-    "licence": "MIT"
+    "name": "constant_time_eq",
+    "version": "0.6.1",
+    "licence": "CC0-1.0 OR MIT-0 OR Apache-2.0"
   },
   {
     "name": "cookie",
@@ -1526,12 +1424,27 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "crc32fast",
+    "version": "1.5.5",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "crc32fast",
     "version": "1.5.6",
     "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "crossbeam-channel",
     "version": "0.5.17",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "crossbeam-deque",
+    "version": "0.8.8",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "crossbeam-epoch",
+    "version": "0.9.21",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -1571,13 +1484,23 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "cssparser",
+    "version": "0.35.0",
+    "licence": "MPL-2.0"
+  },
+  {
+    "name": "cssparser",
     "version": "0.36.0",
     "licence": "MPL-2.0"
   },
   {
-    "name": "cssparser-macros",
-    "version": "0.6.1",
-    "licence": "MPL-2.0"
+    "name": "csv",
+    "version": "1.4.0",
+    "licence": "Unlicense/MIT"
+  },
+  {
+    "name": "csv-core",
+    "version": "0.1.13",
+    "licence": "Unlicense/MIT"
   },
   {
     "name": "ctor",
@@ -1585,14 +1508,19 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "ctor-proc-macro",
-    "version": "0.0.7",
+    "name": "ctor",
+    "version": "1.0.13",
     "licence": "Apache-2.0 OR MIT"
   },
   {
     "name": "ctutils",
     "version": "0.4.8",
     "licence": "Apache-2.0 OR MIT"
+  },
+  {
+    "name": "cty",
+    "version": "0.2.2",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "curve25519-dalek",
@@ -1605,58 +1533,13 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause"
   },
   {
-    "name": "curve25519-dalek-derive",
-    "version": "0.1.1",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "darling",
-    "version": "0.21.3",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling",
-    "version": "0.23.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling",
-    "version": "0.24.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_core",
-    "version": "0.21.3",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_core",
-    "version": "0.23.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_core",
-    "version": "0.24.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_macro",
-    "version": "0.21.3",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_macro",
-    "version": "0.23.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "darling_macro",
-    "version": "0.24.1",
-    "licence": "MIT"
-  },
-  {
     "name": "dashmap",
     "version": "6.2.1",
+    "licence": "MIT"
+  },
+  {
+    "name": "data-encoding",
+    "version": "2.11.1",
     "licence": "MIT"
   },
   {
@@ -1680,47 +1563,17 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "der_derive",
-    "version": "0.8.0",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
     "name": "deranged",
     "version": "0.5.9",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "derivative",
-    "version": "2.2.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "derive-where",
-    "version": "1.7.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "derive_arbitrary",
-    "version": "1.5.0",
-    "licence": null
-  },
-  {
     "name": "derive_more",
     "version": "1.0.0",
     "licence": "MIT"
   },
   {
     "name": "derive_more",
-    "version": "2.1.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "derive_more-impl",
-    "version": "1.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "derive_more-impl",
     "version": "2.1.1",
     "licence": "MIT"
   },
@@ -1732,11 +1585,6 @@ export const RUST: CreditEntry[] = [
   {
     "name": "digest",
     "version": "0.11.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "digest",
-    "version": "0.9.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -1760,16 +1608,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "displaydoc",
-    "version": "0.2.7",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "dom_query",
-    "version": "0.27.0",
-    "licence": "MIT"
-  },
-  {
     "name": "dpi",
     "version": "0.1.2",
     "licence": "Apache-2.0 AND MIT"
@@ -1785,16 +1623,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MPL-2.0"
   },
   {
-    "name": "dtor",
-    "version": "0.3.0",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "dtor-proc-macro",
-    "version": "0.0.6",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
     "name": "dunce",
     "version": "1.0.5",
     "licence": "CC0-1.0 OR MIT-0 OR Apache-2.0"
@@ -1808,6 +1636,11 @@ export const RUST: CreditEntry[] = [
     "name": "ecb",
     "version": "0.1.2",
     "licence": "MIT"
+  },
+  {
+    "name": "ecb",
+    "version": "0.2.1",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "ecdsa",
@@ -1830,11 +1663,6 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause"
   },
   {
-    "name": "educe",
-    "version": "0.6.0",
-    "licence": "MIT"
-  },
-  {
     "name": "either",
     "version": "1.19.0",
     "licence": "MIT OR Apache-2.0"
@@ -1855,14 +1683,19 @@ export const RUST: CreditEntry[] = [
     "licence": "(Apache-2.0 OR MIT) AND BSD-3-Clause"
   },
   {
-    "name": "enum-ordinalize",
-    "version": "4.4.2",
-    "licence": "MIT"
+    "name": "encoding_rs",
+    "version": "0.8.44",
+    "licence": "(Apache-2.0 OR MIT) AND BSD-3-Clause"
   },
   {
-    "name": "enum-ordinalize-derive",
-    "version": "4.4.2",
-    "licence": "MIT"
+    "name": "env_filter",
+    "version": "2.0.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "env_logger",
+    "version": "0.11.11",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "equivalent",
@@ -1895,21 +1728,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "fastrlp",
-    "version": "0.3.1",
-    "licence": "MPL-2.0"
-  },
-  {
-    "name": "fastrlp",
-    "version": "0.4.0",
-    "licence": "MPL-2.0"
-  },
-  {
-    "name": "fax",
-    "version": "0.2.7",
-    "licence": "MIT"
-  },
-  {
     "name": "fdeflate",
     "version": "0.3.7",
     "licence": "MIT OR Apache-2.0"
@@ -1925,29 +1743,9 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT/Apache-2.0"
   },
   {
-    "name": "fiat-crypto",
-    "version": "0.2.9",
-    "licence": "MIT OR Apache-2.0 OR BSD-1-Clause"
-  },
-  {
-    "name": "fiat-crypto",
-    "version": "0.3.0",
-    "licence": "MIT OR Apache-2.0 OR BSD-1-Clause"
-  },
-  {
     "name": "filetime",
     "version": "0.2.30",
     "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "fixed-cache",
-    "version": "0.1.11",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "fixed-hash",
-    "version": "0.8.0",
-    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "fixedbitset",
@@ -1990,9 +1788,9 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
   },
   {
-    "name": "funty",
-    "version": "2.0.0",
-    "licence": "MIT"
+    "name": "futf",
+    "version": "0.1.5",
+    "licence": "MIT / Apache-2.0"
   },
   {
     "name": "futures",
@@ -2020,11 +1818,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "futures-macro",
-    "version": "0.3.34",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "futures-sink",
     "version": "0.3.34",
     "licence": "MIT OR Apache-2.0"
@@ -2033,6 +1826,11 @@ export const RUST: CreditEntry[] = [
     "name": "futures-task",
     "version": "0.3.34",
     "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "futures-timer",
+    "version": "3.0.4",
+    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "futures-util",
@@ -2090,14 +1888,9 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT/Apache-2.0"
   },
   {
-    "name": "half",
-    "version": "2.7.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "hashbrown",
-    "version": "0.12.3",
-    "licence": "MIT OR Apache-2.0"
+    "name": "h2",
+    "version": "0.4.20",
+    "licence": "MIT"
   },
   {
     "name": "hashbrown",
@@ -2130,16 +1923,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "hex-conservative",
-    "version": "0.2.3",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "hex-conservative",
-    "version": "1.3.0",
-    "licence": "CC0-1.0"
-  },
-  {
     "name": "hkdf",
     "version": "0.13.0",
     "licence": "MIT OR Apache-2.0"
@@ -2156,7 +1939,7 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "html5ever",
-    "version": "0.38.0",
+    "version": "0.35.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -2215,11 +1998,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "ico",
-    "version": "0.5.0",
-    "licence": "MIT"
-  },
-  {
     "name": "icu_collections",
     "version": "2.1.1",
     "licence": "Unicode-3.0"
@@ -2288,11 +2066,6 @@ export const RUST: CreditEntry[] = [
     "name": "icu_provider",
     "version": "2.4.0",
     "licence": "Unicode-3.0"
-  },
-  {
-    "name": "ident_case",
-    "version": "1.0.1",
-    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "idna",
@@ -2315,19 +2088,9 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "impl-codec",
-    "version": "0.6.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "impl-trait-for-tuples",
-    "version": "0.2.3",
-    "licence": "Apache-2.0/MIT"
-  },
-  {
-    "name": "indexmap",
-    "version": "1.9.3",
-    "licence": "Apache-2.0 OR MIT"
+    "name": "include_dir",
+    "version": "0.7.4",
+    "licence": "MIT"
   },
   {
     "name": "indexmap",
@@ -2375,13 +2138,8 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "itertools",
-    "version": "0.10.5",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
-    "name": "itertools",
-    "version": "0.13.0",
+    "name": "is_terminal_polyfill",
+    "version": "1.70.2",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -2396,48 +2154,13 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "jiff",
-    "version": "0.2.43",
+    "version": "0.2.42",
     "licence": "Unlicense OR MIT"
   },
   {
     "name": "jiff-core",
-    "version": "0.1.5",
+    "version": "0.1.4",
     "licence": "Unlicense OR MIT"
-  },
-  {
-    "name": "jiff-static",
-    "version": "0.2.43",
-    "licence": null
-  },
-  {
-    "name": "jiff-tzdb",
-    "version": "0.1.9",
-    "licence": null
-  },
-  {
-    "name": "jiff-tzdb-platform",
-    "version": "0.1.3",
-    "licence": "Unlicense OR MIT"
-  },
-  {
-    "name": "jni",
-    "version": "0.22.4",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "jni-macros",
-    "version": "0.22.4",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "jni-sys",
-    "version": "0.4.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "jni-sys-macros",
-    "version": "0.4.1",
-    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "json-patch",
@@ -2460,11 +2183,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "keccak-asm",
-    "version": "0.1.9",
-    "licence": "BSD-3-Clause"
-  },
-  {
     "name": "keyboard-types",
     "version": "0.7.0",
     "licence": "MIT OR Apache-2.0"
@@ -2480,13 +2198,28 @@ export const RUST: CreditEntry[] = [
     "licence": "Zlib"
   },
   {
+    "name": "kuchikiki",
+    "version": "0.8.9-speedreader",
+    "licence": "MIT"
+  },
+  {
+    "name": "lazy_static",
+    "version": "1.5.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "libc",
     "version": "0.2.191",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "libm",
-    "version": "0.2.16",
+    "name": "libloading",
+    "version": "0.9.0",
+    "licence": "ISC"
+  },
+  {
+    "name": "libmimalloc-sys",
+    "version": "0.1.49",
     "licence": "MIT"
   },
   {
@@ -2510,8 +2243,18 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "lol_html",
+    "version": "2.9.0",
+    "licence": "BSD-3-Clause"
+  },
+  {
     "name": "lopdf",
     "version": "0.38.0",
+    "licence": "MIT"
+  },
+  {
+    "name": "lopdf",
+    "version": "0.45.0",
     "licence": "MIT"
   },
   {
@@ -2520,18 +2263,13 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "lru-slab",
-    "version": "0.1.3",
-    "licence": "MIT OR Apache-2.0 OR Zlib"
-  },
-  {
-    "name": "macro-string",
-    "version": "0.2.0",
-    "licence": "MIT OR Apache-2.0"
+    "name": "mac",
+    "version": "0.1.1",
+    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "markup5ever",
-    "version": "0.38.0",
+    "version": "0.35.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -2550,14 +2288,34 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "md-5",
+    "version": "0.11.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "memchr",
     "version": "2.8.3",
     "licence": "Unlicense OR MIT"
   },
   {
+    "name": "memoffset",
+    "version": "0.9.1",
+    "licence": "MIT"
+  },
+  {
+    "name": "mimalloc",
+    "version": "0.1.52",
+    "licence": "MIT"
+  },
+  {
     "name": "mime",
     "version": "0.3.18",
     "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "minimal-lexical",
+    "version": "0.2.1",
+    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "minisign-verify",
@@ -2573,6 +2331,11 @@ export const RUST: CreditEntry[] = [
     "name": "miniz_oxide",
     "version": "0.9.1",
     "licence": "MIT OR Zlib OR Apache-2.0"
+  },
+  {
+    "name": "mio",
+    "version": "1.2.4",
+    "licence": "MIT"
   },
   {
     "name": "mio",
@@ -2595,8 +2358,38 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
+    "name": "napi",
+    "version": "3.16.1",
+    "licence": "MIT"
+  },
+  {
+    "name": "napi-sys",
+    "version": "3.4.1",
+    "licence": "MIT"
+  },
+  {
     "name": "new_debug_unreachable",
     "version": "1.0.6",
+    "licence": "MIT"
+  },
+  {
+    "name": "nix",
+    "version": "0.31.3",
+    "licence": "MIT"
+  },
+  {
+    "name": "nodesig",
+    "version": "2.0.0",
+    "licence": "AGPL-3.0"
+  },
+  {
+    "name": "nohash-hasher",
+    "version": "0.2.0",
+    "licence": "Apache-2.0 OR MIT"
+  },
+  {
+    "name": "nom",
+    "version": "7.1.3",
     "licence": "MIT"
   },
   {
@@ -2610,11 +2403,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "nonmax",
-    "version": "0.5.5",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "notify",
     "version": "7.0.0",
     "licence": "CC0-1.0"
@@ -2622,21 +2410,6 @@ export const RUST: CreditEntry[] = [
   {
     "name": "notify-types",
     "version": "1.0.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "num",
-    "version": "0.4.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "num-bigint",
-    "version": "0.4.8",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "num-complex",
-    "version": "0.4.6",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -2650,37 +2423,12 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "num-integer",
-    "version": "0.1.47",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "num-iter",
-    "version": "0.1.46",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "num-rational",
-    "version": "0.4.2",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "num-traits",
     "version": "0.2.19",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "num_cpus",
-    "version": "1.17.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "num_enum",
-    "version": "0.7.6",
-    "licence": "BSD-3-Clause OR MIT OR Apache-2.0"
-  },
-  {
-    "name": "num_enum_derive",
     "version": "0.7.6",
     "licence": "BSD-3-Clause OR MIT OR Apache-2.0"
   },
@@ -2695,6 +2443,11 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "once_cell_polyfill",
+    "version": "1.70.2",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "opaque-debug",
     "version": "0.3.1",
     "licence": "MIT OR Apache-2.0"
@@ -2703,6 +2456,11 @@ export const RUST: CreditEntry[] = [
     "name": "open",
     "version": "5.4.5",
     "licence": "MIT"
+  },
+  {
+    "name": "openssl-probe",
+    "version": "0.2.2",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "option-ext",
@@ -2730,11 +2488,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0"
   },
   {
-    "name": "parity-scale-codec-derive",
-    "version": "3.7.5",
-    "licence": "Apache-2.0"
-  },
-  {
     "name": "parking_lot",
     "version": "0.12.5",
     "licence": "MIT OR Apache-2.0"
@@ -2745,14 +2498,14 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "paste",
-    "version": "1.0.15",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "pbkdf2",
     "version": "0.12.2",
     "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "pdf-inspector",
+    "version": "1.25.2",
+    "licence": "MIT"
   },
   {
     "name": "pem",
@@ -2771,6 +2524,11 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "phf",
+    "version": "0.11.3",
+    "licence": "MIT"
+  },
+  {
+    "name": "phf",
     "version": "0.13.1",
     "licence": "MIT"
   },
@@ -2780,23 +2538,8 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "phf_generator",
-    "version": "0.13.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "phf_generator",
-    "version": "0.14.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "phf_macros",
-    "version": "0.13.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "phf_macros",
-    "version": "0.14.0",
+    "name": "phf_shared",
+    "version": "0.11.3",
     "licence": "MIT"
   },
   {
@@ -2811,11 +2554,6 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "pin-project",
-    "version": "1.1.13",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "pin-project-internal",
     "version": "1.1.13",
     "licence": "Apache-2.0 OR MIT"
   },
@@ -2838,11 +2576,6 @@ export const RUST: CreditEntry[] = [
     "name": "plist",
     "version": "1.8.0",
     "licence": "MIT"
-  },
-  {
-    "name": "png",
-    "version": "0.17.16",
-    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "png",
@@ -2895,34 +2628,19 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "primitive-types",
-    "version": "0.12.2",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "proc-macro-crate",
-    "version": "3.5.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "proc-macro-error-attr3",
-    "version": "3.0.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "proc-macro-error3",
-    "version": "3.0.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "proc-macro2",
     "version": "1.0.107",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "proptest",
-    "version": "1.12.0",
-    "licence": "MIT OR Apache-2.0"
+    "name": "psl",
+    "version": "2.1.250",
+    "licence": "MIT/Apache-2.0"
+  },
+  {
+    "name": "psl-types",
+    "version": "2.0.11",
+    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "pxfm",
@@ -2930,29 +2648,14 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause OR Apache-2.0"
   },
   {
-    "name": "quick-error",
-    "version": "2.0.1",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
     "name": "quick-xml",
     "version": "0.38.4",
     "licence": "MIT"
   },
   {
-    "name": "quinn",
-    "version": "0.11.12",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "quinn-proto",
-    "version": "0.11.19",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "quinn-udp",
-    "version": "0.5.16",
-    "licence": "MIT OR Apache-2.0"
+    "name": "quick-xml",
+    "version": "0.41.0",
+    "licence": "MIT"
   },
   {
     "name": "quote",
@@ -2960,18 +2663,8 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "radium",
-    "version": "0.7.0",
-    "licence": "MIT"
-  },
-  {
     "name": "rand",
     "version": "0.10.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "rand",
-    "version": "0.10.4",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3015,19 +2708,9 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "rand_pcg",
-    "version": "0.10.2",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "rand_pcg",
-    "version": "0.10.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "rand_xorshift",
-    "version": "0.5.0",
-    "licence": "MIT OR Apache-2.0"
+    "name": "rangemap",
+    "version": "1.8.0",
+    "licence": "MIT/Apache-2.0"
   },
   {
     "name": "rangemap",
@@ -3035,28 +2718,38 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT/Apache-2.0"
   },
   {
-    "name": "rapidhash",
-    "version": "4.5.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "raw-window-handle",
     "version": "0.6.2",
     "licence": "MIT OR Apache-2.0 OR Zlib"
   },
   {
-    "name": "ref-cast",
-    "version": "1.0.27",
+    "name": "rayon",
+    "version": "1.12.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "ref-cast-impl",
-    "version": "1.0.27",
+    "name": "rayon-core",
+    "version": "1.13.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "regex",
+    "version": "1.13.1",
     "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "regex",
     "version": "1.13.2",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "regex-automata",
+    "version": "0.1.10",
+    "licence": "Unlicense/MIT"
+  },
+  {
+    "name": "regex-automata",
+    "version": "0.4.18",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3085,66 +2778,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "revm",
-    "version": "42.0.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-bytecode",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-context",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-context-interface",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-database",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-database-interface",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-handler",
-    "version": "42.0.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-inspector",
-    "version": "42.0.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-interpreter",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-precompile",
-    "version": "42.0.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-primitives",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "revm-state",
-    "version": "42.0.0",
-    "licence": "MIT"
-  },
-  {
     "name": "rfc6979",
     "version": "0.4.0",
     "licence": "Apache-2.0 OR MIT"
@@ -3165,23 +2798,13 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 AND ISC"
   },
   {
-    "name": "ripemd",
-    "version": "0.2.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "rlp",
-    "version": "0.5.2",
+    "name": "roxmltree",
+    "version": "0.20.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "ruint",
     "version": "1.21.1",
-    "licence": "MIT"
-  },
-  {
-    "name": "ruint-macro",
-    "version": "1.2.1",
     "licence": "MIT"
   },
   {
@@ -3195,13 +2818,13 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "rustc-hex",
-    "version": "2.1.0",
-    "licence": "MIT/Apache-2.0"
-  },
-  {
     "name": "rustls",
     "version": "0.23.46",
+    "licence": "Apache-2.0 OR ISC OR MIT"
+  },
+  {
+    "name": "rustls-native-certs",
+    "version": "0.8.5",
     "licence": "Apache-2.0 OR ISC OR MIT"
   },
   {
@@ -3216,13 +2839,13 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "rustls-webpki",
-    "version": "0.103.17",
+    "version": "0.103.16",
     "licence": "ISC"
   },
   {
-    "name": "rustversion",
-    "version": "1.0.23",
-    "licence": "MIT OR Apache-2.0"
+    "name": "rustls-webpki",
+    "version": "0.103.17",
+    "licence": "ISC"
   },
   {
     "name": "ryu",
@@ -3245,31 +2868,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0"
   },
   {
-    "name": "scale-info-derive",
-    "version": "2.11.6",
-    "licence": "Apache-2.0"
-  },
-  {
-    "name": "schemars",
-    "version": "0.8.22",
-    "licence": "MIT"
-  },
-  {
-    "name": "schemars",
-    "version": "0.9.0",
-    "licence": "MIT"
-  },
-  {
-    "name": "schemars",
-    "version": "1.2.3",
-    "licence": "MIT"
-  },
-  {
-    "name": "schemars_derive",
-    "version": "0.8.22",
-    "licence": "MIT"
-  },
-  {
     "name": "scopeguard",
     "version": "1.2.0",
     "licence": "MIT OR Apache-2.0"
@@ -3285,28 +2883,13 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "secp256k1",
-    "version": "0.30.0",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "secp256k1",
-    "version": "0.31.1",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "secp256k1-sys",
-    "version": "0.10.1",
-    "licence": "CC0-1.0"
-  },
-  {
-    "name": "secp256k1-sys",
-    "version": "0.11.0",
-    "licence": "CC0-1.0"
+    "name": "selectors",
+    "version": "0.32.0",
+    "licence": "MPL-2.0"
   },
   {
     "name": "selectors",
-    "version": "0.36.1",
+    "version": "0.37.0",
     "licence": "MPL-2.0"
   },
   {
@@ -3335,16 +2918,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "serde_derive",
-    "version": "1.0.229",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "serde_derive_internals",
-    "version": "0.29.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "serde_json",
     "version": "1.0.154",
     "licence": "MIT OR Apache-2.0"
@@ -3357,11 +2930,6 @@ export const RUST: CreditEntry[] = [
   {
     "name": "serde_path_to_error",
     "version": "0.1.20",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "serde_repr",
-    "version": "0.1.21",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3385,16 +2953,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "serde_with_macros",
-    "version": "3.17.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "serde_with_macros",
-    "version": "3.24.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "serdect",
     "version": "0.2.0",
     "licence": "Apache-2.0 OR MIT"
@@ -3405,13 +2963,13 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "serialize-to-javascript-impl",
-    "version": "0.1.2",
+    "name": "servo_arc",
+    "version": "0.4.3",
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "servo_arc",
-    "version": "0.4.3",
+    "name": "sha1",
+    "version": "0.10.7",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3430,11 +2988,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "sha3-asm",
-    "version": "0.1.9",
-    "licence": "BSD-3-Clause"
-  },
-  {
     "name": "signature",
     "version": "2.2.0",
     "licence": "Apache-2.0 OR MIT"
@@ -3448,11 +3001,6 @@ export const RUST: CreditEntry[] = [
     "name": "simd-adler32",
     "version": "0.3.10",
     "licence": "MIT"
-  },
-  {
-    "name": "simd_cesu8",
-    "version": "1.2.0",
-    "licence": "Apache-2.0 OR MIT"
   },
   {
     "name": "simdutf8",
@@ -3505,13 +3053,8 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "static_assertions",
-    "version": "1.1.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "string_cache",
-    "version": "0.9.0",
+    "version": "0.8.9",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3530,34 +3073,9 @@ export const RUST: CreditEntry[] = [
     "licence": "BSD-3-Clause"
   },
   {
-    "name": "syn",
-    "version": "1.0.109",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "syn",
-    "version": "2.0.119",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "syn",
-    "version": "3.0.10",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "syn-solidity",
-    "version": "1.7.3",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "sync_wrapper",
     "version": "1.0.2",
     "licence": "Apache-2.0"
-  },
-  {
-    "name": "synstructure",
-    "version": "0.14.0",
-    "licence": "MIT"
   },
   {
     "name": "tao",
@@ -3565,23 +3083,8 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0"
   },
   {
-    "name": "tap",
-    "version": "1.0.1",
-    "licence": "MIT"
-  },
-  {
     "name": "tauri",
     "version": "2.11.6",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "tauri-codegen",
-    "version": "2.6.3",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
-    "name": "tauri-macros",
-    "version": "2.6.3",
     "licence": "Apache-2.0 OR MIT"
   },
   {
@@ -3666,38 +3169,23 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "tendril",
-    "version": "0.5.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "thiserror",
-    "version": "1.0.69",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "thiserror",
-    "version": "2.0.21",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "thiserror-impl",
-    "version": "1.0.69",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "thiserror-impl",
-    "version": "2.0.21",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "threadpool",
-    "version": "1.8.1",
+    "version": "0.4.3",
     "licence": "MIT/Apache-2.0"
   },
   {
-    "name": "tiff",
-    "version": "0.10.3",
-    "licence": "MIT"
+    "name": "texting_robots",
+    "version": "0.2.2",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "thiserror",
+    "version": "1.0.69",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "thiserror",
+    "version": "2.0.21",
+    "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "time",
@@ -3720,16 +3208,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "time-macros",
-    "version": "0.2.25",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "time-macros",
-    "version": "0.2.32",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "tiny-keccak",
     "version": "2.0.2",
     "licence": "CC0-1.0"
@@ -3741,17 +3219,22 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "tinyvec",
+    "version": "1.12.0",
+    "licence": "Zlib OR Apache-2.0 OR MIT"
+  },
+  {
+    "name": "tinyvec",
     "version": "1.13.3",
     "licence": "Zlib OR Apache-2.0 OR MIT"
   },
   {
-    "name": "tokio",
-    "version": "1.54.1",
-    "licence": "MIT"
+    "name": "tinyvec_macros",
+    "version": "0.1.1",
+    "licence": "MIT OR Apache-2.0 OR Zlib"
   },
   {
-    "name": "tokio-macros",
-    "version": "2.7.2",
+    "name": "tokio",
+    "version": "1.54.1",
     "licence": "MIT"
   },
   {
@@ -3771,27 +3254,12 @@ export const RUST: CreditEntry[] = [
   },
   {
     "name": "toml",
-    "version": "1.2.1+spec-1.1.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "toml",
     "version": "1.2.3+spec-1.1.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
     "name": "toml_datetime",
     "version": "1.1.3+spec-1.1.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "toml_edit",
-    "version": "0.25.19+spec-1.1.0",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "toml_parser",
-    "version": "1.1.5+spec-1.1.0",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3830,11 +3298,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "tracing-attributes",
-    "version": "0.1.31",
-    "licence": "MIT"
-  },
-  {
     "name": "tracing-core",
     "version": "0.1.36",
     "licence": "MIT"
@@ -3855,6 +3318,16 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
+    "name": "tungstenite",
+    "version": "0.28.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "typed-path",
+    "version": "0.13.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "typeid",
     "version": "1.0.3",
     "licence": "MIT OR Apache-2.0"
@@ -3862,16 +3335,6 @@ export const RUST: CreditEntry[] = [
   {
     "name": "typenum",
     "version": "1.20.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "uint",
-    "version": "0.9.5",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "unarray",
-    "version": "0.1.4",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -3925,11 +3388,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT OR Apache-2.0"
   },
   {
-    "name": "unicode-xid",
-    "version": "0.2.6",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
     "name": "universal-hash",
     "version": "0.5.1",
     "licence": "MIT OR Apache-2.0"
@@ -3970,8 +3428,18 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
+    "name": "utf-8",
+    "version": "0.7.6",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "utf8_iter",
     "version": "1.1.0",
+    "licence": "Apache-2.0 OR MIT"
+  },
+  {
+    "name": "utf8parse",
+    "version": "0.2.2",
     "licence": "Apache-2.0 OR MIT"
   },
   {
@@ -3990,9 +3458,9 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "valuable",
-    "version": "0.1.1",
-    "licence": "MIT"
+    "name": "vsock",
+    "version": "0.5.5",
+    "licence": "Apache-2.0"
   },
   {
     "name": "walkdir",
@@ -4005,8 +3473,13 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
+    "name": "web-time",
+    "version": "1.1.0",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
     "name": "web_atoms",
-    "version": "0.2.6",
+    "version": "0.1.3",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -4020,11 +3493,6 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "webview2-com-macros",
-    "version": "0.8.1",
-    "licence": "MIT"
-  },
-  {
     "name": "webview2-com-sys",
     "version": "0.38.2",
     "licence": "MIT"
@@ -4033,6 +3501,16 @@ export const RUST: CreditEntry[] = [
     "name": "weezl",
     "version": "0.1.12",
     "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "weezl",
+    "version": "0.2.1",
+    "licence": "MIT OR Apache-2.0"
+  },
+  {
+    "name": "which",
+    "version": "8.0.6",
+    "licence": "MIT"
   },
   {
     "name": "winapi",
@@ -4067,16 +3545,6 @@ export const RUST: CreditEntry[] = [
   {
     "name": "windows-future",
     "version": "0.2.1",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "windows-implement",
-    "version": "0.60.2",
-    "licence": "MIT OR Apache-2.0"
-  },
-  {
-    "name": "windows-interface",
-    "version": "0.59.3",
     "licence": "MIT OR Apache-2.0"
   },
   {
@@ -4205,11 +3673,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "wyz",
-    "version": "0.5.1",
-    "licence": "MIT"
-  },
-  {
     "name": "x25519-dalek",
     "version": "3.0.0",
     "licence": "BSD-3-Clause"
@@ -4225,37 +3688,17 @@ export const RUST: CreditEntry[] = [
     "licence": "Unicode-3.0"
   },
   {
-    "name": "yoke-derive",
-    "version": "0.8.4",
-    "licence": "Unicode-3.0"
-  },
-  {
     "name": "zerocopy",
     "version": "0.8.63",
     "licence": "BSD-2-Clause OR Apache-2.0 OR MIT"
   },
   {
     "name": "zerocopy",
-    "version": "0.8.66",
-    "licence": "BSD-2-Clause OR Apache-2.0 OR MIT"
-  },
-  {
-    "name": "zerocopy-derive",
-    "version": "0.8.63",
-    "licence": null
-  },
-  {
-    "name": "zerocopy-derive",
     "version": "0.8.66",
     "licence": "BSD-2-Clause OR Apache-2.0 OR MIT"
   },
   {
     "name": "zerofrom",
-    "version": "0.1.8",
-    "licence": "Unicode-3.0"
-  },
-  {
-    "name": "zerofrom-derive",
     "version": "0.1.8",
     "licence": "Unicode-3.0"
   },
@@ -4270,11 +3713,6 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
-    "name": "zeroize_derive",
-    "version": "1.5.0",
-    "licence": "Apache-2.0 OR MIT"
-  },
-  {
     "name": "zerotrie",
     "version": "0.2.5",
     "licence": "Unicode-3.0"
@@ -4285,18 +3723,18 @@ export const RUST: CreditEntry[] = [
     "licence": "Unicode-3.0"
   },
   {
-    "name": "zerovec-derive",
-    "version": "0.11.7",
-    "licence": "Unicode-3.0"
-  },
-  {
     "name": "zip",
     "version": "4.6.1",
     "licence": "MIT"
   },
   {
+    "name": "zip",
+    "version": "9.5.1",
+    "licence": "MIT"
+  },
+  {
     "name": "zlib-rs",
-    "version": "0.6.9",
+    "version": "0.6.8",
     "licence": "Zlib"
   },
   {
@@ -4305,13 +3743,23 @@ export const RUST: CreditEntry[] = [
     "licence": "MIT"
   },
   {
-    "name": "zune-core",
-    "version": "0.4.12",
-    "licence": "MIT OR Apache-2.0 OR Zlib"
+    "name": "zopfli",
+    "version": "0.8.4",
+    "licence": "Apache-2.0"
   },
   {
-    "name": "zune-jpeg",
-    "version": "0.4.21",
-    "licence": "MIT OR Apache-2.0 OR Zlib"
+    "name": "zstd",
+    "version": "0.14.3",
+    "licence": "BSD-3-Clause"
+  },
+  {
+    "name": "zstd-safe",
+    "version": "8.2.0",
+    "licence": "BSD-3-Clause"
+  },
+  {
+    "name": "zstd-sys",
+    "version": "2.1.2+zstd.1.5.7",
+    "licence": "BSD-3-Clause"
   }
 ];
