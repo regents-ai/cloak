@@ -197,7 +197,7 @@ pub fn stop_drops_check(code: &str) -> bool {
 fn stop_reason(code: &str) -> &'static str {
     match code {
         "attestation_failed" => "NEAR's hardware proof didn't pass Cloak's check.",
-        "near_unreachable" | "tor_down" => "Cloak couldn't reach NEAR to check its hardware.",
+        "near_unreachable" => "Cloak couldn't reach NEAR to check its hardware.",
         "near_timed_out" => "NEAR didn't answer the hardware check in time.",
         "near_sidecar_missing" => "The part of Cloak that checks NEAR is missing. Reinstall Cloak.",
         "near_sidecar_changed" => "The part of Cloak that checks NEAR has changed. Reinstall Cloak.",
@@ -1974,7 +1974,6 @@ mod tests {
             "near_unauthorized",
             "insufficient_funds",
             "rate_limited",
-            "tor_down",
             "invalid_request_error",
         ] {
             assert!(!stop_drops_check(code), "{code}");
