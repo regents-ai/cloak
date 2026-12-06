@@ -37,6 +37,8 @@
 //! What a [`Proof`] covers, and what it does not, is said on it.
 
 mod chat;
+#[cfg(test)]
+mod chaos;
 mod e2ee;
 mod fetch;
 #[cfg(test)]

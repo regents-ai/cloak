@@ -270,24 +270,127 @@ public struct ArcBridgeJournal: Sendable {
         self.file = file
     }
 
-    public func load() -> Snapshot {
-        guard let data = try? Data(contentsOf: file),
-            let decoded = try? JSONDecoder().decode(Snapshot.self, from: data)
-        else { return .empty }
-        return decoded
+    /// Loads the persisted Arc bridge journal, quarantining unreadable/corrupt
+    /// JSON bytes into a `0o600` sibling `.corrupt-*` file without clobbering
+    /// the original file on disk.
+    public func loadChecked() -> (snapshot: Snapshot, corruption: CorruptLedgerState?) {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            return (.empty, nil)
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch {
+            return (
+                .empty,
+                CorruptLedgerState(
+                    quarantinedFile: nil,
+                    detectedAt: .now,
+                    reason: "unreadable Arc bridge journal: \(error.localizedDescription)")
+            )
+        }
+        if let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            return (decoded, nil)
+        }
+        let backupURL = Self.ensureQuarantinedCorruptBytes(data, beside: file)
+        return (
+            .empty,
+            CorruptLedgerState(
+                quarantinedFile: backupURL,
+                detectedAt: .now,
+                reason: "corrupt JSON Arc bridge journal (\(data.count) bytes)")
+        )
     }
 
+    public func load() -> Snapshot {
+        loadChecked().snapshot
+    }
+
+    /// Persists `snapshot` atomically with `0o600` permissions.
+    ///
+    /// - Never truncates active unminted `pendingCCTPBurns` (each represents
+    ///   burned USDC on Arc awaiting mint on Base).
+    /// - Fails closed if the existing on-disk file is unreadable or corrupt JSON:
+    ///   quarantines raw bytes at `0o600` and refuses to overwrite until explicit
+    ///   recovery via `acknowledgeAndResetCorruptJournal()`.
     public func save(_ snapshot: Snapshot) {
-        var bounded = snapshot
-        if bounded.pendingCCTPBurns.count > 10 {
-            bounded.pendingCCTPBurns = Array(bounded.pendingCCTPBurns.prefix(10))
+        if FileManager.default.fileExists(atPath: file.path) {
+            guard let existing = try? Data(contentsOf: file),
+                (try? JSONDecoder().decode(Snapshot.self, from: existing)) != nil
+            else {
+                if let corruptBytes = try? Data(contentsOf: file) {
+                    _ = Self.ensureQuarantinedCorruptBytes(corruptBytes, beside: file)
+                }
+                return
+            }
         }
+        var bounded = snapshot
+        // Active unminted CCTP burns must NEVER be silently evicted.
         if bounded.recentGatewayTransfers.count > 10 {
             bounded.recentGatewayTransfers = Array(bounded.recentGatewayTransfers.prefix(10))
         }
         try? Places.makeOwnerOnly(file.deletingLastPathComponent())
         guard let data = try? JSONEncoder().encode(bounded) else { return }
         try? Places.writeOwnerOnlyAtomically(data, to: file)
+    }
+
+    /// Explicit recovery path after a corrupt journal has been quarantined.
+    /// Preserves the `0o600` quarantine copy and writes a fresh valid `0o600` journal.
+    @discardableResult
+    public func acknowledgeAndResetCorruptJournal() -> URL? {
+        var backupURL: URL?
+        if let corruptBytes = try? Data(contentsOf: file),
+            (try? JSONDecoder().decode(Snapshot.self, from: corruptBytes)) == nil
+        {
+            backupURL = Self.ensureQuarantinedCorruptBytes(corruptBytes, beside: file)
+        } else {
+            backupURL = Self.existingQuarantineFile(beside: file)
+        }
+        try? Places.makeOwnerOnly(file.deletingLastPathComponent())
+        if let data = try? JSONEncoder().encode(Snapshot.empty) {
+            try? Places.writeOwnerOnlyAtomically(data, to: file)
+        }
+        return backupURL
+    }
+
+    private static func existingQuarantineFile(beside file: URL, matching data: Data? = nil) -> URL? {
+        let dir = file.deletingLastPathComponent()
+        let stem = file.deletingPathExtension().lastPathComponent
+        let prefix = "\(stem).corrupt-"
+        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        for item in items.sorted(by: { $0.lastPathComponent > $1.lastPathComponent })
+            where item.lastPathComponent.hasPrefix(prefix)
+        {
+            if let data {
+                if (try? Data(contentsOf: item)) == data { return item }
+            } else {
+                return item
+            }
+        }
+        return nil
+    }
+
+    private static func ensureQuarantinedCorruptBytes(_ data: Data, beside file: URL) -> URL? {
+        if let existing = existingQuarantineFile(beside: file, matching: data) {
+            return existing
+        }
+        let dir = file.deletingLastPathComponent()
+        try? Places.makeOwnerOnly(dir)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate, .withTime, .withDashSeparatorInDate]
+        let stamp = formatter.string(from: .now).replacingOccurrences(of: ":", with: "-")
+        let stem = file.deletingPathExtension().lastPathComponent
+        let ext = file.pathExtension.isEmpty ? "json" : file.pathExtension
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let backupURL = dir.appending(path: "\(stem).corrupt-\(stamp)-\(suffix).\(ext)")
+        do {
+            try Places.writeOwnerOnlyAtomically(data, to: backupURL)
+            return backupURL
+        } catch {
+            return nil
+        }
     }
 }
 
