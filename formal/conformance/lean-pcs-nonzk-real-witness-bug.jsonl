@@ -1,0 +1,2 @@
+{"state":{"specMatches":true,"hidingMode":"nonZkProto","witnessKind":"realNote","reviewMutated":false,"torRequired":true,"torUp":true,"recoveryComplete":true,"statefulScheme":false,"reservationPersisted":false,"returnedAggValid":true,"stage":"idle","unboundReviewSigned":false,"ackTrustedAsFinal":false,"nonZkRealWitnessUsed":false,"witnessOrClearnetLeak":false,"unsafeRecoveryOrReuse":false}}
+{"action":"LocalProveAndVerify","state":{"stage":"localVerified","nonZkRealWitnessUsed":true}}

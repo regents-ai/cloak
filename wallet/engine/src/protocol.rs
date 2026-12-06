@@ -67,6 +67,19 @@ pub enum Op {
         alias = "hardware_derive_seed"
     )]
     HardwareDeriveWallet,
+    // Phase 5 experimental leanPCS, Daisugi devnet-0 & ERC-8499 PQ interop.
+    #[serde(alias = "lean_pcs_status")]
+    LeanPcsStatus,
+    #[serde(
+        alias = "lean_pcs_prove_prototype_membership",
+        alias = "leanPcsProveMembership",
+        alias = "lean_pcs_prove_membership"
+    )]
+    LeanPcsProvePrototypeMembership,
+    #[serde(alias = "lean_pcs_build_envelope")]
+    LeanPcsBuildEnvelope,
+    #[serde(alias = "lean_pcs_benchmark")]
+    LeanPcsBenchmark,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +137,8 @@ pub enum BroadcastMode {
     SelfEoa,
     PublicBroadcaster,
     RelayAdapt7702,
+    LeanPcsBuilder,
+    DaisugiProofWrapper,
 }
 
 /// Caller-supplied options for gasless broadcasting when requesting a quote.
@@ -672,6 +687,10 @@ pub struct PrivacyAuditReport {
     pub ephemeral_reuse_count: usize,
     pub main_eoa_collision_count: usize,
     pub consumed_quote_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto_posture: Option<crate::lean_pcs::CryptoPostureDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_privacy_inventory: Option<crate::lean_pcs::NetworkPrivacyInventoryDto>,
 }
 
 /// The value of an `ok` line.
@@ -697,6 +716,10 @@ pub enum Reply {
     PrivacyAudit(PrivacyAuditReport),
     HardwareDevices(crate::hardware::HardwareDevicesResponse),
     HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
+    LeanPcsStatus(crate::lean_pcs::LeanPcsStatusResponse),
+    LeanPcsProvePrototypeMembership(crate::lean_pcs::LeanPcsProveResponse),
+    LeanPcsBuildEnvelope(crate::lean_pcs::LeanPcsBuildEnvelopeResponse),
+    LeanPcsBenchmark(crate::lean_pcs::LeanPcsBenchmarkResponse),
 }
 
 #[derive(Clone, Serialize)]
@@ -748,6 +771,9 @@ pub enum Code {
     Network,
     Rejected,
     Reverted,
+    SpecMismatch,
+    NonZkPrototypeGuard,
+    IncompleteRecovery,
     Internal,
 }
 

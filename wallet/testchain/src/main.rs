@@ -166,6 +166,7 @@ async fn run(file: &Path) -> Result<(), Failure> {
         "swapRouter": MOCK_SWAP_ROUTER.to_checksum(None),
         "aiFundUrl": format!("http://127.0.0.1:{broadcaster_port}"),
         "aiEscrow": MOCK_AI_ESCROW.to_checksum(None),
+        "aggregatorUrl": format!("http://127.0.0.1:{broadcaster_port}/aggregate"),
     });
     write_atomically(file, &format!("{description}\n"))?;
     println!("Test chain ready on port {port}.");
@@ -274,6 +275,14 @@ async fn handle_broadcaster_conn(
         "credit"
     } else if request_line.starts_with("POST /sponsor-sweep ") {
         "sponsor-sweep"
+    } else if request_line.starts_with("POST /aggregate/ack-only ") {
+        "aggregate-ack-only"
+    } else if request_line.starts_with("POST /aggregate/corrupt ") {
+        "aggregate-corrupt"
+    } else if request_line.starts_with("POST /aggregate/wrong-spec ") {
+        "aggregate-wrong-spec"
+    } else if request_line.starts_with("POST /aggregate ") {
+        "aggregate"
     } else {
         write_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#).await?;
         return Ok(());
@@ -319,6 +328,83 @@ async fn handle_broadcaster_conn(
             return Ok(());
         }
     };
+    if matches!(
+        route,
+        "aggregate" | "aggregate-ack-only" | "aggregate-corrupt" | "aggregate-wrong-spec"
+    ) {
+        let param = &payload["params"][0];
+        let profile_id = param["profileId"].as_str().unwrap_or("");
+        let spec_digest_hex = param["specDigestHex"].as_str().unwrap_or("");
+        let deps_hash_hex = param["depsHashHex"].as_str().unwrap_or("");
+        if profile_id.is_empty() || spec_digest_hex.is_empty() || deps_hash_hex.is_empty() {
+            write_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"missing proof wrapper fields"}}"#,
+            )
+            .await?;
+            return Ok(());
+        }
+        let spec = if profile_id.starts_with("daisugi") {
+            cloak_lean_interop::spec_profile::SpecFingerprint::daisugi_devnet_0()
+        } else if profile_id.starts_with("ethrex") {
+            cloak_lean_interop::spec_profile::SpecFingerprint::ethrex_eip8288_candidate(
+                expected_chain_id,
+            )
+        } else {
+            cloak_lean_interop::spec_profile::SpecFingerprint::leanpcs_draft_pr15(
+                expected_chain_id,
+            )
+        };
+        let (ack_profile, ack_spec_hex, returned_agg, covered) = match route {
+            "aggregate-ack-only" => (
+                profile_id.to_string(),
+                spec_digest_hex.to_string(),
+                serde_json::Value::Null,
+                serde_json::json!([]),
+            ),
+            "aggregate-corrupt" => (
+                profile_id.to_string(),
+                spec_digest_hex.to_string(),
+                serde_json::Value::String(format!("0x{}", hex::encode([0xeeu8; 64]))),
+                serde_json::json!([deps_hash_hex]),
+            ),
+            "aggregate-wrong-spec" => (
+                "wrong-spec-drift-9999".to_string(),
+                format!("0x{}", hex::encode([0x99u8; 32])),
+                serde_json::Value::Null,
+                serde_json::json!([]),
+            ),
+            _ => {
+                let agg_hex = cloak_lean_interop::aggregator::build_mock_aggregate_proof_hex(
+                    &spec,
+                    &[deps_hash_hex.to_string()],
+                    b"testchain-honest-aggregate",
+                );
+                (
+                    profile_id.to_string(),
+                    spec_digest_hex.to_string(),
+                    serde_json::Value::String(agg_hex),
+                    serde_json::json!([deps_hash_hex]),
+                )
+            }
+        };
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "receiptId": format!("tc-agg-{}", hex::encode(rand::random::<[u8; 6]>())),
+                "profileId": ack_profile,
+                "specDigestHex": ack_spec_hex,
+                "depsHashHex": deps_hash_hex,
+                "returnedAggregateHex": returned_agg,
+                "coveredDepsHashesHex": covered,
+            }
+        })
+        .to_string();
+        write_json(&mut stream, "200 OK", &resp).await?;
+        return Ok(());
+    }
     if route == "quote" {
         let sell_token = payload["sellToken"].as_str().unwrap_or("USDC");
         let buy_token = payload["buyToken"].as_str().unwrap_or("ETH");

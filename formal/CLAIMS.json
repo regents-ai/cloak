@@ -1,0 +1,86 @@
+{
+  "schema": "cloak-formal/claims-manifest/v1",
+  "inspiredBy": "Plonky3/Plonky3-lean",
+  "checkedDateUtc": "2026-12-06",
+  "checker": "everystate@0.4.4",
+  "pinnedBaselineCommit": "cf29e44d",
+  "upstreamPins": {
+    "daisugiDevnets": "abc42c6527e77abca7b601b770322fea0e7f16cb",
+    "leanPcsPr15": "db77697f4c3308ff182c6b7ee11f7b525db2f937",
+    "leanVm": "5e77be1c5fc2d4dbade2092993260b10bae593ae",
+    "executionSpecs": "95094cfed21c2397c2da6b5f51f64cfaf19e7d37",
+    "ethrex": "efe722b2ee37951106fdbaf63c712e84a9510eba",
+    "kohakuRs": "a1936eb6dfe7ec505f9c939a2a789da79883ac12"
+  },
+  "claims": [
+    {
+      "id": "CLOAK-P5-01",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoUnboundOrMutatedReviewApproval",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeUnboundReview.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/clear_sign.rs",
+        "wallet/lean-interop/src/verifier.rs"
+      ],
+      "bounds": "Single transaction submission lifecycle; boolean mutation flag",
+      "notClaimed": "Does not prove cryptographic collision resistance of Keccak-256 or UI rendering fidelity"
+    },
+    {
+      "id": "CLOAK-P5-02",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoUnverifiedAggregateTrustedAsFinal",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeTrustAck.cfg",
+      "conformanceBugTrace": "formal/conformance/lean-pcs-trust-ack-bug.jsonl",
+      "codeMapped": [
+        "wallet/lean-interop/src/aggregator.rs",
+        "wallet/lean-interop/src/verifier.rs"
+      ],
+      "bounds": "5-stage EIP-8288 AggregationLifecycle",
+      "notClaimed": "Does not prove upstream recursive STARK verifier soundness"
+    },
+    {
+      "id": "CLOAK-P5-03",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoSpecOrHidingModeViolation",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeNonZkRealWitness.cfg",
+      "conformanceBugTrace": "formal/conformance/lean-pcs-nonzk-real-witness-bug.jsonl",
+      "codeMapped": [
+        "wallet/lean-interop/src/spec_profile.rs",
+        "wallet/lean-interop/src/prover.rs"
+      ],
+      "bounds": "2 hiding modes (nonZkProto, zkWhirV1) x 2 witness classifications",
+      "notClaimed": "Does not prove ZK-WHIR v1 zero-knowledge property once upstream lands"
+    },
+    {
+      "id": "CLOAK-P5-04",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoWitnessOrClearnetLeakAcrossInventory",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeClearnetMidFlight.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/clear_sign.rs",
+        "wallet/engine/src/http.rs",
+        "wallet/engine/tests/network_privacy_inventory.rs"
+      ],
+      "bounds": "Boolean Tor policy and availability states",
+      "notClaimed": "Does not defend against global passive Tor traffic-correlation adversaries"
+    },
+    {
+      "id": "CLOAK-P5-05",
+      "model": "formal/models/ShieldedWalletLeanPcs.tla",
+      "layer": "bounded_tla_wallet_lifecycle",
+      "property": "NoStatefulKeyReuseOrIncompleteRecoverySpend",
+      "plantedBugConfig": "ShieldedWalletLeanPcsUnsafeStatefulKeyReuse.cfg",
+      "codeMapped": [
+        "wallet/lean-interop/src/derivation.rs",
+        "wallet/lean-interop/src/auth_pq.rs",
+        "wallet/engine/src/state.rs"
+      ],
+      "bounds": "Single stateful key reservation flag and boolean recovery completeness",
+      "notClaimed": "Does not prevent OS-level VM snapshot rollback outside wallet control"
+    }
+  ]
+}

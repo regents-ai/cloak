@@ -102,6 +102,12 @@ MODEL_CHECKS = [
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeVersion", 12, "invariant", "NoUnsafeFirmwareOrAppDerivation"),
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeSignature", 12, "invariant", "NoUnverifiedSignatureDerivation"),
     ("ShieldedWalletHardwareCustody", "ShieldedWalletHardwareUnsafeDisclosure", 12, "invariant", "NoUndisclosedOrUnwrappedKeyPersistence"),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcs", 0, "ok", None),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeUnboundReview", 12, "invariant", "NoUnboundOrMutatedReviewApproval"),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeTrustAck", 12, "invariant", "NoUnverifiedAggregateTrustedAsFinal"),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeNonZkRealWitness", 12, "invariant", "NoSpecOrHidingModeViolation"),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeClearnetMidFlight", 12, "invariant", "NoWitnessOrClearnetLeakAcrossInventory"),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcsUnsafeStatefulKeyReuse", 12, "invariant", "NoStatefulKeyReuseOrIncompleteRecoverySpend"),
 ]
 
 CONFORM_CHECKS = [
@@ -273,6 +279,23 @@ CONFORM_CHECKS = [
         "hardware-custody-bluetooth-bug.jsonl",
         12,
         "NoBluetoothOrWirelessDerivation",
+    ),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcs", "lean-pcs-valid.jsonl", 0, None),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcs", "lean-pcs-trust-ack-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletLeanPcs",
+        "ShieldedWalletLeanPcsUnsafeTrustAck",
+        "lean-pcs-trust-ack-bug.jsonl",
+        12,
+        "NoUnverifiedAggregateTrustedAsFinal",
+    ),
+    ("ShieldedWalletLeanPcs", "ShieldedWalletLeanPcs", "lean-pcs-nonzk-real-witness-bug.jsonl", 20, None),
+    (
+        "ShieldedWalletLeanPcs",
+        "ShieldedWalletLeanPcsUnsafeNonZkRealWitness",
+        "lean-pcs-nonzk-real-witness-bug.jsonl",
+        12,
+        "NoSpecOrHidingModeViolation",
     ),
 ]
 

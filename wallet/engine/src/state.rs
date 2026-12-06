@@ -77,6 +77,22 @@ pub struct EphemeralVaultRecord {
     pub sweep_tx_hash: Option<String>,
 }
 
+/// Persisted record of an experimental Phase 5 EIP-8288 / Daisugi / leanPCS submission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeanPcsSubmissionRecord {
+    pub profile_id: String,
+    pub spec_digest_hex: String,
+    pub deps_hash_hex: String,
+    pub canonical_signing_hash_hex: String,
+    pub lifecycle_stage: String,
+    pub receipt_id: Option<String>,
+    pub created_at_unix: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Saved {
     pub checkpoint: Checkpoint,
@@ -103,6 +119,15 @@ pub struct Saved {
     /// Last live on-chain scanned RAILGUN pool denomination snapshot.
     #[serde(default)]
     pub cached_pool_stats: Option<PoolStatsSnapshot>,
+    /// Phase 5 experimental EIP-8288 / Daisugi / leanPCS submission records.
+    #[serde(default)]
+    pub lean_pcs_submissions: Vec<LeanPcsSubmissionRecord>,
+    /// Atomic pre-sign reservation counters for stateful/few-time PQ test schemes.
+    #[serde(default)]
+    pub pq_key_reservations: BTreeMap<String, u64>,
+    /// Recovery completeness flag (Privacy Pools fail-closed invariant).
+    #[serde(default = "default_true")]
+    pub recovery_complete: bool,
 }
 
 pub struct StateFile {
