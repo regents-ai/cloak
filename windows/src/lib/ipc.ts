@@ -1126,6 +1126,9 @@ class BrowserMockBackend {
       vmState: "stopped",
       vmSummary: "The Sealed VM is stopped.",
       zkapiReady: false,
+      torStop: null,
+      vmStop: null,
+      vmLastCheck: null,
     };
   }
 
@@ -2941,6 +2944,7 @@ class BrowserMockBackend {
     }
     this.note("vm", "started the Sealed VM");
     this.phase3Status.vmState = "running";
+    this.phase3Status.vmLastCheck = { passed: true, at: new Date().toISOString() };
     this.phase3Status.vmSummary = "The Sealed VM is running.";
     this.phase3Status.zkapiReady = true;
     return structuredClone(this.phase3Status);
@@ -3999,6 +4003,7 @@ export const cloakIpc = {
         freshness: state.proofFreshness,
         check: null,
         checkStop: null,
+        sessions: [],
       },
       release: {
         version: "",

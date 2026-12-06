@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Windows **Private Cloud** now says why Tor or the Sealed VM stopped and what to do, shows when the Sealed VM's last startup check passed or failed, and puts **Start Again** beside every stop it can fix, in Private Cloud, Chat and the zkAPI wallet.
+- Windows **Trust & Proofs** lists this run's NEAR sessions.
+- The Windows Chat header keeps one height for every provider, and buttons that switch between Start and Stop no longer nudge the page.
+- On Windows, a pinned app's cloud switch in the tray names the provider Cloak would really use.
 - The wallet terms on Windows now show the full Terms of Service and Privacy Policy, the same as on the Mac.
 - A wallet key copied on Windows stays out of clipboard history and the cloud clipboard, clears after 60 seconds only if you haven't copied something else, and cancelling Windows Hello no longer shows an error.
 - Messages about Tor, the Sealed VM, bridging and missing keys on Windows now say plainly what happened and what to press.

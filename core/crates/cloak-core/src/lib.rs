@@ -69,10 +69,10 @@ pub use firewall::{
 };
 pub use hyperv_guest::{
     AF_HYPERV, ALLOWLISTED_VSOCK_PORTS, HV_GUID_VSOCK_SUFFIX, HV_PROTOCOL_RAW, HyperVError,
-    HyperVGuestConfig, HyperVGuestSupervisor, HyperVPreflightReport, SockAddrHv, VSOCK_PORT_DOOR,
-    VSOCK_PORT_PAY, VSOCK_PORT_RELAY, VSOCK_PORT_RUNNER, VSOCK_PORT_SENDER, VSOCK_PORT_TOR,
-    VmState, VmStatus, WinGuid, build_hcs_compute_system_json, check_hyperv_preflight,
-    validate_socks5_greeting, vsock_port_to_hv_guid,
+    HyperVGuestConfig, HyperVGuestSupervisor, HyperVPreflightReport, SockAddrHv, StartupCheck,
+    VSOCK_PORT_DOOR, VSOCK_PORT_PAY, VSOCK_PORT_RELAY, VSOCK_PORT_RUNNER, VSOCK_PORT_SENDER,
+    VSOCK_PORT_TOR, VmState, VmStatus, WinGuid, build_hcs_compute_system_json,
+    check_hyperv_preflight, validate_socks5_greeting, vsock_port_to_hv_guid,
 };
 pub use mcp_firewall::{
     MCPAuditEntry, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,

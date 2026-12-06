@@ -276,6 +276,26 @@ function HardwareCard({
                 {check ? (check.tlsCipherSuite ?? "Not reported") : "Not checked yet"}
               </span>
             </KvRow>
+            <div className="grid grid-cols-1 gap-1 text-[12.5px] sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-3">
+              <span style={{ color: "var(--text-secondary)" }}>Sessions</span>
+              {/* Five lines kept free, so a new session never moves what is below. */}
+              <div className="h-20 min-w-0 text-[12px] leading-4" style={{ color: "var(--text-secondary)" }}>
+                {hardware.sessions.length === 0 ? (
+                  <p>No NEAR session recorded yet</p>
+                ) : (
+                  <>
+                    <p>Recent local sessions ({hardware.sessions.length}, in-memory only)</p>
+                    {hardware.sessions.slice(0, 4).map((session) => (
+                      <p key={session.recordedAt} className="truncate font-mono-cloak text-[11px]">
+                        {new Date(session.recordedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                        {" · "}
+                        {session.viaTor ? "Tor" : "Direct"} · {session.tlsProtocol} · {session.tlsKeyExchange}
+                      </p>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
             <KvRow label="Signatures">
               <span>
                 {hardware.requireSignature

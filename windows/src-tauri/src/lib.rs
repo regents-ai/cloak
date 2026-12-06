@@ -2470,16 +2470,20 @@ async fn smart_private_suggestions(
 }
 
 /// Saves the Smart Private Cloud preset picked in Chat, whose order connected
-/// apps fail over in (the Mac's `applySmartPrivate`).
+/// apps fail over in (the Mac's `applySmartPrivate`). The tray's pinned apps name the
+/// provider that order gives them.
 #[tauri::command]
 async fn set_smart_private_preset(
     preset: SmartPrivatePreset,
+    app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     let updated_cfg = runtime
         .door_state
         .update_config(|cfg| cfg.smart_private_preset = preset);
-    runtime.save_config_and_sync(&updated_cfg)
+    runtime.save_config_and_sync(&updated_cfg)?;
+    sync_tray_and_emit(&app, &runtime.snapshot());
+    Ok(())
 }
 
 /// Saves the model picked in Chat for one cloud provider, so new chats start on it.
@@ -5526,9 +5530,11 @@ fn configure_tripwire_non_activating(window: &WebviewWindow) {
 #[cfg(not(target_os = "windows"))]
 fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 
-/// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`. The app's
-/// cloud route is its own route, or the default, when the security profile allows it; its
-/// allowed alternatives are not read here, though the Mac's `configuredCloudRoute` reads them.
+/// One pinned app's row in the tray, worked out like the Mac's `PinnedAppCloud`
+/// (`RegentsCloak/Menu.swift:34`). Its cloud route is the Mac door's `configuredCloudRoute`
+/// (`CloakDoor/Door.swift:578`, `:1417`): the first cloud provider the security profile
+/// allows of the app's own route or the default, its allowed alternatives, and, while Smart
+/// Private Cloud failover is on and that route is a cloud provider, the door's failover order.
 #[derive(Debug, PartialEq)]
 enum PinnedAppCloud {
     /// No allowed cloud route yet: the cloud providers the security profile allows.
@@ -5541,7 +5547,13 @@ enum PinnedAppCloud {
     },
 }
 
-fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedAppCloud {
+/// `smart_plan` is the door's Smart Private Cloud order for the picked preset, every provider
+/// taken as ready, as the Mac's `autoFailoverRoutes` asks for it (`RegentsCloakApp.swift:779`).
+fn pinned_app_cloud(
+    policy: &ConnectedAppPolicy,
+    cfg: &CloakConfig,
+    smart_plan: &[cloak_core::DoorRoute],
+) -> PinnedAppCloud {
     let profile = cfg.security_profile();
     let primary = policy.route.unwrap_or(cfg.default_route);
     if cfg.door_paused || policy.is_paused {
@@ -5559,24 +5571,15 @@ fn pinned_app_cloud(policy: &ConnectedAppPolicy, cfg: &CloakConfig) -> PinnedApp
         };
     }
 
-    // Resolve ordered fallback cloud routes matching Mac `Menu.swift:34-62`.
-    let mut candidates: Vec<cloak_core::DoorRoute> = Vec::new();
-    candidates.push(primary);
-    for &alt in &policy.allowed_alternatives {
-        if !candidates.contains(&alt) {
-            candidates.push(alt);
-        }
-    }
-    if cfg.smart_auto_failover {
-        for route in [
-            cloak_core::DoorRoute::Near,
-            cloak_core::DoorRoute::Venice,
-            cloak_core::DoorRoute::Tempo,
-            cloak_core::DoorRoute::Zkapi,
-        ] {
-            if !candidates.contains(&route) {
-                candidates.push(route);
-            }
+    let failover = if cfg.smart_auto_failover && primary.is_cloud() {
+        smart_plan
+    } else {
+        &[]
+    };
+    let mut candidates = vec![primary];
+    for &route in policy.allowed_alternatives.iter().chain(failover) {
+        if !candidates.contains(&route) {
+            candidates.push(route);
         }
     }
     let resolved_cloud = candidates
@@ -5641,6 +5644,9 @@ struct TrayShown(Mutex<TrayContents>);
 
 fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayContents {
     let cfg = runtime.door_state.config();
+    let smart_plan = runtime
+        .door_state
+        .smart_private_plan(cfg.smart_private_preset, |_| true);
     TrayContents {
         pinned: runtime
             .door_state
@@ -5648,7 +5654,7 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
             .into_iter()
             .filter(|app| app.policy.pinned_to_menu_bar)
             .map(|app| PinnedApp {
-                cloud: pinned_app_cloud(&app.policy, &cfg),
+                cloud: pinned_app_cloud(&app.policy, &cfg, &smart_plan),
                 id: app.id,
                 name: app.name,
             })
@@ -6642,7 +6648,7 @@ mod tests {
 
         // Primary NEAR blocked under AnonCloud with no allowed fallback: choose a provider.
         assert!(matches!(
-            pinned_app_cloud(&policy, &cfg),
+            pinned_app_cloud(&policy, &cfg, &[]),
             PinnedAppCloud::ChooseProvider(routes)
                 if routes.contains(&cloak_core::DoorRoute::Zkapi)
                     && !routes.contains(&cloak_core::DoorRoute::Near)
@@ -6651,7 +6657,7 @@ mod tests {
         // Enabling zkAPI as allowed alternative resolves to "zkAPI fallback".
         policy.allowed_alternatives = vec![cloak_core::DoorRoute::Zkapi];
         assert_eq!(
-            pinned_app_cloud(&policy, &cfg),
+            pinned_app_cloud(&policy, &cfg, &[]),
             PinnedAppCloud::Switch {
                 enabled: true,
                 can_switch: true,

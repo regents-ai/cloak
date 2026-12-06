@@ -14,6 +14,7 @@ import {
   zkapiBand,
   zkapiConfirmBlock,
   zkapiQuoteDollars,
+  type Stop,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
   type ZkApiQuote,
@@ -293,11 +294,18 @@ function sentNote(route: ZkApiRoute, transaction: string | null): string {
 
 export function ZkApiFundsSection({
   vmRunning,
+  stop,
+  starting,
+  onStartAgain,
   onBalancesChanged,
   onShowQr,
   onAnnounce,
 }: {
   vmRunning: boolean;
+  /** Why Tor or the Sealed VM stopped, named first; its fix sits beside it (the Mac's `StartRow`). */
+  stop: Stop | null;
+  starting: boolean;
+  onStartAgain: () => void;
   onBalancesChanged: () => Promise<unknown>;
   onShowQr: (title: string, address: string, assetHint: string) => void;
   onAnnounce: (msg: string) => void;
@@ -848,10 +856,22 @@ export function ZkApiFundsSection({
         </button>
       </div>
 
+      {/* Two lines kept free beside the fix, so the section keeps its height whatever it says. */}
       {!vmRunning && (
-        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          Start Tor and the Sealed VM to see this wallet.
-        </p>
+        <div className="flex h-9 items-center justify-between gap-3">
+          <p className="min-w-0 text-[12px] leading-4 line-clamp-2" style={{ color: "var(--text-secondary)" }}>
+            {stop
+              ? stop.startAgain
+                ? stop.title
+                : `${stop.title} ${stop.remedy}`
+              : "Start Tor and the Sealed VM to see this wallet."}
+          </p>
+          {stop?.startAgain && (
+            <button type="button" disabled={starting} onClick={onStartAgain} className="cloak-btn-secondary shrink-0">
+              {starting ? "Starting…" : "Start Again"}
+            </button>
+          )}
+        </div>
       )}
 
       <NoteLine note={readStop ? { tone: "error", text: readStop } : status?.stop ? { tone: "error", text: status.stop } : null} lines={2} />

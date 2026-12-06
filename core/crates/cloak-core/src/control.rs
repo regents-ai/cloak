@@ -168,6 +168,8 @@ pub enum Reason {
     TorUnavailable,
     TorStopped,
     GuestFailed,
+    /// The Sealed VM booted, but its startup check didn't pass in time.
+    CheckFailed,
 }
 
 impl Reason {
@@ -179,6 +181,7 @@ impl Reason {
             Self::TorUnavailable => "Couldn't connect to Tor.",
             Self::TorStopped => "Tor stopped.",
             Self::GuestFailed => "The Sealed VM stopped.",
+            Self::CheckFailed => "The startup check failed.",
         }
     }
 
@@ -200,7 +203,16 @@ impl Reason {
             Self::GuestFailed => {
                 "This PC may be short of memory, or Windows may not have let Cloak start it. Quit some apps, then start again."
             }
+            Self::CheckFailed => {
+                "This PC may have been too busy to finish it in time. Start again."
+            }
         }
+    }
+
+    /// Whether starting again can fix it (the Mac's `Fix.start`): not a missing file or an
+    /// unsupported PC.
+    pub fn starts_again(self) -> bool {
+        !matches!(self, Self::UnsupportedHardware | Self::PartMissing)
     }
 }
 

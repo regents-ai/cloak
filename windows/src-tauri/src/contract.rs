@@ -6,6 +6,7 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
+use cloak_core::control::Reason;
 pub use cloak_core::{
     BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort, SmartPrivatePreset,
 };
@@ -14,8 +15,8 @@ use cloak_core::{
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
     DoorConnectionCheck as CoreDoorCheck, HyperVPreflightReport, InstalledModelStatus, ModelRole,
     PaymentNetworkId, RelayBridgeQuote, SpendPolicy, SpendReceipt, SpendReceiptStatus,
-    SpendSnapshot as CoreSpendSnapshot, TorState, TorStatus, VmState, VmStatus,
-    WireOutcome as CoreWireOutcome, WiringMode,
+    SpendSnapshot as CoreSpendSnapshot, StartupCheck, TorState, TorStatus, VmState,
+    VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1944,6 +1945,26 @@ impl From<HyperVPreflightReport> for HyperVPreflightDto {
     }
 }
 
+/// Why Tor or the Sealed VM stopped, in the words `cloak status` prints, and whether starting
+/// again can fix it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopDto {
+    pub title: String,
+    pub remedy: String,
+    pub start_again: bool,
+}
+
+impl From<Reason> for StopDto {
+    fn from(reason: Reason) -> Self {
+        Self {
+            title: reason.title().to_string(),
+            remedy: reason.remedy().to_string(),
+            start_again: reason.starts_again(),
+        }
+    }
+}
+
 /// Phase-3 runtime snapshot covering managed Tor, locked-on Cover Traffic, and the Hyper-V MicroVM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1959,6 +1980,12 @@ pub struct Phase3RuntimeStatusDto {
     pub vm_state: String,
     pub vm_summary: String,
     pub zkapi_ready: bool,
+    /// Why Tor is stopped, when it stopped for one.
+    pub tor_stop: Option<StopDto>,
+    /// Why the Sealed VM is stopped, when it stopped for one.
+    pub vm_stop: Option<StopDto>,
+    /// The Sealed VM's last startup check.
+    pub vm_last_check: Option<StartupCheck>,
 }
 
 impl Phase3RuntimeStatusDto {
@@ -1994,6 +2021,9 @@ impl Phase3RuntimeStatusDto {
             vm_state: vm_state.to_string(),
             vm_summary: vm.summary,
             zkapi_ready,
+            tor_stop: tor.stop_reason.map(StopDto::from),
+            vm_stop: vm.stop_reason.map(StopDto::from),
+            vm_last_check: vm.last_check,
         }
     }
 }

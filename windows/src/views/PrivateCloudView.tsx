@@ -24,6 +24,7 @@ import {
 import {
   VAULT_WALLET_KIND_META,
   dollarsToCents,
+  firstStop,
   formatMicroUsd,
   formatRelativeTime,
   type AppStateSnapshot,
@@ -33,6 +34,7 @@ import {
   type Phase3RuntimeStatusDto,
   type ProofFreshness,
   type ProviderCredentialsStatusDto,
+  type StartupCheck,
   type VaultExportResultDto,
   type VaultImportResultDto,
   type VaultInspectResultDto,
@@ -69,6 +71,13 @@ const PROOF_FRESHNESS: Array<{ value: ProofFreshness; label: string }> = [
   { value: "tenMinutes", label: "10 minutes" },
   { value: "oneHour", label: "1 hour" },
 ];
+
+/** The Mac's `lastCheck` words (`Details.swift`). */
+function lastCheckText(check: StartupCheck | null): string {
+  if (!check) return "Not yet";
+  const time = new Date(check.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return check.passed ? `Passed at ${time}` : `Failed at ${time}`;
+}
 
 interface PrivateCloudViewProps {
   state: AppStateSnapshot;
@@ -252,7 +261,10 @@ export function PrivateCloudView({
       onPhase3StatusUpdated(next);
       onAnnounce(isRunning ? "Tor stopped" : next.torSummary);
     } catch (err) {
-      setPhase3Error(String(err));
+      // A stop with a name shows in the Tor block in plain words.
+      const refreshed = await cloakIpc.getPhase3RuntimeStatus();
+      onPhase3StatusUpdated(refreshed);
+      if (!refreshed.torStop) setPhase3Error(String(err));
     } finally {
       setTorBusy(false);
     }
@@ -269,7 +281,10 @@ export function PrivateCloudView({
       onPhase3StatusUpdated(next);
       onAnnounce(isRunning ? "Sealed VM stopped" : next.vmSummary);
     } catch (err) {
-      setPhase3Error(String(err));
+      // A stop with a name shows in the Sealed VM block in plain words.
+      const refreshed = await cloakIpc.getPhase3RuntimeStatus();
+      onPhase3StatusUpdated(refreshed);
+      if (!refreshed.vmStop) setPhase3Error(String(err));
     } finally {
       setVmBusy(false);
     }
@@ -508,6 +523,16 @@ export function PrivateCloudView({
     balances && !balances.isEthOnly && balances.totalEthText
       ? balances.totalEthText
       : null;
+
+  const cloudStop = phase3Status ? firstStop(phase3Status) : null;
+  const torStop = phase3Status?.torStop ?? null;
+  const vmStop = phase3Status?.vmStop ?? null;
+  const torWords = torStop
+    ? `${torStop.title} ${torStop.remedy}`
+    : (phase3Status?.torSummary ?? "Checking Tor status…");
+  const vmWords = vmStop
+    ? `${vmStop.title} ${vmStop.remedy}`
+    : (phase3Status?.vmSummary ?? "Checking this PC…");
 
   const preflight = phase3Status?.hypervPreflight ?? null;
   const preflightChecklist = preflight
@@ -1189,6 +1214,17 @@ export function PrivateCloudView({
                 onChange={(cover) => void onUpdateRule({ cover })}
               />
             </div>
+            {phase3Status && (
+              <div className="space-y-1">
+                <p className="text-[12.5px] font-medium">Technical details</p>
+                <p className="font-mono-cloak text-[11.5px] break-words select-text" style={{ color: "var(--text-muted)" }}>
+                  Tor: {phase3Status.torSummary}
+                </p>
+                <p className="font-mono-cloak text-[11.5px] break-words select-text" style={{ color: "var(--text-muted)" }}>
+                  Sealed VM: {phase3Status.vmSummary}
+                </p>
+              </div>
+            )}
           </div>
         }
       >
@@ -1222,7 +1258,8 @@ export function PrivateCloudView({
 
             <button
               type="button"
-              disabled={torBusy || profile === "localOnly"}
+              // A missing part stops every start, so the words beside say what to do (`Fix.startStops`).
+              disabled={torBusy || profile === "localOnly" || (torStop !== null && !torStop.startAgain)}
               onClick={() => void handleToggleTor()}
               className={
                 phase3Status?.torState === "running"
@@ -1238,7 +1275,7 @@ export function PrivateCloudView({
               ) : (
                 <>
                   <Play aria-hidden="true" className="h-3 w-3" />
-                  {torBusy ? "Starting…" : "Start Tor"}
+                  {torBusy ? "Starting…" : torStop?.startAgain ? "Start Again" : "Start Tor"}
                 </>
               )}
             </button>
@@ -1263,11 +1300,24 @@ export function PrivateCloudView({
                 }}
               />
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-              <span style={{ color: "var(--text-secondary)" }}>
-                {phase3Status?.torSummary ?? "Checking Tor status…"}
-              </span>
-              <span className="inline-flex items-center gap-1 font-medium" style={{ color: "var(--status-green)" }}>
+            <div className="flex items-start justify-between gap-3 text-[11.5px]">
+              <p
+                className="h-12 min-w-0 leading-4 line-clamp-3"
+                style={{ color: "var(--text-secondary)" }}
+                title={torWords}
+              >
+                {torStop ? (
+                  <>
+                    <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                      {torStop.title}
+                    </span>{" "}
+                    {torStop.remedy}
+                  </>
+                ) : (
+                  torWords
+                )}
+              </p>
+              <span className="inline-flex shrink-0 items-center gap-1 leading-4 font-medium" style={{ color: "var(--status-green)" }}>
                 <Lock aria-hidden="true" className="h-3 w-3" />
                 Cover traffic always on ({phase3Status?.coverTargetCount ?? 0} pages)
               </span>
@@ -1283,13 +1333,30 @@ export function PrivateCloudView({
             border: "1px solid var(--border-hairline)",
           }}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
               <p className="text-[13px] font-semibold">
                 Sealed VM
               </p>
-              <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
-                {phase3Status?.vmSummary ?? "Checking this PC…"}
+              <p
+                className="h-12 text-[11.5px] leading-4 line-clamp-3"
+                style={{ color: "var(--text-secondary)" }}
+                title={vmWords}
+              >
+                {vmStop ? (
+                  <>
+                    <span className="font-medium" style={{ color: "var(--text-primary)" }}>
+                      {vmStop.title}
+                    </span>{" "}
+                    {vmStop.remedy}
+                  </>
+                ) : (
+                  vmWords
+                )}
+              </p>
+              <p className="flex items-center gap-2 text-[11.5px] leading-4">
+                <span style={{ color: "var(--text-secondary)" }}>Last check</span>
+                <span className="font-medium">{lastCheckText(phase3Status?.vmLastCheck ?? null)}</span>
               </p>
             </div>
 
@@ -1303,8 +1370,8 @@ export function PrivateCloudView({
               onClick={() => void handleToggleVm()}
               className={
                 phase3Status?.vmState === "running"
-                  ? "cloak-btn-secondary inline-flex items-center gap-1.5"
-                  : "cloak-btn-primary inline-flex items-center gap-1.5"
+                  ? "cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"
+                  : "cloak-btn-primary inline-flex shrink-0 items-center gap-1.5"
               }
             >
               {phase3Status?.vmState === "running" ? (
@@ -1315,7 +1382,7 @@ export function PrivateCloudView({
               ) : (
                 <>
                   <Play aria-hidden="true" className="h-3 w-3" />
-                  {vmBusy ? "Starting…" : "Start Sealed VM"}
+                  {vmBusy ? "Starting…" : vmStop?.startAgain ? "Start Again" : "Start Sealed VM"}
                 </>
               )}
             </button>
@@ -1379,6 +1446,9 @@ export function PrivateCloudView({
         {termsAccepted && profile !== "localOnly" && (
           <ZkApiFundsSection
             vmRunning={phase3Status?.vmState === "running"}
+            stop={cloudStop?.stop ?? null}
+            starting={cloudStop?.part === "tor" ? torBusy : vmBusy}
+            onStartAgain={() => void (cloudStop?.part === "tor" ? handleToggleTor() : handleToggleVm())}
             onBalancesChanged={refreshBalances}
             onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })}
             onAnnounce={onAnnounce}

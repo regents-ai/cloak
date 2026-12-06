@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::control::Reason;
 use crate::security_profile::DoorRoute;
 use crate::storage::{ProcessJobObject, command_line, make_owner_only_dir};
 
@@ -53,6 +54,8 @@ pub struct TorStatus {
     pub binary_path: Option<String>,
     pub summary: String,
     pub last_error: Option<String>,
+    /// Why Tor is stopped, while it is `Failed` or `Unavailable`.
+    pub stop_reason: Option<Reason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +207,8 @@ struct ManagedTorInner {
     binary_path: Option<PathBuf>,
     bootstrap: Arc<(Mutex<SharedBootstrapState>, Condvar)>,
     last_error: Option<String>,
+    /// Why Tor failed: it didn't connect when it started, or quit after it had.
+    failure: Reason,
     /// The program and arguments of the last start, kept after Tor stops.
     command: Option<Vec<String>>,
 }
@@ -253,6 +258,7 @@ impl TorManager {
                 binary_path: discovered,
                 bootstrap,
                 last_error: None,
+                failure: Reason::TorUnavailable,
                 command: None,
             }),
         }
@@ -297,6 +303,18 @@ impl TorManager {
         let _ = self.stop();
 
         let binary = self.resolve_binary().ok_or(TorError::BinaryNotFound)?;
+        // Every start that ends short of 100% is the Mac's `torUnavailable`.
+        self.launch(binary).inspect_err(|err| {
+            self.terminate_child_locked();
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.state = TorState::Failed;
+            guard.socks_addr = None;
+            guard.last_error = Some(err.to_string());
+            guard.failure = Reason::TorUnavailable;
+        })
+    }
+
+    fn launch(&self, binary: PathBuf) -> Result<TorStatus, TorError> {
         let tor_data_dir = self.data_dir.join("tor");
         make_owner_only_dir(&tor_data_dir).map_err(|e| TorError::DataDir(e.to_string()))?;
 
@@ -413,22 +431,14 @@ impl TorManager {
             return Ok(self.status());
         }
 
-        // Fail closed: terminate Tor immediately so no partially bootstrapped process lingers.
-        self.terminate_child_locked();
-        let err = if eof {
+        // Fail closed: `start` terminates Tor at once so no partially bootstrapped process lingers.
+        Err(if eof {
             TorError::ExitedEarly(
                 last_notice.unwrap_or_else(|| "process exited without reaching 100%".to_string()),
             )
         } else {
             TorError::BootstrapTimeout(self.bootstrap_timeout.as_secs())
-        };
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.state = TorState::Failed;
-            guard.socks_addr = None;
-            guard.last_error = Some(err.to_string());
-        }
-        Err(err)
+        })
     }
 
     /// Stops the managed Tor daemon cleanly if running.
@@ -482,6 +492,12 @@ impl TorManager {
             guard.child = None;
             guard.job = None;
             guard.socks_addr = None;
+            // Quitting after it connected is the Mac's `torStopped`; before, `start` says why.
+            guard.failure = if guard.state == TorState::Bootstrapped {
+                Reason::TorStopped
+            } else {
+                Reason::TorUnavailable
+            };
             guard.state = TorState::Failed;
             guard.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
         }
@@ -517,6 +533,12 @@ impl TorManager {
                 .map(|p| p.to_string_lossy().into_owned()),
             summary,
             last_error: guard.last_error.clone(),
+            stop_reason: match guard.state {
+                TorState::Failed => Some(guard.failure),
+                // No Tor program was found to start.
+                TorState::Unavailable => Some(Reason::PartMissing),
+                TorState::Stopped | TorState::Starting | TorState::Bootstrapped => None,
+            },
         }
     }
 

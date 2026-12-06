@@ -740,6 +740,39 @@ export interface Phase3RuntimeStatusDto {
   vmState: string;
   vmSummary: string;
   zkapiReady: boolean;
+  /** Why Tor is stopped, when it stopped for one. */
+  torStop: Stop | null;
+  /** Why the Sealed VM is stopped, when it stopped for one. */
+  vmStop: Stop | null;
+  /** The Sealed VM's last startup check. */
+  vmLastCheck: StartupCheck | null;
+}
+
+/**
+ * Why Tor or the Sealed VM stopped, in the words `cloak status` prints (the Mac's `Reason`,
+ * `CloakControl/Status.swift`). `startAgain` is the Mac's `Fix.start` (`Fix.swift`): a missing
+ * part has no fix.
+ */
+export interface Stop {
+  title: string;
+  remedy: string;
+  startAgain: boolean;
+}
+
+/** The Sealed VM's startup check: cloak-sender's greeting within two minutes of boot. */
+export interface StartupCheck {
+  passed: boolean;
+  at: string;
+}
+
+/** A part of Private Cloud that can stop. */
+export type StopPart = "tor" | "vm";
+
+/** The stop to name first: Tor's, then the Sealed VM's, since zkAPI reaches nothing without Tor. */
+export function firstStop(status: Phase3RuntimeStatusDto): { part: StopPart; stop: Stop } | null {
+  if (status.torStop) return { part: "tor", stop: status.torStop };
+  if (status.vmStop) return { part: "vm", stop: status.vmStop };
+  return null;
 }
 
 export interface TripwirePromptEvent {
@@ -1379,6 +1412,16 @@ export interface HardwareTrust {
   check: HardwareCheck | null;
   /** Why the last check stopped, until one passes. */
   checkStop: string | null;
+  /** This run's NEAR sessions, newest first, at most 12. */
+  sessions: CryptoSession[];
+}
+
+/** One NEAR connection's TLS, as the Mac's `NearMode.CryptoSessionEntry` shows it. */
+export interface CryptoSession {
+  recordedAt: string;
+  viaTor: boolean;
+  tlsProtocol: string;
+  tlsKeyExchange: string;
 }
 
 export type SignatureStatus = "signed" | "unsigned" | "altered" | "untrusted" | "unverified";

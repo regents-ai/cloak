@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::control::Reason;
 use crate::security_profile::PlatformKind;
 use crate::tor::locate_tor_binary;
 
@@ -132,6 +134,8 @@ pub enum HyperVError {
     BootFiles(#[from] std::io::Error),
     #[error("AF_HYPERV socket error: {0}")]
     Socket(String),
+    #[error("guest readiness check failed: {0}")]
+    CheckFailed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +408,19 @@ pub struct VmStatus {
     pub summary: String,
     pub zkapi_ready: bool,
     pub last_error: Option<String>,
+    /// Why the guest stopped, until it starts or is stopped again.
+    pub stop_reason: Option<Reason>,
+    /// The last startup check, since Cloak opened.
+    pub last_check: Option<StartupCheck>,
+}
+
+/// The guest's startup check, cloak-sender's greeting on port 8020 within two minutes of boot
+/// (`wait_for_sender`), as the Mac's `StatusDocument.Check`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupCheck {
+    pub passed: bool,
+    pub at: DateTime<Utc>,
 }
 
 struct SupervisorInner {
@@ -411,6 +428,8 @@ struct SupervisorInner {
     vm_id: Option<String>,
     pay_listening: bool,
     last_error: Option<String>,
+    stop_reason: Option<Reason>,
+    last_check: Option<StartupCheck>,
     #[cfg(windows)]
     hcs_handle: Option<windows_hcs::ActiveHcsVm>,
 }
@@ -441,6 +460,8 @@ impl HyperVGuestSupervisor {
                 vm_id: None,
                 pay_listening: false,
                 last_error: None,
+                stop_reason: None,
+                last_check: None,
                 #[cfg(windows)]
                 hcs_handle: None,
             }),
@@ -471,11 +492,13 @@ impl HyperVGuestSupervisor {
                     guard.last_error = None;
                 }
                 Ok(false) => {
+                    // Cloak's own stop lets go of the handle first: the guest powered off itself.
                     guard.hcs_handle.take();
                     guard.state = VmState::Stopped;
                     guard.vm_id = None;
                     guard.pay_listening = false;
                     guard.last_error = None;
+                    guard.stop_reason = Some(Reason::GuestFailed);
                 }
                 Err(err) => {
                     // Retain ownership so stop can be retried without launching a second VM.
@@ -503,6 +526,8 @@ impl HyperVGuestSupervisor {
             summary,
             zkapi_ready: guard.state == VmState::Running && guard.pay_listening,
             last_error: guard.last_error.clone(),
+            stop_reason: guard.stop_reason,
+            last_check: guard.last_check,
         }
     }
 
@@ -548,6 +573,7 @@ impl HyperVGuestSupervisor {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.state = VmState::Starting;
                 guard.last_error = None;
+                guard.stop_reason = None;
             }
 
             let config = HyperVGuestConfig::for_data_dir(&self.data_dir);
@@ -559,6 +585,10 @@ impl HyperVGuestSupervisor {
                     guard.pay_listening = pay_listening;
                     guard.hcs_handle = Some(active);
                     guard.last_error = None;
+                    guard.last_check = Some(StartupCheck {
+                        passed: true,
+                        at: Utc::now(),
+                    });
                     let status = self.refresh_and_describe(&mut guard);
                     if status.state != VmState::Running {
                         return Err(HyperVError::Hcs(status.summary));
@@ -570,6 +600,18 @@ impl HyperVGuestSupervisor {
                     guard.state = VmState::Unavailable;
                     guard.vm_id = None;
                     guard.last_error = Some(err.to_string());
+                    // Missing permission names its own way on; starting again can't get past it.
+                    guard.stop_reason = match err {
+                        HyperVError::CheckFailed(_) => Some(Reason::CheckFailed),
+                        HyperVError::ManagementPermission => None,
+                        _ => Some(Reason::GuestFailed),
+                    };
+                    if let HyperVError::CheckFailed(_) = err {
+                        guard.last_check = Some(StartupCheck {
+                            passed: false,
+                            at: Utc::now(),
+                        });
+                    }
                     Err(err)
                 }
             }
@@ -594,6 +636,7 @@ impl HyperVGuestSupervisor {
             guard.vm_id = None;
             guard.pay_listening = false;
             guard.last_error = None;
+            guard.stop_reason = None;
             guard.state = if self.preflight().ready_to_boot {
                 VmState::Stopped
             } else {
@@ -998,8 +1041,8 @@ pub mod windows_hcs {
             match result {
                 Ok(()) => return Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::InvalidData || Instant::now() >= deadline => {
-                    return Err(HyperVError::Socket(format!(
-                        "guest readiness on port {VSOCK_PORT_SENDER}: {e}"
+                    return Err(HyperVError::CheckFailed(format!(
+                        "port {VSOCK_PORT_SENDER}: {e}"
                     )));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(250)),
