@@ -92,7 +92,7 @@ pub use spend_guard::{
 pub use state::{
     ActivityEntryDto, AppStateSnapshot, ChatTurnRequest, ChatTurnResponse, CloakConfig,
     ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord, CreatedAppResponse,
-    DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, ResponseEffort, ScrubPreviewResult,
+    DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, ProofFreshness, ResponseEffort, ScrubPreviewResult,
     SpendPolicyDto, SpendPolicyPatch, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 pub use storage::{

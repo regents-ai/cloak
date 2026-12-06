@@ -102,6 +102,8 @@ export interface AppStateSnapshot {
   welcomed: boolean;
   /** Venice's Anonymous models are listed beside its Private and TEE ones. */
   veniceAllTiers: boolean;
+  /** How long a passed NEAR hardware check is used again. */
+  proofFreshness: ProofFreshness;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -336,6 +338,9 @@ export interface DiscoveredLocalServerDto {
 
 /** The Mac's Quick, Standard and Thorough. */
 export type ResponseEffort = "low" | "medium" | "high";
+
+/** How long a passed NEAR hardware check is used again before NEAR is checked anew. */
+export type ProofFreshness = "everyMessage" | "tenMinutes" | "oneHour";
 
 export interface RagFolderDto {
   id: string;

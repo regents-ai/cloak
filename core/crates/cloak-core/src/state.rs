@@ -312,6 +312,31 @@ pub struct CloakConfig {
     /// for connected apps (the Mac's `veniceAllTiers`).
     #[serde(default)]
     pub venice_all_tiers: bool,
+    /// How long a passed NEAR hardware check is used again (the Mac's `proofFreshness`).
+    #[serde(default)]
+    pub proof_freshness: ProofFreshness,
+}
+
+/// How long a passed NEAR hardware check is used again before NEAR is checked anew: the
+/// helper's `proof_age` (the Mac's `ProofFreshness`, `CloakChat/Near.swift:32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProofFreshness {
+    EveryMessage,
+    #[default]
+    TenMinutes,
+    OneHour,
+}
+
+impl ProofFreshness {
+    /// The helper's `proof_age`, in seconds; 0 uses and keeps no proof.
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::EveryMessage => 0,
+            Self::TenMinutes => 600,
+            Self::OneHour => 3600,
+        }
+    }
 }
 
 /// Response effort for local models that read one; the Mac's Quick, Standard and Thorough.
@@ -342,6 +367,7 @@ impl Default for CloakConfig {
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),
             venice_all_tiers: false,
+            proof_freshness: ProofFreshness::TenMinutes,
         }
     }
 }

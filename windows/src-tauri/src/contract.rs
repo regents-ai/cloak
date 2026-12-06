@@ -6,7 +6,7 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::{BridgeAsset, ResponseEffort};
+pub use cloak_core::{BridgeAsset, ProofFreshness, ResponseEffort};
 use cloak_core::{
     AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
@@ -517,6 +517,8 @@ pub struct AppStateSnapshot {
     pub welcomed: bool,
     /// Venice's Anonymous models are listed beside its Private and TEE ones.
     pub venice_all_tiers: bool,
+    /// How long a passed NEAR hardware check is used again.
+    pub proof_freshness: ProofFreshness,
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,

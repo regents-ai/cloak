@@ -224,7 +224,7 @@ pub async fn recipe_send(
     let result = tokio::select! {
         biased;
         _ = review.revoked.changed() => return Err("Settings changed. The request stopped.".into()),
-        r = client.ask(&review.model, &key, &review.wire, tor.is_some(),600,false,cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| e.failure.message)?
+        r = client.ask(&review.model, &key, &review.wire, tor.is_some(), cfg.proof_freshness.seconds(), false, cfg.firewall_snapshot.near_require_signature) => r.map_err(|e| e.failure.message)?
     };
     if *review.revoked.borrow() || runtime.door_state.config() != cfg {
         return Err("Settings changed while drafting.".into());

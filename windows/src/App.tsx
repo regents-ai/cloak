@@ -22,6 +22,7 @@ import {
   type FirewallPreset,
   type FirewallRulePatch,
   type Phase3RuntimeStatusDto,
+  type ProofFreshness,
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
   type ResponseEffort,
@@ -301,6 +302,15 @@ function MainShell() {
     try {
       setState(await cloakIpc.setVeniceAllTiers(on));
       announce(on ? "Venice Anonymous models shown" : "Venice Anonymous models hidden");
+    } catch (err) {
+      announce(String(err));
+    }
+  };
+
+  const handleSetProofFreshness = async (freshness: ProofFreshness) => {
+    try {
+      setState(await cloakIpc.setProofFreshness(freshness));
+      announce("NEAR hardware check saved");
     } catch (err) {
       announce(String(err));
     }
@@ -663,6 +673,7 @@ function MainShell() {
             onCredentialsUpdated={setCredentialsStatus}
             onUpdateRule={handleUpdateRule}
             onSetVeniceAllTiers={handleSetVeniceAllTiers}
+            onSetProofFreshness={handleSetProofFreshness}
             onOpenGeneral={() => setSection("general")}
             onAnnounce={announce}
           />

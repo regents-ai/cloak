@@ -28,6 +28,7 @@ import {
   type FirewallRulePatch,
   type NearAttestationResultDto,
   type Phase3RuntimeStatusDto,
+  type ProofFreshness,
   type ProviderCredentialsStatusDto,
   type VaultExportResultDto,
   type VaultImportResultDto,
@@ -47,6 +48,13 @@ import {
 } from "../components/Controls";
 import { BridgeModal } from "../components/BridgeModal";
 
+/** The Mac's `ProofFreshness` titles. */
+const PROOF_FRESHNESS: Array<{ value: ProofFreshness; label: string }> = [
+  { value: "everyMessage", label: "Every message" },
+  { value: "tenMinutes", label: "10 minutes" },
+  { value: "oneHour", label: "1 hour" },
+];
+
 interface PrivateCloudViewProps {
   state: AppStateSnapshot;
   phase3Status: Phase3RuntimeStatusDto | null;
@@ -54,6 +62,7 @@ interface PrivateCloudViewProps {
   onCredentialsUpdated: (next: ProviderCredentialsStatusDto) => void;
   onUpdateRule: (patch: FirewallRulePatch) => Promise<void>;
   onSetVeniceAllTiers: (on: boolean) => Promise<void>;
+  onSetProofFreshness: (freshness: ProofFreshness) => Promise<void>;
   onOpenGeneral: () => void;
   onAnnounce: (msg: string) => void;
 }
@@ -65,6 +74,7 @@ export function PrivateCloudView({
   onCredentialsUpdated,
   onUpdateRule,
   onSetVeniceAllTiers,
+  onSetProofFreshness,
   onOpenGeneral,
   onAnnounce,
 }: PrivateCloudViewProps) {
@@ -696,6 +706,29 @@ export function PrivateCloudView({
                   void onUpdateRule({ nearRequireSignature })
                 }
               />
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <label htmlFor="near-proof-freshness" className="text-[12.5px] font-medium block">
+                  Hardware check
+                </label>
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  How long a passed check counts before NEAR is checked again.
+                </p>
+              </div>
+              <select
+                id="near-proof-freshness"
+                value={state.proofFreshness}
+                disabled={profile !== "privateCloud"}
+                onChange={(e) => void onSetProofFreshness(e.target.value as ProofFreshness)}
+                className="cloak-input min-w-[150px]"
+              >
+                {PROOF_FRESHNESS.map(({ value, label }) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         }

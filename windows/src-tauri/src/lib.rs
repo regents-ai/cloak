@@ -61,7 +61,7 @@ use crate::contract::{
     DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
-    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
+    ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
     ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
     TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
@@ -527,6 +527,7 @@ impl CloakRuntime {
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
             venice_all_tiers: cfg.venice_all_tiers,
+            proof_freshness: cfg.proof_freshness,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1919,6 +1920,24 @@ async fn set_venice_all_tiers(
     Ok(snapshot)
 }
 
+/// Sets how long a passed NEAR hardware check is used again before NEAR is
+/// checked anew, for Chat, Verify, briefs and connected apps (the Mac's
+/// `proofFreshness`).
+#[tauri::command]
+async fn set_proof_freshness(
+    freshness: ProofFreshness,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.proof_freshness = freshness;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
 /// Records that the welcome tour has been shown, so it opens by itself only once.
 #[tauri::command]
 async fn mark_welcomed(
@@ -2754,7 +2773,7 @@ async fn answer_chat_turn(
                                 &key,
                                 &body,
                                 fw.near_tor,
-                                600,
+                                cfg.proof_freshness.seconds(),
                                 false,
                                 fw.near_require_signature,
                             )
@@ -3863,7 +3882,12 @@ async fn verify_near_tee(
     };
 
     match client
-        .check(&target_model, cfg.firewall_snapshot.near_tor, 0, false)
+        .check(
+            &target_model,
+            cfg.firewall_snapshot.near_tor,
+            cfg.proof_freshness.seconds(),
+            false,
+        )
         .await
     {
         Ok(proof) => {
@@ -5113,6 +5137,7 @@ pub fn run() {
             reset_spend_ledger,
             set_door_model,
             set_venice_all_tiers,
+            set_proof_freshness,
             mark_welcomed,
             set_chat_model,
             set_default_route,

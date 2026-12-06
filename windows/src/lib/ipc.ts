@@ -32,6 +32,7 @@ import type {
   NearAttestationResultDto,
   NearSignature,
   Phase3RuntimeStatusDto,
+  ProofFreshness,
   ProviderCredentialsStatusDto,
   RagCitationDto,
   RagFolderDto,
@@ -505,6 +506,7 @@ class BrowserMockBackend {
       responseEffort: "medium",
       welcomed: false,
       veniceAllTiers: false,
+      proofFreshness: "tenMinutes",
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1097,6 +1099,11 @@ class BrowserMockBackend {
 
   setVeniceAllTiers(on: boolean): AppStateSnapshot {
     this.state.veniceAllTiers = on;
+    return this.recompute();
+  }
+
+  setProofFreshness(freshness: ProofFreshness): AppStateSnapshot {
+    this.state.proofFreshness = freshness;
     return this.recompute();
   }
 
@@ -2411,6 +2418,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_venice_all_tiers", { on })
       : Promise.resolve(mock.setVeniceAllTiers(on)),
+
+  /** Sets how long a passed NEAR hardware check is used again. */
+  setProofFreshness: (freshness: ProofFreshness): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_proof_freshness", { freshness })
+      : Promise.resolve(mock.setProofFreshness(freshness)),
 
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>

@@ -14,7 +14,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
@@ -289,7 +289,7 @@ impl NearSidecarClient {
             "route": route,
             "require_pq": require_pq,
         });
-        let answer = self.invoke_once(&req).await?;
+        let answer = self.exchange(&req).await?;
         parse_near_models_answer(&answer)
     }
 
@@ -309,7 +309,7 @@ impl NearSidecarClient {
             "proof_age": proof_age_secs,
             "require_pq": require_pq,
         });
-        let answer = self.invoke_once(&req).await?;
+        let answer = self.exchange(&req).await?;
         parse_near_check_answer(&answer)
     }
 
@@ -345,7 +345,7 @@ impl NearSidecarClient {
             "require_pq": require_pq,
             "require_signature": require_signature,
         });
-        let answer = self.invoke_once(&req).await.map_err(|broke| NearAskStop {
+        let answer = self.exchange(&req).await.map_err(|broke| NearAskStop {
             failure: broke.failure,
             sent: broke.delivered,
             signature_block: None,
@@ -377,7 +377,12 @@ impl NearSidecarClient {
         }))
     }
 
-    async fn invoke_once(&self, request: &Value) -> Result<Value, HelperBroke> {
+    /// Writes `request` as one line to the kept helper, started if none runs,
+    /// and reads its answer line: one line at a time, as the Mac's
+    /// `Near.exchange`. The helper is kept only after an answer that reads; a
+    /// failure, a timeout or a dropped request ends it, and the next line
+    /// starts a new one.
+    async fn exchange(&self, request: &Value) -> Result<Value, HelperBroke> {
         let undelivered = |failure| HelperBroke {
             failure,
             delivered: false,
@@ -389,64 +394,42 @@ impl NearSidecarClient {
         })?;
         line.push(b'\n');
 
-        let mut child = Command::new(&self.sidecar_path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|err| {
-                undelivered(DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "near_sidecar_spawn_failed",
-                    format!("Could not start cloak-near helper: {err}"),
-                ))
-            })?;
-
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            undelivered(DoorFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "near_sidecar_io",
-                "Failed to open stdin pipe to cloak-near.",
-            ))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            undelivered(DoorFailure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "near_sidecar_io",
-                "Failed to open stdout pipe from cloak-near.",
-            ))
-        })?;
+        let mut slot = NEAR_HELPER.lock().await;
+        let kept = slot.take().and_then(|mut kept| {
+            (kept.path == self.sidecar_path && matches!(kept.child.try_wait(), Ok(None)))
+                .then_some(kept)
+        });
+        let mut helper = match kept {
+            Some(kept) => kept,
+            None => self.start().map_err(undelivered)?,
+        };
 
         let mut delivered = false;
         let io_fut = async {
-            stdin.write_all(&line).await.map_err(|e| {
+            helper.stdin.write_all(&line).await.map_err(|e| {
                 DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "near_sidecar_io",
                     format!("Failed writing request to cloak-near: {e}"),
                 )
             })?;
-            stdin.flush().await.map_err(|e| {
+            helper.stdin.flush().await.map_err(|e| {
                 DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "near_sidecar_io",
                     format!("Failed flushing request to cloak-near: {e}"),
                 )
             })?;
-            drop(stdin);
             delivered = true;
 
-            let mut reader = BufReader::new(stdout);
             let mut resp_line = String::new();
-            let n = reader.read_line(&mut resp_line).await.map_err(|e| {
+            let n = helper.stdout.read_line(&mut resp_line).await.map_err(|e| {
                 DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "near_sidecar_io",
                     format!("Failed reading answer from cloak-near: {e}"),
                 )
             })?;
-            let _ = child.wait().await;
             if n == 0 || resp_line.trim().is_empty() {
                 return Err(DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
@@ -467,8 +450,58 @@ impl NearSidecarClient {
                     "NEAR attestation or inference timed out.",
                 ))
             });
+        if outcome.is_ok() {
+            *slot = Some(helper);
+        }
         outcome.map_err(|failure| HelperBroke { failure, delivered })
     }
+
+    /// Starts the helper, which reads lines until its input closes.
+    fn start(&self) -> Result<RunningHelper, DoorFailure> {
+        let io_failure = |what: &str| {
+            DoorFailure::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "near_sidecar_io",
+                format!("Failed to open {what} pipe to cloak-near."),
+            )
+        };
+        let mut command = Command::new(&self.sidecar_path);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW: the helper is kept running.
+        let mut child = command.spawn().map_err(|err| {
+            DoorFailure::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "near_sidecar_spawn_failed",
+                format!("Could not start cloak-near helper: {err}"),
+            )
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| io_failure("stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| io_failure("stdout"))?;
+        Ok(RunningHelper {
+            path: self.sidecar_path.clone(),
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+}
+
+/// The `cloak-near` helper kept running between lines, as the Mac keeps it
+/// (`Near.start`), so a passed hardware check is used again for the line's
+/// `proof_age`. It ends when the app quits and its input closes.
+static NEAR_HELPER: tokio::sync::Mutex<Option<RunningHelper>> =
+    tokio::sync::Mutex::const_new(None);
+
+struct RunningHelper {
+    path: PathBuf,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
 }
 
 fn fresh_tor_identity() -> String {
@@ -993,7 +1026,7 @@ impl CloudRouteSettings {
         Self {
             near_tor: cfg.firewall_snapshot.near_tor,
             near_require_signature: cfg.firewall_snapshot.near_require_signature,
-            near_proof_age_secs: 600,
+            near_proof_age_secs: cfg.proof_freshness.seconds(),
             near_require_pq: false,
             token_tor: cfg.firewall_snapshot.token_tor,
             venice_all_tiers: cfg.venice_all_tiers,
@@ -1613,7 +1646,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mock_bin = dir.path().join("mock-cloak-near");
         let script = r#"#!/bin/sh
-IFS= read -r line
+n=0
+while IFS= read -r line; do
+n=$((n+1))
 case "$line" in
   *'"request":"check"'*)
     printf '{"answer":"passed","sent":false,"proof":{"passed_at":1764630000,"model_servers":2,"gpus":4,"model_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gateway_tls_key_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tls_protocol":"TLS 1.3","tls_key_exchange":"X25519MLKEM768"}}\n'
@@ -1622,9 +1657,10 @@ case "$line" in
     printf '{"answer":"replied","sent":true,"proof":{"passed_at":1764630000,"model_servers":2,"gpus":4,"model_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","gateway_tls_key_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tls_protocol":"TLS 1.3","tls_key_exchange":"X25519MLKEM768"},"reply":{"id":"chatcmpl-1","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Attested reply"}}]},"signature":{"status":"verified","kind":"provider_tee","chat_id":"chatcmpl-1","signing_algo":"ed25519","signing_address":"0x123","request_hash":"11","response_hash":"22"}}\n'
     ;;
   *)
-    printf '{"answer":"models","sent":false,"models":{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B"}]}}\n'
+    printf '{"answer":"models","sent":false,"models":{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B"},{"id":"line-%s"}]}}\n' "$n"
     ;;
 esac
+done
 "#;
         std::fs::write(&mock_bin, script).unwrap();
         std::fs::set_permissions(&mock_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1655,6 +1691,11 @@ esac
             NearResponseSignature::Verified { .. }
         ));
         assert!(String::from_utf8_lossy(&res.reply_bytes).contains("Attested reply"));
+
+        // One helper answered every line, so the proof it keeps for
+        // `proof_age` is used again.
+        let models = client.models(false, false).await.unwrap();
+        assert!(String::from_utf8_lossy(&models).contains("line-4"));
 
         // Tor requested with unreachable / invalid override fails closed with tor_down!
         let tor_client = NearSidecarClient::new(&mock_bin)
