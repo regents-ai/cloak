@@ -431,6 +431,10 @@ impl SenderSidecarClient {
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
 
             let mut child = cmd.spawn().map_err(|e| {
                 DoorFailure::new(

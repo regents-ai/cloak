@@ -20,7 +20,8 @@ pub const EVENT_COVER_LOG_CHANGED: &str = "cloak://cover-log-changed";
 
 /// Where cover traffic goes right now: Tor's address while Tor is up and the switch is on.
 fn cover_tor(runtime: &CloakRuntime) -> Option<SocketAddr> {
-    if !runtime.door_state.config().firewall_snapshot.cover {
+    let cfg = runtime.door_state.config();
+    if !cfg.security_profile().allows_any_cloud() || !cfg.firewall_snapshot.cover {
         return None;
     }
     runtime.tor_manager.socks_addr()

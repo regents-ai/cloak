@@ -65,6 +65,16 @@ pub enum ImportAction {
 #[derive(Default)]
 pub struct ActiveImport(Mutex<Option<(String, mpsc::UnboundedSender<ImportAction>)>>);
 
+impl ActiveImport {
+    pub fn cancel_all(&self) {
+        if let Ok(mut slot) = self.0.lock()
+            && let Some((_, tx)) = slot.take()
+        {
+            let _ = tx.send(ImportAction::Cancel);
+        }
+    }
+}
+
 fn import_url(input: &str) -> Result<Url, String> {
     let url = Url::parse(input.trim()).map_err(|_| "Enter a full website address.")?;
     if !matches!(url.scheme(), "http" | "https")
@@ -114,11 +124,15 @@ pub async fn start_website_import(
                 format!("Could not open the website tools. {err}")
             }
         })?;
+    let job = child
+        .id()
+        .and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
     let (tx, rx) = mpsc::unbounded_channel();
     let id = Uuid::new_v4().to_string();
     *active.0.lock().map_err(|e| e.to_string())? = Some((id.clone(), tx));
     let task_id = id.clone();
     tauri::async_runtime::spawn(async move {
+        let _job = job;
         let result = read_preview(child, rx, &events).await;
         if let Ok(mut slot) = app.state::<ActiveImport>().0.lock()
             && slot

@@ -35,7 +35,7 @@ import {
   type ResponseEffort,
   type UnfilteredAdapterDto,
 } from "../types/cloak";
-import { cloakIpc, pickFolderDialog } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickFolderDialog } from "../lib/ipc";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
@@ -161,6 +161,7 @@ export function LocalModelsView({
   }, []);
 
   useEffect(() => {
+    let active = true;
     void (async () => {
       try {
         await Promise.all([
@@ -168,21 +169,34 @@ export function LocalModelsView({
           onRefreshRag(),
           refreshCatalogAndRuntime(),
         ]);
-        setLastScannedAt(new Date().toLocaleTimeString());
+        if (active) setLastScannedAt(new Date().toLocaleTimeString());
       } catch (err) {
-        setServerError(String(err));
+        if (active) setServerError(String(err));
       }
     })();
 
     let unlisten: (() => void) | undefined;
     void cloakIpc
       .onModelDownloadProgress((ev) => {
+        if (!active) return;
         setDownloadProgress((prev) => ({ ...prev, [ev.modelId]: ev }));
+        if (
+          ev.phase === "complete" ||
+          ev.phase === "paused" ||
+          ev.phase === "cancelled" ||
+          ev.phase === "failed"
+        ) {
+          void refreshCatalogAndRuntime();
+        }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (active) unlisten = fn;
+        else fn();
       });
-    return () => unlisten?.();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
 
   // The index line follows every change to the folder list: add, remove, reindex or clear.
@@ -193,6 +207,21 @@ export function LocalModelsView({
   const allModels = (catalog?.models ?? []).filter((model) => model.installed || model.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
   const specialistModels = allModels.filter((m) => m.role === "specialist");
+  const activeDownloadSet = new Set<string>(catalog?.activeDownloads ?? []);
+  if (downloadingId) activeDownloadSet.add(downloadingId);
+  for (const [id, ev] of Object.entries(downloadProgress)) {
+    if (ev.phase === "downloading" || ev.phase === "verifying") {
+      activeDownloadSet.add(id);
+    } else if (
+      ev.phase === "complete" ||
+      ev.phase === "paused" ||
+      ev.phase === "cancelled" ||
+      ev.phase === "failed"
+    ) {
+      activeDownloadSet.delete(id);
+    }
+  }
+  const anyModelDownloading = allModels.some((m) => activeDownloadSet.has(m.id));
   const activeExternalServer = localServers.find((s) => s.active) ?? null;
   // The Inkling models share one Unfiltered adapter; this row shows it.
   const unfilteredModel = allModels.find((m) => m.unfiltered) ?? null;
@@ -340,10 +369,11 @@ export function LocalModelsView({
   };
 
   const renderUnfiltered = (model: GgufModelStatusDto, adapter: UnfilteredAdapterDto) => {
-    const prog = adapterDownloading ? downloadProgress[adapter.id] : undefined;
+    const adapterActive = adapterDownloading || activeDownloadSet.has(adapter.id);
+    const prog = adapterActive ? downloadProgress[adapter.id] : undefined;
     const bytes = prog?.downloadedBytes ?? adapter.downloadedBytes;
     const size = formatFileSize(adapter.totalBytes);
-    const status = adapterDownloading
+    const status = adapterActive
       ? `${downloadWord(prog?.phase)} · ${formatFileSize(bytes)} of ${size}`
       : adapter.installed
         ? `Adapter downloaded · ${size}`
@@ -378,7 +408,7 @@ export function LocalModelsView({
           </p>
         </div>
         <div className="flex w-[300px] max-w-full items-center justify-end gap-2">
-          {adapterDownloading ? (
+          {adapterActive ? (
             <button
               type="button"
               aria-label="Pause the Unfiltered adapter"
@@ -488,11 +518,17 @@ export function LocalModelsView({
 
   const handleAddFolderClick = async () => {
     setRagError(null);
-    const picked = await pickFolderDialog();
-    if (picked) {
-      await addFolderByPath(picked);
-    } else {
+    if (!isTauriRuntime()) {
       setShowManualFolderModal(true);
+      return;
+    }
+    try {
+      const picked = await pickFolderDialog();
+      if (picked) {
+        await addFolderByPath(picked);
+      }
+    } catch (err) {
+      setRagError(String(err));
     }
   };
 
@@ -560,7 +596,7 @@ export function LocalModelsView({
     const isRunningHere =
       managedLlama?.running && managedLlama.modelId === model.id;
     const isSelected = !activeExternalServer && state.defaultModel === model.name;
-    const isDownloading = downloadingId === model.id;
+    const isDownloading = activeDownloadSet.has(model.id);
     const isDeleting = deletingId === model.id;
     const prog = isDownloading ? downloadProgress[model.id] : undefined;
     const isPaused = !model.installed && !isDownloading && model.downloadedBytes > 0;
@@ -693,7 +729,7 @@ export function LocalModelsView({
                 <button
                   type="button"
                   aria-label={`${isPaused ? "Continue" : "Download"} ${model.name}`}
-                  disabled={downloadingId !== null}
+                  disabled={anyModelDownloading}
                   onClick={() => void handleDownloadModel(model)}
                   className="cloak-btn-primary inline-flex items-center gap-1.5"
                 >

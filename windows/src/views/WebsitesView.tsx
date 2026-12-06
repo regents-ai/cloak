@@ -49,12 +49,20 @@ function addressWithoutFragment(href: string, base?: string) {
 
 function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
   const [selection, select] = useState(0);
-  const page = pages[selection];
+  const safeIndex = selection >= 0 && selection < pages.length ? selection : 0;
+  const page = pages[safeIndex];
   const heading = useRef<HTMLHeadingElement>(null);
   const addresses = pages.map(item => addressWithoutFragment(item.url));
+  if (!page) {
+    return (
+      <p role="status" className="web-muted">
+        No readable pages were found for this website.
+      </p>
+    );
+  }
   return <>
     {pages.length > 1 && <label className="web-field">Page
-      <select className="cloak-input" value={selection} onChange={(e) => select(Number(e.target.value))}>
+      <select className="cloak-input" value={safeIndex} onChange={(e) => select(Number(e.target.value))}>
         {pages.map((item, i) => <option key={i} value={i}>{i + 1}. {item.title || item.url}</option>)}
       </select>
     </label>}
@@ -67,7 +75,7 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
           a: ({ children, href }) => {
             const address = href && addressWithoutFragment(href, page.url);
             const index = address ? addresses.indexOf(address) : -1;
-            if (index < 0 || index === selection) return <span>{children}</span>;
+            if (index < 0 || index === safeIndex) return <span>{children}</span>;
             return <button className="web-page-link" onClick={() => {
               select(index);
               requestAnimationFrame(() => heading.current?.focus());
@@ -77,7 +85,7 @@ function Reader({ pages, localModel }: { pages: Page[]; localModel?: string }) {
         }}>{page.text}</Markdown>
       </div>
     </article>
-    {localModel !== undefined && <PageQuestion key={selection} model={localModel} page={page} />}
+    {localModel !== undefined && <PageQuestion key={safeIndex} model={localModel} page={page} />}
   </>;
 }
 

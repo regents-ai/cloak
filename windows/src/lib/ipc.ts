@@ -2531,7 +2531,9 @@ class BrowserMockBackend {
   }
 
   listGgufCatalog(): GgufCatalogSnapshotDto {
-    return structuredClone(this.ggufCatalog);
+    const snap = structuredClone(this.ggufCatalog);
+    snap.activeDownloads = Array.from(this.downloadStops.keys()).sort();
+    return snap;
   }
 
   async downloadGgufModel(modelId: string): Promise<GgufModelStatusDto> {
@@ -3374,8 +3376,16 @@ export const cloakIpc = {
       : Promise.resolve(mock.stopChatTurn(turnId)),
 
   /** Saves a receipt where the person picks; the start of its digest, or null when cancelled. */
-  exportChatReceipt: (request: SentRequest, signature: NearSignature | null): Promise<string | null> =>
-    invoke("export_chat_receipt", { request, signature }),
+  exportChatReceipt: (
+    request: SentRequest,
+    signature: NearSignature | null,
+    restoredCount?: number | null,
+  ): Promise<string | null> =>
+    invoke("export_chat_receipt", {
+      request,
+      signature,
+      restoredCount: restoredCount ?? null,
+    }),
 
   readChats: (): Promise<SavedChats> =>
     isTauriRuntime() ? invoke("read_chats") : Promise.resolve(mock.readChats()),
@@ -3385,13 +3395,18 @@ export const cloakIpc = {
       ? invoke("create_chat", { id, created, continuedFrom })
       : Promise.resolve(mock.createChat(id, created, structuredClone(continuedFrom))),
 
-  deleteChat: (id: string): Promise<void> =>
-    isTauriRuntime() ? invoke("delete_chat", { id }) : Promise.resolve(mock.deleteChat(id)),
-
-  setChatSaving: (saving: boolean): Promise<void> =>
+  deleteChat: (id: string, turnIds?: string[]): Promise<void> =>
     isTauriRuntime()
-      ? invoke("set_chat_saving", { saving })
+      ? invoke("delete_chat", { id, turnIds: turnIds ?? null })
+      : Promise.resolve(mock.deleteChat(id)),
+
+  setChatSaving: (saving: boolean, turnIds?: string[]): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_chat_saving", { saving, turnIds: turnIds ?? null })
       : Promise.resolve(mock.setChatSaving(saving)),
+
+  prepareForUpdate: (): Promise<void> =>
+    isTauriRuntime() ? invoke("prepare_for_update") : Promise.resolve(),
 
   saveChatMessage: (chat: string, message: ChatMessage): Promise<void> =>
     isTauriRuntime()

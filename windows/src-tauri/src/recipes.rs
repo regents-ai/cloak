@@ -202,15 +202,15 @@ pub async fn recipe_send(
         .near_api_key()
         .ok_or("Add your NEAR key in Private Cloud.")?
         .to_owned();
-    let helper = app
-        .path()
-        .resource_dir()
-        .map_err(|e| e.to_string())?
-        .join("binaries")
-        .join("cloak-near.exe");
-    if !helper.is_file() {
-        return Err("The installed NEAR helper is unavailable.".into());
-    }
+    let helper = cloak_door::locate_near_sidecar()
+        .or_else(|| {
+            app.path()
+                .resource_dir()
+                .ok()
+                .map(|dir| dir.join("binaries").join("cloak-near.exe"))
+                .filter(|p| p.is_file())
+        })
+        .ok_or("The installed NEAR helper is unavailable.")?;
     let tor = if cfg.firewall_snapshot.near_tor {
         Some(
             runtime

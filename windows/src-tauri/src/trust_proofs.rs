@@ -134,6 +134,21 @@ impl TrustState {
         session.receipts.push(entry);
     }
 
+    /// Removes session receipts matching any of `raw_ids` (e.g. when a chat is deleted).
+    pub fn remove_receipts_by_str(&self, raw_ids: &[String]) {
+        if raw_ids.is_empty() {
+            return;
+        }
+        let parsed: Vec<ReceiptId> = raw_ids.iter().filter_map(|s| ReceiptId::parse(s)).collect();
+        if parsed.is_empty() {
+            return;
+        }
+        let mut session = self.session();
+        session
+            .receipts
+            .retain(|kept| !parsed.contains(&kept.receipt_id));
+    }
+
     fn receipt(&self, id: ReceiptId) -> Option<ReceiptEntry> {
         self.session()
             .receipts
@@ -659,12 +674,16 @@ fn chat_receipt(
     state: &TrustState,
     request: &SentRequestDto,
     signature: Option<&NearSignatureDto>,
+    restored_count: Option<u32>,
 ) -> Result<ReceiptEntry, AppError> {
     let id = ReceiptId::parse(&request.turn_id).ok_or_else(|| {
         AppError::InvalidInput("Cloak couldn't read this turn's details.".to_string())
     })?;
     if let Some(kept) = state.receipt(id) {
         return Ok(kept);
+    }
+    if let Some(restored) = restored_count {
+        return ReceiptEntry::from_sent(request, signature, restored);
     }
     if request.masked_count > 0 {
         return Err(AppError::NotFound(
@@ -1333,8 +1352,14 @@ pub async fn export_chat_receipt(
     runtime: State<'_, Arc<CloakRuntime>>,
     request: SentRequestDto,
     signature: Option<NearSignatureDto>,
+    restored_count: Option<u32>,
 ) -> Result<Option<String>, AppError> {
-    let entry = chat_receipt(&runtime.trust_state, &request, signature.as_ref())?;
+    let entry = chat_receipt(
+        &runtime.trust_state,
+        &request,
+        signature.as_ref(),
+        restored_count,
+    )?;
     let file_name = format!(
         "cloak-receipt-{}.json",
         &entry.receipt_id.0.to_string()[..8]
@@ -1853,15 +1878,28 @@ mod tests {
             2,
         );
         assert!(matches!(
-            chat_receipt(&state, &masked, None),
+            chat_receipt(&state, &masked, None, None),
             Err(AppError::NotFound(_))
         ));
 
+        // When the caller passes the persisted restored_count (e.g. after app restart),
+        // the receipt can be rebuilt faithfully even for masked turns.
+        let rebuilt = chat_receipt(&state, &masked, Some(&model_signature()), Some(2)).unwrap();
+        assert_eq!(rebuilt.restored_placeholder_count, 2);
+        assert!(rebuilt.near_signature.is_some());
+
         state
             .record_receipt(ReceiptEntry::from_sent(&masked, Some(&model_signature()), 2).unwrap());
-        let kept = chat_receipt(&state, &masked, None).unwrap();
+        let kept = chat_receipt(&state, &masked, None, None).unwrap();
         assert_eq!(kept.restored_placeholder_count, 2);
         assert!(kept.near_signature.is_some());
+
+        // Pruning a deleted chat's turn removes its receipt from session memory.
+        state.remove_receipts_by_str(std::slice::from_ref(&masked.turn_id));
+        assert!(matches!(
+            chat_receipt(&state, &masked, None, None),
+            Err(AppError::NotFound(_))
+        ));
 
         let plain = sent(
             "22222222-2222-3333-4444-55555555aaaa",
@@ -1869,7 +1907,7 @@ mod tests {
             0,
         );
         assert_eq!(
-            chat_receipt(&state, &plain, None)
+            chat_receipt(&state, &plain, None, None)
                 .unwrap()
                 .restored_placeholder_count,
             0
@@ -1877,7 +1915,7 @@ mod tests {
 
         let unreadable = sent("not-a-turn", "2026-12-05T20:00:00Z", 0);
         assert!(matches!(
-            chat_receipt(&state, &unreadable, None),
+            chat_receipt(&state, &unreadable, None, None),
             Err(AppError::InvalidInput(_))
         ));
     }

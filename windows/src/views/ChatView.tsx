@@ -817,7 +817,9 @@ export function ChatView({
   const picker = useMemo((): ModelPicker => {
     switch (route) {
       case "local": {
-        if (looking) return { rows: [], red: [], status: "Looking for models on this PC…", note: null };
+        if (looking && builtIns.length === 0 && localServers.length === 0) {
+          return { rows: [], red: [], status: "Looking for models on this PC…", note: null };
+        }
         // As on the Mac (`ChatView.swift:3546`): the recommended model and those on this PC, downloading or running; all of them when none is.
         const offered = builtIns.filter((m) => m.installed || m.filename.toLowerCase().endsWith(".gguf"));
         const kept = offered.filter(
@@ -871,7 +873,7 @@ export function ChatView({
       }
       case "tempo": {
         const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? []));
-        return { rows, red: [], status: rows.length === 0 ? "Set up Boundless in Funds to load its model list." : null, note: null };
+        return { rows, red: [], status: rows.length === 0 ? "Set up Boundless in Private Cloud to load its model list." : null, note: null };
       }
       case "zkapi": {
         const rows = cloudChoices("zkapi", zkapiRows(lists.zkapi ?? []));
@@ -951,7 +953,7 @@ export function ChatView({
   const composeNewChat = (text: string) => {
     history.newChat();
     setPrompt((draft) => (draft.trim() === "" ? text : `${draft}\n\n${text}`));
-    composerRef.current?.focus();
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   /** The request last opened: each one opens once, however often its effect runs. */
@@ -1197,19 +1199,45 @@ export function ChatView({
     target?.focus();
   }, [focusAfterDelete]);
 
+  const activeExternalLocal = localServers.some((s) => s.active);
+  const stoppedBuiltIn =
+    route === "local" && !activeExternalLocal && activeChoice?.builtInId
+      ? (builtIns.find(
+          (m) =>
+            m.id === activeChoice.builtInId &&
+            m.installed &&
+            !(managed?.running && managed.modelId === m.id),
+        ) ?? null)
+      : null;
+
+  const currentChatIdRef = useRef(chat.id);
+  currentChatIdRef.current = chat.id;
+
+  useEffect(() => {
+    setError((prev) => (prev && prev.chat === chat.id ? null : prev));
+  }, [route, chat.id]);
+
   useEffect(() => {
     const trimmed = prompt.trim();
     if (!trimmed) {
       setPreview(null);
       return;
     }
+    let active = true;
     const timer = window.setTimeout(() => {
       void cloakIpc
         .scrubPreview(trimmed, state.firewallSnapshot.maskEntities)
-        .then(setPreview)
-        .catch(() => setPreview(null));
+        .then((res) => {
+          if (active) setPreview(res);
+        })
+        .catch(() => {
+          if (active) setPreview(null);
+        });
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [prompt, state.firewallSnapshot.maskEntities, state.privateWords]);
 
   useEffect(() => {
@@ -1450,6 +1478,7 @@ export function ChatView({
   /** The turn in the message box, or null when there is nothing to send now. */
   const draftTurn = async (allowScrubAndSend: boolean): Promise<DraftTurn | null> => {
     cancelDictation();
+    const startChatId = chat.id;
     const files = draftFiles;
     if (visionBlocked) return null;
     const defaultPrompt = files.some((f) => f.kind === "image")
@@ -1457,14 +1486,39 @@ export function ChatView({
       : ATTACHMENTS_ONLY_PROMPT;
     const trimmed = prompt.trim() || (files.length > 0 ? defaultPrompt : "");
     if (!trimmed || sending || history.busy) return null;
+
+    // Auto-start an installed built-in local model if it stopped (e.g. after app restart or sleep).
+    if (route === "local" && stoppedBuiltIn && starting === null) {
+      setStarting(stoppedBuiltIn.name);
+      try {
+        const status = await cloakIpc.startManagedLlama(stoppedBuiltIn.id);
+        setManaged(status);
+        await onRefreshState();
+      } catch (err) {
+        setError({ chat: startChatId, text: String(err) });
+        return null;
+      } finally {
+        setStarting(null);
+      }
+      if (currentChatIdRef.current !== startChatId) return null;
+    }
+
     let model: string | { stop: string } = activeModel;
     if (model === "" && (route === "venice" || route === "zkapi")) {
       setReadingModels(true);
       model = await modelForSend(route);
       setReadingModels(false);
+      if (currentChatIdRef.current !== startChatId) return null;
     }
     if (typeof model !== "string") {
-      setError({ chat: chat.id, text: model.stop });
+      setError({ chat: startChatId, text: model.stop });
+      return null;
+    }
+    if (model === "") {
+      setError({
+        chat: startChatId,
+        text: "Select or load a model before sending.",
+      });
       return null;
     }
     return {
@@ -1590,7 +1644,9 @@ export function ChatView({
   const torRule: "nearTor" | "tokenTor" | null =
     route === "near" ? "nearTor" : route === "venice" || route === "tempo" ? "tokenTor" : null;
   const torOn = torRule !== null && state.firewallSnapshot[torRule];
-  const torReady = Boolean(credentialsStatus?.torSocksAvailable);
+  const torReady = phase3Status
+    ? phase3Status.torSocksAddr !== null
+    : Boolean(credentialsStatus?.torSocksAvailable);
   const torTip =
     torRule === "nearTor"
       ? torOn
@@ -2177,6 +2233,28 @@ export function ChatView({
                   ))}
                 </div>
               )}
+              {stoppedBuiltIn && starting === null && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-3 py-2 text-[12px]"
+                  style={{
+                    background: "var(--bg-card-subtle)",
+                    border: "1px solid var(--border-hairline)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  <span>
+                    <strong>{stoppedBuiltIn.name}</strong> is installed on this PC and stopped. Cloak starts it automatically when you send, or start it now.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleModelChange(`builtin::${stoppedBuiltIn.id}`)}
+                    className="cloak-btn-secondary shrink-0 text-[11.5px]"
+                  >
+                    Start model
+                  </button>
+                </div>
+              )}
               {visionBlocked && (
                 <div
                   role="status"
@@ -2541,6 +2619,7 @@ export function ChatView({
         key={sentFor}
         request={sentShown}
         signature={sentReply?.nearSignature}
+        restoredCount={sentReply?.restoredCount}
         waiting={sentReply === undefined}
         onClose={closeSent}
       />

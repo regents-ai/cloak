@@ -48,13 +48,14 @@ fn locate_sidecar(env_var: &str, stem: &str, guest_subdir: &str) -> Option<PathB
 
     let bin_name = sidecar_filename(stem);
 
-    // Sibling of current executable (packaged desktop app or CLI alongside sidecars).
+    // Sibling of current executable or packaged `binaries/` resource subdir.
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        let sibling = parent.join(&bin_name);
-        if sibling.is_file() {
-            return Some(sibling);
+        for candidate in [parent.join(&bin_name), parent.join("binaries").join(&bin_name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
@@ -480,6 +481,9 @@ impl NearSidecarClient {
                 format!("Could not start cloak-near helper: {err}"),
             )
         })?;
+        let job = child
+            .id()
+            .and_then(|pid| cloak_core::ProcessJobObject::attach_pid(pid).ok());
         let stdin = child.stdin.take().ok_or_else(|| io_failure("stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io_failure("stdout"))?;
         Ok(RunningHelper {
@@ -487,7 +491,18 @@ impl NearSidecarClient {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            _job: job,
         })
+    }
+}
+
+/// Stops the persistent `cloak-near` helper immediately (used before app exit
+/// and before Windows NSIS update installation so the binary is never locked).
+pub fn shutdown_near_helper() {
+    if let Ok(mut slot) = NEAR_HELPER.try_lock()
+        && let Some(mut helper) = slot.take()
+    {
+        let _ = helper.child.start_kill();
     }
 }
 
@@ -502,6 +517,7 @@ struct RunningHelper {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    _job: Option<cloak_core::ProcessJobObject>,
 }
 
 fn fresh_tor_identity() -> String {
@@ -1105,7 +1121,7 @@ pub struct CompositeUpstreamAdapter {
     settings: Arc<Mutex<CloudRouteSettings>>,
     near_sidecar_override: Option<PathBuf>,
     venice_base_url_override: Option<String>,
-    tor_socks_override: Option<SocketAddr>,
+    tor_socks_override: Mutex<Option<SocketAddr>>,
     sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
@@ -1123,7 +1139,7 @@ impl CompositeUpstreamAdapter {
             settings,
             near_sidecar_override: None,
             venice_base_url_override: None,
-            tor_socks_override: None,
+            tor_socks_override: Mutex::new(None),
             sender_client: Mutex::new(None),
             tempo_deposit_path: None,
             zkapi_client: Mutex::new(None),
@@ -1140,9 +1156,19 @@ impl CompositeUpstreamAdapter {
         self
     }
 
-    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
-        self.tor_socks_override = addr;
+    pub fn with_tor_socks_override(self, addr: Option<SocketAddr>) -> Self {
+        self.set_tor_socks_override(addr);
         self
+    }
+
+    pub fn set_tor_socks_override(&self, addr: Option<SocketAddr>) {
+        if let Ok(mut guard) = self.tor_socks_override.lock() {
+            *guard = addr;
+        }
+    }
+
+    fn current_tor_socks_override(&self) -> Option<SocketAddr> {
+        self.tor_socks_override.lock().ok().and_then(|g| *g)
     }
 
     pub fn with_sender_client(self, client: Option<Arc<SenderSidecarClient>>) -> Self {
@@ -1194,7 +1220,7 @@ impl CompositeUpstreamAdapter {
             Some(path) => NearSidecarClient::new(path),
             None => NearSidecarClient::discover()?,
         };
-        Ok(client.with_tor_socks_override(self.tor_socks_override))
+        Ok(client.with_tor_socks_override(self.current_tor_socks_override()))
     }
 
     fn build_venice_client(&self, use_tor: bool) -> VeniceClient {
@@ -1202,7 +1228,7 @@ impl CompositeUpstreamAdapter {
             Some(base) => VeniceClient::with_base_url(base, use_tor),
             None => VeniceClient::new(use_tor),
         };
-        client.with_tor_socks_override(self.tor_socks_override)
+        client.with_tor_socks_override(self.current_tor_socks_override())
     }
 
     fn near_api_key(&self) -> Option<String> {

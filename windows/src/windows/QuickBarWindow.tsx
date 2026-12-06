@@ -154,6 +154,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   });
   // Pieces and results of a turn that was stopped by closing are dropped.
   const currentTurn = useRef<string | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   /** Stops the answer and clears the Quick Bar, as the Mac's hiding does (`QuickPrompt.swift:219`). */
   const clear = () => {
@@ -190,19 +191,30 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const onHidden = useEffectEvent(clear);
 
   useEffect(() => {
+    let active = true;
     let unlisten: (() => void) | undefined;
     let unlistenHidden: (() => void) | undefined;
-    void cloakIpc.getAppState().then(setState);
+    void cloakIpc
+      .getAppState()
+      .then((snap) => {
+        if (active) setState(snap);
+      })
+      .catch((err) => {
+        if (active) setError(String(err));
+      });
     void cloakIpc.onStateChanged(setState).then((fn) => {
-      unlisten = fn;
+      if (active) unlisten = fn;
+      else fn();
     });
     void cloakIpc.onQuickBarHidden(() => onHidden()).then((fn) => {
-      unlistenHidden = fn;
+      if (active) unlistenHidden = fn;
+      else fn();
     });
 
     const onKey = (e: KeyboardEvent) => onKeyDown(e);
     window.addEventListener("keydown", onKey);
     return () => {
+      active = false;
       unlisten?.();
       unlistenHidden?.();
       window.removeEventListener("keydown", onKey);
@@ -214,23 +226,41 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   // `:196`). The stand-in mounts the bar each time it opens; the app's window
   // stays loaded and is focused when shown.
   useEffect(() => {
+    let active = true;
     const present = () => {
+      requestAnimationFrame(() => {
+        promptInputRef.current?.focus();
+      });
       void Promise.all([cloakIpc.readClipboardText(), cloakIpc.listRagFolders()])
         .then(([text, folders]) => {
+          if (!active) return;
           setClipboardAvailable((text?.trim() ?? "") !== "");
           setFolderCount(folders.length);
           if (folders.length === 0) setSearchFolders(false);
         })
-        .catch((err) => setError(String(err)));
+        .catch((err) => {
+          if (active) setError(String(err));
+        });
     };
     if (!isTauriRuntime()) {
       present();
-      return;
+      return () => {
+        active = false;
+      };
     }
-    const listening = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-      if (focused) present();
-    });
-    return () => void listening.then((stop) => stop());
+    let unlistenFocus: (() => void) | undefined;
+    void getCurrentWindow()
+      .onFocusChanged(({ payload: focused }) => {
+        if (focused) present();
+      })
+      .then((stop) => {
+        if (active) unlistenFocus = stop;
+        else stop();
+      });
+    return () => {
+      active = false;
+      unlistenFocus?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -247,12 +277,21 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
       setPreview(null);
       return;
     }
+    let active = true;
     const timer = window.setTimeout(() => {
       void cloakIpc
         .scrubPreview(prompt, state?.firewallSnapshot.maskEntities ?? true)
-        .then(setPreview);
+        .then((res) => {
+          if (active) setPreview(res);
+        })
+        .catch(() => {
+          if (active) setPreview(null);
+        });
     }, 80);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [prompt, state?.firewallSnapshot.maskEntities]);
 
   const cloudAllowed = state ? routeAllowedInProfile("near", state.securityProfile) : false;
@@ -491,6 +530,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
         </label>
         <textarea
           id="quickbar-prompt"
+          ref={promptInputRef}
           autoFocus
           rows={3}
           value={input}

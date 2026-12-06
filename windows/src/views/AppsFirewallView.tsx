@@ -256,21 +256,31 @@ export function AppsFirewallView({
       const result = await cloakIpc.testDoorConnection();
       setToolTestMap((prev) => ({ ...prev, [tool.id]: result }));
       onAnnounce(`${tool.name} test: ${result.summary}`);
+    } catch (err) {
+      onAnnounce(refusalText(err));
     } finally {
       setTestingToolId(null);
     }
   };
 
   const handleRemoveApp = async (app: ConnectedAppDto) => {
-    await cloakIpc.removeConnectedApp(app.id);
-    await onRefreshAll();
-    onAnnounce(`Revoked key for ${app.name}`);
+    try {
+      await cloakIpc.removeConnectedApp(app.id);
+      await onRefreshAll();
+      onAnnounce(`Revoked key for ${app.name}`);
+    } catch (err) {
+      onAnnounce(refusalText(err));
+    }
   };
 
   const handleTogglePin = async (app: ConnectedAppDto) => {
-    await cloakIpc.setAppPinned(app.id, !app.pinned);
-    await onRefreshAll();
-    onAnnounce(app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`);
+    try {
+      await cloakIpc.setAppPinned(app.id, !app.pinned);
+      await onRefreshAll();
+      onAnnounce(app.pinned ? `Unpinned ${app.name}` : `Pinned ${app.name}`);
+    } catch (err) {
+      onAnnounce(refusalText(err));
+    }
   };
 
   const handleTogglePause = async (app: ConnectedAppDto) => {
@@ -379,16 +389,24 @@ export function AppsFirewallView({
       return;
     }
     setSpendInputError(null);
-    await onUpdateSpend({ dailyLimitMicroUsd: parsed });
-    onAnnounce(`Daily spend cap set to ${formatMicroUsd(parsed)} / day`);
+    try {
+      await onUpdateSpend({ dailyLimitMicroUsd: parsed });
+      onAnnounce(`Daily spend cap set to ${formatMicroUsd(parsed)} / day`);
+    } catch (err) {
+      setSpendInputError(refusalText(err));
+    }
   };
 
   const commitMonthlyCap = async () => {
     const trimmed = monthlyDraft.trim();
     if (!trimmed) {
       setSpendInputError(null);
-      await onUpdateSpend({ clearMonthlyLimit: true });
-      onAnnounce("Cleared monthly spend cap");
+      try {
+        await onUpdateSpend({ clearMonthlyLimit: true });
+        onAnnounce("Cleared monthly spend cap");
+      } catch (err) {
+        setSpendInputError(refusalText(err));
+      }
       return;
     }
     const parsed = parseUsdToMicro(trimmed);
@@ -397,8 +415,12 @@ export function AppsFirewallView({
       return;
     }
     setSpendInputError(null);
-    await onUpdateSpend({ monthlyLimitMicroUsd: parsed });
-    onAnnounce(`Monthly spend cap set to ${formatMicroUsd(parsed)}`);
+    try {
+      await onUpdateSpend({ monthlyLimitMicroUsd: parsed });
+      onAnnounce(`Monthly spend cap set to ${formatMicroUsd(parsed)}`);
+    } catch (err) {
+      setSpendInputError(refusalText(err));
+    }
   };
 
   const commitPerCallCap = async () => {
@@ -408,15 +430,23 @@ export function AppsFirewallView({
       return;
     }
     setSpendInputError(null);
-    await onUpdateSpend({ perCallLimitMicroUsd: parsed });
-    onAnnounce(`Per-request cap set to ${formatMicroUsd(parsed)}`);
+    try {
+      await onUpdateSpend({ perCallLimitMicroUsd: parsed });
+      onAnnounce(`Per-request cap set to ${formatMicroUsd(parsed)}`);
+    } catch (err) {
+      setSpendInputError(refusalText(err));
+    }
   };
 
   const toggleNetwork = async (netId: string) => {
     const current = new Set(state.spendPolicy.allowedNetworks);
     if (current.has(netId)) current.delete(netId);
     else current.add(netId);
-    await onUpdateSpend({ allowedNetworks: Array.from(current) });
+    try {
+      await onUpdateSpend({ allowedNetworks: Array.from(current) });
+    } catch (err) {
+      setSpendInputError(refusalText(err));
+    }
   };
 
   const runGatewayCheck = async () => {
@@ -425,6 +455,8 @@ export function AppsFirewallView({
       const check = await cloakIpc.testDoorConnection();
       setDoorCheck(check);
       onAnnounce(check.summary);
+    } catch (err) {
+      onAnnounce(refusalText(err));
     } finally {
       setCheckingDoor(false);
     }
@@ -1211,7 +1243,7 @@ export function AppsFirewallView({
             <div className="flex items-center justify-between gap-3">
               <span className="text-[12px] font-medium">Funds</span>
               <button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">
-                Manage Funds
+                Private Cloud &amp; Wallets
               </button>
             </div>
           )}
@@ -2140,6 +2172,11 @@ function AppRulesDialog({
               <option value="">
                 Default for all apps ({DOOR_ROUTE_META[state.defaultRoute].shortLabel})
               </option>
+              {route !== null && !allowedRoutes.includes(route) && (
+                <option value={route}>
+                  {DOOR_ROUTE_META[route].label} (blocked by Security Profile)
+                </option>
+              )}
               {allowedRoutes.map((r) => (
                 <option key={r} value={r}>
                   {DOOR_ROUTE_META[r].label}

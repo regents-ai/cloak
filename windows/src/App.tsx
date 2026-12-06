@@ -1,4 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
 import {
   BookOpen,
   Cloud,
@@ -65,6 +76,50 @@ const NAV_ITEMS: Array<{
   { id: "general", label: "General", icon: Settings },
 ];
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: string | null }
+> {
+  state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error): { error: string } {
+    return { error: error?.message || String(error) };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("Cloak UI error boundary caught:", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          role="alert"
+          className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
+          style={{ background: "var(--bg-canvas)", color: "var(--text-primary)" }}
+        >
+          <CloakTileLogo size={36} />
+          <h1 className="text-[16px] font-semibold">Something went wrong in Regents Cloak</h1>
+          <p className="max-w-md text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+            {this.state.error}
+          </p>
+          <button
+            type="button"
+            className="cloak-btn-primary"
+            onClick={() => {
+              this.setState({ error: null });
+              window.location.reload();
+            }}
+          >
+            Reload Cloak
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   const windowKind =
     typeof window !== "undefined"
@@ -72,13 +127,25 @@ export function App() {
       : null;
 
   if (windowKind === "quickbar") {
-    return <QuickBarWindow />;
+    return (
+      <AppErrorBoundary>
+        <QuickBarWindow />
+      </AppErrorBoundary>
+    );
   }
   if (windowKind === "tripwire") {
-    return <TripwireHudWindow />;
+    return (
+      <AppErrorBoundary>
+        <TripwireHudWindow />
+      </AppErrorBoundary>
+    );
   }
 
-  return <MainShell />;
+  return (
+    <AppErrorBoundary>
+      <MainShell />
+    </AppErrorBoundary>
+  );
 }
 
 function MainShell() {
@@ -97,6 +164,7 @@ function MainShell() {
   const history = useChatHistory();
   const [theme, setTheme] = useState<"system" | "light" | "dark">("system");
   const [statusMessage, setStatusMessage] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
@@ -140,25 +208,30 @@ function MainShell() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [snap, detected, connected, recent, servers, folders, creds, p3] =
-      await Promise.all([
-        cloakIpc.getAppState(),
-        cloakIpc.detectCodingTools(),
-        cloakIpc.listConnectedApps(),
-        cloakIpc.listRecentActivity(),
-        cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
-        cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
-        cloakIpc.getProviderCredentialsStatus().catch(() => null),
-        cloakIpc.getPhase3RuntimeStatus().catch(() => null),
-      ]);
-    setState(snap);
-    setTools(detected);
-    setApps(connected);
-    setActivity(recent);
-    setLocalServers(servers);
-    setRagFolders(folders);
-    if (creds) setCredentialsStatus(creds);
-    if (p3) setPhase3Status(p3);
+    try {
+      const [snap, detected, connected, recent, servers, folders, creds, p3] =
+        await Promise.all([
+          cloakIpc.getAppState(),
+          cloakIpc.detectCodingTools().catch(() => [] as DetectedCodingTool[]),
+          cloakIpc.listConnectedApps().catch(() => [] as ConnectedAppDto[]),
+          cloakIpc.listRecentActivity().catch(() => [] as ActivityEntryDto[]),
+          cloakIpc.discoverLocalServers().catch(() => [] as DiscoveredLocalServerDto[]),
+          cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
+          cloakIpc.getProviderCredentialsStatus().catch(() => null),
+          cloakIpc.getPhase3RuntimeStatus().catch(() => null),
+        ]);
+      setLoadError(null);
+      setState(snap);
+      setTools(detected);
+      setApps(connected);
+      setActivity(recent);
+      setLocalServers(servers);
+      setRagFolders(folders);
+      if (creds) setCredentialsStatus(creds);
+      if (p3) setPhase3Status(p3);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    }
   }, []);
 
   // Once, on the first launch, as on the Mac (`RegentsCloakApp.swift:1055`). Decided while
@@ -174,25 +247,34 @@ function MainShell() {
   }, [tourOffered, announce]);
 
   useEffect(() => {
+    let active = true;
     void refreshAll();
     let unlisten: (() => void) | undefined;
     void cloakIpc
       .onStateChanged((snap) => {
+        if (!active) return;
         setState(snap);
         void Promise.all([
           cloakIpc.detectCodingTools(),
           cloakIpc.listConnectedApps(),
           cloakIpc.listRecentActivity(),
-        ]).then(([detected, connected, recent]) => {
-          setTools(detected);
-          setApps(connected);
-          setActivity(recent);
-        });
+        ])
+          .then(([detected, connected, recent]) => {
+            if (!active) return;
+            setTools(detected);
+            setApps(connected);
+            setActivity(recent);
+          })
+          .catch(() => {});
       })
       .then((fn) => {
-        unlisten = fn;
+        if (active) unlisten = fn;
+        else fn();
       });
-    return () => unlisten?.();
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, [refreshAll]);
 
   // The Quick Bar's Open in Chat, as on the Mac (`QuickPrompt.swift:776`).
@@ -234,6 +316,7 @@ function MainShell() {
     void cloakIpc
       .onTorChanged(() => {
         cloakIpc.getPhase3RuntimeStatus().then(setPhase3Status, () => {});
+        cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {});
       })
       .then(keep);
     return () => {
@@ -257,15 +340,23 @@ function MainShell() {
   }, [section]);
 
   const handleSelectProfile = async (profile: SecurityProfile) => {
-    const next = await cloakIpc.setSecurityProfile(profile);
-    setState(next);
-    announce(`Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`);
+    try {
+      const next = await cloakIpc.setSecurityProfile(profile);
+      setState(next);
+      announce(`Allowed connections set to ${SECURITY_PROFILE_META[profile].title}`);
+    } catch (err) {
+      announce(String(err));
+    }
   };
 
   const handleApplyPreset = async (preset: FirewallPreset) => {
-    const next = await cloakIpc.applyFirewallPreset(preset);
-    setState(next);
-    announce(`Cloak Firewall set to ${preset}`);
+    try {
+      const next = await cloakIpc.applyFirewallPreset(preset);
+      setState(next);
+      announce(`Cloak Firewall set to ${preset}`);
+    } catch (err) {
+      announce(String(err));
+    }
   };
 
   const handleUpdateRule = async (patch: FirewallRulePatch) => {
@@ -278,14 +369,22 @@ function MainShell() {
   };
 
   const handleUpdateSpend = async (patch: SpendPolicyPatch) => {
-    const next = await cloakIpc.updateSpendPolicy(patch);
-    setState(next);
+    try {
+      const next = await cloakIpc.updateSpendPolicy(patch);
+      setState(next);
+    } catch (err) {
+      announce(String(err));
+    }
   };
 
   const handleSetPaused = async (paused: boolean) => {
-    const next = await cloakIpc.setDoorPaused(paused);
-    setState(next);
-    announce(paused ? "Connected apps paused" : "Connected apps resumed");
+    try {
+      const next = await cloakIpc.setDoorPaused(paused);
+      setState(next);
+      announce(paused ? "Connected apps paused" : "Connected apps resumed");
+    } catch (err) {
+      announce(String(err));
+    }
   };
 
   const handleSetLocalVoiceAutoSpeak = async (enabled: boolean) => {
@@ -345,7 +444,11 @@ function MainShell() {
 
   const handleOpenQuickBar = async () => {
     if (isTauriRuntime()) {
-      await cloakIpc.toggleQuickBar();
+      try {
+        await cloakIpc.toggleQuickBar();
+      } catch (err) {
+        announce(String(err));
+      }
     } else {
       setBrowserQuickBarOpen((v) => !v);
     }
@@ -353,7 +456,11 @@ function MainShell() {
 
   const handlePreviewTripwire = async () => {
     if (isTauriRuntime()) {
-      await cloakIpc.previewTripwireHud();
+      try {
+        await cloakIpc.previewTripwireHud();
+      } catch (err) {
+        announce(String(err));
+      }
     } else {
       setBrowserTripwireOpen(true);
     }
@@ -411,6 +518,31 @@ function MainShell() {
   };
 
   if (!state) {
+    if (loadError) {
+      return (
+        <div
+          role="alert"
+          className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+          style={{ color: "var(--text-primary)" }}
+        >
+          <CloakTileLogo size={36} />
+          <p className="text-[14px] font-semibold">Cloak couldn’t load its settings</p>
+          <p className="max-w-md text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+            {loadError}
+          </p>
+          <button
+            type="button"
+            className="cloak-btn-primary"
+            onClick={() => {
+              setLoadError(null);
+              void refreshAll();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="flex h-full items-center justify-center text-[13px]" style={{ color: "var(--text-secondary)" }}>
         Loading Regents Cloak…
@@ -704,7 +836,7 @@ function MainShell() {
       <ClipboardGuardToast onAnnounce={announce} />
 
       {/* Polite Screen-Reader & Visual Toast Status Region */}
-      <div role="status" aria-live="polite" className="fixed bottom-4 left-6 z-40 pointer-events-none">
+      <div role="status" aria-live="polite" className="fixed bottom-4 right-6 z-40 pointer-events-none">
         {statusMessage && (
           <div
             className="rounded-[8px] px-3 py-1.5 text-[12px] font-medium"

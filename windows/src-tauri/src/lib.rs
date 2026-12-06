@@ -49,8 +49,9 @@ use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
     LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
     NearSidecarClient, SenderSidecarClient, Tokens, ValidatedBridgeExecution, VeniceClient,
-    ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
-    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
+    ZkApiClient, discover_loopback_servers, is_loopback_url, locate_llama_server,
+    locate_near_sidecar, locate_sender_sidecar, probe_local_tor_socks, shutdown_near_helper,
+    verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -177,7 +178,7 @@ pub struct CloakRuntime {
     managed_llama: Arc<ManagedLlamaRuntime>,
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
-    sender_client: tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>,
+    sender_client: tokio::sync::Mutex<Option<(Option<SocketAddr>, Arc<SenderSidecarClient>)>>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
     door_running: AtomicBool,
     bound_port: AtomicU16,
@@ -190,7 +191,8 @@ pub struct CloakRuntime {
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
-    downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
+    /// `None` means a stop was signalled and the download task is finishing cleanup.
+    downloads: Mutex<HashMap<String, Option<oneshot::Sender<DownloadStop>>>>,
     /// Why the Quick Bar shortcut last chosen is not the one working, naming what still is
     /// (the Mac's `QuickPrompt.refusal`).
     quick_bar_refusal: Mutex<Option<String>>,
@@ -247,8 +249,24 @@ impl CloakRuntime {
                 session_log::note("app", format!("could not open the saved keys: {err}"));
                 // Keep a safe in-directory handle without overwriting an unreadable file.
                 let fallback_path = data_dir.join("credentials.recovery.enc");
-                EncryptedCredentialStore::open(fallback_path, SecretStore::new(&data_dir))
-                    .expect("initialize recovery credential store")
+                EncryptedCredentialStore::open(&fallback_path, SecretStore::new(&data_dir))
+                    .unwrap_or_else(|fallback_err| {
+                        session_log::note(
+                            "app",
+                            format!("could not open recovery key store: {fallback_err}"),
+                        );
+                        let fresh_path =
+                            data_dir.join(format!("credentials.recovery.{}.enc", Uuid::new_v4()));
+                        EncryptedCredentialStore::open(&fresh_path, SecretStore::new(&data_dir))
+                            .unwrap_or_else(|_| {
+                                EncryptedCredentialStore::open(
+                                    std::env::temp_dir()
+                                        .join(format!("cloak-credentials-{}.enc", Uuid::new_v4())),
+                                    SecretStore::new(&data_dir),
+                                )
+                                .expect("initialize fallback credential store")
+                            })
+                    })
             });
         let credentials = Arc::new(Mutex::new(credentials_store));
 
@@ -401,8 +419,17 @@ impl CloakRuntime {
     }
 
     async fn ensure_sender_client(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
+        let use_tor = self.door_state.config().firewall_snapshot.token_tor;
+        let desired_tor_socks = if use_tor {
+            self.active_tor_socks()
+        } else {
+            None
+        };
+
         let mut guard = self.sender_client.lock().await;
-        if let Some(existing) = guard.as_ref() {
+        if let Some((bound_socks, existing)) = guard.as_ref()
+            && *bound_socks == desired_tor_socks
+        {
             return Ok(Arc::clone(existing));
         }
 
@@ -412,16 +439,10 @@ impl CloakRuntime {
                     .to_string(),
             )
         })?;
-        let use_tor = self.door_state.config().firewall_snapshot.token_tor;
-        let tor_socks = if use_tor {
-            self.active_tor_socks()
-        } else {
-            None
-        };
         let data_dir = self.data_dir.clone();
 
         let spawned = tokio::task::spawn_blocking(move || {
-            SenderSidecarClient::spawn(&sidecar_path, tor_socks, &data_dir)
+            SenderSidecarClient::spawn(&sidecar_path, desired_tor_socks, &data_dir)
         })
         .await
         .map_err(|e| AppError::Runtime(format!("cloak-sender launch worker failed: {e}")))?
@@ -430,7 +451,7 @@ impl CloakRuntime {
         let arc = Arc::new(spawned);
         self.composite_upstream
             .set_sender_client(Some(Arc::clone(&arc)));
-        *guard = Some(Arc::clone(&arc));
+        *guard = Some((desired_tor_socks, Arc::clone(&arc)));
         Ok(arc)
     }
 
@@ -439,6 +460,12 @@ impl CloakRuntime {
         self.set_zkapi_client(None);
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
+        self.composite_upstream.set_tor_socks_override(None);
+        self.composite_upstream.set_sender_client(None);
+        if let Ok(mut guard) = self.sender_client.try_lock() {
+            *guard = None;
+        }
+        shutdown_near_helper();
     }
 
     pub fn door_port(&self) -> u16 {
@@ -708,6 +735,7 @@ impl CloakRuntime {
     /// first, so the shortcut saved is always the one Windows holds. Each offline dataset's
     /// scale stays, as the Mac keeps them.
     fn restore_settings(&self) -> Result<(), AppError> {
+        let _ = self.managed_llama.stop();
         self.local_upstream
             .set_local_server_url(None)
             .map_err(|e| AppError::InvalidInput(e.to_string()))?;
@@ -1566,6 +1594,13 @@ impl CloakRuntime {
             scan_installed_models(&models_dir, None).map_err(|e| AppError::Model(e.to_string()))?;
         let llama_status = self.managed_llama.status();
         let llama_path = locate_llama_server();
+        let mut active_downloads: Vec<String> = self
+            .downloads
+            .lock()
+            .ok()
+            .map(|guard| guard.keys().cloned().collect())
+            .unwrap_or_default();
+        active_downloads.sort();
 
         Ok(GgufCatalogSnapshotDto {
             gpu_backend: if llama_status.running { llama_status.gpu_backend.label() } else { "Automatic (CPU / Vulkan)" }.to_string(),
@@ -1574,6 +1609,7 @@ impl CloakRuntime {
             llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
             memory_gb: detect_system_memory_gib(),
             models: installed.iter().map(GgufModelStatusDto::from).collect(),
+            active_downloads,
         })
     }
 
@@ -1602,13 +1638,22 @@ impl CloakRuntime {
     }
 
     /// Ends the download of `model_id` under way with `stop`; false when none is under way.
+    /// Keeps the `model_id` slot reserved until `run_download` finishes cleanup.
     fn stop_download(&self, model_id: &str, stop: DownloadStop) -> Result<bool, AppError> {
         let sender = self
             .downloads
             .lock()
             .map_err(|_| AppError::StateLock)?
-            .remove(model_id.trim());
+            .get_mut(model_id.trim())
+            .and_then(Option::take);
         Ok(sender.is_some_and(|tx| tx.send(stop).is_ok()))
+    }
+
+    fn is_downloading(&self, model_id: &str) -> bool {
+        self.downloads
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.contains_key(model_id.trim()))
     }
 
     pub fn managed_llama_status_dto(&self) -> ManagedLlamaStatusDto {
@@ -1643,11 +1688,14 @@ impl CloakRuntime {
         self.tor_manager
             .start()
             .map_err(|e| AppError::Runtime(e.to_string()))?;
+        self.composite_upstream
+            .set_tor_socks_override(self.tor_manager.socks_addr());
         Ok(self.phase3_runtime_status())
     }
 
     pub fn stop_tor_daemon_internal(&self) -> Phase3RuntimeStatusDto {
         let _ = self.tor_manager.stop();
+        self.composite_upstream.set_tor_socks_override(None);
         self.phase3_runtime_status()
     }
 
@@ -1847,6 +1895,7 @@ async fn set_security_profile(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
+    let prev_token_tor = runtime.door_state.config().firewall_snapshot.token_tor;
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.set_security_profile(profile.into());
         enforce_core_profile_invariants(cfg);
@@ -1855,8 +1904,26 @@ async fn set_security_profile(
         runtime.trust_state.clear_checks();
     }
     runtime.save_config_and_sync(&updated_cfg)?;
+
+    let mut tor_changed = false;
+    if !updated_cfg.security_profile().allows_any_cloud() {
+        let rt = Arc::clone(&runtime);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = rt.stop_tor_daemon_internal();
+            let _ = rt.stop_zkapi_vm_internal();
+        })
+        .await;
+        runtime.invalidate_sender_client().await;
+        tor_changed = true;
+    } else if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
+        runtime.invalidate_sender_client().await;
+    }
+
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
+    if tor_changed {
+        let _ = app.emit(EVENT_TOR_CHANGED, ());
+    }
     Ok(snapshot)
 }
 
@@ -1866,11 +1933,15 @@ async fn apply_firewall_preset(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
+    let prev_token_tor = runtime.door_state.config().firewall_snapshot.token_tor;
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.apply_firewall_preset(preset.into());
         enforce_core_profile_invariants(cfg);
     });
     runtime.save_config_and_sync(&updated_cfg)?;
+    if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
+        runtime.invalidate_sender_client().await;
+    }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -1882,7 +1953,9 @@ async fn update_firewall_rule(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<AppStateSnapshot, AppError> {
-    let profile = runtime.door_state.config().security_profile();
+    let prev_cfg = runtime.door_state.config();
+    let prev_token_tor = prev_cfg.firewall_snapshot.token_tor;
+    let profile = prev_cfg.security_profile();
     if let Some(mode) = patch.rewrite_mode
         && profile.enforces_prompt_rewriting()
         && mode == FirewallRewriteMode::Off
@@ -1914,6 +1987,9 @@ async fn update_firewall_rule(
         enforce_core_profile_invariants(cfg);
     });
     runtime.save_config_and_sync(&updated_cfg)?;
+    if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
+        runtime.invalidate_sender_client().await;
+    }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -2380,6 +2456,7 @@ async fn restore_defaults(
 ) -> Result<AppStateSnapshot, AppError> {
     choose_quick_bar_shortcut(&app, &runtime, CloakConfig::default().quick_bar_shortcut)?;
     runtime.restore_settings()?;
+    runtime.invalidate_sender_client().await;
     let rt = Arc::clone(&runtime);
     let forgotten = tokio::task::spawn_blocking(move || rt.forget_rag_folders())
         .await
@@ -4121,9 +4198,12 @@ async fn dispatch_local_loopback(
     on_text: impl FnMut(&str),
 ) -> LocalReply {
     let managed = runtime.managed_llama.status();
+    // Prefer the built-in server only when the user hasn't explicitly selected another loopback server.
     // The last field says whether this is Cloak's built-in server.
     let mut target: Option<(String, String, String, bool)> = if managed.running
         && let Some(ref url) = managed.base_url
+        && (cfg.local_server_url.is_none()
+            || cfg.local_server_url.as_deref() == Some(url.as_str()))
     {
         Some((
             format!("Managed llama-server ({})", managed.gpu_backend.label()),
@@ -4397,9 +4477,16 @@ async fn verify_near_tee(
     let target_model = model
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty() && m != "cloak-local")
+        .or_else(|| {
+            cfg.chat_models
+                .get(&cloak_core::DoorRoute::Near)
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty())
+        })
         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
 
-    if cfg.firewall_snapshot.near_tor && runtime.tor_manager.socks_addr().is_none() {
+    let tor_socks = runtime.active_tor_socks();
+    if cfg.firewall_snapshot.near_tor && tor_socks.is_none() {
         return Ok(NearAttestationResultDto {
             ok: false,
             model: target_model,
@@ -4415,7 +4502,7 @@ async fn verify_near_tee(
     }
 
     let client = match NearSidecarClient::discover() {
-        Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
+        Ok(c) => c.with_tor_socks_override(tor_socks),
         Err(err) => {
             runtime.trust_state.check_stopped(&target_model, err.code);
             return Ok(NearAttestationResultDto {
@@ -4835,6 +4922,18 @@ async fn run_download(
         .or_else(|| files.first())
         .map_or_else(|| id.to_string(), |f| f.path.clone());
 
+    struct DownloadSlotGuard<'a> {
+        runtime: &'a CloakRuntime,
+        id: String,
+    }
+    impl Drop for DownloadSlotGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut downloads) = self.runtime.downloads.lock() {
+                downloads.remove(&self.id);
+            }
+        }
+    }
+
     let (stop_tx, stop_rx) = oneshot::channel();
     {
         let mut downloads = runtime.downloads.lock().map_err(|_| AppError::StateLock)?;
@@ -4843,8 +4942,12 @@ async fn run_download(
                 "{name} is already downloading."
             )));
         }
-        downloads.insert(id.to_string(), stop_tx);
+        downloads.insert(id.to_string(), Some(stop_tx));
     }
+    let _slot_guard = DownloadSlotGuard {
+        runtime,
+        id: id.to_string(),
+    };
 
     let already = on_disk();
     let _ = app.emit(
@@ -4939,16 +5042,12 @@ async fn run_download(
         }
     });
     // Pause and Cancel drop the download, which keeps each `.part` file it was writing.
+    // `_slot_guard` keeps `id` reserved until Cancel cleanup finishes so a concurrent
+    // delete or second download cannot race partial files.
     let outcome = tokio::select! {
         result = download => Ok(result),
         Ok(stop) = stop_rx => Err(stop),
     };
-    // This download's receiver is gone now, so a closed sender under its id is its own.
-    if let Ok(mut downloads) = runtime.downloads.lock()
-        && downloads.get(id).is_some_and(oneshot::Sender::is_closed)
-    {
-        downloads.remove(id);
-    }
 
     let result = match outcome {
         Ok(result) => result,
@@ -5042,8 +5141,14 @@ async fn delete_gguf_model(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<bool, AppError> {
+    let trimmed = model_id.trim().to_string();
+    let _ = runtime.stop_download(&trimmed, DownloadStop::Cancel);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime.is_downloading(&trimmed) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let rt = Arc::clone(&runtime);
-    let deleted = tokio::task::spawn_blocking(move || rt.delete_gguf_model_internal(&model_id))
+    let deleted = tokio::task::spawn_blocking(move || rt.delete_gguf_model_internal(&trimmed))
         .await
         .map_err(|e| AppError::Model(format!("Delete model worker failed: {e}")))??;
     let snapshot = runtime.snapshot();
@@ -5125,7 +5230,9 @@ async fn start_managed_llama(
     })?;
     session_log::note("model", format!("started {}", spec.display_name));
 
-    if let Some(ref url) = status.base_url {
+    if let Some(ref url) = status.base_url
+        && runtime.managed_llama.base_url().as_deref() == Some(url.as_str())
+    {
         let snap =
             runtime.set_local_server_internal(Some(url.clone()), Some(spec.display_name.clone()))?;
         sync_tray_and_emit(&app, &snap);
@@ -5303,6 +5410,21 @@ async fn preview_tripwire_hud(
     present_tripwire_hud(&app, &runtime, prompt)
 }
 
+fn take_matching_tripwire(
+    slot: &Mutex<Option<TripwirePromptEvent>>,
+    prompt_id: &str,
+) -> Result<(Option<TripwirePromptEvent>, bool), AppError> {
+    let mut guard = slot.lock().map_err(|_| AppError::StateLock)?;
+    let matches = guard
+        .as_ref()
+        .is_some_and(|p| prompt_id.is_empty() || p.id == prompt_id);
+    if matches {
+        Ok((guard.take(), false))
+    } else {
+        Ok((None, guard.is_some()))
+    }
+}
+
 #[tauri::command]
 async fn resolve_tripwire_decision(
     prompt_id: String,
@@ -5310,15 +5432,10 @@ async fn resolve_tripwire_decision(
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
-    let active = {
-        let mut guard = runtime
-            .active_tripwire
-            .lock()
-            .map_err(|_| AppError::StateLock)?;
-        guard.take()
-    };
+    let (active, has_newer_active) =
+        take_matching_tripwire(&runtime.active_tripwire, &prompt_id)?;
 
-    if let Some(prompt) = active.filter(|p| p.id == prompt_id || prompt_id.is_empty()) {
+    if let Some(prompt) = active {
         let (status, route, summary) = match decision {
             TripwireDecision::Block => (
                 "blocked",
@@ -5373,11 +5490,29 @@ async fn resolve_tripwire_decision(
         });
     }
 
-    if let Some(win) = app.get_webview_window("tripwire") {
+    if !has_newer_active
+        && let Some(win) = app.get_webview_window("tripwire")
+    {
         let _ = win.hide();
     }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
+    Ok(())
+}
+
+/// Stops all local helper processes before the Windows NSIS/MSI updater replaces binaries.
+#[tauri::command]
+async fn prepare_for_update(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    app.state::<websites::ActiveImport>().cancel_all();
+    runtime.invalidate_sender_client().await;
+    let rt = Arc::clone(&runtime);
+    let _ = tokio::task::spawn_blocking(move || {
+        rt.shutdown_subprocesses();
+    })
+    .await;
     Ok(())
 }
 
@@ -5421,18 +5556,19 @@ fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
 fn position_tripwire_window(window: &WebviewWindow) {
     if let Ok(Some(monitor)) = window.current_monitor() {
         let work = monitor.work_area();
-        let hud_w = 440i32;
+        let scale = monitor.scale_factor().max(1.0);
+        let hud_w = (440.0 * scale).round() as i32;
         #[cfg(target_os = "windows")]
-        let hud_h = 170i32;
-        let margin = 16i32;
+        let hud_h = (170.0 * scale).round() as i32;
+        let margin = (16.0 * scale).round() as i32;
 
-        let x = work.position.x + work.size.width as i32 - hud_w - margin;
+        let x = (work.position.x + work.size.width as i32 - hud_w - margin).max(work.position.x);
         #[cfg(target_os = "windows")]
-        let y = work.position.y + work.size.height as i32 - hud_h - margin;
+        let y = (work.position.y + work.size.height as i32 - hud_h - margin).max(work.position.y);
         #[cfg(not(target_os = "windows"))]
         let y = work.position.y + margin;
 
-        let _ = window.set_position(PhysicalPosition::new(x.max(0), y.max(0)));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
     }
 }
 
@@ -5844,21 +5980,26 @@ pub fn run() {
                 })
                 .build(),
         )
-        // Closing the main window hides it; Cloak keeps running in the tray until Quit.
+        // Closing any Cloak window hides it instead of destroying the webview; Cloak keeps
+        // running in the tray until Quit, so Quick Bar / Tripwire shortcuts always keep working.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == "main"
+                && matches!(window.label(), "main" | "quickbar" | "tripwire")
             {
                 api.prevent_close();
                 let _ = window.hide();
+                if window.label() == "quickbar" {
+                    let _ = window.app_handle().emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ());
+                }
             }
         })
         .setup(move |app| {
             if let Some(main_window) = app.get_webview_window("main") {
                 apply_windows_mica(&main_window);
-                // Started by Windows at sign-in, Cloak waits in the tray (plan row 125).
-                if std::env::args().any(|arg| arg == login_item::BACKGROUND_FLAG) {
-                    let _ = main_window.hide();
+                // Started by Windows at sign-in, Cloak stays hidden in the tray without flashing (plan row 125).
+                if !std::env::args().any(|arg| arg == login_item::BACKGROUND_FLAG) {
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
                 }
             }
             if let Some(tripwire_window) = app.get_webview_window("tripwire") {
@@ -6088,13 +6229,24 @@ pub fn run() {
             open_chat_with_draft,
             preview_tripwire_hud,
             resolve_tripwire_decision,
+            prepare_for_update,
             trust_proofs::get_trust_proofs_snapshot,
             trust_proofs::export_trust_receipt_bundle,
             trust_proofs::verify_trust_receipt_file,
             trust_proofs::send_expiry_test_alert,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Regents Cloak");
+        .build(tauri::generate_context!())
+        .expect("error while building Regents Cloak")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(imports) = app.try_state::<websites::ActiveImport>() {
+                    imports.cancel_all();
+                }
+                if let Some(rt) = app.try_state::<Arc<CloakRuntime>>() {
+                    rt.shutdown_subprocesses();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -7088,5 +7240,47 @@ mod tests {
             cfg.set_security_profile(cloak_core::SecurityProfile::PrivateCloud);
         });
         assert!(rt.start_zkapi_vm_internal().is_err());
+    }
+
+    #[test]
+    fn stale_tripwire_timeout_cannot_dismiss_newer_live_prompt() {
+        let slot = Mutex::new(Some(TripwirePromptEvent {
+            id: "prompt-new".to_string(),
+            app_name: "Claude Code".to_string(),
+            destination: "Direct Venice".to_string(),
+            secret_kinds: vec!["OpenAI API Key".to_string()],
+            can_reroute_local: true,
+            timeout_seconds: 8,
+        }));
+
+        let (matched, has_newer) = take_matching_tripwire(&slot, "prompt-old").unwrap();
+        assert!(matched.is_none());
+        assert!(has_newer, "newer prompt must remain active and visible");
+
+        let (matched, has_newer) = take_matching_tripwire(&slot, "prompt-new").unwrap();
+        assert_eq!(matched.expect("matching prompt").id, "prompt-new");
+        assert!(!has_newer);
+    }
+
+    #[test]
+    fn stop_download_reserves_slot_until_cleanup_and_catalog_reports_active_downloads() {
+        let tmp = TempDirGuard::new("dl-slot");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let (tx, mut rx) = oneshot::channel();
+        rt.downloads
+            .lock()
+            .unwrap()
+            .insert("qwen3-4b".to_string(), Some(tx));
+
+        let catalog = rt.list_gguf_catalog_internal().unwrap();
+        assert_eq!(catalog.active_downloads, vec!["qwen3-4b".to_string()]);
+        assert!(rt.is_downloading("qwen3-4b"));
+
+        assert!(rt.stop_download("qwen3-4b", DownloadStop::Cancel).unwrap());
+        assert_eq!(rx.try_recv().unwrap(), DownloadStop::Cancel);
+        // Slot stays reserved while cleanup runs so concurrent delete/download cannot race.
+        assert!(rt.is_downloading("qwen3-4b"));
+        // Calling stop again returns false cleanly.
+        assert!(!rt.stop_download("qwen3-4b", DownloadStop::Cancel).unwrap());
     }
 }
