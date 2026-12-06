@@ -814,6 +814,9 @@ pub struct ChatTurnRequest {
     pub allow_scrub_and_send: bool,
     #[serde(default)]
     pub use_rag: Option<bool>,
+    /// The chat was continued from a local chat; local notes stay on this PC.
+    #[serde(default)]
+    pub continued: bool,
     /// The fingerprint `review_chat_turn` gave when the person reviewed this
     /// request; a cloud request that no longer matches it is not sent.
     #[serde(default)]
@@ -1545,7 +1548,9 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             "qwen3-4b" => {
                 capabilities.extend(["Text chat".to_string(), "Library sources".to_string()]);
             }
-            _ => capabilities.push("Coding tools".to_string()),
+            // The models the Mac's catalog lists as tested with tools (`LocalModelCatalog.swift`).
+            "qwen35-4b" | "qwen38-27b" => capabilities.push("Coding tools".to_string()),
+            _ => {}
         }
         if spec.role == ModelRole::MoreModels {
             capabilities.push("Cybersecurity".to_string());

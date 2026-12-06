@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { Eye, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck } from "lucide-react";
+import { CheckCircle2, Circle, Eye, KeyRound, LoaderCircle, RefreshCw, Send, ShieldAlert, ShieldCheck } from "lucide-react";
 import { DOOR_ROUTE_META, type NearSignature, type ReviewMessage, type SentRequest } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import type { PendingTurn } from "../lib/chatHistory";
+import type { CloudRoute } from "../lib/models";
 import { Modal } from "./Controls";
 
 function signatureVerified(signature: NearSignature): boolean {
@@ -469,5 +470,189 @@ export function SentDialog({
         </div>
       )}
     </Modal>
+  );
+}
+
+/** A cloud provider a local answer can continue in, with the model it starts on. */
+export interface ContinueOption {
+  route: CloudRoute;
+  model: string;
+}
+
+/** The local answer "Try a cloud model…" starts from. */
+export interface ContinueSource {
+  /** The local chat and its title. */
+  chatId: string;
+  title: string;
+  /** The question the answer replied to, and the answer. */
+  question: string;
+  answer: string;
+  /** The local chat had turns before this one. */
+  earlierTurns: boolean;
+  /** Files were attached to the question. */
+  attachments: boolean;
+}
+
+const CONTINUE_DETAILS: Record<CloudRoute, string> = {
+  near: "Hardware-attested TEE · end-to-end encrypted (v4) · NEAR API key",
+  venice: "Zero-retention · Venice API key",
+  tempo: "Tempo USDC.e wallet",
+  zkapi: "Unlinkable one-time ZK proofs · Tor + local rewrite · ETH deposit",
+};
+
+/** The question, and the local answer when asked for, as the Mac carries them (`CloudRequestInspector.swift:277`). */
+function continuedText(question: string, answer: string | null): string {
+  const excerpt = answer?.trim() ?? "";
+  return excerpt === ""
+    ? question.trim()
+    : `${question.trim()}\n\nFor comparison, here is an earlier draft answer I want you to improve or check:\n${excerpt}`;
+}
+
+/**
+ * Carries one local question into a new cloud chat linked to the local one
+ * (`CloudContinuationSheet`, `CloudRequestInspectorSheet.swift:496`). `options`
+ * are the providers the security profile allows; the request then opens for
+ * review, and nothing is sent until the person presses Send there.
+ */
+export function ContinueDialog({
+  source,
+  options,
+  nearKey,
+  onAddNearKey,
+  onContinue,
+  onClose,
+}: {
+  source: ContinueSource | null;
+  options: ContinueOption[];
+  nearKey: boolean;
+  onAddNearKey: () => void;
+  onContinue: (option: ContinueOption, text: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal open={source !== null} title="Cloud model" onClose={onClose} maxWidth="max-w-xl">
+      {source && (
+        <ContinueForm
+          source={source}
+          options={options}
+          nearKey={nearKey}
+          onAddNearKey={onAddNearKey}
+          onContinue={onContinue}
+          onClose={onClose}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function ContinueForm({
+  source,
+  options,
+  nearKey,
+  onAddNearKey,
+  onContinue,
+  onClose,
+}: {
+  source: ContinueSource;
+  options: ContinueOption[];
+  nearKey: boolean;
+  onAddNearKey: () => void;
+  onContinue: (option: ContinueOption, text: string) => void;
+  onClose: () => void;
+}) {
+  const [picked, setPicked] = useState<CloudRoute | null>(null);
+  const [question, setQuestion] = useState(source.question);
+  const [withAnswer, setWithAnswer] = useState(false);
+  const chosen = options.find((option) => option.route === picked) ?? options[0];
+  const hasAnswer = source.answer.trim() !== "";
+  const notCopied = ["local notes", ...(source.earlierTurns ? ["earlier local turns"] : []), ...(source.attachments ? ["local attachments"] : [])];
+
+  return (
+    <div className="space-y-4">
+      <Section title="Destination">
+        <div role="radiogroup" aria-label="Destination" className="space-y-1.5">
+          {options.map((option) => {
+            const selected = option === chosen;
+            return (
+              <button
+                key={option.route}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setPicked(option.route)}
+                className="flex w-full items-start gap-2 rounded-[8px] px-2.5 py-2 text-left cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+                style={
+                  selected
+                    ? { background: "color-mix(in srgb, var(--status-blue) 10%, transparent)" }
+                    : { background: "var(--bg-card)" }
+                }
+              >
+                {selected ? (
+                  <CheckCircle2 aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-blue)" }} />
+                ) : (
+                  <Circle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-muted)" }} />
+                )}
+                <span className="min-w-0 space-y-0.5">
+                  <span className={`block text-[12.5px] break-words ${selected ? "font-semibold" : "font-medium"}`}>
+                    {DOOR_ROUTE_META[option.route].label}
+                    {option.model !== "" && ` · ${option.model}`}
+                  </span>
+                  <span className="block text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                    {CONTINUE_DETAILS[option.route]}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+          {chosen?.route === "near" && !nearKey && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
+              <span className="min-w-0 flex-1">Add your NEAR API key in Private Cloud before sending.</span>
+              <button type="button" className="cloak-btn-secondary text-[11.5px]" onClick={onAddNearKey}>
+                Add NEAR Key…
+              </button>
+            </div>
+          )}
+        </div>
+      </Section>
+
+      <Section title="Message">
+        <label htmlFor="continue-question" className="sr-only">
+          Message
+        </label>
+        <textarea
+          id="continue-question"
+          rows={4}
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          className="cloak-input w-full resize-none"
+        />
+        {hasAnswer && (
+          <label className="inline-flex items-center gap-2 text-[12px] cursor-pointer">
+            <input type="checkbox" checked={withAnswer} onChange={(e) => setWithAnswer(e.target.checked)} />
+            <span>Include the local answer excerpt for comparison</span>
+          </label>
+        )}
+        <div className="space-y-1 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          <p>Your original local chat stays strictly on this PC.</p>
+          <p>Not copied: {notCopied.join(", ")}.</p>
+        </div>
+      </Section>
+
+      <div className="flex items-center gap-2 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+        <button type="button" className="cloak-btn-secondary" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="cloak-btn-primary ml-auto inline-flex items-center gap-1.5"
+          disabled={chosen === undefined || question.trim() === ""}
+          onClick={() => chosen && onContinue(chosen, continuedText(question, withAnswer ? source.answer : null))}
+        >
+          <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+          Review…
+        </button>
+      </div>
+    </div>
   );
 }

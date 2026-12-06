@@ -7,10 +7,12 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleStop,
+  Cloud,
   Cpu,
   Eraser,
   Eye,
   Gauge,
+  GitBranch,
   Hash,
   LoaderCircle,
   Lock,
@@ -75,11 +77,13 @@ import {
   type ZkapiModel,
 } from "../lib/models";
 import {
+  chatTitle,
   heldAttachment,
   holdAttachment,
   isEmptyChat,
   type ChatFailure,
   type ChatHistory,
+  type ChatLink,
   type ChatMessage,
   type ChatResend,
 } from "../lib/chatHistory";
@@ -88,12 +92,15 @@ import { AnswerText } from "../components/AnswerText";
 import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
 import {
+  ContinueDialog,
   PendingTurnRow,
   ReviewDialog,
   SentButton,
   SentDialog,
   SignatureLine,
   signatureBorder,
+  type ContinueOption,
+  type ContinueSource,
 } from "../components/ChatTurnDetails";
 import { Modal, StatusPill } from "../components/Controls";
 
@@ -409,6 +416,30 @@ function EffortMenu({ effort, onChange }: { effort: ResponseEffort; onChange: (e
   );
 }
 
+/** Tops a cloud chat continued from a local chat (`ChatView.swift:1000` on the Mac). */
+function LinkedNote({ link, onOpen }: { link: ChatLink; onOpen: (() => void) | null }) {
+  return (
+    <div
+      className="flex items-center gap-2.5 rounded-[9px] px-3 py-2 text-[12px]"
+      style={{
+        background: "color-mix(in srgb, var(--status-blue) 8%, transparent)",
+        border: "1px solid color-mix(in srgb, var(--status-blue) 22%, transparent)",
+      }}
+    >
+      <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-blue)" }} />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="font-medium break-words">Continued from local chat “{link.title}”</p>
+        <p style={{ color: "var(--text-secondary)" }}>Local files, local notes and earlier local turns were not copied.</p>
+      </div>
+      {onOpen && (
+        <button type="button" className="cloak-btn-secondary shrink-0 text-[11.5px]" onClick={onOpen}>
+          Open Local Chat
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ChatView({
   history,
   state,
@@ -474,6 +505,10 @@ export function ChatView({
   const [review, setReview] = useState<{ ready: ReadyReview; stale: boolean } | null>(null);
   /** Cloak is working out the request to review. */
   const [reviewBusy, setReviewBusy] = useState(false);
+  /** The local answer being carried into a new cloud chat. */
+  const [continuing, setContinuing] = useState<ContinueSource | null>(null);
+  /** The continued chat whose request opens for review once it shows. */
+  const reviewChat = useRef<string | null>(null);
   const [modelFocus, setModelFocus] = useState(0);
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [error, setError] = useState<{ chat: string; text: string } | null>(null);
@@ -771,10 +806,9 @@ export function ChatView({
     }
   }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed]);
 
-  /** The model a turn is sent with; empty when Venice or zkAPI has listed none yet. */
-  const activeModel = (() => {
-    if (chatModel !== undefined) return chatModel;
-    switch (route) {
+  /** The model a new chat on `newRoute` starts with; empty when Venice or zkAPI has listed none yet. */
+  const startingModel = (newRoute: DoorRoute): string => {
+    switch (newRoute) {
       case "local":
         return state.defaultModel;
       case "near":
@@ -786,7 +820,13 @@ export function ChatView({
       case "zkapi":
         return zkapiDefault(lists.zkapi, state.chatModels.zkapi) ?? "";
     }
-  })();
+  };
+  /** The model a turn is sent with. */
+  const activeModel = chatModel ?? startingModel(route);
+  /** The cloud providers a local answer may continue in: those the security profile allows and that are ready. */
+  const continueOptions: ContinueOption[] = chatModes.flatMap((m) =>
+    m.route !== "local" && m.enabled ? [{ route: m.route, model: startingModel(m.route) }] : [],
+  );
   const shownChoices = [...picker.rows, ...picker.red];
   // The model in use is listed even when the provider no longer lists it.
   const activeChoice: ModelChoice | null =
@@ -986,6 +1026,7 @@ export function ChatView({
   const closeDelete = useCallback(() => setDeleting(null), []);
   const closeSent = useCallback(() => setSentFor(null), []);
   const closeReview = useCallback(() => setReview(null), []);
+  const closeContinue = useCallback(() => setContinuing(null), []);
   // The dialog follows its turn from waiting to the reply that answers it.
   const sentReply = sentFor === null ? undefined : messages.find((m) => m.sentRequest?.turnId === sentFor);
   const sentShown =
@@ -1139,6 +1180,7 @@ export function ChatView({
     turnId,
     history: earlierMessages(before),
     useRag: ragFolders.length > 0 ? useRag : false,
+    continued: chat.continuedFrom !== null,
     reviewed,
   });
 
@@ -1313,6 +1355,42 @@ export function ChatView({
     }
   };
 
+  /** "Try a cloud model…" on the local answer at `at` (`Chat.swift:1832`). */
+  const tryCloud = (at: number) => {
+    const question = messages.slice(0, at).reverse().find((m) => m.role === "user");
+    if (!question) return;
+    setContinuing({
+      chatId: chat.id,
+      title: chatTitle(chat),
+      question: question.text,
+      answer: messages[at].text,
+      earlierTurns: messages.filter((m) => m.role === "user").length > 1,
+      attachments: (question.attachments?.length ?? 0) > 0,
+    });
+  };
+
+  /** Opens a new cloud chat linked to the local one, with `text` in the message box, then its review (`Chat.swift:1848`). */
+  const continueInCloud = (option: ContinueOption, text: string) => {
+    const from = continuing;
+    setContinuing(null);
+    if (!from) return;
+    const opened = history.continueChat({ id: from.chatId, title: from.title });
+    if (opened === null) return;
+    reviewChat.current = opened;
+    setPickedRoute(option.route);
+    setPrompt(text);
+  };
+
+  const onChatOpened = useEffectEvent(() => {
+    if (reviewChat.current !== chat.id) return;
+    reviewChat.current = null;
+    void openReview();
+  });
+
+  useEffect(() => {
+    onChatOpened();
+  }, [chat.id]);
+
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
     history.dismiss(chat.id, failedId);
@@ -1486,8 +1564,20 @@ export function ChatView({
               className="cloak-card flex-1 overflow-y-auto overscroll-contain p-4 space-y-3"
               aria-label="Conversation transcript"
             >
+              {chat.continuedFrom && (
+                <LinkedNote
+                  link={chat.continuedFrom}
+                  onOpen={
+                    history.chats.some((c) => c.id === chat.continuedFrom?.id)
+                      ? () => chat.continuedFrom && history.select(chat.continuedFrom.id)
+                      : null
+                  }
+                />
+              )}
               {messages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center py-8 text-center space-y-4">
+                <div
+                  className={`flex flex-col items-center justify-center py-8 text-center space-y-4 ${chat.continuedFrom ? "" : "h-full"}`}
+                >
                   <CloakTileLogo size={40} />
                   <div className="space-y-1 max-w-md">
                     <h1 className="text-[17px] font-semibold tracking-tight">
@@ -1557,6 +1647,18 @@ export function ChatView({
                         </span>
                         {msg.role === "assistant" && (
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {msg.route === "local" && !msg.blocked && continueOptions.length > 0 && (
+                              <button
+                                type="button"
+                                title="Open a linked cloud chat and review the exact outgoing request before sending. Local files and notes stay on this PC."
+                                onClick={() => tryCloud(i)}
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)]"
+                                style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                              >
+                                <Cloud aria-hidden="true" className="h-3 w-3" />
+                                Try a cloud model…
+                              </button>
+                            )}
                             {msg.sentRequest && (
                               <SentButton onClick={() => setSentFor(msg.sentRequest?.turnId ?? null)} />
                             )}
@@ -1928,7 +2030,7 @@ export function ChatView({
                       {attaching > 0 ? "Reading…" : "Attach"}
                     </button>
                   )}
-                  {ragFolders.length > 0 && (
+                  {ragFolders.length > 0 && chat.continuedFrom === null && (
                     <button
                       type="button"
                       aria-pressed={useRag}
@@ -2127,6 +2229,18 @@ export function ChatView({
         onRefresh={() => void openReview()}
         onSend={() => void sendReviewed()}
         onClose={closeReview}
+      />
+
+      <ContinueDialog
+        source={continuing}
+        options={continueOptions}
+        nearKey={Boolean(credentialsStatus?.hasNearKey)}
+        onAddNearKey={() => {
+          setContinuing(null);
+          onOpenPrivateCloud();
+        }}
+        onContinue={continueInCloud}
+        onClose={closeContinue}
       />
 
       <SentDialog

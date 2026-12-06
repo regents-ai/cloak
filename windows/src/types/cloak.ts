@@ -218,6 +218,8 @@ export interface ChatTurnRequest {
   attachments: ChatAttachment[];
   allowScrubAndSend?: boolean;
   useRag?: boolean;
+  /** The chat was continued from a local chat; local notes stay on this PC. */
+  continued?: boolean;
   /** The fingerprint `reviewChatTurn` gave; a cloud request that no longer matches it is not sent. */
   reviewed?: string;
 }

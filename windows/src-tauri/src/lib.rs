@@ -40,7 +40,7 @@ use cloak_door::{
 };
 use serde_json::{Value, json};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent,
     ipc::Channel,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -79,6 +79,10 @@ const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
 /// Event emitted to the main window with text the Quick Bar opens in Chat (`open_chat_with_draft`).
 const EVENT_CHAT_COMPOSE: &str = "cloak://chat-compose";
+/// Event emitted to the main window with the screen a tray item opens (`open_screen`).
+const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
+/// Event emitted after Tor starts or stops, from Private Cloud or the tray.
+const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -2241,8 +2245,9 @@ async fn prepare_turn<'r>(
         ));
     }
 
-    // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device).
-    let rag_hits = if request.use_rag.unwrap_or(true) {
+    // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device). A chat
+    //    continued from a local chat never carries local notes.
+    let rag_hits = if !request.continued && request.use_rag.unwrap_or(true) {
         let rt_rag = Arc::clone(runtime);
         let q = prompt.to_string();
         tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
@@ -4308,27 +4313,41 @@ async fn get_phase3_runtime_status(
 
 #[tauri::command]
 async fn start_tor_daemon(
+    app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.start_tor_daemon_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Tor bootstrap worker failed: {e}")))??;
-    // Reset cached sender sidecar so next launch binds to the fresh Tor SOCKS5 port.
-    runtime.invalidate_sender_client().await;
-    Ok(status)
+    run_tor(&app, runtime.inner(), true).await
 }
 
 #[tauri::command]
 async fn stop_tor_daemon(
+    app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.stop_tor_daemon_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Tor stop worker failed: {e}")))?;
+    run_tor(&app, runtime.inner(), false).await
+}
+
+/// Starts or stops Tor for Private Cloud or the tray, then shows the change in both.
+async fn run_tor(
+    app: &AppHandle,
+    runtime: &Arc<CloakRuntime>,
+    start: bool,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(runtime);
+    let status = tokio::task::spawn_blocking(move || {
+        if start {
+            rt.start_tor_daemon_internal()
+        } else {
+            Ok(rt.stop_tor_daemon_internal())
+        }
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Tor worker failed: {e}")))?;
+    // Reset cached sender sidecar so next launch binds to the fresh Tor SOCKS5 port.
     runtime.invalidate_sender_client().await;
-    Ok(status)
+    sync_tray_and_emit(app, &runtime.snapshot());
+    let _ = app.emit(EVENT_TOR_CHANGED, ());
+    status
 }
 
 #[tauri::command]
@@ -4506,6 +4525,13 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// Shows the main window on one of its screens for a tray item: "chat", "apps", "cloud",
+/// "general", "tour" or "updates".
+fn open_screen(app: &AppHandle, screen: &str) {
+    show_main_window(app);
+    let _ = app.emit_to("main", EVENT_OPEN_SCREEN, screen);
+}
+
 fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
     let win = app
         .get_webview_window("quickbar")
@@ -4626,6 +4652,10 @@ struct TrayContents {
     pinned: Vec<PinnedApp>,
     status: String,
     door_paused: bool,
+    /// The security profile allows a cloud provider, so Funds and Tor show.
+    allows_cloud: bool,
+    /// Tor is starting or running, so the menu offers Stop Tor.
+    tor_on: bool,
 }
 
 #[derive(PartialEq)]
@@ -4658,15 +4688,27 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
             snapshot.security_profile.short_title()
         ),
         door_paused: snapshot.door_paused,
+        allows_cloud: cfg.security_profile().allows_any_cloud(),
+        tor_on: matches!(
+            runtime.tor_manager.status().state,
+            cloak_core::TorState::Starting | cloak_core::TorState::Bootstrapped
+        ),
     }
 }
 
-/// The tray menu. Pinned apps lead it, as they follow the status line in the Mac's menu bar.
+/// The tray menu, in the order of the Mac's menu bar menu (`Menu.swift:333`), with the
+/// Quick Bar beside Open Chat.
 fn tray_menu<M: Manager<tauri::Wry>>(
     manager: &M,
     contents: &TrayContents,
 ) -> tauri::Result<Menu<tauri::Wry>> {
+    let item = |id: &str, title: &str| MenuItem::with_id(manager, id, title, true, None::<&str>);
+    let separator = || PredefinedMenuItem::separator(manager);
     let menu = Menu::new(manager)?;
+    menu.append_items(&[
+        &MenuItem::with_id(manager, "status", &contents.status, false, None::<&str>)?,
+        &separator()?,
+    ])?;
     if !contents.pinned.is_empty() {
         menu.append(&MenuItem::new(
             manager,
@@ -4704,7 +4746,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(
                 )?)?,
             }
         }
-        menu.append(&PredefinedMenuItem::separator(manager)?)?;
+        menu.append(&separator()?)?;
     }
     let pause = if contents.door_paused {
         "Resume Connected Apps"
@@ -4712,26 +4754,35 @@ fn tray_menu<M: Manager<tauri::Wry>>(
         "Pause Connected Apps"
     };
     menu.append_items(&[
-        &MenuItem::with_id(manager, "open", "Open Regents Cloak", true, None::<&str>)?,
-        &MenuItem::with_id(
+        &item("chat", "Open Chat")?,
+        &item("quickbar", "Quick Bar (Alt+Space)")?,
+        &item("apps", "Connected Apps")?,
+        &item("toggle_pause", pause)?,
+    ])?;
+    if contents.allows_cloud {
+        menu.append(&item("funds", "Funds")?)?;
+    }
+    menu.append(&item("settings", "Models & Settings…")?)?;
+    if contents.allows_cloud {
+        let tor = if contents.tor_on {
+            item("stop_tor", "Stop Tor")?
+        } else {
+            item("start_tor", "Start Tor")?
+        };
+        menu.append_items(&[&separator()?, &tor])?;
+    }
+    menu.append_items(&[
+        &separator()?,
+        &item("improve_skill", "Improve a Skill")?,
+        &item("tour", "Take a Tour…")?,
+        &item("updates", "Check for Updates…")?,
+        &item("quit", "Quit")?,
+        &MenuItem::new(
             manager,
-            "quickbar",
-            "Quick Bar (Alt+Space)",
-            true,
+            manager.package_info().version.to_string(),
+            false,
             None::<&str>,
         )?,
-        &PredefinedMenuItem::separator(manager)?,
-        &MenuItem::with_id(manager, "status", &contents.status, false, None::<&str>)?,
-        &MenuItem::with_id(manager, "toggle_pause", pause, true, None::<&str>)?,
-        &PredefinedMenuItem::separator(manager)?,
-        &MenuItem::with_id(
-            manager,
-            "improve_skill",
-            "Improve a Skill",
-            true,
-            None::<&str>,
-        )?,
-        &MenuItem::with_id(manager, "quit", "Quit Regents Cloak", true, None::<&str>)?,
     ])?;
     Ok(menu)
 }
@@ -4785,7 +4836,23 @@ fn setup_tray(
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_main_window(app),
+            "chat" => open_screen(app, "chat"),
+            "apps" => open_screen(app, "apps"),
+            "funds" => open_screen(app, "cloud"),
+            "settings" => open_screen(app, "general"),
+            "tour" => open_screen(app, "tour"),
+            "updates" => open_screen(app, "updates"),
+            id @ ("start_tor" | "stop_tor") => {
+                let (app, start) = (app.clone(), id == "start_tor");
+                tauri::async_runtime::spawn(async move {
+                    if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>()
+                        && run_tor(&app, runtime.inner(), start).await.is_err()
+                    {
+                        // Private Cloud shows why Tor did not start.
+                        open_screen(&app, "cloud");
+                    }
+                });
+            }
             "quickbar" => {
                 let _ = toggle_quickbar_window(app);
             }
@@ -4834,6 +4901,10 @@ pub fn run() {
     let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
 
     tauri::Builder::default()
+        // A second launch brings this copy forward instead of starting another.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app)
+        }))
         .manage(runtime.clone())
         .manage(websites::ActiveImport::default())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -4849,6 +4920,15 @@ pub fn run() {
                 })
                 .build(),
         )
+        // Closing the main window hides it; Cloak keeps running in the tray until Quit.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.label() == "main"
+            {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .setup(move |app| {
             if let Some(main_window) = app.get_webview_window("main") {
                 apply_windows_mica(&main_window);
@@ -5258,6 +5338,7 @@ mod tests {
             attachments: Vec::new(),
             allow_scrub_and_send,
             use_rag: Some(false),
+            continued: false,
             reviewed: None,
         }
     }
@@ -5408,6 +5489,43 @@ mod tests {
         let mut over_tor = cfg.clone();
         over_tor.firewall_snapshot.near_tor = !cfg.firewall_snapshot.near_tor;
         assert!(!matches_review(&reviewed, &prepare(&reviewed, &over_tor).await));
+    }
+
+    #[tokio::test]
+    async fn continued_chat_sends_no_local_notes() {
+        let tmp = TempDirGuard::new("continued");
+        let notes_dir = tmp.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(notes_dir.join("launch.md"), "The launch codename is Bluefinch.\n").unwrap();
+        let rt = Arc::new(CloakRuntime::open_in_dir(
+            tmp.path().join("data"),
+            tmp.path().join("home"),
+        ));
+        rt.add_rag_folder_internal(notes_dir.to_str().unwrap())
+            .expect("index notes");
+        let cfg = rt.door_state.config();
+        let prepare = async |request: &ChatTurnRequest| {
+            let turn = prepare_turn(request, &cfg, &rt).await.expect("prepare turn");
+            prepare_cloud_request(request, &cfg, &turn).expect("prepare cloud request")
+        };
+        let request = ChatTurnRequest {
+            prompt: "What is the launch codename?".to_string(),
+            history: Vec::new(),
+            use_rag: Some(true),
+            ..cloud_turn_with_secret_in_history(false)
+        };
+
+        let with_notes = prepare(&request).await;
+        assert_eq!(with_notes.sent.note_files, ["launch.md"]);
+        assert!(String::from_utf8_lossy(&with_notes.body).contains("Bluefinch"));
+
+        let continued = prepare(&ChatTurnRequest {
+            continued: true,
+            ..request
+        })
+        .await;
+        assert!(continued.sent.note_files.is_empty());
+        assert!(!String::from_utf8_lossy(&continued.body).contains("Bluefinch"));
     }
 
     #[test]

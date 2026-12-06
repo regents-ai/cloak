@@ -52,7 +52,7 @@ import type {
   WireOutcome,
 } from "../types/cloak";
 import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
-import type { ChatMessage, SavedChat, SavedChats } from "./chatHistory";
+import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 import type { CloudRoute } from "./models";
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
@@ -60,6 +60,11 @@ export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
 export const EVENT_MODEL_DOWNLOAD_PROGRESS = "cloak://model-download-progress";
 export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
 export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
+export const EVENT_OPEN_SCREEN = "cloak://open-screen";
+export const EVENT_TOR_CHANGED = "cloak://tor-changed";
+
+/** Where a tray item takes the main window. */
+export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
 
 declare global {
   interface Window {
@@ -696,7 +701,7 @@ class BrowserMockBackend {
           downloadGb: 8.4,
           workingMemoryGb: 10.2,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools", "Thinking depth"],
+          capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: true,
           installed: true,
@@ -747,7 +752,7 @@ class BrowserMockBackend {
           downloadGb: 7.8,
           workingMemoryGb: 9.4,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools", "Thinking depth"],
+          capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -764,7 +769,7 @@ class BrowserMockBackend {
           downloadGb: 13.6,
           workingMemoryGb: 16.0,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools", "Thinking depth"],
+          capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -781,7 +786,7 @@ class BrowserMockBackend {
           downloadGb: 20.4,
           workingMemoryGb: 23.6,
           testedContext: "32k",
-          capabilities: ["Photos", "Coding tools", "Thinking depth"],
+          capabilities: ["Photos", "Thinking depth"],
           hasVisionMmproj: true,
           recommended: false,
           installed: false,
@@ -1216,9 +1221,9 @@ class BrowserMockBackend {
     };
   }
 
-  createChat(id: string, created: number): boolean {
+  createChat(id: string, created: number, continuedFrom: ChatLink | null): boolean {
     if (!this.chatSaving) return false;
-    this.savedChats.set(id, { id, created, messages: [], unreadable: false });
+    this.savedChats.set(id, { id, created, messages: [], continuedFrom, unreadable: false });
     return true;
   }
 
@@ -1471,7 +1476,7 @@ class BrowserMockBackend {
     }
 
     const citations: RagCitationDto[] | undefined =
-      isLocal && request.useRag !== false && this.ragFolders.length > 0
+      isLocal && !request.continued && request.useRag !== false && this.ragFolders.length > 0
         ? [
             {
               relativePath: "Architecture/Windows-Security.md",
@@ -2403,10 +2408,10 @@ export const cloakIpc = {
   readChats: (): Promise<SavedChats> =>
     isTauriRuntime() ? invoke("read_chats") : Promise.resolve(mock.readChats()),
 
-  createChat: (id: string, created: number): Promise<boolean> =>
+  createChat: (id: string, created: number, continuedFrom: ChatLink | null): Promise<boolean> =>
     isTauriRuntime()
-      ? invoke("create_chat", { id, created })
-      : Promise.resolve(mock.createChat(id, created)),
+      ? invoke("create_chat", { id, created, continuedFrom })
+      : Promise.resolve(mock.createChat(id, created, structuredClone(continuedFrom))),
 
   deleteChat: (id: string): Promise<void> =>
     isTauriRuntime() ? invoke("delete_chat", { id }) : Promise.resolve(mock.deleteChat(id)),
@@ -2679,6 +2684,16 @@ export const cloakIpc = {
     }
     return mock.subscribeChatCompose(handler);
   },
+
+  /** A tray item's screen. The browser stand-in has no tray. */
+  onOpenScreen: async (handler: (screen: TrayScreen) => void): Promise<UnlistenFn> =>
+    isTauriRuntime()
+      ? listen<TrayScreen>(EVENT_OPEN_SCREEN, (event) => handler(event.payload))
+      : () => {},
+
+  /** Tor started or stopped, from Private Cloud or the tray. */
+  onTorChanged: async (handler: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen(EVENT_TOR_CHANGED, handler) : () => {},
 
   onTripwirePrompt: async (
     handler: (prompt: TripwirePromptEvent) => void

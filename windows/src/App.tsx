@@ -99,6 +99,7 @@ function MainShell() {
   const [browserQuickBarOpen, setBrowserQuickBarOpen] = useState(false);
   const [browserTripwireOpen, setBrowserTripwireOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
+  const [checkUpdates, setCheckUpdates] = useState(false);
   const [chatRequest, setChatRequest] = useState<ChatOpenRequest | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -209,6 +210,34 @@ function MainShell() {
     return () => {
       current = false;
       stop();
+    };
+  }, []);
+
+  // The tray's screens, and Tor started or stopped from the tray, as on the Mac (`Menu.swift:333`).
+  useEffect(() => {
+    let current = true;
+    const stops: (() => void)[] = [];
+    const keep = (unlisten: () => void) => {
+      if (current) stops.push(unlisten);
+      else unlisten();
+    };
+    void cloakIpc
+      .onOpenScreen((screen) => {
+        if (screen === "tour") setTourOpen(true);
+        else if (screen === "updates") {
+          setSection("general");
+          setCheckUpdates(true);
+        } else setSection(screen);
+      })
+      .then(keep);
+    void cloakIpc
+      .onTorChanged(() => {
+        cloakIpc.getPhase3RuntimeStatus().then(setPhase3Status, () => {});
+      })
+      .then(keep);
+    return () => {
+      current = false;
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -543,6 +572,8 @@ function MainShell() {
             onPreviewTripwire={handlePreviewTripwire}
             onOpenTour={() => setTourOpen(true)}
             onAnnounce={announce}
+            checkUpdates={checkUpdates}
+            onUpdatesChecked={() => setCheckUpdates(false)}
           />
         )}
 

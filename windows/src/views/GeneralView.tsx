@@ -37,6 +37,9 @@ interface GeneralViewProps {
   onPreviewTripwire: () => Promise<void>;
   onOpenTour: () => void;
   onAnnounce: (msg: string) => void;
+  /** The tray's Check for Updates… asked for a check. */
+  checkUpdates: boolean;
+  onUpdatesChecked: () => void;
 }
 
 export function GeneralView({
@@ -54,6 +57,8 @@ export function GeneralView({
   onPreviewTripwire,
   onOpenTour,
   onAnnounce,
+  checkUpdates,
+  onUpdatesChecked,
 }: GeneralViewProps) {
   const [creditsOpen, setCreditsOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
@@ -360,7 +365,7 @@ export function GeneralView({
           />
         </div>
       </section>
-      <WindowsUpdates />
+      <WindowsUpdates checkNow={checkUpdates} onCheckStarted={onUpdatesChecked} />
 
       <section aria-labelledby="about-heading" className="cloak-card">
         <h2 id="about-heading" className="px-4 pt-4 text-[14px] font-semibold">

@@ -1,10 +1,12 @@
 //! The Windows Chat tab keeps several chats. The one row in `chat_saving` is
 //! the "Save chat history" opt-in; turning it off deletes every saved chat.
 //! A chat is written with its first saved message, each message is sealed for
-//! its chat, and a message for a chat that is gone inserts nothing.
+//! its chat, and a message for a chat that is gone inserts nothing. A chat
+//! continued from a local chat keeps a sealed link to it.
 use cloak_core::SecretStore;
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
@@ -20,14 +22,27 @@ pub struct SavedChats {
     chats: Vec<SavedChat>,
 }
 
-/// A chat with any message Windows can't open is unreadable and carries none.
+/// A chat with any message or link Windows can't open is unreadable and
+/// carries neither.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SavedChat {
     id: String,
     created: i64,
     messages: Vec<Value>,
+    continued_from: Option<ChatLink>,
     unreadable: bool,
 }
+
+/// The local chat a cloud chat was continued from, as it was titled then.
+#[derive(Serialize, Deserialize)]
+pub struct ChatLink {
+    id: String,
+    title: String,
+}
+
+/// Seals a chat's link apart from its messages, whose ids are UUIDs.
+const LINK: &str = "continued-from";
 
 fn open(dir: &Path) -> rusqlite::Result<Connection> {
     let mut db = Connection::open(dir.join("chat-history.sqlite3"))?;
@@ -49,7 +64,8 @@ fn prepare(db: &mut Connection) -> rusqlite::Result<()> {
              );
              CREATE TABLE chats (
                  id TEXT PRIMARY KEY NOT NULL,
-                 created INTEGER NOT NULL
+                 created INTEGER NOT NULL,
+                 continued_from BLOB
              );
              CREATE TABLE chat_messages (
                  id TEXT PRIMARY KEY NOT NULL,
@@ -66,35 +82,54 @@ fn entropy(chat: &str, id: &str) -> Vec<u8> {
     format!("regents-cloak/chat/v1/{chat}/{id}").into_bytes()
 }
 
+/// Reads unsealed JSON, or `None` when it could not be unsealed or read.
+fn opened<T: DeserializeOwned>(plain: Option<Vec<u8>>) -> Option<T> {
+    serde_json::from_slice(&plain?).ok()
+}
+
 /// Newest chat first, each chat's messages in the order they were saved.
+/// `unseal` gives the plain bytes sealed for a chat and an id.
 fn read(
     db: &mut Connection,
-    unseal: impl Fn(&str, &str, &[u8]) -> Option<Value>,
+    unseal: impl Fn(&str, &str, &[u8]) -> Option<Vec<u8>>,
 ) -> rusqlite::Result<SavedChats> {
     let tx = db.transaction()?;
     let saving = tx.query_row("SELECT EXISTS (SELECT 1 FROM chat_saving)", [], |row| {
         row.get(0)
     })?;
     let chats = tx
-        .prepare("SELECT id, created FROM chats ORDER BY created DESC, rowid DESC")?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(String, i64)>>>()?;
+        .prepare("SELECT id, created, continued_from FROM chats ORDER BY created DESC, rowid DESC")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(String, i64, Option<Vec<u8>>)>>>()?;
     let mut sealed =
         tx.prepare("SELECT id, sealed FROM chat_messages WHERE chat = ? ORDER BY rowid")?;
     let chats = chats
         .into_iter()
-        .map(|(id, created)| {
+        .map(|(id, created, link)| {
             let messages: Option<Vec<Value>> = sealed
                 .query_map([&id], |row| {
                     Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
                 })?
-                .map(|row| row.map(|(message, bytes)| unseal(&id, &message, &bytes)))
+                .map(|row| row.map(|(message, bytes)| opened(unseal(&id, &message, &bytes))))
                 .collect::<rusqlite::Result<_>>()?;
-            Ok(SavedChat {
-                unreadable: messages.is_none(),
-                messages: messages.unwrap_or_default(),
-                id,
-                created,
+            let continued_from = link.map_or(Some(None), |bytes| {
+                opened(unseal(&id, LINK, &bytes)).map(Some)
+            });
+            Ok(match messages.zip(continued_from) {
+                Some((messages, continued_from)) => SavedChat {
+                    id,
+                    created,
+                    messages,
+                    continued_from,
+                    unreadable: false,
+                },
+                None => SavedChat {
+                    id,
+                    created,
+                    messages: Vec::new(),
+                    continued_from: None,
+                    unreadable: true,
+                },
             })
         })
         .collect::<rusqlite::Result<_>>()?;
@@ -102,10 +137,16 @@ fn read(
 }
 
 /// Writes the chat only while saving is on, and says whether it did.
-fn create(db: &Connection, id: &str, created: i64) -> rusqlite::Result<bool> {
+fn create(
+    db: &Connection,
+    id: &str,
+    created: i64,
+    sealed_link: Option<&[u8]>,
+) -> rusqlite::Result<bool> {
     let inserted = db.execute(
-        "INSERT INTO chats(id, created) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM chat_saving)",
-        params![id, created],
+        "INSERT INTO chats(id, created, continued_from)
+         SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM chat_saving)",
+        params![id, created, sealed_link],
     )?;
     Ok(inserted == 1)
 }
@@ -143,8 +184,7 @@ pub async fn read_chats(runtime: State<'_, Arc<CloakRuntime>>) -> Result<SavedCh
     let store = SecretStore::new(&runtime.data_dir);
     let mut db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
     read(&mut db, |chat, id, sealed| {
-        let plain = store.unprotect(sealed, &entropy(chat, id)).ok()?;
-        serde_json::from_slice(&plain).ok()
+        store.unprotect(sealed, &entropy(chat, id)).ok()
     })
     .map_err(|e| e.to_string())
 }
@@ -154,9 +194,18 @@ pub async fn create_chat(
     runtime: State<'_, Arc<CloakRuntime>>,
     id: String,
     created: i64,
+    continued_from: Option<ChatLink>,
 ) -> Result<bool> {
+    let sealed_link = continued_from
+        .map(|link| {
+            let plain = serde_json::to_vec(&link).map_err(|e| e.to_string())?;
+            SecretStore::new(&runtime.data_dir)
+                .protect(&plain, &entropy(&id, LINK))
+                .map_err(|e| e.to_string())
+        })
+        .transpose()?;
     let db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
-    create(&db, &id, created).map_err(|e| e.to_string())
+    create(&db, &id, created, sealed_link.as_deref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -209,7 +258,7 @@ mod tests {
     #[test]
     fn a_message_for_a_deleted_chat_is_not_written() {
         let db = saving_db();
-        assert!(create(&db, "a", 1).unwrap());
+        assert!(create(&db, "a", 1, None).unwrap());
         delete(&db, "a").unwrap();
         insert_message(&db, "a", "late reply", b"sealed").unwrap();
         assert!(ids(&db, "SELECT id FROM chats").is_empty());
@@ -220,7 +269,7 @@ mod tests {
     fn deleting_a_chat_keeps_the_others() {
         let db = saving_db();
         for (chat, message) in [("a", "a1"), ("b", "b1"), ("c", "c1")] {
-            assert!(create(&db, chat, 1).unwrap());
+            assert!(create(&db, chat, 1, None).unwrap());
             insert_message(&db, chat, message, b"sealed").unwrap();
         }
         delete(&db, "b").unwrap();
@@ -234,12 +283,12 @@ mod tests {
     #[test]
     fn nothing_is_written_while_saving_is_off() {
         let mut db = saving_db();
-        assert!(create(&db, "a", 1).unwrap());
+        assert!(create(&db, "a", 1, None).unwrap());
         insert_message(&db, "a", "a1", b"sealed").unwrap();
         set_saving(&mut db, false).unwrap();
         assert!(ids(&db, "SELECT id FROM chats").is_empty());
         assert!(ids(&db, "SELECT id FROM chat_messages").is_empty());
-        assert!(!create(&db, "b", 2).unwrap());
+        assert!(!create(&db, "b", 2, None).unwrap());
         insert_message(&db, "b", "b1", b"sealed").unwrap();
         assert!(ids(&db, "SELECT id FROM chat_messages").is_empty());
     }

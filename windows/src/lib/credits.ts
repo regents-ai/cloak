@@ -3610,6 +3610,11 @@ export const RUST: CreditEntry[] = [
     "licence": "Apache-2.0 OR MIT"
   },
   {
+    "name": "tauri-plugin-single-instance",
+    "version": "2.4.5",
+    "licence": "Apache-2.0 OR MIT"
+  },
+  {
     "name": "tauri-plugin-updater",
     "version": "2.12.0",
     "licence": "Apache-2.0 OR MIT"

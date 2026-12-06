@@ -80,12 +80,20 @@ export interface ChatMessage {
   failure?: ChatFailure;
 }
 
+/** The local chat a cloud chat was continued from, as it was titled then. */
+export interface ChatLink {
+  id: string;
+  title: string;
+}
+
 /** A chat as saved on this PC. */
 export interface SavedChat {
   id: string;
   /** Milliseconds since the epoch. */
   created: number;
   messages: ChatMessage[];
+  /** Set on a cloud chat continued from a local chat. */
+  continuedFrom: ChatLink | null;
   /** Windows couldn’t open its messages, so it carries none and can only be deleted. */
   unreadable: boolean;
 }
@@ -131,23 +139,29 @@ export function chatTitle(chat: Chat): string {
   return first ? first.text.split(/\s+/).filter(Boolean).slice(0, 16).join(" ") : "New chat";
 }
 
+/** A new chat with nothing in it; a continued chat is listed even before its first message. */
 export function isEmptyChat(chat: Chat): boolean {
-  return !chat.unreadable && chat.messages.length === 0;
+  return !chat.unreadable && chat.messages.length === 0 && chat.continuedFrom === null;
+}
+
+function blankChat(continuedFrom: ChatLink | null): Chat {
+  return {
+    id: crypto.randomUUID(),
+    created: Date.now(),
+    messages: [],
+    continuedFrom,
+    unreadable: false,
+    stored: false,
+    memoryOnly: false,
+    pending: null,
+  };
 }
 
 /** Opens the empty chat, made if there is none. */
 function openEmpty(chats: Chats): Chats {
   const empty = chats.list.find(isEmptyChat);
   if (empty) return { ...chats, openId: empty.id };
-  const chat: Chat = {
-    id: crypto.randomUUID(),
-    created: Date.now(),
-    messages: [],
-    unreadable: false,
-    stored: false,
-    memoryOnly: false,
-    pending: null,
-  };
+  const chat = blankChat(null);
   return { ...chats, list: [chat, ...chats.list], openId: chat.id };
 }
 
@@ -222,7 +236,7 @@ export function useChatHistory() {
     const chat = find(chatId);
     if (!chat || chat.memoryOnly || !latest.current.saving) return false;
     if (chat.stored) return true;
-    const kept = await write(() => cloakIpc.createChat(chat.id, chat.created));
+    const kept = await write(() => cloakIpc.createChat(chat.id, chat.created, chat.continuedFrom));
     if (kept) updateChat(chatId, c => ({ ...c, stored: true }));
     return kept;
   }
@@ -268,6 +282,14 @@ export function useChatHistory() {
 
   function newChat() {
     if (!latest.current.busy) commit(openEmpty);
+  }
+
+  /** Opens a new chat continued from a local chat, and gives its id. */
+  function continueChat(from: ChatLink): string | null {
+    if (latest.current.busy) return null;
+    const chat = blankChat(from);
+    commit(s => ({ ...s, list: [chat, ...s.list], openId: chat.id }));
+    return chat.id;
   }
 
   function select(id: string) {
@@ -320,6 +342,7 @@ export function useChatHistory() {
     error,
     beginTurn,
     newChat,
+    continueChat,
     select,
     dismiss,
     remove,

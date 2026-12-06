@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "../lib/ipc";
 import { OutsideLink } from "./Feedback";
 
-export default function WindowsUpdates() {
+interface WindowsUpdatesProps {
+  /** Check now, as the tray's Check for Updates… asks; an update already found is kept. */
+  checkNow: boolean;
+  onCheckStarted: () => void;
+}
+
+export default function WindowsUpdates({ checkNow, onCheckStarted }: WindowsUpdatesProps) {
   const [version, setVersion] = useState("");
   const [available, setAvailable] = useState("");
   const [status, setStatus] = useState("");
@@ -56,6 +62,15 @@ export default function WindowsUpdates() {
       if (mounted.current) setBusy(false);
     }
   }
+
+  const startCheck = useEffectEvent(() => {
+    onCheckStarted();
+    if (!candidate.current) void checkOrInstall();
+  });
+
+  useEffect(() => {
+    if (checkNow) startCheck();
+  }, [checkNow]);
 
   return <section aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
     <h2 id="windows-updates-heading" className="text-[15px] font-semibold">Windows updates</h2>
