@@ -204,6 +204,18 @@ export interface ConnectedAppDto {
   createdAt: string;
 }
 
+/** A pinned app's private cloud, worked out as the tray menu's row for it (command 220). */
+export type PinnedAppCloud =
+  | { kind: "chooseProvider"; providers: DoorRoute[] }
+  | { kind: "switch"; enabled: boolean; canSwitch: boolean; detail: string };
+
+/** An app pinned to the tray, as the tray panel shows it (command 220). */
+export interface PinnedAppDto {
+  id: string;
+  name: string;
+  cloud: PinnedAppCloud;
+}
+
 /** One connected app's rules as its rules dialog saves them. */
 export interface AppRulesDto {
   /** Sent only when the dialog's switch was changed. */
