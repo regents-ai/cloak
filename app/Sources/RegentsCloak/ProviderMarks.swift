@@ -320,6 +320,7 @@ struct IntegrationCardSpec: Identifiable {
         case boundless
         case tempo
         case near
+        case surplus
         case venice
         case base
         case ethereum
@@ -440,6 +441,23 @@ struct IntegrationCardSpec: Identifiable {
         ]
     )
 
+    static let surplus = IntegrationCardSpec(
+        id: "surplus-base",
+        eyebrow: "PRIVATE CLOUD",
+        partners: [
+            Partner("surplus", name: "Surplus", mark: .surplus, url: "https://surplusintelligence.ai"),
+            Partner("base", name: "Base", mark: .base, url: "https://base.org"),
+        ],
+        note: "Order-book · Base USDC x402",
+        noteURL: URL(string: "https://surplusintelligence.ai/docs/marketplace/provider-verification"),
+        summary: "Order-book inference across 500+ models with Surplus model-integrity checks, paid per prompt via gasless Base USDC (x402) or your own Surplus API key. Cloak strips secrets/PII locally and hides your IP over Tor.",
+        pills: [
+            .init("Surplus Intelligence", "https://surplusintelligence.ai"),
+            .init("Verification Docs", "https://surplusintelligence.ai/docs/marketplace/provider-verification"),
+            .init("Base", "https://base.org"),
+        ]
+    )
+
     static let venice = IntegrationCardSpec(
         id: "venice-base",
         eyebrow: "PRIVATE CLOUD",
@@ -474,6 +492,7 @@ struct IntegrationCardSpec: Identifiable {
     static let privateCloudCards: [IntegrationCardSpec] = [
         .boundless,
         .near,
+        .surplus,
         .venice,
         .zkapi,
     ]
@@ -534,6 +553,10 @@ struct PartnerMarkGlyph: View {
                 BrandMark.near
                     .fill(.primary)
                     .frame(width: 16 * scale, height: 16 * scale)
+            case .surplus:
+                Image(systemName: "chart.line.downtrend.xyaxis")
+                    .font(.system(size: 15 * scale, weight: .semibold))
+                    .foregroundStyle(.primary)
             case .venice:
                 BrandMark.venice
                     .fill(.primary, style: FillStyle(eoFill: true))

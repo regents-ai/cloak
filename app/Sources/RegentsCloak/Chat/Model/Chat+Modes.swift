@@ -82,6 +82,7 @@ extension Chat {
             veniceMode.credit?.canSpend == true
         }
         let veniceReady = profile.allowsTokenInference && veniceFunded
+        let surplusReady = profile.allowsTokenInference && surplusMode.isReadyForSending
         let boundlessReady = profile.allowsTokenInference && wallet.presence.address != nil && !wallet.lacksFunds && wallet.look != nil
         let zkapiReady = profile.allowsZkAPI
             && (payer.state == .ready || payer.state == .settling)
@@ -89,6 +90,7 @@ extension Chat {
         return PrivateCloudAvailability(
             nearReady: nearReady,
             veniceReady: veniceReady,
+            surplusReady: surplusReady,
             boundlessReady: boundlessReady,
             zkapiReady: zkapiReady)
     }
@@ -115,6 +117,9 @@ extension Chat {
         case .venice:
             selectMode(.token)
             selectPayProvider(.venice)
+        case .surplus:
+            selectMode(.token)
+            selectPayProvider(.surplus)
         case .boundless:
             selectMode(.token)
             selectPayProvider(.boundless)
@@ -138,6 +143,9 @@ extension Chat {
         case .venice:
             selectMode(.token)
             selectPayProvider(.venice)
+        case .surplus:
+            selectMode(.token)
+            selectPayProvider(.surplus)
         case .boundless:
             selectMode(.token)
             selectPayProvider(.boundless)
@@ -154,12 +162,16 @@ extension Chat {
     /// the deposit closed. A V send with no deposit goes, and the payer
     /// answers it. The card hides this action while a request is under way.
     /// Whether Private Cloud currently routes to Venice (`settings.payProvider == .venice`).
-    /// Toggling between Venice and Boundless works both before the first message and mid-chat.
     func usesVenice(for conversation: Conversation?) -> Bool {
         settings.payProvider == .venice
     }
 
-    /// Switches the active Private Cloud provider (Venice ↔ Boundless) and
+    /// Whether Private Cloud currently routes to Surplus Intelligence (`settings.payProvider == .surplus`).
+    func usesSurplus(for conversation: Conversation?) -> Bool {
+        settings.payProvider == .surplus
+    }
+
+    /// Switches the active Private Cloud provider (Venice / Surplus / Boundless) and
     /// warms the newly selected provider's state when Cloak is running.
     func selectPayProvider(_ provider: PayProvider) {
         guard settings.payProvider != provider else { return }
@@ -174,6 +186,10 @@ extension Chat {
             case .venice:
                 if veniceMode.models == nil {
                     await veniceMode.refresh()
+                }
+            case .surplus:
+                if surplusMode.models == nil {
+                    await surplusMode.refresh()
                 }
             }
         }

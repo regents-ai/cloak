@@ -254,6 +254,21 @@ struct TitlebarModePill: View {
                                 }
                             }
                             if profile.allowsTokenInference {
+                                let surplusModelLabel = chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5"
+                                RoutePickerRow(
+                                    symbol: "chart.line.downtrend.xyaxis",
+                                    tint: Chat.Kind.token.tint,
+                                    title: "Surplus · \(surplusModelLabel)",
+                                    subtitle: "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402")\(chat.settings.tokenTor ? " · Tor" : "")",
+                                    selected: activeProvider == "Surplus"
+                                ) {
+                                    chat.agentOn = false
+                                    chat.selectMode(.token)
+                                    chat.selectPayProvider(.surplus)
+                                    chat.showingModelPicker = false
+                                }
+                            }
+                            if profile.allowsTokenInference {
                                 RoutePickerRow(
                                     symbol: "bolt.shield",
                                     tint: Chat.Kind.token.tint,

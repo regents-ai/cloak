@@ -296,6 +296,7 @@ struct SentCloudReceiptSheet: View {
     @State private var showAliasMap = false
     @State private var showIncludedMessages = false
     @State private var exportedStatus: String?
+    @State private var copiedMismatchReport = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -340,6 +341,57 @@ struct SentCloudReceiptSheet: View {
                                 InspectorKVRow(
                                     label: "Reply handling",
                                     value: "\(receipt.restoredPlaceholderCount) \(receipt.restoredPlaceholderCount == 1 ? "name" : "names") restored on this Mac")
+                            }
+                        }
+                    }
+
+                    if let sr = receipt.surplusReceipt {
+                        InspectorSectionCard(title: "Surplus Route & Integrity", symbol: "chart.line.downtrend.xyaxis") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                if let family = sr.providerFamily {
+                                    InspectorKVRow(label: "Provider family", value: family)
+                                }
+                                if let servedBy = sr.servedBy {
+                                    InspectorKVRow(label: "Served by", value: servedBy)
+                                }
+                                if let level = sr.privacyLevel {
+                                    InspectorKVRow(label: "Privacy level", value: level)
+                                }
+                                if let buyer = sr.buyerCostMicro {
+                                    let listSuffix = sr.listCostMicro.map { list -> String in
+                                        let pct = sr.savingsPercent.map { " (-\($0)%)" } ?? ""
+                                        return " vs \(Money.dollars(microUSD: list)) list\(pct)"
+                                    } ?? ""
+                                    InspectorKVRow(label: "Cost", value: "\(Money.dollars(microUSD: buyer))\(listSuffix)")
+                                }
+                                if let ms = sr.routingDecisionMs {
+                                    InspectorKVRow(label: "Route decision", value: "\(ms) ms")
+                                }
+                                if let attempts = sr.attempts {
+                                    InspectorKVRow(label: "Upstream attempts", value: "\(attempts)")
+                                }
+                                if let reqID = sr.requestID {
+                                    InspectorKVRow(label: "Request ID", value: reqID)
+                                }
+                                if let tx = sr.paymentTxHash {
+                                    InspectorKVRow(label: "Base x402 tx", value: tx)
+                                }
+                                Text("Surplus runs listing gates, spot checks, and tokenizer/divergence checks on sellers, but Cloak cannot cryptographically verify remote weights or enclaves.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 8) {
+                                    Button(copiedMismatchReport ? "Copied mismatch report" : "Copy mismatch report") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(sr.mismatchReportText(), forType: .string)
+                                        copiedMismatchReport = true
+                                    }
+                                    .controlSize(.small)
+                                    Text("Omits prompt text, API keys, and wallet secrets.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 2)
                             }
                         }
                     }
@@ -562,6 +614,7 @@ struct CloudContinuationSheet: View {
     enum Destination: String, CaseIterable, Identifiable {
         case near
         case venice
+        case surplus
         case boundless
         case zkapi
 
@@ -591,7 +644,11 @@ struct CloudContinuationSheet: View {
         let initial: Destination = if profile.allowsNear {
             .near
         } else if profile.allowsTokenInference {
-            chat.settings.payProvider == .venice ? .venice : .boundless
+            switch chat.settings.payProvider {
+            case .venice: .venice
+            case .surplus: .surplus
+            case .boundless: .boundless
+            }
         } else {
             .zkapi
         }
@@ -605,6 +662,7 @@ struct CloudContinuationSheet: View {
         if profile.allowsNear { list.append(.near) }
         if profile.allowsTokenInference {
             list.append(.venice)
+            list.append(.surplus)
             list.append(.boundless)
         }
         if profile.allowsZkAPI { list.append(.zkapi) }
@@ -624,6 +682,12 @@ struct CloudContinuationSheet: View {
                 "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
                 "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC wallet")",
                 "bolt.shield"
+            )
+        case .surplus:
+            return (
+                "Surplus · \(chat.surplusMode.effectiveChoice?.name ?? "Claude Sonnet 4.5")",
+                "Order-book · \(chat.settings.surplusPays == .key ? "Surplus API key" : "Base USDC x402 wallet")",
+                "chart.line.downtrend.xyaxis"
             )
         case .boundless:
             return (
@@ -757,6 +821,7 @@ struct CloudContinuationSheet: View {
                     let (mode, provider): (Chat.Kind, PayProvider?) = switch destination {
                     case .near: (.near, nil)
                     case .venice: (.token, .venice)
+                    case .surplus: (.token, .surplus)
                     case .boundless: (.token, .boundless)
                     case .zkapi: (.v, nil)
                     }

@@ -161,6 +161,44 @@ extension Chat {
                 dispatchVeniceSend(turn, in: id, wire: shielded.wire, restoreMap: shielded.map)
                 return
             }
+            if settings.payProvider == .surplus {
+                let chatConfig = conversation.surplus ?? surplusMode.newChat
+                if conversation.surplus == nil {
+                    conversation.surplus = chatConfig
+                }
+                if let prior = conversation.lastTokenProvider, prior != PayProvider.surplus.rawValue {
+                    identities[id] = Self.newIdentity()
+                }
+                conversation.tokenProvider = PayProvider.surplus.rawValue
+                update(conversation)
+                press(turn, at: index, in: &conversation)
+                guard let shielded = protectCloudSend(turn, in: conversation, allowDegradedNeural: allowDegradedNeural, precomputed: precomputed) else {
+                    sending[turn] = nil
+                    return
+                }
+                recordSentReceipt(for: turn, prepared: shielded.prepared)
+                let wireConversation = shielded.wire
+                let restoreMap = shielded.map
+                let identity = identity(of: id)
+                sendTasks[turn] = Task { [weak self] in
+                    guard let self else { return }
+                    defer { self.sendTasks[turn] = nil }
+                    do throws(SurplusStop) {
+                        let answer = try await self.surplusMode.send(
+                            turn, in: wireConversation, chat: chatConfig, identity: identity)
+                        let tokens: Tokens? =
+                            if let i = answer.promptTokens, let o = answer.answerTokens {
+                                Tokens(input: i, output: o)
+                            } else { nil }
+                        let restored = self.restoreAnswer(answer.text, turn: turn, using: restoreMap)
+                        self.sentCloudReceipts[turn]?.surplusReceipt = answer.receipt
+                        self.finish(turn, in: id, .success(restored), tokens: tokens, surplusReceipt: answer.receipt)
+                    } catch {
+                        self.finish(turn, in: id, .failure(.surplus(error)))
+                    }
+                }
+                return
+            }
             guard let deposits = wallet.deposits else { return }
             if let prior = conversation.lastTokenProvider, prior != PayProvider.boundless.rawValue {
                 identities[id] = Self.newIdentity()
@@ -323,7 +361,8 @@ extension Chat {
         _ result: Result<String, SendStop.Reason>,
         tokens: Tokens? = nil,
         nearSignature: NearResponseSignature? = nil,
-        cloudUsage: CloudUsageReceipt? = nil
+        cloudUsage: CloudUsageReceipt? = nil,
+        surplusReceipt: SurplusTurnReceipt? = nil
     ) {
         if case .failure(let reason) = result {
             logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .private)")
@@ -337,7 +376,7 @@ extension Chat {
                 sendStops[turn] = SendStop(reason: reason)
             }
         }
-        sent(turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature, cloudUsage: cloudUsage)
+        sent(turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature, cloudUsage: cloudUsage, surplusReceipt: surplusReceipt)
     }
 
     /// Rotates a conversation's Tor SOCKS identity after a Tor drop, timeout, or
@@ -345,6 +384,8 @@ extension Chat {
     private static func shouldRotateTorIdentity(for reason: SendStop.Reason) -> Bool {
         switch reason {
         case .venice(let stop):
+            [.unreachable, .failed, .torExitBlocked].contains(stop.kind)
+        case .surplus(let stop):
             [.unreachable, .failed, .torExitBlocked].contains(stop.kind)
         case .tempo(let stop):
             [.torDown, .torExitBlocked, .failed].contains(stop.code)
@@ -376,7 +417,8 @@ extension Chat {
         answer: String?,
         tokens: Tokens?,
         nearSignature: NearResponseSignature? = nil,
-        cloudUsage: CloudUsageReceipt? = nil
+        cloudUsage: CloudUsageReceipt? = nil,
+        surplusReceipt: SurplusTurnReceipt? = nil
     ) {
         if let presses = sending[turn]?.presses, presses > 1 { sending[turn]?.presses -= 1 } else { sending[turn] = nil }
         guard let answer, var conversation = conversations.first(where: { $0.id == id }),
@@ -387,6 +429,9 @@ extension Chat {
         conversation.turns[index].nearSignature = nearSignature
         conversation.turns[index].cloudUsage = cloudUsage
         conversation.turns[index].answeredAt = .now
+        if let surplusReceipt {
+            conversation.turns[index].surplusReceipt = surplusReceipt
+        }
         update(conversation)
         answerArrived(turn, in: id)
         if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(answer) {

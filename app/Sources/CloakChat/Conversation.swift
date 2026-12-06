@@ -21,9 +21,12 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
     /// Set once its first message went to Venice inside Pay-Per-Prompt: its
     /// model, tier and way to pay, never changed after. Absent otherwise.
     public var venice: VeniceChat?
-    /// The Token Inference provider (`"venice"` or `"boundless"`) that last
+    /// Set once its first message went to Surplus Intelligence inside Private Cloud:
+    /// its model, privacy level, ZDR/trusted rules, routing objective, and payment route.
+    public var surplus: SurplusChat?
+    /// The Token Inference provider (`"venice"`, `"boundless"`, or `"surplus"`) that last
     /// received a turn in this conversation. Absent on legacy conversations
-    /// (inferred from `isVenice` when answered turns exist).
+    /// (inferred from `isVenice`/`isSurplus` when answered turns exist).
     public var tokenProvider: String?
     /// True once its first message went to NEAR (NEAR Private AI); absent
     /// otherwise. Every later message goes to NEAR too.
@@ -80,12 +83,18 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
         venice != nil
     }
 
-    /// The Token Inference provider (`"venice"` or `"boundless"`) that last
+    /// A Token Inference conversation whose first message went to Surplus Intelligence.
+    public var isSurplus: Bool {
+        surplus != nil
+    }
+
+    /// The Token Inference provider (`"venice"`, `"boundless"`, or `"surplus"`) that last
     /// sent answered turns in this conversation, or `nil` when the thread has
     /// no answered Token Inference history yet.
     public var lastTokenProvider: String? {
         guard isToken, !isAgent, turns.contains(where: { $0.answer != nil }) else { return nil }
         if let tokenProvider, !tokenProvider.isEmpty { return tokenProvider }
+        if isSurplus { return "surplus" }
         return isVenice ? "venice" : "boundless"
     }
 
@@ -274,6 +283,9 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     /// for this turn (`provider_tee` or `gateway`). Nil for non-NEAR turns or
     /// legacy saved turns.
     public var nearSignature: NearResponseSignature?
+    /// Route, privacy-level, cost/savings, and settlement metadata returned by
+    /// Surplus Intelligence for this turn. Nil for non-Surplus turns.
+    public var surplusReceipt: SurplusTurnReceipt?
     /// Local files explicitly attached to this Local Mode turn (metadata only,
     /// kept so the message card shows what was attached).
     public var attachments: [AttachedFile]?
@@ -287,8 +299,8 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
 
     public init(
         id: UUID = UUID(), original: String, reworded: String?, answer: String? = nil, thinking: String? = nil,
-        steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, attachments: [AttachedFile]? = nil,
-        cloudUsage: CloudUsageReceipt? = nil, answeredAt: Date? = nil
+        steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, surplusReceipt: SurplusTurnReceipt? = nil,
+        attachments: [AttachedFile]? = nil, cloudUsage: CloudUsageReceipt? = nil, answeredAt: Date? = nil
     ) {
         self.id = id
         self.original = original
@@ -297,6 +309,7 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
         self.thinking = thinking
         self.steps = steps
         self.nearSignature = nearSignature
+        self.surplusReceipt = surplusReceipt
         self.attachments = attachments
         self.cloudUsage = cloudUsage
         self.answeredAt = answeredAt

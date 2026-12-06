@@ -1,0 +1,4 @@
+{"state":{"profile":"privateCloud","requireZdr":false,"zdrAvailable":false,"permit2Allowance":0,"turnCap":2,"uncertainPending":false,"activeScheme":"none"}}
+{"action":"ApprovePermit2","state":{"permit2Allowance":2}}
+{"action":"SignAndSend","state":{"activeScheme":"upto","uncertainPending":true,"downgradedZdr":false,"doubleSignedNonce":false,"exceededCap":false}}
+{"action":"ResolvePayment","state":{"activeScheme":"none","uncertainPending":false}}

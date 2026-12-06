@@ -57,7 +57,7 @@ struct AgentsView: View {
             switch route {
             case .local: return true
             case .near: return !settings.nearTor
-            case .venice: return !settings.tokenTor
+            case .venice, .surplus: return !settings.tokenTor
             case .tempo, .zkapi: return false
             }
         }

@@ -1,0 +1,3 @@
+{"state":{"profile":"privateCloud","requireZdr":false,"zdrAvailable":false,"permit2Allowance":0,"turnCap":2,"uncertainPending":false,"activeScheme":"none"}}
+{"action":"ToggleRequireZdr","state":{"requireZdr":true}}
+{"action":"SignAndSend","state":{"activeScheme":"exact","uncertainPending":true,"downgradedZdr":true}}

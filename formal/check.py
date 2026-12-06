@@ -48,6 +48,10 @@ MODEL_CHECKS = [
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafeWrapper", 12, "invariant", "WrapperReadOnlyPreserved"),
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafePaydisk", 12, "invariant", "PayDiskIsolatedFromSandbox"),
     ("GuestFilesystemIsolation", "GuestFilesystemUnsafeSymlink", 12, "invariant", "NoSymlinkEscapeToProtectedPath"),
+    ("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy", 0, "ok", None),
+    ("SurplusPaymentAndPrivacy", "SurplusUnsafeZdrDowngrade", 12, "invariant", "NoZdrSilentDowngrade"),
+    ("SurplusPaymentAndPrivacy", "SurplusUnsafeDoubleNonce", 12, "invariant", "NoDoubleSignWhileUncertain"),
+    ("SurplusPaymentAndPrivacy", "SurplusUnsafeSpendCap", 12, "invariant", "NeverExceedsTurnSpendCap"),
 ]
 
 CONFORM_CHECKS = [
@@ -81,6 +85,9 @@ CONFORM_CHECKS = [
         12,
         "NoSymlinkEscapeToProtectedPath",
     ),
+    ("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy", "surplus-payment-valid.jsonl", 0, None),
+    ("SurplusPaymentAndPrivacy", "SurplusPaymentAndPrivacy", "surplus-zdr-downgrade-bug.jsonl", 20, None),
+    ("SurplusPaymentAndPrivacy", "SurplusUnsafeZdrDowngrade", "surplus-zdr-downgrade-bug.jsonl", 12, "NoZdrSilentDowngrade"),
 ]
 
 POLICY_BOUNDARY = "cloak-guest-boundary.yaml"

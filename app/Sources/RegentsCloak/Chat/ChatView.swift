@@ -220,7 +220,7 @@ private struct Detail: View {
                 onDismiss: { chat.requestedWalletTab = nil }
             ) {
                 WalletView(
-                    wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
+                    wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
                     nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: chat.selected?.tokens,
                     conversations: chat.conversations,
                     spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],

@@ -32,11 +32,12 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use alloy::network::EthereumWallet;
 use alloy::primitives::{address, Address, Bytes, TxKind, B256, U256};
 use alloy::providers::{Provider, ProviderBuilder, RootProvider};
 use alloy::rpc::client::ClientBuilder;
 use alloy::signers::local::PrivateKeySigner;
-use alloy::signers::SignerSync;
+use alloy::signers::{Signer, SignerSync};
 use alloy::sol_types::{Eip712Domain, SolStruct};
 use mpp::client::channel_ops::{
     encode_precompile_request_close_call, encode_precompile_withdraw_call,
@@ -110,12 +111,34 @@ const VENICE_HEADERS: [&str; 4] = [
     "payment-signature",
     "content-type",
 ];
+/// The only header names a Surplus Intelligence request carries: buyer API key,
+/// x402 payment signature, routing/privacy controls, and body content type.
+const SURPLUS_HEADERS: [&str; 9] = [
+    "authorization",
+    "content-type",
+    "accept",
+    "payment-signature",
+    "x-si-require",
+    "x-si-route-objective",
+    "x-si-route-tolerance-pct",
+    "x-si-support-hint",
+    "x-min-discount",
+];
 /// The start of every message `venice_sign` signs: Venice's sign-in.
 const VENICE_SIGN_IN: &str = "api.venice.ai wants you to sign in with your Ethereum account:\n";
 /// USDC on Base, the one token `venice_typed` signs for and `venice_funds`
 /// reads.
 const BASE_USDC: Address = address!("833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
 const BASE_CHAIN: u64 = 8453;
+/// Canonical Uniswap Permit2 contract deployed via CREATE2 on Base Mainnet.
+const PERMIT2_ADDRESS: Address = address!("000000000022D473030F116dDEE9F6B43aC78BA3");
+/// Canonical x402 v2 `x402UptoPermit2Proxy` contract on Base Mainnet.
+const X402_UPTO_PERMIT2_PROXY: Address = address!("4020A4f3b7b90ccA423B9fabCc0CE57C6C240002");
+/// Hard upper bound ($1,000,000 USDC) on a single explicit Permit2 approval.
+const SURPLUS_PERMIT2_MAX_APPROVAL_MICROS: u128 = 1_000_000_000_000;
+/// Minimum Base ETH balance (0.00001 ETH = 10^13 wei) required before broadcasting
+/// a one-time Base USDC `approve(Permit2)` transaction.
+const BASE_PERMIT2_MIN_GAS_WEI: u128 = 10_000_000_000_000;
 /// Tor-accessible Tempo Mainnet JSON-RPC endpoint (chain 4217).
 /// Tempo's default `rpc.tempo.xyz` sits behind Cloudflare and returns HTTP 403
 /// on Tor exit nodes, preventing balance reads and channel opens over Tor.
@@ -133,13 +156,15 @@ const BASE_RPC_FALLBACKS: [&str; 4] = [
 ];
 
 /// Where the sender's requests go: the provider's MPP root, the Tempo
-/// network's RPC, Venice's API origin, Base's RPC and an optional Tor SOCKS5
-/// port (`Some` in the Linux guest, `None` for direct host mode on macOS).
+/// network's RPC, Venice's API origin, Surplus Intelligence's API origin,
+/// Base's RPC and an optional Tor SOCKS5 port (`Some` in the Linux guest,
+/// `None` for direct host mode on macOS).
 #[derive(Clone)]
 pub struct Network {
     pub provider: String,
     pub rpc: String,
     pub venice: String,
+    pub surplus: String,
     pub base: String,
     pub tor: Option<SocketAddr>,
 }
@@ -150,6 +175,7 @@ impl Network {
             provider: "https://api.inference.boundless.network/mpp".into(),
             rpc: TEMPO_RPC_URL.into(),
             venice: "https://api.venice.ai".into(),
+            surplus: "https://api.surplusintelligence.ai".into(),
             base: BASE_RPC_URL.into(),
             tor: Some(SocketAddr::from(([127, 0, 0, 1], 9050))),
         }
@@ -162,6 +188,7 @@ impl Network {
             provider: "https://api.inference.boundless.network/mpp".into(),
             rpc: TEMPO_RPC_URL.into(),
             venice: "https://api.venice.ai".into(),
+            surplus: "https://api.surplusintelligence.ai".into(),
             base: BASE_RPC_URL.into(),
             tor: None,
         }
@@ -318,6 +345,28 @@ pub enum Request {
     VeniceFunds {
         address: Address,
     },
+    /// One streaming request to Surplus Intelligence's API, sent over Tor as
+    /// `identity` (or direct HTTPS in host mode).
+    Surplus(Surplus),
+    /// Base USDC balance, Permit2 allowance, and native Base ETH gas readiness
+    /// for Surplus Intelligence x402 `upto` exact-usage billing.
+    SurplusPermit2Status {
+        address: Address,
+    },
+    /// Broadcasts an explicit bounded `BASE_USDC.approve(PERMIT2_ADDRESS, amount)`
+    /// on Base Mainnet (chain 8453) to enable (or revoke when `amount == 0`)
+    /// Surplus x402 `upto` exact-usage billing.
+    SurplusPermit2Approve {
+        key: B256,
+        amount: Amount,
+    },
+    /// Signs an x402 v2 `upto` Permit2 `PermitWitnessTransferFrom` EIP-712
+    /// authorization strictly pinned to Permit2 + Base USDC + `x402UptoPermit2Proxy`.
+    /// No network.
+    SurplusPermit2Typed {
+        key: B256,
+        typed: String,
+    },
     /// Live Arc Mainnet (chainID 5042) balances, Circle Gateway unified balances,
     /// and Circle CCTP V2 Arc → Base fee quote.
     ArcStatus {
@@ -459,6 +508,10 @@ impl Request {
             Self::VeniceSign { .. } => "venice_sign",
             Self::VeniceTyped { .. } => "venice_typed",
             Self::VeniceFunds { .. } => "venice_funds",
+            Self::Surplus(_) => "surplus",
+            Self::SurplusPermit2Status { .. } => "surplus_permit2_status",
+            Self::SurplusPermit2Approve { .. } => "surplus_permit2_approve",
+            Self::SurplusPermit2Typed { .. } => "surplus_permit2_typed",
             Self::ArcStatus { .. } => "arc_status",
             Self::ArcTransfer { .. } => "arc_transfer",
             Self::CircleCctpBurn { .. } => "circle_cctp_burn",
@@ -489,6 +542,19 @@ pub struct Venice {
     body: Option<String>,
 }
 
+/// One request to Surplus Intelligence's API (`https://api.surplusintelligence.ai`),
+/// sent through Tor as the conversation's identity. Its answer streams: `L`, `P`
+/// frames, then `A`.
+#[derive(Deserialize)]
+pub struct Surplus {
+    identity: String,
+    method: VeniceMethod,
+    url: String,
+    headers: BTreeMap<String, String>,
+    /// JSON text, as the Mac built it.
+    body: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 enum VeniceMethod {
@@ -509,10 +575,60 @@ alloy::sol! {
         bytes32 nonce;
     }
 
+    /// x402 v2 `upto` Permit2 `TokenPermissions` struct.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct TokenPermissions {
+        address token;
+        uint256 amount;
+    }
+
+    /// x402 v2 `upto` Permit2 `Witness` struct binding recipient + facilitator + validAfter.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Witness {
+        address to;
+        address facilitator;
+        uint256 validAfter;
+    }
+
+    /// x402 v2 `upto` Permit2 `PermitWitnessTransferFrom` root message.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PermitWitnessTransferFrom {
+        TokenPermissions permitted;
+        address spender;
+        uint256 nonce;
+        uint256 deadline;
+        Witness witness;
+    }
+
     #[sol(rpc)]
     interface IERC20 {
         function balanceOf(address owner) external view returns (uint256);
+        function allowance(address owner, address spender) external view returns (uint256);
+        function approve(address spender, uint256 value) external returns (bool);
     }
+}
+
+/// What `surplus_permit2_typed` takes: a PermitWitnessTransferFrom in Uniswap
+/// Permit2's domain on Base (no `version` field), spending Base USDC through
+/// `x402UptoPermit2Proxy` alone.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Permit2Typed {
+    types: Value,
+    primary_type: String,
+    domain: Permit2Domain,
+    message: PermitWitnessTransferFrom,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Permit2Domain {
+    name: String,
+    chain_id: u64,
+    verifying_contract: Address,
 }
 
 /// What `venice_typed` takes: a TransferWithAuthorization in USDC's domain
@@ -895,6 +1011,26 @@ async fn run<S: Read + Write + std::marker::Send + 'static>(
         } => close(network, key, deposit, &model, frames).await,
         Request::Withdraw { key, deposit } => withdraw(network, key, deposit).await,
         Request::Venice(venice) => venice.run(network, frames).await,
+        Request::Surplus(surplus) => surplus.run(network, frames).await,
+        Request::SurplusPermit2Status { address } => surplus_permit2_status(network, address).await,
+        Request::SurplusPermit2Approve { key, amount } => {
+            surplus_permit2_approve(network, key, amount).await
+        }
+        Request::SurplusPermit2Typed { key, typed } => {
+            let typed = serde_json::from_str::<Permit2Typed>(&typed)
+                .ok()
+                .filter(Permit2Typed::is_surplus_permit2_upto_on_base)
+                .ok_or_else(|| {
+                    Stop::failed(
+                        "the typed data is not a Surplus x402 upto Permit2 USDC authorization on Base",
+                    )
+                })?;
+            let hash = typed.message.eip712_signing_hash(&permit2_on_base());
+            let signature = signer(key)?
+                .sign_hash_sync(&hash)
+                .map_err(|e| Stop::failed(e.to_string()))?;
+            Ok(json!({ "signature": format!("0x{}", hex(&signature.as_bytes())) }))
+        }
         Request::VeniceSign { key, message } => {
             if !message.starts_with(VENICE_SIGN_IN) {
                 return Err(Stop::failed("the message is not a Venice sign-in"));
@@ -1096,6 +1232,179 @@ impl Typed {
     }
 }
 
+/// Canonical Uniswap Permit2 EIP-712 domain on Base (chain 8453; intentionally has NO `version`).
+fn permit2_on_base() -> Eip712Domain {
+    Eip712Domain::new(
+        Some("Permit2".into()),
+        None,
+        Some(U256::from(BASE_CHAIN)),
+        Some(PERMIT2_ADDRESS),
+        None,
+    )
+}
+
+impl Permit2Typed {
+    fn is_surplus_permit2_upto_on_base(&self) -> bool {
+        self.primary_type == "PermitWitnessTransferFrom"
+            && self.domain
+                == Permit2Domain {
+                    name: "Permit2".into(),
+                    chain_id: BASE_CHAIN,
+                    verifying_contract: PERMIT2_ADDRESS,
+                }
+            && self.types
+                == json!({
+                    "EIP712Domain": [
+                        { "name": "name", "type": "string" },
+                        { "name": "chainId", "type": "uint256" },
+                        { "name": "verifyingContract", "type": "address" },
+                    ],
+                    "PermitWitnessTransferFrom": [
+                        { "name": "permitted", "type": "TokenPermissions" },
+                        { "name": "spender", "type": "address" },
+                        { "name": "nonce", "type": "uint256" },
+                        { "name": "deadline", "type": "uint256" },
+                        { "name": "witness", "type": "Witness" },
+                    ],
+                    "TokenPermissions": [
+                        { "name": "token", "type": "address" },
+                        { "name": "amount", "type": "uint256" },
+                    ],
+                    "Witness": [
+                        { "name": "to", "type": "address" },
+                        { "name": "facilitator", "type": "address" },
+                        { "name": "validAfter", "type": "uint256" },
+                    ],
+                })
+            && self.message.permitted.token == BASE_USDC
+            && !self.message.permitted.amount.is_zero()
+            && self.message.spender == X402_UPTO_PERMIT2_PROXY
+            && !self.message.witness.to.is_zero()
+            && !self.message.witness.facilitator.is_zero()
+            && self.message.deadline > self.message.witness.validAfter
+    }
+}
+
+/// Reads Base USDC balance, Base USDC Permit2 allowance, and Base native ETH gas balance
+/// over Tor (with fallback Base RPCs).
+async fn surplus_permit2_status(network: &Network, address: Address) -> Result<Value, Stop> {
+    let urls: Vec<&str> = if network.base == BASE_RPC_URL {
+        BASE_RPC_FALLBACKS.to_vec()
+    } else {
+        vec![network.base.as_str()]
+    };
+    let mut last_err = None;
+    for raw_url in urls {
+        let url = raw_url
+            .parse()
+            .map_err(|e| Stop::failed(format!("Base RPC address: {e}")))?;
+        let base: RootProvider = ProviderBuilder::default().connect_client(
+            ClientBuilder::default().http_with_client(network.rpc_client(&fresh())?, url),
+        );
+        let usdc = IERC20::new(BASE_USDC, &base);
+        let balance_res = usdc.balanceOf(address).call().await;
+        let allowance_res = usdc.allowance(address, PERMIT2_ADDRESS).call().await;
+        let eth_res = base.get_balance(address).await;
+        match (balance_res, allowance_res, eth_res) {
+            (Ok(balance), Ok(allowance), Ok(eth_wei)) => {
+                let usdc_units = u128::try_from(balance)
+                    .map_err(|_| Stop::failed("Base USDC balance exceeds u128"))?;
+                // Clamp huge (e.g. uint256::MAX) third-party allowances safely to u128::MAX.
+                let allowance_units = u128::try_from(allowance).unwrap_or(u128::MAX);
+                let has_min_gas = eth_wei >= U256::from(BASE_PERMIT2_MIN_GAS_WEI);
+                return Ok(json!({
+                    "usdcBalance": Amount(usdc_units),
+                    "permit2Allowance": Amount(allowance_units),
+                    "ethBalanceWei": eth_wei.to_string(),
+                    "hasMinimumGas": has_min_gas,
+                }));
+            }
+            (Err(e), _, _) | (_, Err(e), _) => last_err = Some(Stop::from(e)),
+            (_, _, Err(e)) => last_err = Some(Stop::failed(format!("Base ETH balance read: {e}"))),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
+}
+
+/// Broadcasts an explicit bounded `BASE_USDC.approve(PERMIT2_ADDRESS, amount)` on Base (8453).
+/// Requires a small amount of native Base ETH for gas; fails closed if gas is insufficient.
+async fn surplus_permit2_approve(
+    network: &Network,
+    key: B256,
+    amount: Amount,
+) -> Result<Value, Stop> {
+    if amount.0 > SURPLUS_PERMIT2_MAX_APPROVAL_MICROS {
+        return Err(Stop::failed(
+            "Permit2 approval amount exceeds safety ceiling ($1,000,000 USDC)",
+        ));
+    }
+    let urls: Vec<&str> = if network.base == BASE_RPC_URL {
+        BASE_RPC_FALLBACKS.to_vec()
+    } else {
+        vec![network.base.as_str()]
+    };
+    let pk_signer = signer(key)?.with_chain_id(Some(BASE_CHAIN));
+    let owner = pk_signer.address();
+    let wallet = EthereumWallet::from(pk_signer);
+
+    let mut last_err = None;
+    for raw_url in urls {
+        let url = raw_url
+            .parse()
+            .map_err(|e| Stop::failed(format!("Base RPC address: {e}")))?;
+        let provider = ProviderBuilder::new()
+            .wallet(wallet.clone())
+            .connect_client(
+                ClientBuilder::default().http_with_client(network.client(&fresh())?, url),
+            );
+        let chain_id = match provider.get_chain_id().await {
+            Ok(id) => id,
+            Err(e) => {
+                last_err = Some(Stop::failed(format!("Base RPC chainId: {e}")));
+                continue;
+            }
+        };
+        if chain_id != BASE_CHAIN {
+            return Err(Stop::failed(format!(
+                "Base RPC reported wrong chainId {chain_id} (expected {BASE_CHAIN})"
+            )));
+        }
+        let eth_wei = match provider.get_balance(owner).await {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = Some(Stop::failed(format!("Base ETH balance check: {e}")));
+                continue;
+            }
+        };
+        if eth_wei < U256::from(BASE_PERMIT2_MIN_GAS_WEI) {
+            return Err(Stop::failed(
+                "Add at least 0.00001 ETH on Base to this wallet to pay one-time Permit2 approval gas",
+            ));
+        }
+        let usdc = IERC20::new(BASE_USDC, &provider);
+        let pending = usdc
+            .approve(PERMIT2_ADDRESS, U256::from(amount.0))
+            .send()
+            .await
+            .map_err(|e| Stop::failed(format!("Base USDC Permit2 approve send: {e}")))?;
+        let tx_hash = *pending.tx_hash();
+        let receipt = pending
+            .get_receipt()
+            .await
+            .map_err(|e| Stop::failed(format!("Base USDC Permit2 approve receipt: {e}")))?;
+        if !receipt.status() {
+            return Err(Stop::failed(format!(
+                "Base USDC Permit2 approve reverted on-chain ({tx_hash:#x})"
+            )));
+        }
+        return Ok(json!({
+            "txHash": format!("{tx_hash:#x}"),
+            "approvedAmount": amount,
+        }));
+    }
+    Err(last_err.unwrap_or_else(|| Stop::failed("Base RPC unavailable")))
+}
+
 /// The address's USDC on Base, read through Tor on an identity of its own.
 /// When using the default live Base RPC, falls back across Tor-accessible Base
 /// endpoints if an exit node or provider rejects the request.
@@ -1171,6 +1480,146 @@ impl Venice {
     /// Sends the request and hands on Venice's answer as it comes: its
     /// status and headers, then its body. A frame the host does not take
     /// means it has gone: the answer is dropped, which closes its Tor stream.
+    async fn run<S: Read + Write>(
+        self,
+        network: &Network,
+        frames: Arc<Mutex<Frames<S>>>,
+    ) -> Result<Value, Stop> {
+        let request = self.request(network)?;
+        let mut response = network
+            .client(&self.identity)?
+            .execute(request)
+            .await
+            .map_err(Stop::venice)?;
+        let mut headers = BTreeMap::<String, String>::new();
+        for (name, value) in response.headers() {
+            let value = String::from_utf8_lossy(value.as_bytes());
+            headers
+                .entry(name.as_str().to_owned())
+                .and_modify(|joined| *joined = format!("{joined}, {value}"))
+                .or_insert_with(|| value.into_owned());
+        }
+        let head = json!({ "status": response.status().as_u16(), "headers": headers });
+        hand_on(&frames, HEAD, head.to_string().as_bytes())?;
+        while let Some(chunk) = response.chunk().await.map_err(Stop::venice)? {
+            for piece in chunk.chunks(MAX_FRAME) {
+                hand_on(&frames, PIECE, piece)?;
+            }
+        }
+        Ok(json!({}))
+    }
+}
+
+fn is_allowed_surplus_path(raw_url: &str, path: &str) -> bool {
+    let lower = raw_url.to_ascii_lowercase();
+    if lower.contains("..") || lower.contains("%2e") || lower.contains("%2f") || lower.contains('\\') {
+        return false;
+    }
+    if matches!(
+        path,
+        "/v1/models"
+            | "/v1/prices"
+            | "/v1/chat/completions"
+            | "/v1/buyer/me"
+            | "/v1/buyer/preferences"
+            | "/api/providers"
+            | "/api/markets"
+            | "/zdr/v1/chat/completions"
+    ) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/v1/requests/") {
+        return !rest.is_empty()
+            && !rest.contains('/')
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    }
+    if let Some(rest) = path.strip_prefix("/api/markets/") {
+        return !rest.is_empty()
+            && !rest.contains('/')
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
+    }
+    // Optional minimum-discount / ZDR prefixes on chat completions:
+    // /min{1..99}/v1/chat/completions, /zdr/min{1..99}/v1/chat/completions,
+    // /min{1..99}/zdr/v1/chat/completions.
+    if let Some(prefix) = path.strip_suffix("/v1/chat/completions") {
+        let segments: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() || segments.len() > 2 {
+            return false;
+        }
+        let mut saw_zdr = false;
+        let mut saw_min = false;
+        for seg in segments {
+            if seg == "zdr" {
+                if saw_zdr {
+                    return false;
+                }
+                saw_zdr = true;
+            } else if let Some(digits) = seg.strip_prefix("min") {
+                if saw_min || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                let Ok(pct) = digits.parse::<u8>() else {
+                    return false;
+                };
+                if !(1..=99).contains(&pct) {
+                    return false;
+                }
+                saw_min = true;
+            } else {
+                return false;
+            }
+        }
+        return saw_zdr || saw_min;
+    }
+    false
+}
+
+impl Surplus {
+    /// Strict request validation for Surplus Intelligence's API: exact origin
+    /// (`https://api.surplusintelligence.ai`), no userinfo, allowlisted path,
+    /// and allowlisted headers only. Nothing leaves the guest on failure.
+    fn request(&self, network: &Network) -> Result<reqwest::Request, Stop> {
+        if !is_identity(&self.identity) {
+            return Err(Stop::failed(
+                "the conversation's identity is not 32 bytes of hex",
+            ));
+        }
+        let surplus = reqwest::Url::parse(&network.surplus)
+            .map_err(|e| Stop::failed(format!("Surplus's origin: {e}")))?;
+        let url = reqwest::Url::parse(&self.url)
+            .ok()
+            .filter(|url| {
+                url.origin() == surplus.origin()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && is_allowed_surplus_path(&self.url, url.path())
+            })
+            .ok_or_else(|| Stop::failed("the address is not Surplus Intelligence's API"))?;
+        let mut headers = HeaderMap::new();
+        for (name, value) in &self.headers {
+            let name = SURPLUS_HEADERS
+                .into_iter()
+                .find(|allowed| allowed == name)
+                .ok_or_else(|| Stop::failed("a header name Surplus requests do not carry"))?;
+            let mut value = HeaderValue::from_str(value)
+                .map_err(|_| Stop::failed(format!("the {name} header does not read")))?;
+            value.set_sensitive(true);
+            headers.insert(HeaderName::from_static(name), value);
+        }
+        let method = match self.method {
+            VeniceMethod::Get => reqwest::Method::GET,
+            VeniceMethod::Post => reqwest::Method::POST,
+        };
+        let mut request = reqwest::Request::new(method, url);
+        *request.headers_mut() = headers;
+        *request.body_mut() = self.body.clone().map(Into::into);
+        Ok(request)
+    }
+
     async fn run<S: Read + Write>(
         self,
         network: &Network,
@@ -1826,6 +2275,7 @@ mod tests {
             provider: format!("http://{addr}/mpp"),
             rpc: format!("http://{addr}/rpc"),
             venice: format!("http://{addr}/venice"),
+            surplus: format!("http://{addr}/surplus"),
             base: format!("http://{addr}/base"),
             tor: None,
         };
@@ -1857,5 +2307,103 @@ mod tests {
                 .any(|line| line.eq_ignore_ascii_case("user-agent: Cloak")),
             "User-Agent: Cloak must be sent when attribute_cloak is true: {enabled}"
         );
+    }
+
+    #[test]
+    fn permit2_domain_separator_and_witness_type_match_base_mainnet_and_x402_spec() {
+        use alloy::primitives::b256;
+        // Verified directly via eth_call Permit2.DOMAIN_SEPARATOR() on Base Mainnet (chain 8453)
+        // at 0x000000000022D473030F116dDEE9F6B43aC78BA3.
+        assert_eq!(
+            permit2_on_base().separator(),
+            b256!("3b6f35e4fce979ef8eac3bcdc8c3fc38fe7911bb0c69c8fe72bf1fd1a17e6f07")
+        );
+        assert_eq!(
+            PermitWitnessTransferFrom::eip712_encode_type(),
+            "PermitWitnessTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline,Witness witness)TokenPermissions(address token,uint256 amount)Witness(address to,address facilitator,uint256 validAfter)"
+        );
+    }
+
+    #[test]
+    fn permit2_typed_validation_enforces_strict_base_usdc_upto_proxy() {
+        let valid_json = json!({
+            "types": {
+                "EIP712Domain": [
+                    { "name": "name", "type": "string" },
+                    { "name": "chainId", "type": "uint256" },
+                    { "name": "verifyingContract", "type": "address" },
+                ],
+                "PermitWitnessTransferFrom": [
+                    { "name": "permitted", "type": "TokenPermissions" },
+                    { "name": "spender", "type": "address" },
+                    { "name": "nonce", "type": "uint256" },
+                    { "name": "deadline", "type": "uint256" },
+                    { "name": "witness", "type": "Witness" },
+                ],
+                "TokenPermissions": [
+                    { "name": "token", "type": "address" },
+                    { "name": "amount", "type": "uint256" },
+                ],
+                "Witness": [
+                    { "name": "to", "type": "address" },
+                    { "name": "facilitator", "type": "address" },
+                    { "name": "validAfter", "type": "uint256" },
+                ],
+            },
+            "primaryType": "PermitWitnessTransferFrom",
+            "domain": {
+                "name": "Permit2",
+                "chainId": 8453,
+                "verifyingContract": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+            },
+            "message": {
+                "permitted": {
+                    "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                    "amount": "3301",
+                },
+                "spender": "0x4020A4f3b7b90ccA423B9fabCc0CE57C6C240002",
+                "nonce": "123456789012345678901234567890",
+                "deadline": "1800000120",
+                "witness": {
+                    "to": "0x0F99fc0CBD7A114b2DA171FDa5A0167858f7afC2",
+                    "facilitator": "0x0F99fc0CBD7A114b2DA171FDa5A0167858f7afC2",
+                    "validAfter": "0",
+                },
+            },
+        });
+        let parsed: Permit2Typed = serde_json::from_value(valid_json.clone()).unwrap();
+        assert!(parsed.is_surplus_permit2_upto_on_base());
+
+        // Sign and verify ecrecover matches signer address.
+        let sk = PrivateKeySigner::random();
+        let hash = parsed.message.eip712_signing_hash(&permit2_on_base());
+        let sig = sk.sign_hash_sync(&hash).unwrap();
+        assert_eq!(sig.recover_address_from_prehash(&hash).unwrap(), sk.address());
+
+        // Wrong spender (e.g., exact proxy instead of upto proxy) must fail closed.
+        let mut wrong_spender = valid_json.clone();
+        wrong_spender["message"]["spender"] = json!("0x402085c248EeA27D92E8b30b2C58ed07f9E20001");
+        assert!(!serde_json::from_value::<Permit2Typed>(wrong_spender).unwrap().is_surplus_permit2_upto_on_base());
+
+        // Wrong chainId must fail closed.
+        let mut wrong_chain = valid_json.clone();
+        wrong_chain["domain"]["chainId"] = json!(1);
+        assert!(!serde_json::from_value::<Permit2Typed>(wrong_chain).unwrap().is_surplus_permit2_upto_on_base());
+
+        // Zero amount must fail closed.
+        let mut zero_amount = valid_json.clone();
+        zero_amount["message"]["permitted"]["amount"] = json!("0");
+        assert!(!serde_json::from_value::<Permit2Typed>(zero_amount).unwrap().is_surplus_permit2_upto_on_base());
+
+        // Unexpected version field in domain must fail deserialization (deny_unknown_fields).
+        let mut with_version = valid_json.clone();
+        with_version["domain"]["version"] = json!("1");
+        assert!(serde_json::from_value::<Permit2Typed>(with_version).is_err());
+
+        // Inverted deadline <= validAfter must fail closed.
+        let mut bad_deadline = valid_json;
+        bad_deadline["message"]["deadline"] = json!("100");
+        bad_deadline["message"]["witness"]["validAfter"] = json!("100");
+        assert!(!serde_json::from_value::<Permit2Typed>(bad_deadline).unwrap().is_surplus_permit2_upto_on_base());
     }
 }

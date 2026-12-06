@@ -95,6 +95,8 @@ final class Chat {
             case tempo(RemoteStop)
             /// Pay-Per-Prompt's Venice provider (Base USDC or Venice key).
             case venice(VeniceStop)
+            /// Private Cloud's Surplus Intelligence provider (Base USDC x402 or buyer API key).
+            case surplus(SurplusStop)
             /// Anon Inference's zkAPI payer.
             case zkapi(PayStop)
             /// NEAR AI, with the owner's NEAR key.
@@ -108,6 +110,7 @@ final class Chat {
                 switch self {
                 case .tempo(let stop): stop.code.rawValue
                 case .venice(let stop): stop.kind.rawValue
+                case .surplus(let stop): stop.kind.rawValue
                 case .zkapi(let stop): stop.code.rawValue
                 case .near(let stop): stop.kind.rawValue
                 case .secretBlocked: "secret_blocked"
@@ -119,6 +122,7 @@ final class Chat {
                 switch self {
                 case .tempo(let stop): stop.detail
                 case .venice(let stop): stop.text
+                case .surplus(let stop): stop.text
                 case .zkapi(let stop): stop.detail
                 case .near(let stop): stop.text
                 case .secretBlocked(let detail): detail
@@ -133,6 +137,7 @@ final class Chat {
                 switch self {
                 case .tempo(let stop): stop.code == .answerRefused
                 case .venice(let stop): stop.sent
+                case .surplus(let stop): stop.sent
                 case .zkapi(let stop): [.providerFailed, .answerRefused, .timedOut, .ended].contains(stop.code)
                 case .near(let stop): stop.sent
                 case .secretBlocked, .neuralPIIBlocked: false
@@ -217,6 +222,8 @@ final class Chat {
     let wallet: Wallet
     /// Venice (Base USDC / optional key), the default Pay-Per-Prompt provider (Decision N5.1b).
     let veniceMode: VeniceMode
+    /// Surplus Intelligence (Base USDC x402 / optional buyer API key).
+    let surplusMode: SurplusMode
     /// Arc Mainnet (`chainID: 5042`) & Circle CCTP V2 / Gateway wallet controller.
     let arcMode: ArcMode
     /// Anon Inference zkAPI payer.
@@ -435,6 +442,8 @@ final class Chat {
         self.wallet = walletModel
         let veniceMode = VeniceMode(supervisor: supervisor, settings: settings)
         self.veniceMode = veniceMode
+        let surplusMode = SurplusMode(supervisor: supervisor, settings: settings)
+        self.surplusMode = surplusMode
         let arcMode = ArcMode(supervisor: supervisor, settings: settings, walletFolder: wallet)
         self.arcMode = arcMode
         let payer = Payer(
@@ -459,6 +468,7 @@ final class Chat {
                     agent.restarted()
                     if settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted {
                         Task { await veniceMode.refresh() }
+                        Task { await surplusMode.refresh() }
                     }
                     if settings.securityProfile.allowsZkAPI && settings.walletTermsAccepted {
                         Task { try? await payer.loadModels() }
@@ -476,6 +486,7 @@ final class Chat {
                 if !useTor && settings.securityProfile.allowsTokenInference && settings.walletTermsAccepted {
                     Task { await walletModel.refresh() }
                     Task { await veniceMode.refresh() }
+                    Task { await surplusMode.refresh() }
                 }
             }
         }

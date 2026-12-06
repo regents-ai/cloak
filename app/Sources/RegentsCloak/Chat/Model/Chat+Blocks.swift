@@ -98,6 +98,10 @@ extension Chat {
         if mode == .token, usesVenice(for: target) {
             return veniceMode.sendBlock(for: target, canAutoStart: canAutoStart)
         }
+        if mode == .token, usesSurplus(for: target) {
+            if settings.tokenTor && !runningOrCanAutoStart { return "Start Cloak to send." }
+            return target.flatMap { surplusMode.sendBlock(for: $0) }
+        }
         return switch block(in: mode) {
         case .notRunning?: "Start Cloak to send."
         case .noWallet?: "Create a wallet to send."
@@ -126,6 +130,14 @@ extension Chat {
         let agentActive = selected.map(isAgent) ?? false
         if mode == .token, !agentActive, usesVenice(for: selected) {
             return veniceMode.walletBlocks(for: selected)
+        }
+        if mode == .token, !agentActive, usesSurplus(for: selected) {
+            switch settings.surplusPays {
+            case .key:
+                return surplusMode.hasKey != true || surplusMode.keyAccount?.canSpend == false
+            case .wallet:
+                return surplusMode.presence.address == nil || (surplusMode.funds?.units == 0)
+            }
         }
         return switch block(in: mode, forAgent: agentActive) {
         case .noWallet?, .noFunds?, .closed?: true

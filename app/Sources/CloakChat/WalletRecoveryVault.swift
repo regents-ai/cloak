@@ -24,6 +24,7 @@ public enum WalletRecoveryVault {
 
     public enum WalletKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case venice
+        case surplus
         case tempo
         case arc
 
@@ -32,6 +33,7 @@ public enum WalletRecoveryVault {
         public var title: String {
             switch self {
             case .venice: "Venice Base Wallet"
+            case .surplus: "Surplus Base Wallet"
             case .tempo: "Boundless Tempo Wallet"
             case .arc: "Arc Mainnet Wallet"
             }
@@ -40,6 +42,7 @@ public enum WalletRecoveryVault {
         public var networkLabel: String {
             switch self {
             case .venice: "Base (chainID 8453 · USDC)"
+            case .surplus: "Base (chainID 8453 · USDC · Surplus)"
             case .tempo: "Tempo (chainID 4217 · USDC.e)"
             case .arc: "Arc Mainnet (chainID 5042 · USDC)"
             }
@@ -47,7 +50,7 @@ public enum WalletRecoveryVault {
 
         public var chainID: UInt64 {
             switch self {
-            case .venice: PaymentNetwork.base.chainID
+            case .venice, .surplus: PaymentNetwork.base.chainID
             case .tempo: PaymentNetwork.tempo.chainID
             case .arc: PaymentNetwork.arc.chainID
             }

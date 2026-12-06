@@ -75,6 +75,11 @@ extension Chat {
         case .token:
             if usesVenice(for: conversation) {
                 settings.tokenTor ? "Tor · Venice AI" : "Direct HTTPS · Venice AI"
+            } else if usesSurplus(for: conversation) {
+                (settings.tokenTor ? "Tor · Surplus Intelligence" : "Direct HTTPS · Surplus Intelligence")
+                    + (settings.surplusRequireZDR
+                        ? " · ZDR required"
+                        : (settings.surplusPrivacyLevel == .default ? " · Trusted sellers" : " · \(settings.surplusPrivacyLevel.shortName)"))
             } else {
                 (settings.tokenTor ? "Tor · Boundless" : "Direct HTTPS · Boundless")
                     + (settings.boundlessAttribution ? " · User-Agent: Cloak" : "")
@@ -101,6 +106,17 @@ extension Chat {
                     CloudSpendingSummary(
                         method: "Base USDC wallet (Venice x402)",
                         detail: "Paid per request from your local Base USDC prepaid credit.")
+                }
+            } else if usesSurplus(for: conversation) {
+                switch settings.surplusPays {
+                case .key:
+                    CloudSpendingSummary(
+                        method: "Surplus API key",
+                        detail: "Billed to your configured Surplus buyer account (marketplace-checked routing, not client-attested).")
+                case .wallet:
+                    CloudSpendingSummary(
+                        method: "Base USDC x402 wallet (Surplus)",
+                        detail: "Paid per request via gasless EIP-3009 Base USDC (capped at \(Money.dollars(microUSD: surplusMode.effectiveTurnCapMicroUSD()))/turn).")
                 }
             } else {
                 CloudSpendingSummary(

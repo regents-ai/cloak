@@ -31,7 +31,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var assetLabel: String {
             switch self {
             case .arc: "USDC"
-            case .base: "USDC · Venice"
+            case .base: "USDC · Venice & Surplus"
             case .tempo: "USDC.e · Boundless"
             case .ethereum: "ETH · Anon Inference"
             }
@@ -66,6 +66,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
     public enum ProviderID: String, CaseIterable, Identifiable, Sendable {
         case boundless
         case near
+        case surplus
         case venice
         case zkapi
 
@@ -75,6 +76,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             switch self {
             case .boundless: "Boundless"
             case .near: "NEAR AI"
+            case .surplus: "Surplus"
             case .venice: "Venice"
             case .zkapi: "Anon Inference"
             }
@@ -84,6 +86,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             switch self {
             case .boundless: "Tempo USDC.e · MPP"
             case .near: "Hardware-attested · E2EE"
+            case .surplus: "Order-book · Base USDC x402 / Key"
             case .venice: "Zero-retention · DIEM / Credits or Base USDC"
             case .zkapi: "Unlinkable ZK · ETH + Tor"
             }
@@ -127,6 +130,10 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var veniceAccountExpired: Bool
         /// True when the latest account check failed (prevents inventing `$0.00` or claiming ready).
         public var veniceAccountCheckFailed: Bool
+        public var surplusCreditMicroUSD: UInt64
+        public var surplusWalletMicroUSD: UInt64
+        public var surplusKeySaved: Bool
+        public var surplusUsesKey: Bool
         public var arcBridgeMicroUSD: UInt64
         public var nearKeySaved: Bool
         /// True when NEAR AI explicitly rejected the saved API key (HTTP 401/403).
@@ -157,6 +164,10 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             veniceAccountAccessPermitted: Bool? = nil,
             veniceAccountExpired: Bool = false,
             veniceAccountCheckFailed: Bool = false,
+            surplusCreditMicroUSD: UInt64 = 0,
+            surplusWalletMicroUSD: UInt64 = 0,
+            surplusKeySaved: Bool = false,
+            surplusUsesKey: Bool = false,
             arcBridgeMicroUSD: UInt64 = 0,
             nearKeySaved: Bool = false,
             nearKeyRejected: Bool = false,
@@ -180,6 +191,10 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             self.veniceAccountAccessPermitted = veniceAccountAccessPermitted
             self.veniceAccountExpired = veniceAccountExpired
             self.veniceAccountCheckFailed = veniceAccountCheckFailed
+            self.surplusCreditMicroUSD = surplusCreditMicroUSD
+            self.surplusWalletMicroUSD = surplusWalletMicroUSD
+            self.surplusKeySaved = surplusKeySaved
+            self.surplusUsesKey = surplusUsesKey
             self.arcBridgeMicroUSD = arcBridgeMicroUSD
             self.nearKeySaved = nearKeySaved
             self.nearKeyRejected = nearKeyRejected
@@ -219,9 +234,12 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         // Only actual Base USDC wallet holdings + x402 prepaid wallet credits belong in the Base rail total.
         let veniceWalletRailCredit = inputs.veniceUsesKey ? 0 : inputs.veniceCreditMicroUSD
         let veniceTotal = allowToken ? (veniceWalletRailCredit &+ inputs.veniceWalletMicroUSD) : 0
+        let surplusWalletRailCredit = inputs.surplusUsesKey ? 0 : inputs.surplusCreditMicroUSD
+        let surplusTotal = allowToken ? (surplusWalletRailCredit &+ inputs.surplusWalletMicroUSD) : 0
+        let baseTotal = veniceTotal &+ surplusTotal
         let arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
 
-        let combinedUSD = boundlessTotal &+ veniceTotal &+ arcTotal
+        let combinedUSD = boundlessTotal &+ baseTotal &+ arcTotal
         let fundingGwei = inputs.zkAPIFundingWei / 1_000_000_000
         let combinedZkGwei = allowZk ? (inputs.zkAPIPrivateGwei &+ fundingGwei) : 0
         let isNearReady = allowNear && inputs.nearKeySaved && !inputs.nearKeyRejected
@@ -272,6 +290,27 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             ))
         }
         if allowToken {
+            let surplusReady = surplusTotal > 0 || (inputs.surplusUsesKey && inputs.surplusKeySaved)
+            let surplusStatus: String
+            if inputs.surplusUsesKey {
+                if inputs.surplusCreditMicroUSD > 0 {
+                    surplusStatus = "Key · \(Self.formatUSD(inputs.surplusCreditMicroUSD))"
+                } else {
+                    surplusStatus = inputs.surplusKeySaved ? "API key ready" : "No API key"
+                }
+            } else if inputs.surplusWalletMicroUSD > 0 {
+                surplusStatus = "\(Self.formatUSD(inputs.surplusWalletMicroUSD)) Base"
+            } else {
+                surplusStatus = "Not funded"
+            }
+            rows.append(ProviderRow(
+                id: .surplus,
+                name: ProviderID.surplus.name,
+                privacyTag: ProviderID.surplus.privacyTag,
+                statusText: surplusStatus,
+                isReady: surplusReady
+            ))
+
             let ready: Bool
             let status: String
             if inputs.veniceUsesKey {
@@ -380,7 +419,9 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         }
         if allowToken {
             let baseDetail: String?
-            if inputs.veniceWalletMicroUSD > 0 && veniceWalletRailCredit > 0 {
+            if veniceTotal > 0 && surplusTotal > 0 {
+                baseDetail = "\(Self.formatUSD(veniceTotal)) Venice · \(Self.formatUSD(surplusTotal)) Surplus"
+            } else if inputs.veniceWalletMicroUSD > 0 && veniceWalletRailCredit > 0 {
                 baseDetail = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(veniceWalletRailCredit)) credit"
             } else {
                 baseDetail = nil
@@ -389,9 +430,9 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
                 id: .base,
                 name: ChainID.base.name,
                 assetLabel: ChainID.base.assetLabel,
-                amountText: Self.formatUSD(veniceTotal),
+                amountText: Self.formatUSD(baseTotal),
                 detailText: baseDetail,
-                hasBalance: veniceTotal > 0
+                hasBalance: baseTotal > 0
             ))
 
             let tempoDetail: String?

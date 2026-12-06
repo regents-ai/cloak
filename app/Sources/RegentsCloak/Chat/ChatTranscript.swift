@@ -286,6 +286,12 @@ private struct TurnCard: View {
                             StatusPill("Degraded", .attention, symbol: "exclamationmark.shield")
                                 .tip(degraded)
                         }
+                        if let sr = turn.surplusReceipt ?? sentReceipt?.surplusReceipt {
+                            let family = sr.providerFamily ?? sr.servedBy ?? "Surplus"
+                            let savedSuffix = sr.savingsPercent.map { $0 > 0 ? " · -\($0)%" : "" } ?? ""
+                            StatusPill("\(family)\(savedSuffix)", .ready, symbol: "chart.line.downtrend.xyaxis")
+                                .tip("Served via Surplus Intelligence (\(family)). Marketplace-checked model integrity; not cryptographically attested by Cloak.")
+                        }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
                         if let usage = turn.cloudUsage ?? chat.sentCloudReceipts[turn.id]?.usage {
                             CloudUsageMark(usage: usage)
@@ -299,6 +305,10 @@ private struct TurnCard: View {
                 Pane(title: "Answer", count: nil, mark: .added) {
                     AnswerText(text: streaming.text)
                 }
+            } else if let streaming = chat.surplusMode.partial[turn.id], !streaming.text.isEmpty {
+                Pane(title: "Answer", count: nil, mark: .added) {
+                    AnswerText(text: streaming.text)
+                }
             }
             if let sendStop, !sendStop.dismissed {
                 let dismiss: () -> Void = { chat.sendStops[turn.id]?.dismissed = true }
@@ -308,6 +318,29 @@ private struct TurnCard: View {
                         StopRow(stop: stop, viaTor: chat.settings.tokenTor, showWallet: { chat.showingWallet = true }, dismiss: dismiss)
                     case .venice(let stop):
                         VeniceStopRow(stop: stop, showFunds: { chat.showingWallet = true }, dismiss: dismiss)
+                    case .surplus(let stop):
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(stop.title)
+                                    .font(.callout.weight(.semibold))
+                                Text(stop.message)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            if [.noFunds, .badKey, .exceedsTurnSpendCap, .zdrUnavailable, .privacyLevelUnavailable].contains(stop.kind) {
+                                Button("Funds…") { chat.showingWallet = true }
+                                    .controlSize(.small)
+                            }
+                            Button("Dismiss", action: dismiss)
+                                .controlSize(.small)
+                        }
+                        .padding(8)
+                        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     case .zkapi(let stop):
                         PayStopRow(stop: stop, showWallet: { chat.showingWallet = true }, dismiss: dismiss)
                     case .near(let stop):

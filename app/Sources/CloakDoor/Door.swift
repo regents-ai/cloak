@@ -306,6 +306,7 @@ public final class Door {
         case local
         case near
         case venice
+        case surplus
         case tempo
         case zkapi
 
@@ -318,6 +319,7 @@ public final class Door {
             case .local: "Local"
             case .near: "NEAR AI"
             case .venice: "Venice"
+            case .surplus: "Surplus"
             case .tempo: "Boundless"
             case .zkapi: "Anon Inference"
             }
@@ -328,6 +330,7 @@ public final class Door {
             case .local: "Local · Free"
             case .near: "NEAR AI"
             case .venice: "Venice · DIEM / Credits or Base USDC"
+            case .surplus: "Surplus · Base USDC x402 / Key"
             case .tempo: "Boundless · Tempo USDC.e"
             case .zkapi: "Anon Inference · Unlinkable ETH"
             }
@@ -336,7 +339,7 @@ public final class Door {
         /// True for routes that bill against Cloak's local wallet & SpendLedger.
         public var usesSpendLedger: Bool {
             switch self {
-            case .zkapi, .tempo, .venice: true
+            case .zkapi, .tempo, .venice, .surplus: true
             case .local, .near: false
             }
         }
@@ -374,6 +377,12 @@ public final class Door {
         let venicePays: @Sendable () -> VeniceChat.Pays
         /// Preferred Venice model ID when mapping an unknown Claude/OpenAI alias on `.venice`.
         let preferredVeniceModel: @Sendable () -> String?
+        /// OpenAI `/v1/models` JSON returned when `macRoute() == .surplus`.
+        let surplusModels: @Sendable () async throws -> Data
+        /// Executes an OpenAI `/v1/chat/completions` JSON request through Surplus Intelligence when `macRoute() == .surplus`.
+        let surplusComplete: @Sendable (Data, String) async throws -> Data
+        /// Preferred Surplus model ID when mapping an unknown alias on `.surplus`.
+        let preferredSurplusModel: @Sendable () -> String?
         /// Preferred default model ID for a payment rail when an Anthropic
         /// client sends a Claude alias the provider does not list verbatim.
         let preferredModel: @Sendable (Payment) -> String?
@@ -420,6 +429,9 @@ public final class Door {
             veniceComplete: (@Sendable (Data, String) async throws -> Data)? = nil,
             venicePays: @escaping @Sendable () -> VeniceChat.Pays = { .wallet },
             preferredVeniceModel: @escaping @Sendable () -> String? = { nil },
+            surplusModels: (@Sendable () async throws -> Data)? = nil,
+            surplusComplete: (@Sendable (Data, String) async throws -> Data)? = nil,
+            preferredSurplusModel: @escaping @Sendable () -> String? = { nil },
             preferredModel: @escaping @Sendable (Payment) -> String? = { _ in nil },
             forcedModel: @escaping @Sendable () -> String? = { nil },
             spendLedger: SpendLedger = SpendLedger(),
@@ -462,6 +474,13 @@ public final class Door {
             }
             self.venicePays = venicePays
             self.preferredVeniceModel = preferredVeniceModel
+            self.surplusModels = surplusModels ?? {
+                throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.")
+            }
+            self.surplusComplete = surplusComplete ?? { _, _ in
+                throw Failure(503, "surplus_unavailable", "Surplus Intelligence is not configured for Connected Apps.")
+            }
+            self.preferredSurplusModel = preferredSurplusModel
             self.preferredModel = preferredModel
             self.forcedModel = forcedModel
             self.spendLedger = spendLedger
@@ -474,6 +493,7 @@ public final class Door {
                 case .local: "On this Mac"
                 case .near: "Hardware-attested NEAR enclave · \(Near.encryptionLabel)"
                 case .venice: "Venice AI"
+                case .surplus: "Surplus Intelligence"
                 case .tempo: "Tor · Boundless (Tempo USDC.e)"
                 case .zkapi: "Tor · fresh circuit · unlinkable zkAPI"
                 }
@@ -1125,6 +1145,7 @@ public final class Door {
             case local
             case near
             case venice(VeniceChat.Pays)
+            case surplus
 
             var route: MacRoute {
                 switch self {
@@ -1133,6 +1154,7 @@ public final class Door {
                 case .local: .local
                 case .near: .near
                 case .venice: .venice
+                case .surplus: .surplus
                 }
             }
         }
@@ -1566,6 +1588,14 @@ public final class Door {
             } catch {
                 throw Failure(503, "venice_unavailable", error.localizedDescription)
             }
+        case .surplus:
+            do {
+                fresh = try await parts.surplusModels()
+            } catch let failure as Failure {
+                throw failure
+            } catch {
+                throw Failure(503, "surplus_unavailable", error.localizedDescription)
+            }
         }
         if route != .local {
             modelsCache[route] = (fresh, .now)
@@ -1700,6 +1730,18 @@ public final class Door {
             } else {
                 throw Failure(503, "venice_unavailable", "Venice lists no private models right now.")
             }
+        } else if route == .surplus {
+            if let forced, ids.contains(forced) {
+                effectiveModel = forced
+            } else if ids.contains(asked.model) {
+                effectiveModel = asked.model
+            } else if let preferred = parts.preferredSurplusModel(), ids.contains(preferred) {
+                effectiveModel = preferred
+            } else if let first = ordered.first {
+                effectiveModel = first
+            } else {
+                throw Failure(503, "surplus_unavailable", "Surplus Intelligence lists no models right now.")
+            }
         } else if side == .mac, let forced, ids.contains(forced) {
             effectiveModel = forced
         } else if ids.contains(asked.model) {
@@ -1756,6 +1798,8 @@ public final class Door {
             way = .near
         case .venice:
             way = .venice(parts.venicePays())
+        case .surplus:
+            way = .surplus
         case .zkapi:
             way = .payer
         case .tempo:
@@ -1843,7 +1887,7 @@ public final class Door {
         var reservationID: UUID?
         let spendMethod: String
         let spendDetail: String
-        if route == .zkapi || route == .tempo || route == .venice || route == .near {
+        if route == .zkapi || route == .tempo || route == .venice || route == .surplus || route == .near {
             let payment: Payment = (route == .zkapi) ? .zkapi : .tempo
             let spendPolicy = parts.spendPolicy()
             let appDailyLimit = appRecord?.policy.dailyLimitMicroUSD
@@ -1896,6 +1940,7 @@ public final class Door {
             let networkID: PaymentNetwork.ID? = switch route {
             case .zkapi: .ethereum
             case .venice: venicePays == .key ? nil : .base
+            case .surplus: .base
             case .near: nil
             case .tempo, .local: .tempo
             }
@@ -1903,12 +1948,14 @@ public final class Door {
             let providerName: String = switch route {
             case .zkapi: "zkapi"
             case .venice: "venice"
+            case .surplus: "surplus"
             case .near: "near"
             case .tempo, .local: "boundless"
             }
             let assetName: String = switch route {
             case .zkapi: "ETH"
             case .venice: venicePays == .key ? "Venice credits" : (spec?.stableAsset ?? "USDC")
+            case .surplus: spec?.stableAsset ?? "USDC"
             case .near: "NEAR credits"
             case .tempo, .local: spec?.stableAsset ?? "USDC.e"
             }
@@ -1961,6 +2008,7 @@ public final class Door {
             case .zkapi: "Ethereum ETH deposit (zkAPI)"
             case .venice:
                 venicePays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)"
+            case .surplus: "Surplus · Base USDC x402 / API key"
             case .near: "NEAR AI account (API key)"
             case .tempo, .local: "Tempo USDC.e wallet (Boundless)"
             }
@@ -1969,6 +2017,8 @@ public final class Door {
                 "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (NEAR AI account · \(Near.encryptionLabel))."
             case .venice where fundingKind == .accountCredit:
                 "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (Venice account credits)."
+            case .surplus:
+                "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (Surplus Base USDC x402 / API key)."
             default:
                 "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
             }
@@ -2137,6 +2187,16 @@ public final class Door {
                 } catch {
                     logger.error("door Venice completion failed: \(String(describing: error), privacy: .private)")
                     throw Failure(502, "venice_failed", error.localizedDescription)
+                }
+            case .surplus:
+                dispatchedPaidRequest = true
+                do {
+                    completion = try await parts.surplusComplete(ready.body, ready.identity)
+                } catch let failure as Failure {
+                    throw failure
+                } catch {
+                    logger.error("door Surplus completion failed: \(String(describing: error), privacy: .private)")
+                    throw Failure(502, "surplus_failed", error.localizedDescription)
                 }
             }
             // The provider has returned a paid response: from this point on, a local
@@ -2378,6 +2438,8 @@ public final class Door {
                         switch ready.way {
                         case .venice(let pays):
                             entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedVenice(pays: pays)
+                        case .surplus:
+                            entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedSurplus()
                         case .wallet:
                             entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedBoundless()
                         case .near:
