@@ -372,9 +372,20 @@ impl CloakRuntime {
         self.data_dir.join("wallet").join("tempo-deposit.json")
     }
 
+    /// The Boundless deposit as the sender last reported it; its `null` means
+    /// there is none.
     fn load_tempo_deposit(&self) -> Option<Value> {
         let bytes = fs::read(self.tempo_deposit_path()).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        serde_json::from_slice(&bytes).ok().filter(|deposit: &Value| !deposit.is_null())
+    }
+
+    /// Forgets the Boundless deposit once the network shows it closed, only
+    /// if it is still `previous`, so a deposit a chat has just opened stays
+    /// (`DepositStore.forgetIfUnchanged`).
+    fn forget_tempo_deposit_if_unchanged(&self, previous: &Value) {
+        if self.load_tempo_deposit().as_ref() == Some(previous) {
+            let _ = storage::write_owner_only_atomically(&self.tempo_deposit_path(), b"null");
+        }
     }
 
     fn active_tor_socks(&self) -> Option<SocketAddr> {
@@ -584,7 +595,6 @@ impl CloakRuntime {
             local_share_machine_info: cfg.local_share_machine_info,
             wallet_terms_accepted: cfg.wallet_terms_accepted(),
             wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.clone(),
-            zkapi_auto_withdraw: cfg.zkapi_auto_withdraw,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1101,9 +1111,14 @@ impl CloakRuntime {
         {
             if let Some(ref tempo_addr) = addresses.tempo {
                 let deposit = self.load_tempo_deposit();
-                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit).await {
+                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit.clone()).await {
                     inputs.boundless_wallet_micro_usd = snap.balance_micro_usd;
                     inputs.boundless_deposit_micro_usd = snap.deposit_remaining_micro_usd;
+                    if snap.deposit_gone
+                        && let Some(previous) = &deposit
+                    {
+                        self.forget_tempo_deposit_if_unchanged(previous);
+                    }
                 }
             }
             if let Some(ref base_addr) = addresses.base
@@ -1118,26 +1133,17 @@ impl CloakRuntime {
             }
         }
 
-        // Sealed zkAPI Ethereum balance over AF_HYPERV when the MicroVM is running.
+        // The zkAPI deposit and its funding address, read from the payer while
+        // the Sealed VM runs (`Payer.refresh`).
         if profile.allows_zkapi()
             && let Some(zkapi) = self.current_zkapi_client()
-            && let Ok(view) = zkapi.view_deposit(true).await
+            && let Ok(wallet) = zkapi.read_wallet().await
+            && let Ok(funding_wei) = wallet.funding.eth_balance.parse::<u128>()
         {
-            inputs.zkapi_private_gwei = extract_json_u64(
-                &view,
-                &["privateGwei", "private_gwei", "privateBalanceGwei"],
-            );
-            inputs.zkapi_funding_wei = extract_json_u128(
-                &view,
-                &["fundingWei", "funding_wei", "walletWei", "balanceWei"],
-            );
-            if let Some(eth_addr) = view
-                .get("address")
-                .or_else(|| view.get("fundingAddress"))
-                .and_then(Value::as_str)
-                .filter(|a| is_valid_evm_address(a))
-            {
-                addresses.ethereum = Some(eth_addr.to_string());
+            inputs.zkapi_private_gwei = wallet.withdrawal.private_balance;
+            inputs.zkapi_funding_wei = funding_wei;
+            if is_valid_evm_address(&wallet.funding.address) {
+                addresses.ethereum = Some(wallet.funding.address);
             }
         }
 
@@ -1720,44 +1726,6 @@ fn wipe_secret_string(secret: &mut String) {
         }
     }
     secret.clear();
-}
-
-fn extract_json_u64(val: &Value, keys: &[&str]) -> u64 {
-    for k in keys {
-        match val.get(*k) {
-            Some(Value::Number(n)) => {
-                if let Some(v) = n.as_u64() {
-                    return v;
-                }
-            }
-            Some(Value::String(s)) => {
-                if let Ok(v) = s.trim().parse::<u64>() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    0
-}
-
-fn extract_json_u128(val: &Value, keys: &[&str]) -> u128 {
-    for k in keys {
-        match val.get(*k) {
-            Some(Value::Number(n)) => {
-                if let Some(v) = n.as_u64() {
-                    return u128::from(v);
-                }
-            }
-            Some(Value::String(s)) => {
-                if let Ok(v) = s.trim().parse::<u128>() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    0
 }
 
 /// Deterministic privacy-safe key fingerprint derived exclusively from the stored SHA-256 hash.
@@ -6008,15 +5976,12 @@ pub fn run() {
             diagnostics::read_license_notices,
             funds::accept_wallet_terms,
             funds::reveal_wallet_private_key,
-            funds::set_zkapi_auto_withdraw,
             funds::get_zkapi_wallet_status,
             funds::quote_zkapi_deposit,
-            funds::approve_zkapi_deposit,
             funds::estimate_zkapi_withdrawal_fee,
             funds::quote_zkapi_withdrawal,
-            funds::approve_zkapi_withdrawal,
             funds::quote_zkapi_send_eth,
-            funds::approve_zkapi_send_eth,
+            funds::approve_zkapi_quote,
             funds::get_venice_credit_balance,
             funds::top_up_venice_credit,
             funds::close_boundless_channel,

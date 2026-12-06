@@ -359,9 +359,6 @@ pub struct CloakConfig {
     /// RFC 3339 timestamp when local wallet terms were signed (plan row 69).
     #[serde(default)]
     pub wallet_terms_accepted_at: Option<String>,
-    /// Opt-in auto-withdraw reminder/guard 3 days before zkAPI expiry (plan row 72).
-    #[serde(default)]
-    pub zkapi_auto_withdraw: bool,
     /// The scale picked for each offline dataset, by its id (the Mac's
     /// `OfflineDataManager.selectedLevel`, plan row 62).
     #[serde(default)]
@@ -458,7 +455,6 @@ impl Default for CloakConfig {
             local_share_machine_info: false,
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
-            zkapi_auto_withdraw: false,
             offline_data_levels: BTreeMap::new(),
         }
     }
