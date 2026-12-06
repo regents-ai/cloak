@@ -301,8 +301,11 @@ export function useChatHistory() {
     };
   }
 
-  function newChat() {
-    if (!latest.current.busy) commit(openEmpty);
+  /** Opens the empty chat, and gives its id. */
+  function newChat(): string | null {
+    if (latest.current.busy) return null;
+    commit(openEmpty);
+    return latest.current.openId;
   }
 
   /** Opens a new chat continued from a local chat, and gives its id. */

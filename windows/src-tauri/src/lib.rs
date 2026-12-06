@@ -6776,6 +6776,29 @@ mod tests {
         let mut over_tor = cfg.clone();
         over_tor.firewall_snapshot.near_tor = !cfg.firewall_snapshot.near_tor;
         assert!(!matches_review(&reviewed, &prepare(&reviewed, &over_tor).await));
+
+        // A thread carried from Venice to Boundless is shielded like any turn:
+        // its earlier messages are masked again for Boundless, and a review
+        // made for Venice never sends it to Boundless.
+        let mut on_venice = ChatTurnRequest {
+            route: DoorRoute::Venice,
+            ..request.clone()
+        };
+        on_venice.history[1].content = "Deployed. I told dev@acme.example.".to_string();
+        let venice_review = prepare(&on_venice, &cfg).await;
+        let carried = ChatTurnRequest {
+            route: DoorRoute::Tempo,
+            reviewed: Some(venice_review.fingerprint.clone()),
+            ..on_venice
+        };
+        let to_boundless = prepare(&carried, &cfg).await;
+        let earlier = protected_earlier(&to_boundless.body).expect("earlier messages");
+        assert_eq!(earlier.len(), 2);
+        assert!(earlier.iter().all(|message| {
+            !message.content.contains(LEAKED_SECRET)
+                && !message.content.contains("dev@acme.example")
+        }));
+        assert!(!matches_review(&carried, &to_boundless));
     }
 
     #[tokio::test]

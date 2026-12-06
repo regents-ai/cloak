@@ -196,6 +196,11 @@ const STARTER_PROMPTS = [
   },
 ];
 
+/** Venice and Boundless, the Mac's Token Inference providers, are the only two a started chat switches between (`Chat.swift:1046`). */
+function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
+  return from !== to && (from === "venice" || from === "tempo") && (to === "venice" || to === "tempo");
+}
+
 /** A turn ready to send: the question shown in the chat and its request. */
 interface DraftTurn {
   question: ChatMessage;
@@ -511,13 +516,24 @@ export function ChatView({
   const sending = chat.pending !== null || readingModels;
   /** Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo payment runs to its end. */
   const stoppable = chat.pending !== null && chat.pending.route !== "tempo";
-  // A chat keeps the provider it started with, also after saved history loads.
+  /** Venice or Boundless picked in place for a started chat, as the Mac's Token Inference chats switch (`Chat.swift:1023`). */
+  const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null);
+  // A chat keeps the provider it last sent to, also after saved history loads.
   // The picker only chooses the provider for an empty chat; in a started chat
-  // another provider or cloud model opens the empty chat instead.
+  // another provider or cloud model opens the empty chat instead, except that
+  // Venice and Boundless switch in place.
   const chatStarted = messages.length > 0;
-  const route = messages[0]?.route ?? pickedRoute;
-  // A cloud chat also keeps its model. Local AI can change model mid-chat.
-  const chatModel = route === "local" ? undefined : messages[0]?.model;
+  const route =
+    (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? pickedRoute;
+  // A cloud chat also keeps its model on each provider. Local AI can change model mid-chat.
+  const chatModel = route === "local" ? undefined : messages.filter((m) => m.route === route).at(-1)?.model;
+  /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. */
+  const [switching, setSwitching] = useState<{
+    draft: DraftTurn;
+    reviewed?: string;
+    from: DoorRoute;
+    turns: number;
+  } | null>(null);
 
   const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, tempo: null, zkapi: null });
   const [nearFailed, setNearFailed] = useState(false);
@@ -1348,18 +1364,19 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
 
-  /** The request for `resend`, with the transcript `before` the model may see again. */
+  /** The request for `resend`, with the transcript `before` the model may see again, in a chat `continued` from a local one or not. */
   const turnRequest = (
     resend: ChatResend,
     before: ChatMessage[],
     turnId: string,
+    continued: boolean,
     reviewed?: string,
   ): ChatTurnRequest => ({
     ...resend,
     turnId,
     history: earlierMessages(before, activeSupportsVision),
     useRag: ragFolders.length > 0 ? useRag : false,
-    continued: chat.continuedFrom !== null,
+    continued,
     reviewed,
   });
 
@@ -1373,6 +1390,7 @@ export function ChatView({
     question: ChatMessage,
     before: ChatMessage[],
     fresh: boolean,
+    continued: boolean,
     reviewed?: string,
   ) => {
     const turnId = crypto.randomUUID();
@@ -1382,7 +1400,7 @@ export function ChatView({
 
     try {
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
-        turnRequest(resend, before, turnId, reviewed),
+        turnRequest(resend, before, turnId, continued, reviewed),
         turn.write,
       );
 
@@ -1480,13 +1498,50 @@ export function ChatView({
     };
   };
 
-  /** Sends `draft` and empties the message box. */
-  const send = async (draft: DraftTurn, reviewed?: string) => {
+  /** Empties the message box once its message goes. */
+  const emptyComposer = () => {
     setPrompt("");
     setPreview(null);
     setSentCount((n) => n + 1);
-    await ask(chat.id, draft.resend, draft.question, messages, true, reviewed);
   };
+
+  /** Sends `draft` in the open chat, after its whole transcript. */
+  const deliver = async (draft: DraftTurn, reviewed?: string) => {
+    emptyComposer();
+    await ask(chat.id, draft.resend, draft.question, messages, true, chat.continuedFrom !== null, reviewed);
+  };
+
+  /** Sends `draft`, first asking where it goes when the chat's answered turns went to another provider (`Chat.swift:1046`). */
+  const send = async (draft: DraftTurn, reviewed?: string) => {
+    const from = messages.at(-1)?.route;
+    // Each answered turn is a question and its reply.
+    const turns = earlierMessages(messages, false).length / 2;
+    if (from !== undefined && from !== draft.resend.route && turns > 0) setSwitching({ draft, reviewed, from, turns });
+    else await deliver(draft, reviewed);
+  };
+
+  /** Start New Thread: the message goes alone to a new chat on the new provider (`Chat.swift:1082`). */
+  const startThread = () => {
+    const held = switching;
+    setSwitching(null);
+    if (!held) return;
+    const opened = history.newChat();
+    if (opened === null) return;
+    setPickedRoute(held.draft.resend.route);
+    emptyComposer();
+    void ask(opened, held.draft.resend, held.draft.question, [], true, false);
+  };
+
+  /** Send All Thread Context: the whole chat goes to the new provider, through the Privacy Shield like every turn (`Chat.swift:1067`). */
+  const shareThread = () => {
+    const held = switching;
+    setSwitching(null);
+    if (held) void deliver(held.draft, held.reviewed);
+  };
+
+  const closeSwitch = useCallback(() => setSwitching(null), []);
+  const switchTo = switching ? DOOR_ROUTE_META[switching.draft.resend.route].shortLabel : "";
+  const switchFrom = switching ? DOOR_ROUTE_META[switching.from].shortLabel : "";
 
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const draft = await draftTurn(allowScrubAndSend);
@@ -1495,7 +1550,9 @@ export function ChatView({
 
   /** What `draft` would send, worked out on this PC with nothing sent; a blocked one shows why. */
   const reviewOf = async (draft: DraftTurn): Promise<ReadyReview | null> => {
-    const result = await cloakIpc.reviewChatTurn(turnRequest(draft.resend, messages, crypto.randomUUID()));
+    const result = await cloakIpc.reviewChatTurn(
+      turnRequest(draft.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
+    );
     if (result.state === "ready") return result;
     setError({ chat: chat.id, text: result.reason });
     return null;
@@ -1578,7 +1635,14 @@ export function ChatView({
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
     history.dismiss(chat.id, failedId);
-    await ask(chat.id, failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false);
+    await ask(
+      chat.id,
+      failure.resend,
+      failure.question,
+      messages.filter((m) => m.id !== failedId),
+      false,
+      chat.continuedFrom !== null,
+    );
   };
 
   const hasCloudSecrets =
@@ -1628,7 +1692,8 @@ export function ChatView({
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
               {chatModes.map((m) => {
                 const selected = route === m.route;
-                const opensChat = chatStarted && !selected;
+                const switches = chatStarted && switchesInPlace(route, m.route);
+                const opensChat = chatStarted && !selected && !switches;
                 return (
                   <button
                     key={m.route}
@@ -1638,6 +1703,7 @@ export function ChatView({
                     title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip}
                     onClick={() => {
                       if (opensChat) openNewChat(m.route);
+                      else if (switches) setProviderSwitch({ chat: chat.id, route: m.route });
                       else if (!chatStarted) setPickedRoute(m.route);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
@@ -2512,6 +2578,26 @@ export function ChatView({
           </button>
           <button type="button" className="cloak-btn-danger" onClick={() => void deleteChat()}>
             Delete
+          </button>
+        </div>
+      </Modal>
+
+      {/* The Mac's provider switch alert, in its words (`ChatView.swift:107`). */}
+      <Modal open={switching !== null} title={`Switch provider to ${switchTo}?`} onClose={closeSwitch}>
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          This thread has {switching?.turns === 1 ? "1 earlier message" : `${switching?.turns} earlier messages`} from{" "}
+          {switchFrom}. Sending here shares the full conversation context with {switchTo}, or you can start a new
+          thread on {switchTo} with only this message.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={closeSwitch}>
+            Cancel
+          </button>
+          <button type="button" className="cloak-btn-secondary" onClick={shareThread}>
+            Send All Thread Context
+          </button>
+          <button type="button" data-autofocus className="cloak-btn-primary" onClick={startThread}>
+            Start New Thread
           </button>
         </div>
       </Modal>
