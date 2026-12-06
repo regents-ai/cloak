@@ -104,6 +104,17 @@ pub struct ManagedLlamaConfig {
     pub sleep_idle: Option<Duration>,
     /// A LoRA adapter loaded over the model (`--lora`), such as the Unfiltered one.
     pub lora_path: Option<PathBuf>,
+    /// A pinned chat template in place of the one in the model's file.
+    pub chat_template: Option<ChatTemplate>,
+}
+
+/// A model's pinned chat template file and its frozen settings, as the Mac's worker loads them
+/// (`Engine.init`, `llama-worker/Sources/LlamaEngine/Engine.swift`).
+#[derive(Debug, Clone)]
+pub struct ChatTemplate {
+    pub file: PathBuf,
+    /// The settings as one JSON object, such as `{"enable_thinking":false}`.
+    pub kwargs: String,
 }
 
 impl ManagedLlamaConfig {
@@ -123,6 +134,7 @@ impl ManagedLlamaConfig {
             binary_override: None,
             sleep_idle: None,
             lora_path: None,
+            chat_template: None,
         }
     }
 }
@@ -167,6 +179,18 @@ pub fn build_llama_server_args(
     if let Some(idle) = cfg.sleep_idle {
         args.push("--sleep-idle-seconds".to_string());
         args.push(idle.as_secs().max(1).to_string());
+    }
+    if let Some(template) = &cfg.chat_template {
+        // The reply is read as it came, with no thinking split out of it.
+        args.extend([
+            "--jinja".to_string(),
+            "--chat-template-file".to_string(),
+            template.file.to_string_lossy().into_owned(),
+            "--chat-template-kwargs".to_string(),
+            template.kwargs.clone(),
+            "--reasoning-format".to_string(),
+            "none".to_string(),
+        ]);
     }
     args
 }
@@ -559,6 +583,31 @@ mod tests {
 
         let cpu_args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuAvx2);
         assert!(!cpu_args.contains(&"--n-gpu-layers".to_string()));
+        assert!(!cpu_args.contains(&"--jinja".to_string()));
+    }
+
+    #[test]
+    fn a_pinned_chat_template_replaces_the_models_own() {
+        let mut cfg = ManagedLlamaConfig::new("rewords", "Rewords", "/tmp/weights.gguf");
+        cfg.chat_template = Some(ChatTemplate {
+            file: PathBuf::from("/tmp/chat_template.jinja"),
+            kwargs: r#"{"enable_thinking":false}"#.to_string(),
+        });
+
+        let args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuAvx2);
+        let tail = &args[args.len() - 7..];
+        assert_eq!(
+            tail,
+            [
+                "--jinja",
+                "--chat-template-file",
+                "/tmp/chat_template.jinja",
+                "--chat-template-kwargs",
+                r#"{"enable_thinking":false}"#,
+                "--reasoning-format",
+                "none",
+            ]
+        );
     }
 
     #[tokio::test]

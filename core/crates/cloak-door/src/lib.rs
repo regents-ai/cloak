@@ -10,6 +10,7 @@ mod failover;
 mod hold;
 pub mod llama_runtime;
 pub mod local_server;
+pub mod rewrite;
 pub mod sender;
 pub mod server;
 pub mod zkapi;
@@ -30,13 +31,14 @@ pub use cover::{
 };
 pub use error::DoorFailure;
 pub use llama_runtime::{
-    LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
+    ChatTemplate, LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
     build_llama_server_args, locate_llama_server,
 };
 pub use local_server::{
     DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, discover_loopback_servers,
     is_loopback_url,
 };
+pub use rewrite::RewriteStop;
 pub use sender::{
     ArcBalanceSnapshot, ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation,
     CircleCctpBurnReceipt, CircleCctpMintReceipt, CircleGatewayDepositReceipt,

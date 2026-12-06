@@ -206,6 +206,17 @@ struct RawManifestModel {
     files: Vec<RawManifestFile>,
     #[serde(default)]
     unfiltered_lora: Option<String>,
+    #[serde(default)]
+    chat_template_context: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    grammar: Option<RawGrammar>,
+}
+
+/// The reply grammar a model decodes under, by file name and SHA-256 (the Mac's `Pin.grammar`).
+#[derive(Debug, Deserialize)]
+struct RawGrammar {
+    file: String,
+    sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -570,6 +581,135 @@ pub fn verify_adapter(models_dir: &Path, spec: &AdapterSpec) -> Result<PathBuf, 
     } else {
         Err(ModelError::ModifiedModel(spec.file.path.clone()))
     }
+}
+
+/// The model that rewords a message before it goes to a cloud provider: `model` in
+/// `app/release.json`, pinned in `reference/models.json` with its chat template settings and
+/// reply grammar (the Mac's `Manifest.rewordingModel`). Its files sit in `<models_dir>/<name>/`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RewordingModelSpec {
+    pub name: String,
+    pub label: String,
+    pub total_bytes: u64,
+    /// The memory all of Cloak needs while it rewords: `cloak_memory_gib` in `app/release.json`
+    /// (the Mac's `Manifest.cloakMemory`, which `Manifest.answerCheck` holds this model to).
+    pub cloak_memory_gib: u64,
+    pub context_tokens: u32,
+    pub files: Vec<ModelFileSpec>,
+    /// The pin's `chat_template_context` as one JSON object, for llama-server's
+    /// `--chat-template-kwargs`.
+    pub chat_template_kwargs: String,
+    /// The weights file's path among `files`.
+    weights: String,
+    /// The pinned grammar's file name and SHA-256.
+    grammar: (String, String),
+}
+
+impl RewordingModelSpec {
+    /// The folder its files sit in.
+    pub fn dir(&self, models_dir: &Path) -> PathBuf {
+        models_dir.join(&self.name)
+    }
+
+    /// Whether `grammar`, named `file`, is the grammar this model pins, byte for byte.
+    pub fn pins_grammar(&self, file: &str, grammar: &str) -> bool {
+        self.grammar.0 == file && hex::encode(Sha256::digest(grammar.as_bytes())) == self.grammar.1
+    }
+}
+
+/// What of the rewording model is on this PC: installed once every file is there at its pinned
+/// size, whose SHA-256 is checked each time it starts ([`verify_rewording_model`]), and the bytes
+/// toward it, a paused download's included (the Mac's `ModelDownload.done`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RewordingModelStatus {
+    pub installed: bool,
+    pub downloaded_bytes: u64,
+}
+
+/// Reads the rewording model's pin.
+pub fn rewording_model() -> Result<RewordingModelSpec, ModelError> {
+    #[derive(Deserialize)]
+    struct Release {
+        model: String,
+        cloak_memory_gib: u64,
+    }
+    let release: Release = serde_json::from_str(include_str!("../../../../app/release.json"))
+        .map_err(|e| ModelError::Manifest(e.to_string()))?;
+    let manifest: RawManifest = serde_json::from_str(EMBEDDED_MODELS_JSON)
+        .map_err(|e| ModelError::Manifest(e.to_string()))?;
+    let by_name: HashMap<&str, &RawManifestModel> = manifest
+        .models
+        .iter()
+        .map(|m| (m.name.as_str(), m))
+        .collect();
+    let incomplete =
+        || ModelError::Manifest(format!("rewording model '{}' is incomplete", release.model));
+    let entry = by_name
+        .get(release.model.as_str())
+        .ok_or_else(|| ModelError::NotFound(release.model.clone()))?;
+    let answers = entry.answers.as_ref().ok_or_else(incomplete)?;
+    let grammar = entry.grammar.as_ref().ok_or_else(incomplete)?;
+    let (Some(label), Some(context_tokens)) = (answers.label.clone(), answers.context_tokens)
+    else {
+        return Err(incomplete());
+    };
+    let files = resolve_manifest_files(entry, &by_name)?;
+    let weights = files
+        .iter()
+        .find(|f| f.is_weights_gguf())
+        .ok_or_else(incomplete)?
+        .path
+        .clone();
+    Ok(RewordingModelSpec {
+        name: entry.name.clone(),
+        label,
+        total_bytes: files.iter().map(|f| f.size).sum(),
+        cloak_memory_gib: release.cloak_memory_gib,
+        context_tokens,
+        chat_template_kwargs: serde_json::Value::Object(entry.chat_template_context.clone())
+            .to_string(),
+        weights,
+        grammar: (grammar.file.clone(), grammar.sha256.to_ascii_lowercase()),
+        files,
+    })
+}
+
+pub fn inspect_rewording_model(
+    models_dir: &Path,
+    spec: &RewordingModelSpec,
+) -> RewordingModelStatus {
+    let dir = spec.dir(models_dir);
+    let mut status = RewordingModelStatus {
+        installed: true,
+        downloaded_bytes: 0,
+    };
+    for file in &spec.files {
+        let path = dir.join(&file.path);
+        let whole = fs::metadata(&path).ok().filter(|meta| meta.is_file());
+        let done = if whole.is_some_and(|meta| meta.len() == file.size) {
+            file.size
+        } else {
+            status.installed = false;
+            fs::metadata(part_file_path(&path)).map_or(0, |meta| meta.len().min(file.size))
+        };
+        status.downloaded_bytes = status.downloaded_bytes.saturating_add(done);
+    }
+    status
+}
+
+/// Rechecks every pinned file of the rewording model before it starts, as the Mac's worker
+/// does, and answers its weights file's path.
+pub fn verify_rewording_model(
+    models_dir: &Path,
+    spec: &RewordingModelSpec,
+) -> Result<PathBuf, ModelError> {
+    let dir = spec.dir(models_dir);
+    for file in &spec.files {
+        if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
+            return Err(ModelError::ModifiedModel(file.path.clone()));
+        }
+    }
+    Ok(dir.join(&spec.weights))
 }
 
 pub fn inspect_model_on_disk(models_dir: &Path, spec: CatalogModelSpec) -> InstalledModelStatus {

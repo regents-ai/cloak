@@ -13,6 +13,7 @@ mod memory;
 mod near_traces;
 mod offline_data;
 mod recipes;
+mod rewording;
 mod session_log;
 mod library_agent;
 mod workspace_agent;
@@ -247,6 +248,8 @@ pub struct CloakRuntime {
     /// (the Mac's `PendingCCTPBurn.attestation`, in memory only).
     cctp_attestations: Mutex<HashMap<String, CircleCctpAttestation>>,
     managed_llama: Arc<ManagedLlamaRuntime>,
+    /// The rewording model's own llama-server and the rewrites under way.
+    rewording: rewording::Rewording,
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
     /// The payment helper, with the Tor address it was started with: it is
@@ -423,6 +426,7 @@ impl CloakRuntime {
             arc_bridge_journal: Mutex::new(arc_bridge_journal),
             cctp_attestations: Mutex::new(HashMap::new()),
             managed_llama,
+            rewording: rewording::Rewording::default(),
             tor_manager,
             hyperv_supervisor,
             sender_client: tokio::sync::Mutex::new(None),
@@ -564,6 +568,7 @@ impl CloakRuntime {
 
     fn shutdown_subprocesses(&self) {
         let _ = self.managed_llama.stop();
+        self.rewording.stop();
         self.set_zkapi_client(None);
         self.agent_tasks.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
@@ -6617,6 +6622,11 @@ pub fn run() {
             set_smart_private_preset,
             memory::read_memory,
             show_gguf_model,
+            rewording::get_rewording_model,
+            rewording::download_rewording_model,
+            rewording::remove_rewording_model,
+            rewording::reword_texts,
+            rewording::cancel_reword,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Regents Cloak");

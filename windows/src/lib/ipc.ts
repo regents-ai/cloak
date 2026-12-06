@@ -73,6 +73,9 @@ import type {
   RagIndexSize,
   ResponseEffort,
   RevealedPrivateKeyDto,
+  RewordingModelDto,
+  RewordOutcomeDto,
+  RewordStopReason,
   ScrubPreviewResult,
   SecurityProfile,
   SentRequest,
@@ -679,6 +682,10 @@ class BrowserMockBackend {
   private arcBridges: ArcBridges = { cctpBurns: [], gatewayTransfers: [] };
   /** Chat turns being answered, by turn id. */
   private chatStops = new Map<string, AbortController>();
+  /** The rewording model on the stand-in's PC, as the app pins it. */
+  private rewording = { downloadedBytes: 0, totalBytes: 5_693_338_202, installed: false };
+  /** Rewrites under way, by id. */
+  private rewordStops = new Map<string, AbortController>();
   /** Agent tasks under way, by chat, with why one was ended. */
   private agentStops = new Map<string, { stop: AbortController; why: "owner" | "cloak" | null }>();
   /** The chats that ran a task since the Sealed VM last started. */
@@ -2842,6 +2849,96 @@ class BrowserMockBackend {
     this.note("model", `showed the folder of ${modelId}`);
   }
 
+  /** The rewording model on the stand-in's PC, which has room for it on its drive. */
+  getRewordingModel(): RewordingModelDto {
+    const id = "small-lead-gguf-grammar";
+    const needsMemoryGb = 14;
+    const fits = (this.ggufCatalog.memoryGb ?? needsMemoryGb) >= needsMemoryGb;
+    const { downloadedBytes, totalBytes, installed } = this.rewording;
+    return {
+      id,
+      name: "Qwen 3.5 9B",
+      state: this.downloadStops.has(id) ? "downloading" : installed ? "installed" : "notInstalled",
+      totalBytes,
+      downloadedBytes,
+      needsMemoryGb,
+      fits,
+      blocked: fits ? null : "This PC can't run the model.",
+      canReword: installed && fits,
+    };
+  }
+
+  async downloadRewordingModel(): Promise<RewordingModelDto> {
+    const { id, name, blocked } = this.getRewordingModel();
+    if (blocked) throw new Error(blocked);
+    await this.runDownload(id, name, "Qwen3.5-9B-Q4_K_M.gguf", this.rewording);
+    return this.getRewordingModel();
+  }
+
+  removeRewordingModel(): RewordingModelDto {
+    if (this.downloadStops.has(this.getRewordingModel().id)) {
+      throw new Error("Cancel the download first.");
+    }
+    this.rewording.installed = false;
+    this.rewording.downloadedBytes = 0;
+    this.note("reword", "removed the rewording model");
+    return this.getRewordingModel();
+  }
+
+  /** Tidies each text after a short wait, as a stand-in for the rewording model. */
+  async rewordTexts(rewordId: string, texts: string[]): Promise<RewordOutcomeDto> {
+    const characters = texts.reduce((n, text) => n + [...text].length, 0);
+    const outcome = await this.reword(rewordId, texts, characters);
+    this.note(
+      "reword",
+      outcome.outcome === "reworded"
+        ? `reworded ${texts.length} texts, ${characters} characters`
+        : `${outcome.reason}, ${characters} characters`
+    );
+    return outcome;
+  }
+
+  private async reword(rewordId: string, texts: string[], characters: number): Promise<RewordOutcomeDto> {
+    const stopped = (reason: RewordStopReason, title: string, detail: string): RewordOutcomeDto => ({
+      outcome: "stopped",
+      reason,
+      title,
+      detail,
+    });
+    if (characters > 10_000) {
+      const count = characters.toLocaleString("en-US");
+      const detail = `It has ${count} characters; the most is 10,000. Shorten it, then try again.`;
+      return stopped("tooLong", "This message is too long.", detail);
+    }
+    if (texts.length === 0) return { outcome: "reworded", texts: [] };
+    if (!this.getRewordingModel().canReword) return stopped("stopped", "The model stopped.", "Try again.");
+    const stop = new AbortController();
+    this.rewordStops.set(rewordId, stop);
+    try {
+      if (!(await waitUnlessStopped(900, stop.signal))) return stopped("cancelled", "Rewriting cancelled.", "");
+    } finally {
+      this.rewordStops.delete(rewordId);
+    }
+    const reworded = texts.map((text) => {
+      const asked = /^\s*(can|could|would) you\s+/i;
+      let tidy = text
+        .replace(asked, "")
+        .replace(/\b(please|kindly)\b,?\s*/gi, "")
+        .replace(/[ \t]+/g, " ")
+        .trim();
+      if (asked.test(text)) tidy = tidy.replace(/\?$/, ".");
+      return tidy.charAt(0).toUpperCase() + tidy.slice(1);
+    });
+    if (reworded.some((text) => text === "")) {
+      return stopped("refused", "Couldn't rewrite this prompt.", "Try again.");
+    }
+    return { outcome: "reworded", texts: reworded };
+  }
+
+  cancelReword(rewordId: string): void {
+    this.rewordStops.get(rewordId)?.abort();
+  }
+
   /** Cloak with its window and helpers, plus Tor, the local model and the Sealed VM while each runs. */
   readMemory(): MemoryDto {
     const mib = 1024 * 1024;
@@ -4113,6 +4210,35 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("show_gguf_model", { modelId })
       : Promise.resolve(mock.showGgufModel(modelId)),
+
+  /** The model that rewords a message on this PC, and whether it can reword now. */
+  getRewordingModel: (): Promise<RewordingModelDto> =>
+    isTauriRuntime()
+      ? invoke("get_rewording_model")
+      : Promise.resolve(mock.getRewordingModel()),
+
+  /** Downloads the rewording model; Pause and Cancel take its id. */
+  downloadRewordingModel: (): Promise<RewordingModelDto> =>
+    isTauriRuntime()
+      ? invoke("download_rewording_model")
+      : mock.downloadRewordingModel(),
+
+  /** Stops the rewording model and deletes its files; refused while it downloads. */
+  removeRewordingModel: (): Promise<RewordingModelDto> =>
+    isTauriRuntime()
+      ? invoke("remove_rewording_model")
+      : Promise.resolve().then(() => mock.removeRewordingModel()),
+
+  /** Rewords one message's texts on this PC; `cancelReword` with the same id ends it. */
+  rewordTexts: (rewordId: string, texts: string[]): Promise<RewordOutcomeDto> =>
+    isTauriRuntime()
+      ? invoke("reword_texts", { rewordId, texts })
+      : mock.rewordTexts(rewordId, texts),
+
+  cancelReword: (rewordId: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("cancel_reword", { rewordId })
+      : Promise.resolve(mock.cancelReword(rewordId)),
 
   getManagedLlamaStatus: (): Promise<ManagedLlamaStatusDto> =>
     isTauriRuntime()

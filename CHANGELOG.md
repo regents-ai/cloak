@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, Cloak can now download the model that rewords your messages and reword a message with it on your PC, the groundwork for rewording before a cloud send as the Mac does. Chat doesn't use it yet, and it has not been tried on a Windows PC.
 - On Windows, when a connected app gives up on a paid request while the provider still has it, the amount held for it now stays counted against your limits as possibly charged, with a receipt that says so. Before, the hold stayed open until Cloak restarted.
 - On Windows, the Arc wallet can now bridge USDC to Base through Circle's **CCTP V2** as well as Gateway, and your bridges stay listed with **Check Status** after Cloak closes, as on the Mac. A burn you sent earlier can be picked up again with **Resume**.
 - On Windows, zkAPI and Boundless chats now have an **Agent** switch, as on the Mac: with it on, **Run** gives the agent a task to do inside the Sealed VM, paid the same way as the chat, and the task card shows each step it takes, its answer and **Stop**.

@@ -724,6 +724,34 @@ export interface UnfilteredAdapterDto {
   installed: boolean;
 }
 
+export type RewordingModelState = "installed" | "notInstalled" | "downloading";
+
+/** The model that rewords a message on this PC (command 300). */
+export interface RewordingModelDto {
+  /** The download's id for Pause, Cancel and progress events. */
+  id: string;
+  name: string;
+  state: RewordingModelState;
+  totalBytes: number;
+  /** Bytes already on this PC, a paused download's included; Download continues after them. */
+  downloadedBytes: number;
+  /** Memory this PC needs while Cloak rewords, in whole GB. */
+  needsMemoryGb: number;
+  fits: boolean;
+  /** Why Download can't start, in words for the screen; null when it can. */
+  blocked: string | null;
+  /** Installed on a PC it fits. */
+  canReword: boolean;
+}
+
+export type RewordStopReason = "tooLong" | "timedOut" | "refused" | "cancelled" | "stopped";
+
+/** How a rewrite ended (command 303): its reworded texts, or why it stopped. */
+export type RewordOutcomeDto =
+  | { outcome: "reworded"; texts: string[] }
+  /** `detail` says what to do next; empty when there is nothing to do. */
+  | { outcome: "stopped"; reason: RewordStopReason; title: string; detail: string };
+
 export interface GgufCatalogSnapshotDto {
   gpuBackend: string;
   modelsDir: string;

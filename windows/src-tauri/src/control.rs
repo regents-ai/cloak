@@ -352,8 +352,9 @@ impl Control {
     }
 
     /// The one shutdown: waits for the start under way, ends the watches, then
-    /// stops the local model, the Sealed VM and Tor, in that order. A part that
-    /// stopped by itself keeps why, which Private Cloud shows.
+    /// stops the local model, the rewording model, the Sealed VM and Tor, in
+    /// that order. A part that stopped by itself keeps why, which Private Cloud
+    /// shows.
     async fn shut_down(self: Arc<Self>, preparation: Option<JoinHandle<()>>) {
         if let Some(preparation) = preparation {
             let _ = preparation.await;
@@ -367,6 +368,8 @@ impl Control {
             watch.abort();
         }
         let _ = stop_managed_llama(self.app.state()).await;
+        let runtime = Arc::clone(&self.runtime);
+        let _ = tokio::task::spawn_blocking(move || runtime.rewording.stop()).await;
         let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.apply(Event::Stopped, None);
