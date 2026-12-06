@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use cloak_core::{detect_gpu_backend, detect_system_memory_gib, redact_and_truncate_line};
+use cloak_core::{
+    detect_gpu_backend, detect_system_memory_gib, redact_and_truncate_line, redact_diagnostic_text,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -33,73 +35,56 @@ pub struct DiagnosticReportDto {
     pub text: String,
 }
 
-fn crash_dirs(data_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![data_dir.join("crashes")];
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local_app_data).join("CrashDumps"));
-    }
-    if let Some(home) = cloak_core::user_home_dir() {
-        dirs.push(home.join("Library/Logs/DiagnosticReports"));
-    }
-    dirs
+/// Where Windows Error Reporting keeps crash dumps (`<program>.<pid>.dmp`) for this user.
+fn crash_dumps_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("CrashDumps"))
 }
 
-fn find_latest_crash(data_dir: &Path) -> Option<(PathBuf, CrashNoticeDto)> {
+/// The newest crash dump of Cloak, its local model server, or Tor from the last 7 days,
+/// as the Mac looks for its own, llama's and Tor's crash reports.
+fn find_latest_crash(dumps_dir: &Path) -> Option<CrashNoticeDto> {
     let cutoff = SystemTime::now().checked_sub(CRASH_LOOKBACK)?;
-    let prefixes = ["regentscloak", "regents-cloak", "cloak-", "llama", "tor-"];
-    let exts = ["dmp", "ips", "crash", "log", "txt"];
+    let prefixes = ["regents cloak", "regents-cloak", "regentscloak", "cloak-", "llama", "tor.exe"];
 
-    let mut newest: Option<(SystemTime, PathBuf, CrashNoticeDto)> = None;
-    for dir in crash_dirs(data_dir) {
-        let Ok(entries) = fs::read_dir(&dir) else {
+    let mut newest: Option<(SystemTime, CrashNoticeDto)> = None;
+    let entries = fs::read_dir(dumps_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let lower = name.to_ascii_lowercase();
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !prefixes.iter().any(|p| lower.starts_with(p)) || !exts.contains(&ext.as_str()) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            let Ok(modified) = meta.modified() else {
-                continue;
-            };
-            if modified < cutoff {
-                continue;
-            }
-            let dto = CrashNoticeDto {
-                filename: name.to_string(),
-                modified_at: DateTime::<Utc>::from(modified)
-                    .to_rfc3339_opts(SecondsFormat::Secs, true),
-                size_bytes: meta.len(),
-            };
-            if newest.as_ref().is_none_or(|(prev, _, _)| modified > *prev) {
-                newest = Some((modified, path, dto));
-            }
+        let lower = name.to_ascii_lowercase();
+        if !prefixes.iter().any(|p| lower.starts_with(p)) || !lower.ends_with(".dmp") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < cutoff {
+            continue;
+        }
+        let dto = CrashNoticeDto {
+            filename: name.to_string(),
+            modified_at: DateTime::<Utc>::from(modified)
+                .to_rfc3339_opts(SecondsFormat::Secs, true),
+            size_bytes: meta.len(),
+        };
+        if newest.as_ref().is_none_or(|(prev, _)| modified > *prev) {
+            newest = Some((modified, dto));
         }
     }
-    newest.map(|(_, path, dto)| (path, dto))
+    newest.map(|(_, dto)| dto)
 }
 
 #[tauri::command]
-pub async fn check_latest_crash(
-    runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<Option<CrashNoticeDto>, AppError> {
-    let data_dir = runtime.data_dir.clone();
-    tokio::task::spawn_blocking(move || find_latest_crash(&data_dir).map(|(_, dto)| dto))
+pub async fn check_latest_crash() -> Result<Option<CrashNoticeDto>, AppError> {
+    tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|dir| find_latest_crash(&dir)))
         .await
         .map_err(|e| AppError::Runtime(e.to_string()))
 }
@@ -116,9 +101,8 @@ pub async fn generate_diagnostic_report(
     let tor = runtime.tor_manager.status();
     let vm = runtime.hyperv_supervisor.status();
     let activity = runtime.door_state.list_recent_activity();
-    let data_dir = runtime.data_dir.clone();
 
-    let crash = tokio::task::spawn_blocking(move || find_latest_crash(&data_dir))
+    let crash = tokio::task::spawn_blocking(|| crash_dumps_dir().and_then(|dir| find_latest_crash(&dir)))
         .await
         .map_err(|e| AppError::Runtime(e.to_string()))?;
 
@@ -136,7 +120,7 @@ pub async fn generate_diagnostic_report(
     out.push("Telemetry: none (local user-initiated export)".to_string());
     out.push(String::new());
     out.push("[System & App]".to_string());
-    out.push(format!("Release: {version} (Windows Tauri)"));
+    out.push(format!("Release: {version} (Windows)"));
     out.push(format!("OS: {} ({})", std::env::consts::OS, std::env::consts::ARCH));
     out.push(format!("Hardware: {cores} cores · {ram} · GPU backend: {gpu}"));
     out.push(format!(
@@ -179,35 +163,36 @@ pub async fn generate_diagnostic_report(
         out.push("(none in current session)".to_string());
     } else {
         for entry in activity.iter().take(120) {
+            // Cloak's own clock time stays readable; everything after it is redacted.
             let line = format!(
-                "{} [{}] {} {} HTTP {} — {}",
-                entry.timestamp.to_rfc3339_opts(SecondsFormat::Secs, true),
+                "[{}] {} {} HTTP {}: {}",
                 entry.stage,
                 entry.route.as_str(),
                 entry.endpoint,
                 entry.status_code,
                 entry.summary
             );
-            out.push(redact_and_truncate_line(&line, 240));
+            out.push(format!(
+                "{} {}",
+                entry.timestamp.to_rfc3339_opts(SecondsFormat::Secs, true),
+                redact_and_truncate_line(&line, 240)
+            ));
         }
     }
 
-    let has_crash = if let Some((path, notice)) = crash {
-        out.push(String::new());
-        out.push("[Latest Crash Report (last 7 days, redacted)]".to_string());
+    out.push(String::new());
+    out.push("[Latest Crash Report (last 7 days, redacted)]".to_string());
+    let has_crash = if let Some(notice) = crash {
         out.push(format!(
             "File: {} ({} bytes, modified {})",
-            notice.filename, notice.size_bytes, notice.modified_at
+            redact_diagnostic_text(&notice.filename),
+            notice.size_bytes,
+            notice.modified_at
         ));
-        if let Ok(raw) = fs::read_to_string(&path) {
-            for line in raw.lines().take(50) {
-                out.push(redact_and_truncate_line(line, 240));
-            }
-        } else {
-            out.push("(binary crash dump; metadata recorded above)".to_string());
-        }
+        out.push("The crash dump itself stays on this PC.".to_string());
         true
     } else {
+        out.push("None found in the Windows crash dumps folder.".to_string());
         false
     };
 

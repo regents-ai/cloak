@@ -78,11 +78,7 @@ export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) 
 
       <Channel
         label="Diagnostic Report"
-        detail={
-          crashNotice
-            ? `Recent crash found (${crashNotice.filename}). Scrubbed locally before you copy.`
-            : "Redacted local system and activity snapshot. Nothing is sent automatically."
-        }
+        detail="Redacted local system and activity snapshot. Nothing is sent automatically."
         badge={crashNotice ? <StatusPill tone="amber">Crash found</StatusPill> : undefined}
       >
         <button type="button" className="cloak-btn-secondary" onClick={() => setReportOpen(true)}>
