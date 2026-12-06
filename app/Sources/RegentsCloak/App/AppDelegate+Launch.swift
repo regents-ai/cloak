@@ -73,6 +73,86 @@ extension AppDelegate {
                     nearMode: nearMode
                 ).menuBadge
             },
+            cloudCreditGlance: { [unowned self] in
+                let settings = AppSettings.standard
+                guard settings.securityProfile.allowsAnyCloud, let chat = madeChat else { return nil }
+                let now = Date.now
+                // Priority 1: Urgent zkAPI ETH deposit expiry warning (never silent).
+                if settings.securityProfile.allowsZkAPI, let band = chat.payer.band(at: now) {
+                    switch band {
+                    case .due:
+                        return CloudCreditGlance(
+                            title: "Anon Inference deposit expired",
+                            detail: "Withdraw ETH now in Funds",
+                            badgeText: "Withdraw",
+                            tone: .blocked,
+                            symbol: "exclamationmark.triangle.fill")
+                    case .near:
+                        let countdown = chat.payer.expiryCountdownText(now: now) ?? "Expiring soon"
+                        return CloudCreditGlance(
+                            title: "Anon Inference deposit expiring",
+                            detail: "\(countdown) · Withdraw before expiry",
+                            badgeText: "Soon",
+                            tone: .attention,
+                            symbol: "clock.badge.exclamationmark")
+                    case .far:
+                        break
+                    }
+                }
+                // Priority 2: Live Venice recurring DIEM credit glance when API-key route is configured.
+                if settings.securityProfile.allowsTokenInference,
+                   settings.venicePays == .key,
+                   chat.veniceMode.hasKey == true
+                {
+                    switch chat.veniceMode.accountReadiness(at: now) {
+                    case .expired:
+                        return CloudCreditGlance(
+                            title: "Venice API key expired",
+                            detail: "Replace key in Funds → Venice",
+                            badgeText: "Expired",
+                            tone: .blocked,
+                            symbol: "key.slash.fill")
+                    case .accessDenied:
+                        return CloudCreditGlance(
+                            title: "Venice access denied",
+                            detail: "Check API key permissions in Funds",
+                            badgeText: "Denied",
+                            tone: .blocked,
+                            symbol: "exclamationmark.shield.fill")
+                    case .ready(let account):
+                        if let diem = account.diem {
+                            let refresh = account.nextRefreshText(now: now).map { "Refreshes \($0.lowercased())" }
+                                ?? "Daily DIEM credit active"
+                            return CloudCreditGlance(
+                                title: "Venice · \(VeniceAccountCreditSection.formatDIEM(diem)) DIEM",
+                                detail: refresh,
+                                badgeText: "Ready",
+                                tone: .ready,
+                                symbol: "bolt.shield.fill")
+                        }
+                        if let usd = account.usd {
+                            return CloudCreditGlance(
+                                title: "Venice · \(usd.formatted(.currency(code: "USD"))) credits",
+                                detail: "Account credits active",
+                                badgeText: "Ready",
+                                tone: .ready,
+                                symbol: "bolt.shield.fill")
+                        }
+                    case .zeroCredit(let account):
+                        let refresh = account.nextRefreshText(now: now).map { "Refreshes \($0.lowercased())" }
+                            ?? "Check DIEM / credits in Funds"
+                        return CloudCreditGlance(
+                            title: "Venice · 0 credits left",
+                            detail: refresh,
+                            badgeText: "Empty",
+                            tone: .attention,
+                            symbol: "bolt.shield")
+                    case .noKey, .keychainUnreadable, .uncheckedSaved, .checkFailed:
+                        break
+                    }
+                }
+                return nil
+            },
             menuStatusSnapshot: { [unowned self] in
                 let chatLocal = madeChat?.activeLocalRequestCount ?? 0
                 let chatCloud = madeChat?.activeCloudRequestCount ?? 0

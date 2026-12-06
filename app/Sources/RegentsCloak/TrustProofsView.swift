@@ -728,8 +728,9 @@ struct TrustProofsSheet: View {
             let result = try CloudReceiptBundleExporter.verifyFile(at: fileURL)
             if result.isValid {
                 verifyFilePassed = true
+                let usageBit = result.bundle.usageSummaryLine.map { ", usage: \($0)" } ?? ""
                 verifyFileNotice =
-                    "Verified \(fileURL.lastPathComponent): SHA-256 intact (\(result.bundle.entries.count) receipt\(result.bundle.entries.count == 1 ? "" : "s"), build \(result.bundle.build.release), digest \(result.bundle.bundleSHA256.prefix(12))…)."
+                    "Verified \(fileURL.lastPathComponent): SHA-256 intact (\(result.bundle.entries.count) receipt\(result.bundle.entries.count == 1 ? "" : "s")\(usageBit), build \(result.bundle.build.release), digest \(result.bundle.bundleSHA256.prefix(12))…)."
             } else if result.unsupportedSchemaVersion {
                 verifyFilePassed = false
                 verifyFileNotice = "Unsupported schema version \(result.bundle.schemaVersion) in \(fileURL.lastPathComponent)."

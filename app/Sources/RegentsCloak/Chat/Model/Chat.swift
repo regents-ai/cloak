@@ -328,6 +328,8 @@ final class Chat {
     var searchFocus = 0
     /// The Funds sheet is shown, for the conversation in front.
     var showingWallet = false
+    /// Optional deep-link tab when opening the Funds sheet (e.g. `.activity`).
+    var requestedWalletTab: WalletView.FundsTab?
     var showingModelPicker = false
     var chooseModelWhenOpened = false
     /// The chat `show` asked for before the store opened, shown once it does.

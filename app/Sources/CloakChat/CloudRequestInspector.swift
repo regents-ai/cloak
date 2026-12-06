@@ -446,6 +446,139 @@ public struct CloudUsageReceipt: Codable, Sendable, Equatable {
     }
 }
 
+/// Pre-send cost and available-capacity estimate shown inside **Review request**
+/// before the user approves a cloud send. Always framed honestly as an estimate;
+/// actual cost depends on reply length and provider billing.
+public struct CloudCostEstimate: Codable, Sendable, Equatable {
+    public let estimatedInputTokens: Int
+    public let inputPerMillionUSD: Decimal?
+    public let outputPerMillionUSD: Decimal?
+    public let estimatedInputMicroUSD: UInt64?
+    /// Estimated total request cost (input + 250 reply tokens) in micro-USD.
+    public let estimatedReplyLowMicroUSD: UInt64?
+    /// Estimated total request cost (input + 1,000 reply tokens) in micro-USD.
+    public let estimatedReplyHighMicroUSD: UInt64?
+    /// Optional provider protocol hold cap (e.g. zkAPI `oaRequestLimitMicroUsd`).
+    public let protocolMaxHoldMicroUSD: UInt64?
+    public let fundingKind: SpendFundingKind
+    /// Optional live capacity/balance note (e.g. `"3.72 DIEM available · In 5 hours 15 min"`).
+    public let availableCapacityNote: String?
+    /// True when the capacity note represents an expired key, depleted balance, or expiry warning.
+    public let isCapacityWarning: Bool
+
+    public init(
+        estimatedInputTokens: Int,
+        inputPerMillionUSD: Decimal? = nil,
+        outputPerMillionUSD: Decimal? = nil,
+        estimatedInputMicroUSD: UInt64? = nil,
+        estimatedReplyLowMicroUSD: UInt64? = nil,
+        estimatedReplyHighMicroUSD: UInt64? = nil,
+        protocolMaxHoldMicroUSD: UInt64? = nil,
+        fundingKind: SpendFundingKind,
+        availableCapacityNote: String? = nil,
+        isCapacityWarning: Bool = false
+    ) {
+        self.estimatedInputTokens = estimatedInputTokens
+        self.inputPerMillionUSD = inputPerMillionUSD
+        self.outputPerMillionUSD = outputPerMillionUSD
+        self.estimatedInputMicroUSD = estimatedInputMicroUSD
+        self.estimatedReplyLowMicroUSD = estimatedReplyLowMicroUSD
+        self.estimatedReplyHighMicroUSD = estimatedReplyHighMicroUSD
+        self.protocolMaxHoldMicroUSD = protocolMaxHoldMicroUSD
+        self.fundingKind = fundingKind
+        self.availableCapacityNote = availableCapacityNote
+        self.isCapacityWarning = isCapacityWarning
+    }
+
+    /// Deterministic local token approximation (~4 UTF-8 characters per token plus
+    /// 4 framing tokens per message). Never makes a network call.
+    public static func approximateTokenCount(for wireMessages: [CloudWireMessage]) -> Int {
+        guard !wireMessages.isEmpty else { return 0 }
+        var total = 0
+        for msg in wireMessages {
+            let chars = msg.content.count
+            let contentTokens = chars == 0 ? 0 : max(1, (chars + 3) / 4)
+            total += contentTokens + 4
+        }
+        return max(1, total)
+    }
+
+    /// Builds a pre-send estimate from outbound wire messages and model pricing.
+    public static func estimate(
+        wireMessages: [CloudWireMessage],
+        inputPerMillionUSD: Decimal?,
+        outputPerMillionUSD: Decimal?,
+        protocolMaxHoldMicroUSD: UInt64? = nil,
+        fundingKind: SpendFundingKind,
+        availableCapacityNote: String? = nil,
+        isCapacityWarning: Bool = false
+    ) -> CloudCostEstimate {
+        let inputTokens = approximateTokenCount(for: wireMessages)
+        let inputMicro: UInt64?
+        let lowMicro: UInt64?
+        let highMicro: UInt64?
+        if let inRate = inputPerMillionUSD, let outRate = outputPerMillionUSD, inRate >= 0, outRate >= 0 {
+            let promptUSD = (Decimal(inputTokens) * inRate) / Decimal(1_000_000)
+            let lowOutUSD = (Decimal(250) * outRate) / Decimal(1_000_000)
+            let highOutUSD = (Decimal(1_000) * outRate) / Decimal(1_000_000)
+            inputMicro = UnifiedBalanceSummary.microUSD(fromDecimal: promptUSD)
+            lowMicro = max(UInt64(1), UnifiedBalanceSummary.microUSD(fromDecimal: promptUSD + lowOutUSD))
+            highMicro = max(lowMicro ?? 1, UnifiedBalanceSummary.microUSD(fromDecimal: promptUSD + highOutUSD))
+        } else {
+            inputMicro = nil
+            lowMicro = nil
+            highMicro = nil
+        }
+        return CloudCostEstimate(
+            estimatedInputTokens: inputTokens,
+            inputPerMillionUSD: inputPerMillionUSD,
+            outputPerMillionUSD: outputPerMillionUSD,
+            estimatedInputMicroUSD: inputMicro,
+            estimatedReplyLowMicroUSD: lowMicro,
+            estimatedReplyHighMicroUSD: highMicro,
+            protocolMaxHoldMicroUSD: protocolMaxHoldMicroUSD,
+            fundingKind: fundingKind,
+            availableCapacityNote: availableCapacityNote,
+            isCapacityWarning: isCapacityWarning)
+    }
+
+    /// Formatted model pricing line (e.g. `"$0.25 in / $1.00 out per 1M tokens"`).
+    public var formattedRate: String? {
+        guard let inRate = inputPerMillionUSD, let outRate = outputPerMillionUSD else { return nil }
+        let inText = inRate.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        let outText = outRate.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        return "\(inText) in / \(outText) out per 1M"
+    }
+
+    /// Formatted pre-send cost range for a typical 250–1,000 token reply.
+    public var formattedEstimatedRange: String? {
+        guard let low = estimatedReplyLowMicroUSD, let high = estimatedReplyHighMicroUSD else { return nil }
+        let lowText = Self.formatMicroUSDCompact(low)
+        let highText = Self.formatMicroUSDCompact(high)
+        if lowText == highText {
+            return "~\(lowText) (typical reply)"
+        }
+        return "~\(lowText) – \(highText) (250–1,000 reply tokens)"
+    }
+
+    /// Formatted protocol maximum hold ceiling (e.g. `"Up to $2.00 temporary hold"`).
+    public var formattedProtocolMaxHold: String? {
+        guard let cap = protocolMaxHoldMicroUSD, cap > 0 else { return nil }
+        return "Up to \(ArcUSDC(microUnits: cap).formattedUSD) temporary hold"
+    }
+
+    public static func formatMicroUSDCompact(_ microUSD: UInt64) -> String {
+        if microUSD < 100 {
+            return "<$0.0001"
+        }
+        let decimal = Decimal(microUSD) / Decimal(1_000_000)
+        if microUSD < 10_000 {
+            return decimal.formatted(.currency(code: "USD").precision(.fractionLength(4)))
+        }
+        return decimal.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+    }
+}
+
 /// Payment / spending information for an outgoing cloud request.
 public struct CloudSpendingSummary: Codable, Sendable, Equatable {
     public let method: String
@@ -477,6 +610,9 @@ public struct PreparedCloudRequest: Identifiable, Sendable, Equatable {
     public let replacementCount: Int
     public let includedContext: CloudIncludedContext
     public var spending: CloudSpendingSummary
+    /// Optional pre-send cost & capacity estimate shown inside **Review request**.
+    /// Excluded from `fingerprint` so background balance ticks never invalidate an approved review.
+    public var costEstimate: CloudCostEstimate?
     public let rewrittenLocally: Bool
     public let restoresInReply: Bool
     public let degradedNotice: String?
@@ -496,6 +632,7 @@ public struct PreparedCloudRequest: Identifiable, Sendable, Equatable {
         replacementCount: Int,
         includedContext: CloudIncludedContext,
         spending: CloudSpendingSummary,
+        costEstimate: CloudCostEstimate? = nil,
         rewrittenLocally: Bool,
         restoresInReply: Bool,
         degradedNotice: String? = nil,
@@ -514,6 +651,7 @@ public struct PreparedCloudRequest: Identifiable, Sendable, Equatable {
         self.replacementCount = replacementCount
         self.includedContext = includedContext
         self.spending = spending
+        self.costEstimate = costEstimate
         self.rewrittenLocally = rewrittenLocally
         self.restoresInReply = restoresInReply
         self.degradedNotice = degradedNotice

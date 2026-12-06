@@ -6,6 +6,16 @@ import CloakSupervisor
 import Observation
 import SwiftUI
 
+/// Compact, zero-network-call status glance surfaced inside the Menu Bar panel
+/// for live Venice DIEM daily credit availability and urgent zkAPI ETH deposit expiry.
+struct CloudCreditGlance: Equatable, Sendable {
+    let title: String
+    let detail: String
+    let badgeText: String
+    let tone: Tone
+    let symbol: String
+}
+
 /// Native macOS 27 menu bar panel anchored below Cloak's `NSStatusItem` via
 /// `NSStatusItemExpandedInterfaceDelegate` + `NSStatusItemExpandedInterfaceSession`.
 ///
@@ -34,6 +44,7 @@ final class MenuPanelController: NSObject {
         let lastChat: () -> Date?
         let continueLastChat: () -> Void
         let fundsBadge: () -> String?
+        let cloudCreditGlance: () -> CloudCreditGlance?
         let menuStatusSnapshot: () -> CloakMenuStatus.Snapshot
         #if DARKBLOOM
         let showDarkbloom: () -> Void
@@ -524,6 +535,14 @@ private struct MenuPanelView: View {
                 localMemoryRow(loaded: loaded)
             }
 
+            if settings.securityProfile.allowsAnyCloud {
+                TimelineView(.everyMinute) { _ in
+                    if let glance = actions.cloudCreditGlance() {
+                        cloudCreditGlanceRow(glance)
+                    }
+                }
+            }
+
             if let spendLine = connectedAppsSpendLine {
                 Text(spendLine)
                     .font(.caption.monospacedDigit())
@@ -566,6 +585,53 @@ private struct MenuPanelView: View {
         }
         .padding(14)
         .textSelection(.enabled)
+    }
+
+    private func cloudCreditGlanceRow(_ glance: CloudCreditGlance) -> some View {
+        let accent: Color = switch glance.tone {
+        case .blocked: .red
+        case .attention: .orange
+        case .working: .accentColor
+        case .ready: .green
+        case .off: .secondary
+        }
+        return Button {
+            dismiss()
+            actions.showFunds()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: glance.symbol)
+                    .font(.callout)
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(glance.title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text(glance.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                StatusPill(glance.badgeText, glance.tone)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(surfaceFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(surfaceStroke, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hover(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHint("Opens Funds")
     }
 
     private var headerSection: some View {

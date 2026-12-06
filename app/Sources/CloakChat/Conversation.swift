@@ -107,6 +107,143 @@ public struct Conversation: Codable, Identifiable, Sendable, Equatable {
         guard !counted.isEmpty else { return nil }
         return Tokens(input: counted.map(\.input).reduce(0, +), output: counted.map(\.output).reduce(0, +))
     }
+
+    /// Cumulative normalized cloud usage across all turns in this conversation that
+    /// carry a `CloudUsageReceipt`, or `nil` for local/untracked conversations.
+    public var cloudUsageSummary: ConversationUsageSummary? {
+        let usages = turns.compactMap(\.cloudUsage)
+        guard !usages.isEmpty else { return nil }
+        var reported = 0
+        var estimated = 0
+        var unresolved = 0
+        var diemMicro: UInt64 = 0
+        var usdCreditMicro: UInt64 = 0
+        var computeMicro: UInt64 = 0
+        var ethGwei: UInt64 = 0
+        for usage in usages {
+            if usage.status == .unresolved || usage.costSource == .unknown {
+                unresolved += 1
+            } else if usage.costSource == .estimated || usage.status == .estimated {
+                estimated += 1
+            } else {
+                reported += 1
+            }
+            diemMicro = diemMicro.saturatingAdd(usage.diemCreditsMicroUSD ?? 0)
+            usdCreditMicro = usdCreditMicro.saturatingAdd(usage.usdCreditsMicroUSD ?? 0)
+            computeMicro = computeMicro.saturatingAdd(usage.computeValueMicroUSD ?? 0)
+            ethGwei = ethGwei.saturatingAdd(usage.ethSpentGwei ?? 0)
+        }
+        return ConversationUsageSummary(
+            turnCount: usages.count,
+            reportedCount: reported,
+            estimatedCount: estimated,
+            unresolvedCount: unresolved,
+            totalDiemMicroUSD: diemMicro,
+            totalUSDCreditsMicroUSD: usdCreditMicro,
+            totalComputeMicroUSD: computeMicro,
+            totalEthGwei: ethGwei,
+            tokens: tokens)
+    }
+}
+
+/// Cumulative per-conversation cloud usage summary computed purely from recorded
+/// `Turn.cloudUsage` receipts. Never fabricates zero when turns are unresolved.
+public struct ConversationUsageSummary: Equatable, Sendable {
+    public let turnCount: Int
+    public let reportedCount: Int
+    public let estimatedCount: Int
+    public let unresolvedCount: Int
+    public let totalDiemMicroUSD: UInt64
+    public let totalUSDCreditsMicroUSD: UInt64
+    public let totalComputeMicroUSD: UInt64
+    public let totalEthGwei: UInt64
+    public let tokens: Tokens?
+
+    public init(
+        turnCount: Int,
+        reportedCount: Int,
+        estimatedCount: Int,
+        unresolvedCount: Int,
+        totalDiemMicroUSD: UInt64,
+        totalUSDCreditsMicroUSD: UInt64,
+        totalComputeMicroUSD: UInt64,
+        totalEthGwei: UInt64,
+        tokens: Tokens?
+    ) {
+        self.turnCount = turnCount
+        self.reportedCount = reportedCount
+        self.estimatedCount = estimatedCount
+        self.unresolvedCount = unresolvedCount
+        self.totalDiemMicroUSD = totalDiemMicroUSD
+        self.totalUSDCreditsMicroUSD = totalUSDCreditsMicroUSD
+        self.totalComputeMicroUSD = totalComputeMicroUSD
+        self.totalEthGwei = totalEthGwei
+        self.tokens = tokens
+    }
+
+    /// Compact toolbar pill text (e.g. `"0.75 DIEM"`, `"0.0004 ETH"`, `"~$0.008 est."`, `"1 unknown"`).
+    public var compactLabel: String {
+        var parts: [String] = []
+        if totalDiemMicroUSD > 0 {
+            parts.append("\(SpendReceipt.formatDIEM(microUnits: totalDiemMicroUSD)) DIEM")
+        }
+        if totalUSDCreditsMicroUSD > 0 {
+            parts.append(ArcUSDC(microUnits: totalUSDCreditsMicroUSD).formattedUSD)
+        }
+        if totalEthGwei > 0 {
+            parts.append(UnifiedBalanceSummary.formatETH(gwei: totalEthGwei))
+        }
+        if parts.isEmpty && totalComputeMicroUSD > 0 {
+            let formatted = ArcUSDC(microUnits: totalComputeMicroUSD).formattedUSD
+            if reportedCount == 0 && estimatedCount > 0 {
+                parts.append("~\(formatted) est.")
+            } else {
+                parts.append(formatted)
+            }
+        }
+        if parts.isEmpty {
+            return unresolvedCount > 0
+                ? "\(unresolvedCount) cost unknown"
+                : "Usage recorded"
+        }
+        if unresolvedCount > 0 {
+            parts.append("+\(unresolvedCount) unknown")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Rich hover tooltip explaining the thread's usage and accounting sources.
+    public var detailTooltip: String {
+        var lines: [String] = []
+        lines.append("Thread usage (\(turnCount) \(turnCount == 1 ? "reply" : "replies"))")
+        if totalDiemMicroUSD > 0 {
+            lines.append("DIEM credits: \(SpendReceipt.formatDIEM(microUnits: totalDiemMicroUSD)) DIEM")
+        }
+        if totalUSDCreditsMicroUSD > 0 {
+            lines.append("USD/bundled credits: \(ArcUSDC(microUnits: totalUSDCreditsMicroUSD).formattedUSD)")
+        }
+        if totalEthGwei > 0 {
+            lines.append("zkAPI ETH deducted: \(UnifiedBalanceSummary.formatETH(gwei: totalEthGwei))")
+        }
+        if totalComputeMicroUSD > 0 {
+            let qualifier = (reportedCount == 0 && estimatedCount > 0) ? " (estimated)" : ""
+            lines.append("Compute value: \(ArcUSDC(microUnits: totalComputeMicroUSD).formattedUSD)\(qualifier)")
+        }
+        if let tokens {
+            let inText = tokens.input.formatted(.number)
+            let outText = tokens.output.formatted(.number)
+            lines.append("Tokens: \(inText) in / \(outText) out")
+        }
+        var sourceBits: [String] = []
+        if reportedCount > 0 { sourceBits.append("\(reportedCount) reported") }
+        if estimatedCount > 0 { sourceBits.append("\(estimatedCount) estimated") }
+        if unresolvedCount > 0 { sourceBits.append("\(unresolvedCount) unknown") }
+        if !sourceBits.isEmpty {
+            lines.append("Accounting: \(sourceBits.joined(separator: ", "))")
+        }
+        lines.append("Click to open Funds → Activity.")
+        return lines.joined(separator: "\n")
+    }
 }
 
 /// One message: as written, as reworded then edited, and once it was sent,
@@ -144,11 +281,14 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     /// USD credits, estimated token value, or explicit unknown/unresolved status).
     /// Nil for local turns, legacy saved turns, or providers without cost reporting.
     public var cloudUsage: CloudUsageReceipt?
+    /// Timestamp when this turn's answer completed on this Mac. Optional for
+    /// backwards compatibility with legacy saved chats.
+    public var answeredAt: Date?
 
     public init(
         id: UUID = UUID(), original: String, reworded: String?, answer: String? = nil, thinking: String? = nil,
         steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, attachments: [AttachedFile]? = nil,
-        cloudUsage: CloudUsageReceipt? = nil
+        cloudUsage: CloudUsageReceipt? = nil, answeredAt: Date? = nil
     ) {
         self.id = id
         self.original = original
@@ -159,6 +299,7 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
         self.nearSignature = nearSignature
         self.attachments = attachments
         self.cloudUsage = cloudUsage
+        self.answeredAt = answeredAt
     }
 
     /// The text that is sent: the reworded one, or the original when the

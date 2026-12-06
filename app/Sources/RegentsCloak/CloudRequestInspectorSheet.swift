@@ -204,7 +204,49 @@ struct CloudRequestReviewSheet: View {
         InspectorSectionCard(title: "Spending", symbol: "creditcard") {
             VStack(alignment: .leading, spacing: 6) {
                 InspectorKVRow(label: "Payment", value: prepared.spending.method)
+                if let estimate = prepared.costEstimate {
+                    InspectorKVRow(
+                        label: "Prompt size",
+                        value: "~\(estimate.estimatedInputTokens.formatted(.number)) tokens")
+                    if let rate = estimate.formattedRate {
+                        InspectorKVRow(label: "Model rate", value: rate)
+                    }
+                    if let range = estimate.formattedEstimatedRange {
+                        InspectorKVRow(label: "Est. cost", value: range)
+                    }
+                    if let hold = estimate.formattedProtocolMaxHold {
+                        InspectorKVRow(label: "Max hold", value: hold)
+                    }
+                    if let available = estimate.availableCapacityNote {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("Available")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 86, alignment: .leading)
+                            HStack(spacing: 5) {
+                                if estimate.isCapacityWarning {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                        .accessibilityHidden(true)
+                                }
+                                Text(available)
+                                    .font(.callout)
+                                    .foregroundStyle(estimate.isCapacityWarning ? .orange : .primary)
+                                    .monospacedDigit()
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
                 InspectorKVRow(label: "Details", value: prepared.spending.detail)
+                if prepared.costEstimate?.formattedEstimatedRange != nil {
+                    Text("Estimate before send — actual charge depends on reply length and provider billing.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                }
             }
         }
     }

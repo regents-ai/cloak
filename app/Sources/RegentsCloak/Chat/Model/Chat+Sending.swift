@@ -386,6 +386,7 @@ extension Chat {
         conversation.turns[index].tokens = tokens
         conversation.turns[index].nearSignature = nearSignature
         conversation.turns[index].cloudUsage = cloudUsage
+        conversation.turns[index].answeredAt = .now
         update(conversation)
         answerArrived(turn, in: id)
         if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(answer) {

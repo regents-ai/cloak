@@ -27,6 +27,7 @@ struct WalletView: View {
         case venice
         case zkapi
         case arcBridge
+        case activity
 
         var id: Self { self }
 
@@ -38,14 +39,15 @@ struct WalletView: View {
             case .venice: "Venice"
             case .zkapi: "Anon Inference"
             case .arcBridge: "Arc Bridge"
+            case .activity: "Activity"
             }
         }
 
         static func visibleTabs(for profile: SecurityProfile) -> [FundsTab] {
             switch profile {
             case .localOnly: []
-            case .anonCloud: [.zkapi]
-            case .privateCloud: [.overview, .boundless, .near, .venice, .zkapi, .arcBridge]
+            case .anonCloud: [.zkapi, .activity]
+            case .privateCloud: [.overview, .boundless, .near, .venice, .zkapi, .arcBridge, .activity]
             }
         }
 
@@ -74,6 +76,12 @@ struct WalletView: View {
     /// The tokens NEAR counted for the conversation in front's answers,
     /// added up; nil while none has counts, as in every other mode.
     let tokens: Tokens?
+    /// Saved conversations on this Mac (metadata-only usage receipts read for Activity).
+    let conversations: [Conversation]
+    /// Recent Connected Apps spend receipts available immediately on open.
+    let spendReceipts: [SpendReceipt]
+    /// Optional async loader returning the full persisted SpendLedger receipt list.
+    let loadAllSpendReceipts: (() async -> [SpendReceipt])?
     let showDetails: () -> Void
     let showNearSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -85,6 +93,10 @@ struct WalletView: View {
     init(
         wallet: Wallet, veniceMode: VeniceMode, arcMode: ArcMode, payer: Payer, settings: AppSettings, nearMode: NearMode,
         download: ModelDownload, kind: Chat.Kind, tokens: Tokens?,
+        conversations: [Conversation] = [],
+        spendReceipts: [SpendReceipt] = [],
+        loadAllSpendReceipts: (() async -> [SpendReceipt])? = nil,
+        initialTab: FundsTab? = nil,
         showDetails: @escaping () -> Void, showNearSettings: @escaping () -> Void
     ) {
         self.wallet = wallet
@@ -96,9 +108,17 @@ struct WalletView: View {
         self.download = download
         self.kind = kind
         self.tokens = tokens
+        self.conversations = conversations
+        self.spendReceipts = spendReceipts
+        self.loadAllSpendReceipts = loadAllSpendReceipts
         self.showDetails = showDetails
         self.showNearSettings = showNearSettings
-        _tab = State(initialValue: FundsTab(kind: kind, payProvider: settings.payProvider, profile: settings.securityProfile))
+        let allowed = FundsTab.visibleTabs(for: settings.securityProfile)
+        if let initialTab, allowed.contains(initialTab) {
+            _tab = State(initialValue: initialTab)
+        } else {
+            _tab = State(initialValue: FundsTab(kind: kind, payProvider: settings.payProvider, profile: settings.securityProfile))
+        }
     }
 
     var body: some View {
@@ -153,32 +173,37 @@ struct WalletView: View {
                     .frame(width: 680, height: 620)
             } else {
                 VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Text("Funds")
-                        .font(.headline)
-                        .fixedSize()
-                    StatusPill("Beta", .attention)
-                }
-                .fixedSize()
-                Spacer(minLength: 10)
-                if visibleTabs.count > 1 {
-                    Picker("Mode", selection: $tab) {
-                        ForEach(visibleTabs) { Text($0.title).tag($0) }
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 6) {
+                        Text("Funds")
+                            .font(.headline)
+                            .fixedSize()
+                        StatusPill("Beta", .attention)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
                     .fixedSize()
-                } else if let only = visibleTabs.first {
-                    Text(only.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 10)
+                    if visibleTabs.count == 1, let only = visibleTabs.first {
+                        Text(only.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    WhyCryptoButton(tab: tab)
                 }
-                Spacer(minLength: 10)
-                WhyCryptoButton(tab: tab)
+                if visibleTabs.count > 1 {
+                    let unresolved30d = CloudSpendAnalytics.summarize(
+                        conversations: conversations,
+                        spendReceipts: spendReceipts,
+                        timeframe: .thirtyDays
+                    ).unresolvedCount
+                    FundsTabBar(
+                        tabs: visibleTabs,
+                        selection: $tab,
+                        activityUnresolvedCount: unresolved30d)
+                }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
             Divider()
             ScrollViewReader { proxy in
                 Form {
@@ -219,6 +244,36 @@ struct WalletView: View {
                                 compact: true
                             ) {
                                 tab = .venice
+                            }
+                        }
+                        let activity30d = CloudSpendAnalytics.summarize(
+                            conversations: conversations,
+                            spendReceipts: spendReceipts,
+                            timeframe: .thirtyDays)
+                        if activity30d.totalRequests > 0 {
+                            Section {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(overviewActivityHeadline(activity30d))
+                                            .font(.callout.weight(.medium))
+                                            .monospacedDigit()
+                                        Text("\(activity30d.totalRequests) \(activity30d.totalRequests == 1 ? "request" : "requests") across Chat and Connected Apps")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+                                    Spacer(minLength: 8)
+                                    if activity30d.unresolvedCount > 0 {
+                                        StatusPill("\(activity30d.unresolvedCount) unknown", .attention)
+                                    }
+                                    Button("View Activity") {
+                                        tab = .activity
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.vertical, 2)
+                            } header: {
+                                Text("30-day usage")
                             }
                         }
                         Section {
@@ -269,6 +324,11 @@ struct WalletView: View {
                         VWallet(payer: payer, settings: settings, running: running)
                     case .arcBridge:
                         ArcFundsSections(arc: arcMode, veniceAddress: veniceMode.presence.address, settings: settings)
+                    case .activity:
+                        CloudActivityView(
+                            conversations: conversations,
+                            initialSpendReceipts: spendReceipts,
+                            loadAllSpendReceipts: loadAllSpendReceipts)
                     }
                 }
                 .formStyle(.grouped)
@@ -312,6 +372,8 @@ struct WalletView: View {
                     payer.follow()
                 case .arcBridge:
                     await arcMode.refresh()
+                case .activity:
+                    break
                 }
             }
             Divider()
@@ -366,7 +428,7 @@ struct WalletView: View {
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { payer.follow() }
                 case .arcBridge where arcMode.presence.address != nil:
                     SymbolButton("Refresh", symbol: "arrow.clockwise") { Task { await arcMode.refresh() } }
-                case .boundless, .near, .venice, .zkapi, .arcBridge:
+                case .boundless, .near, .venice, .zkapi, .arcBridge, .activity:
                     EmptyView()
                 }
                 Button("Done") { dismiss() }
@@ -377,7 +439,7 @@ struct WalletView: View {
             .padding(.vertical, 16)
         }
         // As tall as what it shows, up to 660 points; past that, the form scrolls.
-        .frame(width: 740)
+        .frame(width: 760)
         .textSelection(.enabled)
         .onChange(of: kind) { _, newKind in
             tab = FundsTab(kind: newKind, payProvider: settings.payProvider, profile: settings.securityProfile)
@@ -412,6 +474,8 @@ struct WalletView: View {
                 payer.follow()
             case .arcBridge:
                 await arcMode.refresh()
+            case .activity:
+                break
             }
         }
             }
@@ -440,6 +504,107 @@ struct WalletView: View {
         .sheet(isPresented: $showingRecovery) {
             WalletRecoverySheet(wallet: wallet, veniceMode: veniceMode, arcMode: arcMode)
         }
+    }
+
+    private func overviewActivityHeadline(_ summary: CloudSpendAnalytics.Summary) -> String {
+        var parts: [String] = []
+        if summary.diemCreditsMicroUSD > 0 {
+            parts.append("\(SpendReceipt.formatDIEM(microUnits: summary.diemCreditsMicroUSD)) DIEM")
+        }
+        if summary.accountCreditsUSDMicroUSD > 0 {
+            parts.append("\(ArcUSDC(microUnits: summary.accountCreditsUSDMicroUSD).formattedUSD) credits")
+        }
+        if summary.walletStablecoinMicroUSD > 0 {
+            parts.append("\(ArcUSDC(microUnits: summary.walletStablecoinMicroUSD).formattedUSD) wallet")
+        }
+        if summary.ethSpentGwei > 0 {
+            parts.append(UnifiedBalanceSummary.formatETH(gwei: summary.ethSpentGwei))
+        }
+        if parts.isEmpty {
+            return summary.unresolvedCount > 0
+                ? "\(summary.unresolvedCount) unresolved \(summary.unresolvedCount == 1 ? "request" : "requests")"
+                : "Activity recorded"
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Naturally-sized capsule tab strip for the Funds sheet so all 7 tabs
+/// (`Overview`, `Boundless`, `NEAR AI`, `Venice`, `Anon Inference`, `Arc Bridge`, `Activity`)
+/// fit without truncation or uniform segment bloat.
+private struct FundsTabBar: View {
+    let tabs: [WalletView.FundsTab]
+    @Binding var selection: WalletView.FundsTab
+    let activityUnresolvedCount: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tabs) { item in
+                FundsTabPill(
+                    title: item.title,
+                    selected: selection == item,
+                    badgeCount: item == .activity ? activityUnresolvedCount : 0,
+                    highContrast: contrast == .increased
+                ) {
+                    withAnimation(reduceMotion ? nil : Motion.quick) {
+                        selection = item
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+private struct FundsTabPill: View {
+    let title: String
+    let selected: Bool
+    let badgeCount: Int
+    let highContrast: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .lineLimit(1)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                selected
+                    ? Color(nsColor: .controlBackgroundColor)
+                    : (hovering ? Color.primary.opacity(0.05) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(
+                        selected ? Color.primary.opacity(highContrast ? 0.35 : 0.12) : Color.clear,
+                        lineWidth: 1)
+            )
+            .shadow(color: selected ? Color.black.opacity(0.07) : .clear, radius: 1.5, y: 0.5)
+            .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { hovering = $0 }
     }
 }
 
@@ -558,6 +723,8 @@ private struct WhyCryptoButton: View {
             "Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
         case .arcBridge:
             "Arc (chainID 5042) uses native USDC for gas with ~0.5s finality. It is a public ledger (not anonymous) — use Circle Gateway or CCTP V2 to move USDC into Base to fund Venice AI."
+        case .activity:
+            "Unified local accounting view across Cloak Chat and Connected Apps. Recurring DIEM credits, account credits, on-chain stablecoins, and zkAPI ETH are always tracked separately; exports include metadata only."
         }
         InfoButton("Payments", note: note)
     }
@@ -954,7 +1121,10 @@ struct VeniceFundsSections: View {
 
     @ViewBuilder private var keySection: some View {
         if venice.hasKey == true {
-            VeniceAccountCreditSection(venice: venice, running: running)
+            VeniceAccountCreditSection(
+                venice: venice,
+                running: running,
+                activeModelID: venice.effectiveChoice?.id)
         }
 
         Section {

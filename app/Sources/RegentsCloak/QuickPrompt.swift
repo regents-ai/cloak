@@ -40,6 +40,21 @@ struct QuickBarAnswer: Equatable, Sendable {
     let route: QuickBarRoute
     let providerLabel: String?
     let scrubbedSecretCount: Int
+    let usage: CloudUsageReceipt?
+
+    init(
+        text: String,
+        route: QuickBarRoute,
+        providerLabel: String?,
+        scrubbedSecretCount: Int,
+        usage: CloudUsageReceipt? = nil
+    ) {
+        self.text = text
+        self.route = route
+        self.providerLabel = providerLabel
+        self.scrubbedSecretCount = scrubbedSecretCount
+        self.usage = usage
+    }
 }
 
 @MainActor
@@ -425,10 +440,11 @@ final class QuickPrompt {
                     let ragSuffix = ragHitCount > 0 ? " · \(ragHitCount) folder citation\(ragHitCount == 1 ? "" : "s")" : ""
                     if result.route == .privateCloud {
                         let provider = result.providerLabel ?? caps.privateCloudProvider ?? "Private Cloud"
+                        let usageSuffix = result.usage.map { " · \($0.shortBadgeText)" } ?? ""
                         if totalScrubbed > 0 {
-                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix) · \(totalScrubbed) secret\(totalScrubbed == 1 ? "" : "s") scrubbed locally"
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix)\(usageSuffix) · \(totalScrubbed) secret\(totalScrubbed == 1 ? "" : "s") scrubbed locally"
                         } else {
-                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix) · secrets scrubbed locally"
+                            self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix)\(usageSuffix) · secrets scrubbed locally"
                         }
                     } else {
                         self.state.answerFooter = "Answered 100% locally on this Mac\(ragSuffix)"

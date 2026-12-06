@@ -889,6 +889,12 @@ public actor SpendLedger {
         )
     }
 
+    /// Returns all persisted privacy-safe spending receipts (newest first) for
+    /// unified Activity views and accounting exports.
+    public func allReceipts() -> [SpendReceipt] {
+        receipts
+    }
+
     /// Explicit recovery path after a corrupt ledger has been quarantined.
     /// Clears the corruption block, optionally carries forward a user-chosen
     /// conservative spend floor for today, writes a fresh valid `0o600` ledger,
@@ -1107,7 +1113,7 @@ public actor SpendLedger {
     }
 }
 
-private extension UInt64 {
+extension UInt64 {
     func saturatingAdd(_ other: UInt64) -> UInt64 {
         let (sum, overflow) = addingReportingOverflow(other)
         return overflow ? .max : sum

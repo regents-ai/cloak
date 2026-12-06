@@ -19,8 +19,11 @@ struct VeniceAccountCreditSection: View {
     /// Compact mode hides the detailed footer when embedded on high-level
     /// overview screens (`Funds → Overview`, `Settings → Wallets`).
     var compact: Bool = false
+    /// Active Venice model ID, used to surface its live per-model rate limits inline.
+    var activeModelID: String? = nil
     /// Optional action to jump straight into the detailed Venice tab.
     var onManage: (() -> Void)? = nil
+    @State private var showAllRateLimits = false
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -127,6 +130,44 @@ struct VeniceAccountCreditSection: View {
                     }
                 }
 
+                if let activeID = activeModelID,
+                   let match = account?.rateLimits.first(where: { $0.model == activeID }),
+                   let summary = Self.formatRateLimit(match)
+                {
+                    LabeledContent("Model rate limit") {
+                        Text(summary)
+                            .font(.callout)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !compact, let limits = account?.rateLimits, !limits.isEmpty {
+                    DisclosureGroup(
+                        "Model rate limits (\(limits.count))",
+                        isExpanded: $showAllRateLimits
+                    ) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(limits.sorted(by: { $0.model < $1.model }), id: \.model) { entry in
+                                if let text = Self.formatRateLimit(entry) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(entry.model)
+                                            .font(.caption.monospaced())
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 8)
+                                        Text(text)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.callout)
+                }
+
                 if let stop = venice.keyAccountStop {
                     Label(
                         account != nil
@@ -186,6 +227,27 @@ struct VeniceAccountCreditSection: View {
 
     static func formatDIEM(_ value: Decimal) -> String {
         value.formatted(.number.precision(.fractionLength(2...4)))
+    }
+
+    static func formatRateLimit(_ limit: VeniceAccount.ModelRateLimit) -> String? {
+        var parts: [String] = []
+        if let rpm = limit.requestsPerMinute { parts.append("\(formatCompactCount(rpm)) RPM") }
+        if let rpd = limit.requestsPerDay { parts.append("\(formatCompactCount(rpd)) RPD") }
+        if let tpm = limit.tokensPerMinute { parts.append("\(formatCompactCount(tpm)) TPM") }
+        if let tpd = limit.tokensPerDay { parts.append("\(formatCompactCount(tpd)) TPD") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func formatCompactCount(_ n: Int) -> String {
+        if n >= 1_000_000 {
+            let m = Double(n) / 1_000_000.0
+            return m.rounded() == m ? "\(Int(m))M" : String(format: "%.1fM", m)
+        }
+        if n >= 1_000 {
+            let k = Double(n) / 1_000.0
+            return k.rounded() == k ? "\(Int(k))K" : String(format: "%.1fK", k)
+        }
+        return "\(n)"
     }
 
     static func freshnessText(checkedAt: Date, now: Date) -> String {

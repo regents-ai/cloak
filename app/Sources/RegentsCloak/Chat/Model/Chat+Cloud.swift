@@ -127,6 +127,11 @@ extension Chat {
             privateTermsCount: policy.privateTerms.count,
             localContextExcludedNote: localExclusionNote)
 
+        let costEstimate = buildCostEstimate(
+            for: mode,
+            conversation: conversation,
+            wireMessages: wireMessages)
+
         let prepared = PreparedCloudRequest(
             conversationID: conversation.id,
             turnID: turn,
@@ -140,6 +145,7 @@ extension Chat {
             replacementCount: max(maskedCount, replacements.count),
             includedContext: includedContext,
             spending: spending,
+            costEstimate: costEstimate,
             rewrittenLocally: targetTurn?.reworded != nil,
             restoresInReply: policy.maskEntities && !workingMap.isEmpty,
             degradedNotice: degradedNeuralReason)
@@ -154,6 +160,147 @@ extension Chat {
             degradedPrivacyTurns[turn] = degradedNeuralReason
         }
         return .success((wire, workingMap, prepared))
+    }
+
+    /// Builds a deterministic, zero-network pre-send cost and available-capacity
+    /// estimate for **Review request** across all four cloud modes.
+    private func buildCostEstimate(
+        for mode: Kind,
+        conversation: Conversation,
+        wireMessages: [CloudWireMessage]
+    ) -> CloudCostEstimate? {
+        switch mode {
+        case .llama:
+            return nil
+
+        case .near:
+            let modelID = resolvedNearModelID(for: conversation)
+            let model = nearMode.models.first(where: { $0.id == modelID })
+                ?? NearModel.defaultCatalog.first(where: { $0.id == modelID })
+            let inRate = model?.inputPricePerMillion.map { Decimal($0) }
+            let outRate = model?.outputPricePerMillion.map { Decimal($0) }
+            let capacity: (String?, Bool) = switch nearMode.keyVerification {
+            case .rejected:
+                ("Saved NEAR API key was rejected — replace in Settings", true)
+            case .verified:
+                ("NEAR AI API key verified", false)
+            case .unchecked:
+                (nearMode.hasKey == false ? "No NEAR API key saved" : nil, nearMode.hasKey == false)
+            }
+            return CloudCostEstimate.estimate(
+                wireMessages: wireMessages,
+                inputPerMillionUSD: inRate,
+                outputPerMillionUSD: outRate,
+                fundingKind: .accountCredit,
+                availableCapacityNote: capacity.0,
+                isCapacityWarning: capacity.1)
+
+        case .token:
+            if usesVenice(for: conversation) {
+                let pays = conversation.venice?.pays ?? settings.venicePays
+                let modelID = conversation.venice?.model ?? veniceMode.effectiveChoice?.id
+                let model = modelID.flatMap { id in veniceMode.models?.first(where: { $0.id == id }) }
+                let now = Date.now
+                let capacity: (String?, Bool)
+                switch pays {
+                case .key:
+                    switch veniceMode.accountReadiness(at: now) {
+                    case .ready(let account):
+                        var parts: [String] = []
+                        if let diem = account.diem {
+                            parts.append("\(VeniceAccountCreditSection.formatDIEM(diem)) DIEM available")
+                        } else if let usd = account.usd {
+                            parts.append("\(usd.formatted(.currency(code: "USD"))) credits available")
+                        }
+                        if let refresh = account.nextRefreshText(now: now) {
+                            parts.append("Refreshes \(refresh.lowercased())")
+                        }
+                        capacity = (parts.isEmpty ? "Venice API key ready" : parts.joined(separator: " · "), false)
+                    case .zeroCredit(let account):
+                        let suffix = account.nextRefreshText(now: now).map { " · Refreshes \($0.lowercased())" } ?? ""
+                        capacity = ("0 credits remaining on Venice key\(suffix)", true)
+                    case .expired:
+                        capacity = ("Venice API key expired — replace at venice.ai/settings/api", true)
+                    case .accessDenied:
+                        capacity = ("Venice API key access denied", true)
+                    case .noKey:
+                        capacity = ("No Venice API key saved", true)
+                    case .checkFailed:
+                        capacity = ("Couldn't verify Venice credit balance", true)
+                    case .uncheckedSaved, .keychainUnreadable:
+                        capacity = (nil, false)
+                    }
+                case .wallet:
+                    if let usd = veniceMode.credit?.usd {
+                        capacity = ("\(usd.formatted(.currency(code: "USD"))) Venice x402 credit left", usd <= 0)
+                    } else if let onChain = veniceMode.funds {
+                        capacity = ("\(onChain.text) USDC in Base wallet (top up x402 credit if needed)", false)
+                    } else {
+                        capacity = (nil, false)
+                    }
+                }
+                return CloudCostEstimate.estimate(
+                    wireMessages: wireMessages,
+                    inputPerMillionUSD: model?.input,
+                    outputPerMillionUSD: model?.output,
+                    fundingKind: pays == .key ? .accountCredit : .walletPayment,
+                    availableCapacityNote: capacity.0,
+                    isCapacityWarning: capacity.1)
+            } else {
+                let model = wallet.look?.models.first(where: { $0.id == wallet.model })
+                let capacity: (String?, Bool) = {
+                    if let deposit = wallet.look?.deposit, deposit.gone != true {
+                        return ("\(deposit.left.text) Tempo deposit left", deposit.left.units == 0)
+                    }
+                    if let balance = wallet.look?.balance {
+                        return ("\(balance.text) Tempo USDC.e wallet balance", wallet.lacksFunds)
+                    }
+                    return (nil, false)
+                }()
+                return CloudCostEstimate.estimate(
+                    wireMessages: wireMessages,
+                    inputPerMillionUSD: model.map { Decimal($0.pricing.input) },
+                    outputPerMillionUSD: model.map { Decimal($0.pricing.output) },
+                    fundingKind: .walletPayment,
+                    availableCapacityNote: capacity.0,
+                    isCapacityWarning: capacity.1)
+            }
+
+        case .v:
+            let modelID = payer.model ?? settings.vModel
+            let price = modelID.flatMap { payer.prices?[$0]?.perMillion }
+            let cap = modelID.flatMap { id in payer.models?.first(where: { $0.id == id })?.cap }
+            let now = Date.now
+            let capacity: (String?, Bool) = {
+                if payer.closed {
+                    return ("zkAPI ETH deposit closed — fund a new deposit in Funds", true)
+                }
+                if let band = payer.band(at: now) {
+                    if band == .due {
+                        return ("zkAPI ETH deposit expired — withdraw now in Funds", true)
+                    }
+                    if let gwei = payer.withdrawal?.privateBalance ?? payer.funding?.amount, gwei > 0 {
+                        let ethText = UnifiedBalanceSummary.formatETH(gwei: gwei)
+                        let exp = payer.expiryCountdownText(now: now).map { " · \($0)" } ?? ""
+                        return ("\(ethText) zkAPI deposit active\(exp)", band == .near)
+                    }
+                    if band == .near, let exp = payer.expiryCountdownText(now: now) {
+                        return ("zkAPI ETH deposit expiring (\(exp))", true)
+                    }
+                } else if let gwei = payer.withdrawal?.privateBalance ?? payer.funding?.amount, gwei > 0 {
+                    return ("\(UnifiedBalanceSummary.formatETH(gwei: gwei)) zkAPI deposit active", false)
+                }
+                return (nil, false)
+            }()
+            return CloudCostEstimate.estimate(
+                wireMessages: wireMessages,
+                inputPerMillionUSD: price?.input,
+                outputPerMillionUSD: price?.output,
+                protocolMaxHoldMicroUSD: cap,
+                fundingKind: .walletPayment,
+                availableCapacityNote: capacity.0,
+                isCapacityWarning: capacity.1)
+        }
     }
 
     /// Opens the explicit "Try a cloud model…" continuation sheet from a local answer.

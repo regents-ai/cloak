@@ -108,6 +108,7 @@ extension AppDelegate {
                     ]
                     let body = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
                     let responseData: Data
+                    let usageReceipt: CloudUsageReceipt?
                     if provider == "NEAR AI" {
                         let nearRoute: NearRoute
                         if settings.nearTor {
@@ -140,6 +141,14 @@ extension AppDelegate {
                             }
                             throw error
                         }
+                        let tokens = Remote.parseTokens(from: responseData)
+                        let nearModel = self.nearMode.models.first(where: { $0.id == defaultModel })
+                            ?? NearModel.defaultCatalog.first(where: { $0.id == defaultModel })
+                        usageReceipt = CloudUsageReceipt.forNearCompletion(
+                            promptTokens: tokens?.input,
+                            answerTokens: tokens?.output,
+                            inputPerMillionUSD: nearModel?.inputPricePerMillion.map { Decimal($0) },
+                            outputPerMillionUSD: nearModel?.outputPricePerMillion.map { Decimal($0) })
                     } else {
                         let useTor = settings.tokenTor
                         let identity = Chat.newIdentity()
@@ -168,18 +177,39 @@ extension AppDelegate {
                             auth = .wallet(Remote.veniceSigner(address: address, key: { try VeniceWalletKeychain.key() }, exchange: exchange))
                         }
                         var veniceBody = payload
-                        if let preferred = settings.veniceModel?.id.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !preferred.isEmpty {
+                        let preferredModelID = settings.veniceModel?.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let preferred = preferredModelID, !preferred.isEmpty {
                             veniceBody["model"] = preferred
                         }
                         let veniceData = try JSONSerialization.data(withJSONObject: veniceBody, options: [.withoutEscapingSlashes])
                         responseData = try await Venice(auth: auth, transport: transport).complete(body: veniceData)
-                        Task { await self.madeChat?.veniceMode.refreshBalances() }
+                        let tokens = Remote.parseTokens(from: responseData)
+                        let parsedCost = VeniceCost.parse(fromCompletionJSON: responseData)
+                        let matchedModel = preferredModelID.flatMap { id in
+                            self.madeChat?.veniceMode.models?.first(where: { $0.id == id })
+                        }
+                        usageReceipt = CloudUsageReceipt.forVeniceCompletion(
+                            pays: settings.venicePays,
+                            usageCost: parsedCost,
+                            promptTokens: tokens?.input,
+                            answerTokens: tokens?.output,
+                            inputPerMillionUSD: matchedModel?.input,
+                            outputPerMillionUSD: matchedModel?.output)
+                        if settings.venicePays == .key {
+                            Task { await self.madeChat?.veniceMode.refreshKeyAccount() }
+                        } else {
+                            Task { await self.madeChat?.veniceMode.refreshBalances() }
+                        }
                     }
                     guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("\(provider) returned an empty reply.")
                     }
-                    return QuickBarAnswer(text: reply, route: .privateCloud, providerLabel: provider, scrubbedSecretCount: 0)
+                    return QuickBarAnswer(
+                        text: reply,
+                        route: .privateCloud,
+                        providerLabel: provider,
+                        scrubbedSecretCount: 0,
+                        usage: usageReceipt)
                 }
             },
             hand: { [unowned self] text in

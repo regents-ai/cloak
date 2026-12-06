@@ -692,6 +692,12 @@ public final class Door {
         spendSnapshot = await parts.spendLedger.snapshot()
     }
 
+    /// Returns all persisted privacy-safe spending receipts (newest first) for
+    /// unified Funds → Activity analytics and accounting exports.
+    public func allSpendReceipts() async -> [SpendReceipt] {
+        await parts.spendLedger.allReceipts()
+    }
+
     /// Clears settled/released spend receipts from history (in-flight reservations stay).
     public func clearSpendReceipts() async {
         await parts.spendLedger.clearHistory()

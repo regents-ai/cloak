@@ -106,6 +106,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         selectMode: @escaping (Chat.Kind) -> Void,
         activeMode: @escaping () -> Chat.Kind,
         fundsBadge: @escaping () -> String?,
+        cloudCreditGlance: @escaping () -> CloudCreditGlance? = { nil },
         menuStatusSnapshot: @escaping () -> CloakMenuStatus.Snapshot
     ) {
         self.supervisor = supervisor
@@ -155,6 +156,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
+                cloudCreditGlance: cloudCreditGlance,
                 menuStatusSnapshot: menuStatusSnapshot,
                 showDarkbloom: { AppDelegate.current.showDarkbloom() }
             )
@@ -165,6 +167,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 submitPrompt: submitPrompt, tryCloudModel: tryCloudModel, selectMode: selectMode, activeMode: activeMode,
                 lastChat: { AppDelegate.current.lastChat?.at }, continueLastChat: { AppDelegate.current.continueLastChat() },
                 fundsBadge: fundsBadge,
+                cloudCreditGlance: cloudCreditGlance,
                 menuStatusSnapshot: menuStatusSnapshot
             )
             #endif

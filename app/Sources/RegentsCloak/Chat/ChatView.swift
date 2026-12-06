@@ -177,6 +177,28 @@ private struct Detail: View {
                     .preferredVisibilityPriority(high: true)
                 }
                 if kind != .llama && chat.settings.securityProfile.allowsAnyCloud {
+                    if let usageSummary = chat.selected?.cloudUsageSummary {
+                        ToolbarItem {
+                            Button {
+                                chat.requestedWalletTab = .activity
+                                chat.showingWallet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: usageSummary.unresolvedCount > 0 ? "exclamationmark.circle" : "chart.bar.xaxis")
+                                        .imageScale(.small)
+                                        .foregroundStyle(usageSummary.unresolvedCount > 0 ? .orange : .secondary)
+                                        .accessibilityHidden(true)
+                                    Text(usageSummary.compactLabel)
+                                        .font(.caption.weight(.medium))
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 5)
+                            }
+                            .tip(usageSummary.detailTooltip)
+                            .accessibilityLabel("Thread usage: \(usageSummary.compactLabel)")
+                        }
+                        .preferredVisibilityPriority(high: false)
+                    }
                     ToolbarItem {
                         WalletButton(chat: chat, v: kind == .v)
                     }
@@ -193,10 +215,17 @@ private struct Detail: View {
                 }
                 .preferredVisibilityPriority(high: false)
             }
-            .sheet(isPresented: $chat.showingWallet) {
+            .sheet(
+                isPresented: $chat.showingWallet,
+                onDismiss: { chat.requestedWalletTab = nil }
+            ) {
                 WalletView(
                     wallet: chat.wallet, veniceMode: chat.veniceMode, arcMode: chat.arcMode, payer: chat.payer, settings: chat.settings,
                     nearMode: chat.nearMode, download: chat.rewordingDownload, kind: kind, tokens: chat.selected?.tokens,
+                    conversations: chat.conversations,
+                    spendReceipts: AppDelegate.current?.door.spendSnapshot.recentReceipts ?? [],
+                    loadAllSpendReceipts: { await AppDelegate.current?.door.allSpendReceipts() ?? [] },
+                    initialTab: chat.requestedWalletTab,
                     showDetails: showDetails, showNearSettings: showNearSettings)
             }
             .sheet(isPresented: $chat.showingTour) {

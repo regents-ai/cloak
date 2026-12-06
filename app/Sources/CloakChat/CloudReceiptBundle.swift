@@ -98,6 +98,10 @@ public struct CloudReceiptBundle: Codable, Equatable, Sendable {
         public let spendingDetail: String
         public let degradedNotice: String?
         public let nearSignature: SignatureSummary?
+        /// Normalized structured credit/usage receipt (DIEM, USD/bundled credits, wallet
+        /// payments, zkAPI ETH, estimates, or explicit unknown/unresolved status).
+        /// Optional for backwards compatibility with legacy v1 receipt bundles.
+        public let usage: CloudUsageReceipt?
 
         public init(from receipt: SentCloudReceipt) {
             self.receiptID = receipt.turnID
@@ -116,6 +120,7 @@ public struct CloudReceiptBundle: Codable, Equatable, Sendable {
             self.spendingDetail = receipt.spending.detail
             self.degradedNotice = receipt.degradedNotice
             self.nearSignature = receipt.nearSignature.map(SignatureSummary.init(from:))
+            self.usage = receipt.usage
         }
     }
 
@@ -157,6 +162,67 @@ public struct CloudReceiptBundle: Codable, Equatable, Sendable {
             teeAttestation: teeAttestation,
             entries: entries)
         return expected == bundleSHA256
+    }
+
+    /// Total provider-reported DIEM credits across entries carrying structured usage.
+    public var totalReportedDiemMicroUSD: UInt64 {
+        entries.reduce(0) { $0.saturatingAdd($1.usage?.diemCreditsMicroUSD ?? 0) }
+    }
+
+    /// Total provider-reported USD/bundled credits across entries carrying structured usage.
+    public var totalReportedUSDCreditsMicroUSD: UInt64 {
+        entries.reduce(0) { $0.saturatingAdd($1.usage?.usdCreditsMicroUSD ?? 0) }
+    }
+
+    /// Total normalized compute value across entries with settled or estimated usage.
+    public var totalComputeValueMicroUSD: UInt64 {
+        entries.reduce(0) { $0.saturatingAdd($1.usage?.computeValueMicroUSD ?? 0) }
+    }
+
+    /// Total observed zkAPI ETH deducted in gwei across entries carrying structured usage.
+    public var totalEthSpentGwei: UInt64 {
+        entries.reduce(0) { $0.saturatingAdd($1.usage?.ethSpentGwei ?? 0) }
+    }
+
+    /// Count of entries whose structured usage is unresolved or unknown.
+    public var unresolvedUsageCount: Int {
+        entries.filter {
+            guard let usage = $0.usage else { return false }
+            return usage.status == .unresolved || usage.costSource == .unknown
+        }.count
+    }
+
+    /// Count of entries explicitly funded by provider account credits (no wallet transfer).
+    public var accountCreditEntryCount: Int {
+        entries.filter { $0.usage?.fundingKind == .accountCredit }.count
+    }
+
+    /// Count of entries explicitly funded by wallet / on-chain payment rails.
+    public var walletPaymentEntryCount: Int {
+        entries.filter { $0.usage?.fundingKind == .walletPayment }.count
+    }
+
+    /// Concise human-readable usage summary for bundle verification notices, or `nil`
+    /// when no entries carry structured usage metadata.
+    public var usageSummaryLine: String? {
+        guard entries.contains(where: { $0.usage != nil }) else { return nil }
+        var parts: [String] = []
+        if totalReportedDiemMicroUSD > 0 {
+            parts.append("\(SpendReceipt.formatDIEM(microUnits: totalReportedDiemMicroUSD)) DIEM")
+        }
+        if totalReportedUSDCreditsMicroUSD > 0 {
+            parts.append("\(ArcUSDC(microUnits: totalReportedUSDCreditsMicroUSD).formattedUSD) credits")
+        }
+        if totalEthSpentGwei > 0 {
+            parts.append(UnifiedBalanceSummary.formatETH(gwei: totalEthSpentGwei))
+        }
+        if totalComputeValueMicroUSD > 0 {
+            parts.append("\(ArcUSDC(microUnits: totalComputeValueMicroUSD).formattedUSD) compute")
+        }
+        if unresolvedUsageCount > 0 {
+            parts.append("\(unresolvedUsageCount) unresolved")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
