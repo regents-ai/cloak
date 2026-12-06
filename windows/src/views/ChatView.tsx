@@ -167,7 +167,7 @@ function modelStopWords({ title, fix }: ModelStop): string {
 const ROUTE_OFF = "Off under Allowed connections in General.";
 /** A message sent with files and no words asks for this, as on the Mac. */
 const ATTACHMENTS_ONLY_PROMPT = "Summarize the attached local files.";
-/** A message sent with photos and no words asks for this (`ChatView.swift`). */
+/** A message sent with no words, and only photos with no text in them, asks for this (`Chat.swift:1489`). */
 const IMAGES_ONLY_PROMPT = "Describe what you see in the attached image.";
 
 function localModelSupportsVision(
@@ -285,19 +285,32 @@ interface ModelPicker {
   note: string | null;
 }
 
-/** The files sent with `msg` whose text Cloak still holds, and its photos when the model can see them. */
-function heldFiles(msg: ChatMessage, withImages: boolean): ChatAttachment[] {
-  return (msg.attachments ?? []).flatMap((file) => {
-    const held = heldAttachment(file.id);
-    return held && (withImages || held.kind !== "image") ? [held] : [];
+/**
+ * What a local model gets of `files`: the text of each, a photo's text included, and the
+ * pictures only when it can see them, as on the Mac (`Chat.swift:2381`,
+ * `LocalContext.swift:1550`). A photo with no text goes only to a model that can see it.
+ */
+function filesForModel(files: ChatAttachment[], withImages: boolean): ChatAttachment[] {
+  return files.flatMap((file) => {
+    if (withImages || file.kind !== "image") return [file];
+    return file.text ? [{ ...file, imageDataBase64: null, imageMimeType: null }] : [];
   });
+}
+
+/** The files sent with `msg` whose text Cloak still holds, as the model gets them. */
+function heldFiles(msg: ChatMessage, withImages: boolean): ChatAttachment[] {
+  const held = (msg.attachments ?? []).flatMap((file) => {
+    const kept = heldAttachment(file.id);
+    return kept ? [kept] : [];
+  });
+  return filesForModel(held, withImages);
 }
 
 /**
  * Answered exchanges the model sees again, with the files sent in them while
  * Cloak still holds their text. Earlier photos go only to a model that can see
- * them, as on the Mac (`Chat.swift`, `earlierImages`). Blocked, failed or
- * unanswered prompts stay out.
+ * them, and their text to any, as on the Mac (`Chat.swift:2381`). Blocked,
+ * failed or unanswered prompts stay out.
  */
 function earlierMessages(messages: ChatMessage[], withImages: boolean): ChatHistoryMessage[] {
   return messages.flatMap((msg, i): ChatHistoryMessage[] => {
@@ -1355,10 +1368,12 @@ export function ChatView({
     }
   };
 
-  const hasDraftImages = draftFiles.some((f) => f.kind === "image");
   const activeSupportsVision =
     route === "local" && localModelSupportsVision(activeModel, builtIns, managed);
-  const visionBlocked = route === "local" && hasDraftImages && !activeSupportsVision;
+  const textOnly = route === "local" && !activeSupportsVision;
+  // A text-only model can't take a photo with no text in it; one with text sends its text (`Chat.swift:303`, `:310`).
+  const visionBlocked = textOnly && draftFiles.some((f) => f.kind === "image" && !f.text);
+  const photoTextOnly = textOnly && !visionBlocked && draftFiles.some((f) => f.kind === "image");
   const installedVisionBuiltIn = builtIns.find((m) => m.installed && m.hasVisionMmproj) ?? null;
 
   useEffect(() => {
@@ -1495,6 +1510,8 @@ export function ChatView({
     reviewed?: string,
   ): ChatTurnRequest => ({
     ...resend,
+    attachments:
+      resend.route === "local" ? filesForModel(resend.attachments, activeSupportsVision) : resend.attachments,
     turnId,
     chatId,
     history: earlierMessages(before, activeSupportsVision),
@@ -1701,7 +1718,7 @@ export function ChatView({
     cancelDictation();
     const files = draftFiles;
     if (visionBlocked) return null;
-    const defaultPrompt = files.some((f) => f.kind === "image")
+    const defaultPrompt = files.every((f) => f.kind === "image" && !f.text)
       ? IMAGES_ONLY_PROMPT
       : ATTACHMENTS_ONLY_PROMPT;
     const trimmed = prompt.trim() || (files.length > 0 ? defaultPrompt : "");
@@ -2569,7 +2586,7 @@ export function ChatView({
                   }}
                 >
                   <span>
-                    <strong>{localModelName(activeModel)}</strong> can’t read photos yet. Switch to a Vision model to send attached photos locally.
+                    <strong>{localModelName(activeModel)}</strong> can’t see photos, and Cloak found no text in one you attached. Switch to a Vision model to send it.
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {installedVisionBuiltIn && (
@@ -2589,6 +2606,32 @@ export function ChatView({
                       Models…
                     </button>
                   </div>
+                </div>
+              )}
+              {photoTextOnly && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-3 py-2 text-[12px]"
+                  style={{
+                    background: "var(--bg-card-subtle)",
+                    border: "1px solid var(--border-hairline)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <span>
+                    <strong style={{ color: "var(--text-primary)" }}>{localModelName(activeModel)}</strong> gets the text Cloak read in your photos, not the pictures.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      installedVisionBuiltIn
+                        ? void handleModelChange(`builtin::${installedVisionBuiltIn.id}`)
+                        : onOpenLocalModels()
+                    }
+                    className="cloak-btn-secondary shrink-0 text-[11.5px]"
+                  >
+                    {installedVisionBuiltIn ? `Use ${installedVisionBuiltIn.name.split(" (")[0]}` : "Models…"}
+                  </button>
                 </div>
               )}
               {(dictating || transcribing) && (

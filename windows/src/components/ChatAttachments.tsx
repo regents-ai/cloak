@@ -141,13 +141,14 @@ export function AttachmentChip({
   );
 }
 
-/** Preview modal for an attached photo or extracted local file text (`ChatView.swift:1823`). */
+/** Preview modal for an attached photo, then the text Cloak read in the file or photo (`ChatView.swift:1749`). */
 function AttachmentPreview({ file, onClose }: { file: ChatAttachment; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
-  const isImage = file.kind === "image" && Boolean(file.imageDataBase64);
-  const imageSrc = isImage
-    ? `data:${file.imageMimeType ?? "image/png"};base64,${file.imageDataBase64}`
-    : null;
+  const imageSrc =
+    file.kind === "image" && file.imageDataBase64
+      ? `data:${file.imageMimeType ?? "image/png"};base64,${file.imageDataBase64}`
+      : null;
+  const both = imageSrc !== null && file.text !== "";
 
   const copy = () => {
     navigator.clipboard.writeText(file.text).then(() => setCopied(true), () => setCopied(false));
@@ -158,7 +159,7 @@ function AttachmentPreview({ file, onClose }: { file: ChatAttachment; onClose: (
   return (
     <Modal open title={file.name} subtitle={subtitle} onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3 pt-3">
-        {imageSrc ? (
+        {imageSrc && (
           <div
             className="flex items-center justify-center rounded-[8px] p-3"
             style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
@@ -166,12 +167,13 @@ function AttachmentPreview({ file, onClose }: { file: ChatAttachment; onClose: (
             <img
               src={imageSrc}
               alt={file.name}
-              className="max-h-[55vh] max-w-full rounded-[6px] object-contain"
+              className={`${both ? "max-h-[30vh]" : "max-h-[55vh]"} max-w-full rounded-[6px] object-contain`}
             />
           </div>
-        ) : (
+        )}
+        {file.text && (
           <pre
-            className="font-mono-cloak max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] p-3 text-[12px]"
+            className={`font-mono-cloak ${both ? "max-h-[30vh]" : "max-h-[50vh]"} overflow-y-auto whitespace-pre-wrap break-words rounded-[8px] p-3 text-[12px]`}
             style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
           >
             {file.text}
@@ -181,7 +183,7 @@ function AttachmentPreview({ file, onClose }: { file: ChatAttachment; onClose: (
           <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
             Stays strictly on this PC. Never sent to cloud models.
           </span>
-          {!isImage && (
+          {file.text && (
             <button type="button" onClick={copy} className="cloak-btn-secondary inline-flex items-center gap-1.5">
               {copied ? (
                 <Check aria-hidden="true" className="h-3.5 w-3.5" style={{ color: "var(--status-green)" }} />

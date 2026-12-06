@@ -183,12 +183,15 @@ export async function openVaultDialog(): Promise<string | null> {
   return null;
 }
 
-/** The file the browser preview attaches. */
-const PREVIEW_ATTACHMENT_PATH = "C:\\Users\\Preview\\Documents\\meeting-notes.md";
+/** The notes and photo the browser preview attaches. */
+const PREVIEW_ATTACHMENT_PATHS = [
+  "C:\\Users\\Preview\\Documents\\meeting-notes.md",
+  "C:\\Users\\Preview\\Pictures\\whiteboard.png",
+];
 
 /** Files picked to attach to a Chat message; none when the picker is cancelled. */
 export async function pickAttachmentFiles(): Promise<string[]> {
-  if (!isTauriRuntime()) return [PREVIEW_ATTACHMENT_PATH];
+  if (!isTauriRuntime()) return PREVIEW_ATTACHMENT_PATHS;
   const selected = await open({
     directory: false,
     multiple: true,
@@ -1227,7 +1230,7 @@ class BrowserMockBackend {
     this.composeListeners.forEach((cb) => cb(text));
   }
 
-  /** Sample notes or photo standing in for a file read on this PC. */
+  /** Sample notes, or a photo with the text Windows read in it, standing in for a file read on this PC. */
   async readChatAttachment(path: string): Promise<ChatAttachment> {
     await new Promise((resolve) => setTimeout(resolve, 150));
     const name = path.split(/[\\/]/).pop() ?? path;
@@ -1235,10 +1238,10 @@ class BrowserMockBackend {
     if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
       return {
         name,
-        text: "",
+        text: `Image: ${name} (1×1)\nExtracted content (on-device document OCR):\nSample text read from this photo on this PC.`,
         truncated: false,
         kind: "image",
-        detail: "1×1",
+        detail: "1×1 · Text",
         imageDataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
         imageMimeType: "image/png",
       };

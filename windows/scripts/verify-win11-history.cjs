@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { execFile } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const net = require("node:net");
@@ -6,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: pause } = require("node:timers/promises");
+const runProcess = require("node:util").promisify(execFile);
 
 const listen = () => new Promise((resolve, reject) => {
   const server = net.createServer();
@@ -361,13 +363,13 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const files = {
       long: path.join(attachDir, "notes.txt"),
       wide: path.join(attachDir, "wide.txt"),
-      scan: path.join(attachDir, "scan.pdf"),
+      broken: path.join(attachDir, "broken.pdf"),
       binary: path.join(attachDir, "data.bin"),
     };
     const longText = "Résumé — 日本語\n" + "The lighthouse log. ".repeat(700);
     await fs.writeFile(files.long, "\uFEFF" + longText + "  \n");
     await fs.writeFile(files.wide, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("Grüße aus Köln", "utf16le")]));
-    await fs.writeFile(files.scan, "%PDF-1.7\n");
+    await fs.writeFile(files.broken, "%PDF-1.7\n");
     await fs.writeFile(files.binary, Buffer.from([0x4d, 0x5a, 0, 0, 1, 2, 3]));
     const attach = file => invoke("read_chat_attachment", { path: file });
     const attachOutcome = file => attach(file).then(() => "read", error => String(error));
@@ -377,8 +379,81 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const wide = await attach(files.wide);
     assert.deepEqual(wide, { name: "wide.txt", text: "Grüße aus Köln", truncated: false, ...plainText },
       "A UTF-16 text file was not read.");
-    assert.notEqual(await attachOutcome(files.scan), "read", "A PDF was read as text.");
+    assert.notEqual(await attachOutcome(files.broken), "read", "An unreadable PDF was read as text.");
     assert.notEqual(await attachOutcome(files.binary), "read", "A binary file was read as text.");
+    // The words in a photo and in a scanned PDF page are read by Windows' own text reader, where this PC has one.
+    Object.assign(files, {
+      photo: path.join(attachDir, "sign.png"),
+      jpeg: path.join(attachDir, "sign.jpg"),
+      blank: path.join(attachDir, "blank.png"),
+      scanned: path.join(attachDir, "scanned.pdf"),
+    });
+    const draw = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.Drawing",
+      "function Save-Picture($words, $file, $format) {",
+      "  $picture = New-Object System.Drawing.Bitmap 1200, 400",
+      "  $canvas = [System.Drawing.Graphics]::FromImage($picture)",
+      "  $canvas.Clear([System.Drawing.Color]::White)",
+      "  if ($words) { $canvas.DrawString($words, (New-Object System.Drawing.Font 'Arial', 96), [System.Drawing.Brushes]::Black, 40, 110) }",
+      "  $canvas.Dispose(); $picture.Save($file, $format); $picture.Dispose()",
+      "}",
+      "Save-Picture 'CLOAK 4271' $env:CLOAK_QA_PHOTO ([System.Drawing.Imaging.ImageFormat]::Png)",
+      "Save-Picture 'CLOAK 4271' $env:CLOAK_QA_JPEG ([System.Drawing.Imaging.ImageFormat]::Jpeg)",
+      "Save-Picture '' $env:CLOAK_QA_BLANK ([System.Drawing.Imaging.ImageFormat]::Png)",
+      "$null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType = WindowsRuntime]",
+      "if ([Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()) { 'reader' } else { 'none' }",
+    ].join("\n");
+    const drawn = await runProcess("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", draw], {
+      env: { ...process.env, CLOAK_QA_PHOTO: files.photo, CLOAK_QA_JPEG: files.jpeg, CLOAK_QA_BLANK: files.blank },
+    });
+    const hasReader = drawn.stdout.trim() === "reader";
+    assert.ok(hasReader || drawn.stdout.trim() === "none", "Windows did not say whether it has a text reader: " + drawn.stdout);
+    // One page that is only a picture of the words, as a scanner makes one.
+    const jpeg = await fs.readFile(files.jpeg);
+    const parts = [
+      Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
+      Buffer.from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+      Buffer.from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 204] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"),
+      Buffer.concat([
+        Buffer.from("<< /Type /XObject /Subtype /Image /Width 1200 /Height 400 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + jpeg.length + " >>\nstream\n"),
+        jpeg,
+        Buffer.from("\nendstream"),
+      ]),
+      Buffer.from("<< /Length 30 >>\nstream\nq 612 0 0 204 0 0 cm /Im0 Do Q\nendstream"),
+    ];
+    const pdf = [Buffer.from("%PDF-1.4\n")];
+    const offsets = [];
+    let size = pdf[0].length;
+    parts.forEach((part, index) => {
+      offsets.push(size);
+      const whole = Buffer.concat([Buffer.from((index + 1) + " 0 obj\n"), part, Buffer.from("\nendobj\n")]);
+      pdf.push(whole);
+      size += whole.length;
+    });
+    pdf.push(Buffer.from("xref\n0 6\n0000000000 65535 f \n" + offsets.map(offset => String(offset).padStart(10, "0") + " 00000 n \n").join("")
+      + "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + size + "\n%%EOF\n"));
+    await fs.writeFile(files.scanned, Buffer.concat(pdf));
+    const blank = await attach(files.blank);
+    assert.deepEqual([blank.kind, blank.detail, blank.text], ["image", "1200×400 · Photo", ""], "A photo with no words in it was not attached as a photo alone.");
+    const photo = await attach(files.photo);
+    const scannedOutcome = await attach(files.scanned).catch(error => String(error));
+    if (hasReader) {
+      assert.equal(photo.detail, "1200×400 · Text", "The words in a photo were not read: " + JSON.stringify({ ...photo, imageDataBase64: null }));
+      assert.ok(photo.text.startsWith("Image: sign.png (1200×400)\nExtracted content (on-device document OCR):\n") && photo.text.includes("4271"),
+        "The words read in a photo were not kept with it: " + photo.text);
+      assert.ok(photo.imageDataBase64, "A photo with words in it lost its picture.");
+      assert.equal(scannedOutcome.kind, "pdf", "A scanned PDF page was not read: " + JSON.stringify(scannedOutcome));
+      assert.equal(scannedOutcome.detail, "1 page", "A scanned PDF did not report its one page.");
+      assert.ok(scannedOutcome.text.startsWith("--- Page 1 of 1 ---\n") && scannedOutcome.text.includes("4271"),
+        "The words on a scanned PDF page were not read: " + scannedOutcome.text);
+      proof.checks.push("Windows' own text reader read the words in a photo (kept beside its picture) and on a scanned PDF page, and a photo with no words stayed a photo.");
+    } else {
+      assert.deepEqual([photo.detail, photo.text], ["1200×400 · Photo", ""], "A photo was given text on a PC with no text reader.");
+      assert.match(String(scannedOutcome), /Windows can't read text in pictures in your languages/,
+        "A scanned PDF on a PC with no text reader was not refused with the reason: " + JSON.stringify(scannedOutcome));
+      proof.checks.push("This PC has no Windows text reader for its languages: a photo stayed a photo and a scanned PDF was refused with that reason. Reading words in pictures is not proven on this PC.");
+    }
     for (const file of Object.values(files)) await fs.unlink(file);
     await fs.rmdir(attachDir);
 
@@ -418,7 +493,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
       "A request edited after its review was not refused: " + JSON.stringify(changed));
     proof.checks.push("A NEAR request was shown for review with nothing sent, and the same request edited after its review was refused before sending.");
     await invoke("set_security_profile", { profile: gateway.securityProfile });
-    proof.checks.push("Text files were read on this PC (a long one cut to 12,000 characters, a UTF-16 one whole), a PDF and a binary file were refused, the local model answered a turn with a file attached, and a NEAR turn carrying a file, now or in an earlier message, was refused before sending.");
+    proof.checks.push("Text files were read on this PC (a long one cut to 12,000 characters, a UTF-16 one whole), an unreadable PDF and a binary file were refused, the local model answered a turn with a file attached, and a NEAR turn carrying a file, now or in an earlier message, was refused before sending.");
     await invoke("set_app_paused", { appId: connected.app.id, paused: true });
     await invoke("set_chat_model", { route: "zkapi", model: "cloak-qa/saved-pick" });
 
