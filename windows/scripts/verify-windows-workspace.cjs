@@ -251,7 +251,7 @@ async function run(exe, proofDir) {
   try {
     input = await prepareInputs(proofDir);
     // The `cloak` command is installed beside the app and talks to it only while it is open.
-    const cloak = path.join(path.dirname(exe), "binaries", "cloak.exe");
+    const cloak = path.join(path.dirname(exe), "cli", "cloak.exe");
     const closed = await runProcess(cloak, ["status", "--json"]).catch(error => error);
     assert.equal(closed.code, 1, "The cloak command did not exit 1 while the app was closed.");
     assert.equal(JSON.parse(closed.stdout).error, "not_running", "The cloak command did not report a closed app.");

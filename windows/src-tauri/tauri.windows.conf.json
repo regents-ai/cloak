@@ -9,7 +9,8 @@
       "target/web-tools": "web-tools",
       "target/llama-runtime": "llama-runtime",
       "target/workspace-agent": "workspace-agent",
-      "target/cloud-binaries": "binaries"
+      "target/cloud-binaries": "binaries",
+      "target/cloak-cli": "cli"
     }
   }
 }

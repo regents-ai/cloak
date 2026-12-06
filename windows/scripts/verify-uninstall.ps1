@@ -8,13 +8,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $proof = New-Item -ItemType Directory -Force -Path $ProofDirectory
 $install = Get-Content -LiteralPath $Installation -Raw | ConvertFrom-Json
-$binaries = Join-Path (Split-Path -Parent $install.installedExecutable) 'binaries'
+$cli = Join-Path (Split-Path -Parent $install.installedExecutable) 'cli'
 
 function Get-AccountPath { [string][Environment]::GetEnvironmentVariable('Path', 'User') }
-function Get-CloakEntries { @((Get-AccountPath) -split ';' | Where-Object { $_ -ieq $binaries }) }
+function Get-CloakEntries { @((Get-AccountPath) -split ';' | Where-Object { $_ -ieq $cli }) }
 
 $before = Get-AccountPath
-if ((Get-CloakEntries).Count -ne 1) { throw "Expected $binaries once on the account's PATH: $before" }
+if ((Get-CloakEntries).Count -ne 1) { throw "Expected $cli once on the account's PATH: $before" }
 if (Get-Process -Name 'regents-cloak' -ErrorAction SilentlyContinue) {
     throw 'Cloak is still open from an earlier step.'
 }
@@ -34,7 +34,7 @@ while (((Test-Path -LiteralPath $install.registration) -or (Get-CloakEntries)) -
 if (Test-Path -LiteralPath $install.registration) { throw 'Cloak is still installed.' }
 $after = Get-AccountPath
 if (Get-CloakEntries) { throw "Cloak is still on the account's PATH: $after" }
-$rest = @($before -split ';' | Where-Object { $_ -ine $binaries }) -join ';'
+$rest = @($before -split ';' | Where-Object { $_ -ine $cli }) -join ';'
 if ($after -ne $rest) { throw "The rest of the account's Path changed. Before: $before After: $after" }
 
 [ordered]@{

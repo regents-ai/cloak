@@ -401,7 +401,7 @@ const OPEN_LIMIT: Duration = Duration::from_secs(30);
 /// `command` once it answers. Windows gives no notice when the app makes its
 /// channel, so the channel is tried every 200 milliseconds until then.
 fn open_and_send(command: control::Command) -> Result<control::Response, control::ControlError> {
-    // `cloak.exe` sits in `binaries`, beside the app.
+    // `cloak.exe` sits in `cli`, beside the app.
     let app = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("regents-cloak.exe")))

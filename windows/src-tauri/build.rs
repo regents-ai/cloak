@@ -27,7 +27,7 @@ const PROGRAMS: [&str; 6] = [
 /// when making an installer, so any other build has no pins.
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        for dir in ["target/workspace-agent", "target/web-tools"] {
+        for dir in ["target/workspace-agent", "target/web-tools", "target/cloak-cli"] {
             std::fs::create_dir_all(dir).expect("create Windows helper resource directory");
         }
     }

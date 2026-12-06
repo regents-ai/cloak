@@ -7,8 +7,8 @@
   <Fragment>
     <DirectoryRef Id="INSTALLDIR">
       <Component Id="CloakPath" Guid="*">
-        <RegistryValue Root="HKCU" Key="Software\Regents\Cloak" Name="PathEntry" Type="string" Value="[INSTALLDIR]binaries" KeyPath="yes"/>
-        <Environment Id="CloakPathEntry" Name="PATH" Value="[INSTALLDIR]binaries" Action="set" Part="last" Permanent="no" System="no"/>
+        <RegistryValue Root="HKCU" Key="Software\Regents\Cloak" Name="PathEntry" Type="string" Value="[INSTALLDIR]cli" KeyPath="yes"/>
+        <Environment Id="CloakPathEntry" Name="PATH" Value="[INSTALLDIR]cli" Action="set" Part="last" Permanent="no" System="no"/>
       </Component>
     </DirectoryRef>
   </Fragment>

@@ -11,7 +11,7 @@
 ; the Path item by item: $2 is 1 when the entry is there, $3 is the Path
 ; without it, and $4 is 0 when the Path couldn't be read whole.
 !macro CLOAK_PATH_READ
-  StrCpy $1 "$INSTDIR\binaries"
+  StrCpy $1 "$INSTDIR\cli"
   StrCpy $4 1
   ClearErrors
   ReadRegStr $0 HKCU "Environment" "Path"

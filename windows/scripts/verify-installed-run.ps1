@@ -6,25 +6,28 @@ param(
 $ErrorActionPreference = 'Stop'
 $proof = New-Item -ItemType Directory -Force -Path $ProofDirectory
 $binaries = Join-Path (Split-Path -Parent $InstalledExecutable) 'binaries'
-$cloak = Join-Path $binaries 'cloak.exe'
+$cli = Join-Path (Split-Path -Parent $InstalledExecutable) 'cli'
+$cloak = Join-Path $cli 'cloak.exe'
 
-# The installer put this folder on the account's PATH, once, so a new terminal runs `cloak`
-# by name. This job's own PATH is from before the install; a new terminal gets the PC's
+# The installer put the folder holding `cloak.exe` alone on the account's PATH, once, so a new
+# terminal runs `cloak` by name and no helper with it. This job's own PATH is from before the install; a new terminal gets the PC's
 # Path, then the account's.
 $accountPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-$onPath = @($accountPath -split ';' | Where-Object { $_ -ieq $binaries })
+$onPath = @($accountPath -split ';' | Where-Object { $_ -ieq $cli })
 if ($onPath.Count -ne 1) {
-    throw "Expected $binaries once on the account's PATH, found it $($onPath.Count) times: $accountPath"
+    throw "Expected $cli once on the account's PATH, found it $($onPath.Count) times: $accountPath"
 }
+if (@(Get-ChildItem -LiteralPath $cli -Force).Count -ne 1) { throw "$cli holds more than cloak.exe." }
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $accountPath
 $byName = (Get-Command cloak -CommandType Application | Select-Object -First 1).Source
 if ($byName -ine $cloak) { throw "cloak runs $byName, not $cloak." }
 
 # The installer carries every helper, and the Tor it carries runs on this PC.
 $helpers = [ordered]@{}
-foreach ($name in 'tor.exe', 'cloak-sender.exe', 'cloak-near.exe', 'cloak.exe') {
+foreach ($name in 'tor.exe', 'cloak-sender.exe', 'cloak-near.exe') {
     $helpers[$name] = (Get-FileHash -LiteralPath (Join-Path $binaries $name)).Hash.ToLowerInvariant()
 }
+$helpers['cloak.exe'] = (Get-FileHash -LiteralPath $cloak).Hash.ToLowerInvariant()
 # Every line is read before the first is taken: cutting the output short leaves no exit code.
 $torLines = @(& (Join-Path $binaries 'tor.exe') --version)
 if ($LASTEXITCODE -ne 0) { throw "tor.exe --version exited with $LASTEXITCODE." }

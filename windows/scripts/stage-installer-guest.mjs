@@ -47,9 +47,12 @@ execFileSync("uv", ["run", "--python", "3.13",
   fileURLToPath(binaries),
 ], { stdio: "inherit" });
 
-// The `cloak` command, which reaches the running app over its control channel.
+// The `cloak` command, which reaches the running app over its control channel. It gets a
+// folder of its own, the one the installers put on PATH, so no helper is on PATH with it.
 const core = new URL("../../core/", import.meta.url);
 const cliTarget = new URL("../src-tauri/target/cli-build/", import.meta.url);
 execFileSync("cargo", ["build", "--release", "--locked", "--package", "cloak-cli", "--target-dir", fileURLToPath(cliTarget)],
   { cwd: fileURLToPath(core), stdio: "inherit" });
-await copyFile(new URL("release/cloak.exe", cliTarget), new URL("cloak.exe", binaries));
+const cli = new URL("../src-tauri/target/cloak-cli/", import.meta.url);
+await mkdir(cli, { recursive: true });
+await copyFile(new URL("release/cloak.exe", cliTarget), new URL("cloak.exe", cli));
