@@ -1,3 +1,4 @@
+mod agent_tasks;
 mod chat_history;
 mod clipboard_guard;
 mod control;
@@ -226,6 +227,8 @@ pub struct CloakRuntime {
     ui_activity: Mutex<Vec<ActivityEntryDto>>,
     active_tripwire: Mutex<Option<TripwirePromptEvent>>,
     workspace_runs: recipes::WorkspaceRuns,
+    /// The owner's agent tasks in Chat, and the guest door their model requests use.
+    agent_tasks: agent_tasks::AgentTasks,
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
@@ -392,6 +395,7 @@ impl CloakRuntime {
             ui_activity: Mutex::new(Vec::new()),
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
+            agent_tasks: agent_tasks::AgentTasks::default(),
             chat_turns: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
             model_stop: Mutex::new(None),
@@ -490,6 +494,7 @@ impl CloakRuntime {
     fn shutdown_subprocesses(&self) {
         let _ = self.managed_llama.stop();
         self.set_zkapi_client(None);
+        self.agent_tasks.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
     }
@@ -1815,6 +1820,9 @@ impl CloakRuntime {
             session_log::note("vm", format!("the detail: {e:?}"));
             AppError::Runtime(e.to_string())
         })?;
+        if let Some(id) = vm.vm_id.as_deref() {
+            self.agent_tasks.vm_started(self, id);
+        }
 
         #[cfg(windows)]
         if vm.zkapi_ready {
@@ -1848,6 +1856,7 @@ impl CloakRuntime {
 
     pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
         self.set_zkapi_client(None);
+        self.agent_tasks.vm_stopped();
         self.phase3_status_for_vm(self.hyperv_supervisor.stop())
     }
 }
@@ -6358,6 +6367,9 @@ pub fn run() {
             recipes::recipe_save,
             recipes::recipe_review,
             recipes::recipe_send,
+            agent_tasks::start_agent_task,
+            agent_tasks::stop_agent_task,
+            agent_tasks::ran_agent_chats,
             library_agent::library_ask_local,
             library::library_search,
             library::library_renewal,

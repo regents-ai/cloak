@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  AgentStep,
+  AgentTaskEnd,
   ChatAttachment,
   ChatTurnFailure,
   ChatTurnRequest,
@@ -92,6 +94,12 @@ export interface ChatMessage {
   restoredCount?: number;
   /** Set only on a failed reply, which is never saved. */
   failure?: ChatFailure;
+  /** Set on a task for the agent; a chat whose first message is one is the agent's. */
+  agent?: true;
+  /** On the reply that ends a task: the steps the agent took, in order. Its text is the answer, or empty without one. */
+  steps?: AgentStep[];
+  /** How a task without an answer ended; in memory only, so a reopened chat has none (`Agent.ends`). */
+  end?: Exclude<AgentTaskEnd, { kind: "answered" }>;
 }
 
 /** The local chat a cloud chat was continued from, as it was titled then. */
@@ -137,6 +145,8 @@ export interface PendingTurn {
   sentRequest?: SentRequest;
   /** The reply as written so far. */
   text: string;
+  /** The steps the agent has taken so far; set only on a task. */
+  steps?: AgentStep[];
 }
 
 interface Chats {
@@ -201,6 +211,8 @@ function without(chats: Chats, id: string): Chats {
 export function useChatHistory() {
   const [chats, setChats] = useState(() => openEmpty({ list: [], openId: "", saving: false, busy: true }));
   const [error, setError] = useState("");
+  /** The Agent switch: the empty chat's first message is a task, in a zkAPI or Boundless chat. In memory only, off at each launch (`Chat.agentOn`). */
+  const [agentOn, setAgentOn] = useState(false);
   // The latest chats for replies that land after the person moved on.
   const latest = useRef(chats);
   const writes = useRef<Promise<unknown>>(Promise.resolve());
@@ -270,10 +282,11 @@ export function useChatHistory() {
 
   // A reply lands in the chat it was asked in, and only a turn sent while
   // saving is on is saved. Once the chat is deleted, both stop. A chat that
-  // took a turn while saving was off is never saved in part.
-  function beginTurn(chatId: string, turnId: string, route: DoorRoute, model: string) {
+  // took a turn while saving was off is never saved in part. A task's turn
+  // gathers the agent's steps.
+  function beginTurn(chatId: string, turnId: string, route: DoorRoute, model: string, task = false) {
     const saving = latest.current.saving;
-    const pending: PendingTurn = { turnId, route, model, started: Date.now(), text: "" };
+    const pending: PendingTurn = { turnId, route, model, started: Date.now(), text: "", ...(task ? { steps: [] } : {}) };
     updateChat(chatId, c => ({ ...c, pending, memoryOnly: c.memoryOnly || !saving }));
     return {
       show(message: ChatMessage) {
@@ -283,6 +296,14 @@ export function useChatHistory() {
       write(piece: string) {
         updateChat(chatId, c =>
           c.pending?.turnId === turnId ? { ...c, pending: { ...c.pending, text: c.pending.text + piece } } : c,
+        );
+      },
+      /** Adds a step the agent took. */
+      step(step: AgentStep) {
+        updateChat(chatId, c =>
+          c.pending?.turnId === turnId && c.pending.steps
+            ? { ...c, pending: { ...c.pending, steps: [...c.pending.steps, step] } }
+            : c,
         );
       },
       /** Shows the turn's whole result in place of the reply written so far. */
@@ -370,6 +391,8 @@ export function useChatHistory() {
     saving: chats.saving,
     busy: chats.busy,
     error,
+    agentOn,
+    setAgentOn,
     beginTurn,
     newChat,
     continueChat,

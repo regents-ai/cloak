@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, zkAPI and Boundless chats now have an **Agent** switch, as on the Mac: with it on, **Run** gives the agent a task to do inside the Sealed VM, paid the same way as the chat, and the task card shows each step it takes, its answer and **Stop**.
 - On Windows, the words you dictate in Chat and the Quick Bar now appear in the message box every couple of seconds while you speak, and anything you type in the box meanwhile stays, with later words after it.
 - Messages in Cloak for Windows now say what happened and what to press, in plain words, without technical terms.
 - On Windows, Private Cloud's Venice card now has **Pay with**: your Base USDC wallet, as on the Mac, or a Venice API key. Each chat keeps the one it started with.

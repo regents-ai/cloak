@@ -364,6 +364,30 @@ export interface ChatTurnResponse {
   attestationSummary?: string | null;
 }
 
+/** A tool the agent started using, for its task's steps (`start_agent_task`). */
+export interface AgentStep {
+  tool: string;
+  /** The command a shell step ran, or the file a read, edit or write step used. */
+  detail: string | null;
+}
+
+/** A task to run in the Sealed VM, its model requests paid as its chat's are. */
+export interface AgentTaskRequest {
+  chatId: string;
+  route: "zkapi" | "tempo";
+  model: string;
+  task: string;
+}
+
+/** How a task ended: its answer, or why it has none. */
+export type AgentTaskEnd =
+  | { kind: "answered"; answer: string }
+  | { kind: "stopped" }
+  | { kind: "cloakStopped" }
+  | { kind: "unreachable" }
+  /** The door's sentence for why, when the door refused the agent's last request. */
+  | { kind: "failed"; sentence: string | null };
+
 /** The details of a NEAR response signature Cloak verified. */
 export interface NearSigned {
   completion: string;

@@ -3,6 +3,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   ActivityEntryDto,
+  AgentStep,
+  AgentTaskEnd,
+  AgentTaskRequest,
   AppRulesDto,
   AppStateSnapshot,
   ArcTransferReceipt,
@@ -665,6 +668,10 @@ class BrowserMockBackend {
   private veniceCreditUsd = 4.85;
   /** Chat turns being answered, by turn id. */
   private chatStops = new Map<string, AbortController>();
+  /** Agent tasks under way, by chat, with why one was ended. */
+  private agentStops = new Map<string, { stop: AbortController; why: "owner" | "cloak" | null }>();
+  /** The chats that ran a task since the Sealed VM last started. */
+  private agentRan = new Set<string>();
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
@@ -1786,6 +1793,49 @@ class BrowserMockBackend {
 
   stopChatTurn(turnId: string): void {
     this.chatStops.get(turnId)?.abort();
+  }
+
+  /** Plays a short made-up task: three steps, then an answer, unless Stop or the Sealed VM's stop ends it first. */
+  async startAgentTask(request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> {
+    if (request.route !== "zkapi" && request.route !== "tempo") {
+      throw new Error("Agent tasks run in zkAPI and Boundless chats.");
+    }
+    if (this.agentStops.has(request.chatId)) throw new Error("A task is running in this chat.");
+    if (this.phase3Status.vmState !== "running") return { kind: "cloakStopped" };
+    const run = { stop: new AbortController(), why: null as "owner" | "cloak" | null };
+    this.agentStops.set(request.chatId, run);
+    const steps: AgentStep[] = [
+      { tool: "bash", detail: "ls -la" },
+      { tool: "read", detail: "README.md" },
+      { tool: "write", detail: "notes/summary.md" },
+    ];
+    try {
+      for (const step of steps) {
+        if (!(await waitUnlessStopped(900, run.stop.signal))) break;
+        this.agentRan.add(request.chatId);
+        onStep(step);
+      }
+      if (!run.stop.signal.aborted && (await waitUnlessStopped(700, run.stop.signal))) {
+        return {
+          kind: "answered",
+          answer: "I listed the folder, read **README.md** and wrote a short summary to `notes/summary.md`.",
+        };
+      }
+      return run.why === "cloak" ? { kind: "cloakStopped" } : { kind: "stopped" };
+    } finally {
+      this.agentStops.delete(request.chatId);
+    }
+  }
+
+  stopAgentTask(chatId: string): void {
+    const run = this.agentStops.get(chatId);
+    if (!run) return;
+    run.why ??= "owner";
+    run.stop.abort();
+  }
+
+  ranAgentChats(): string[] {
+    return [...this.agentRan];
   }
 
   /** The checks and secret scan a turn gets before anything leaves, shared by a review and a send. */
@@ -3055,6 +3105,8 @@ class BrowserMockBackend {
       this.startTorDaemon();
     }
     this.note("vm", "started the Sealed VM");
+    // A new guest has none of the agent's earlier work.
+    if (this.phase3Status.vmState !== "running") this.agentRan.clear();
     this.phase3Status.vmState = "running";
     this.phase3Status.vmLastCheck = { passed: true, at: new Date().toISOString() };
     this.phase3Status.vmSummary = "The Sealed VM is running.";
@@ -3064,6 +3116,10 @@ class BrowserMockBackend {
 
   stopZkapiVm(): Phase3RuntimeStatusDto {
     this.note("vm", "stopped the Sealed VM");
+    for (const run of this.agentStops.values()) {
+      run.why ??= "cloak";
+      run.stop.abort();
+    }
     this.phase3Status.vmState = "stopped";
     this.phase3Status.vmSummary = "The Sealed VM is stopped.";
     this.phase3Status.zkapiReady = false;
@@ -3716,6 +3772,24 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("stop_chat_turn", { turnId })
       : Promise.resolve(mock.stopChatTurn(turnId)),
+
+  /** Runs a task in the Sealed VM, handing `onStep` each tool the agent starts using; how it ended comes back. */
+  startAgentTask: (request: AgentTaskRequest, onStep: (step: AgentStep) => void): Promise<AgentTaskEnd> => {
+    if (!isTauriRuntime()) return mock.startAgentTask(request, onStep);
+    const steps = new Channel<AgentStep>();
+    steps.onmessage = onStep;
+    return invoke("start_agent_task", { request, onStep: steps });
+  },
+
+  /** Ends the task under way in the chat, and everything it started. */
+  stopAgentTask: (chatId: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("stop_agent_task", { chatId })
+      : Promise.resolve(mock.stopAgentTask(chatId)),
+
+  /** The chats that ran a task since the Sealed VM last started; only theirs remember the earlier tasks. */
+  ranAgentChats: (): Promise<string[]> =>
+    isTauriRuntime() ? invoke("ran_agent_chats") : Promise.resolve(mock.ranAgentChats()),
 
   /** Saves a receipt where the person picks; the start of its digest, or null when cancelled. */
   exportChatReceipt: (request: SentRequest, signature: NearSignature | null): Promise<string | null> =>

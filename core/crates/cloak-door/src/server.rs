@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -17,11 +18,12 @@ use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
     PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendDecision, SpendLedger, SpendPolicy,
-    SpendQuote, SpendSnapshot, generate_app_api_key,
+    SpendQuote, SpendSnapshot, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::anthropic::AnthropicBridge;
@@ -176,6 +178,16 @@ struct DoorInner {
     activity: VecDeque<ActivityEntryDto>,
     models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>,
     provider_health: ProviderHealth,
+    /// The box passes, by the agent's conversation, while the guest door is open.
+    boxes: HashMap<Uuid, AgentBox>,
+}
+
+/// One of the owner's agent conversations in the Sealed VM (`Door.swift` `boxes`): its box
+/// pass, kept in memory only, and the route its requests are paid on.
+struct AgentBox {
+    pass: String,
+    fingerprint: [u8; 32],
+    route: DoorRoute,
 }
 
 /// Thread-safe shared state for `CloakDoor`.
@@ -200,6 +212,7 @@ impl DoorState {
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
                 models_cache: HashMap::new(),
                 provider_health: ProviderHealth::default(),
+                boxes: HashMap::new(),
             })),
             upstream,
         }
@@ -651,16 +664,189 @@ impl DoorServer {
     }
 }
 
+/// The door the owner's agent in the Sealed VM sends its model requests to, from the guest's
+/// door port (`Door.swift` `accept(guest:)`): only box passes open it, each paid on its
+/// conversation's route, with Privacy Shield and the spending limits as for apps. Open while
+/// the Sealed VM runs.
+pub struct GuestDoor {
+    state: DoorState,
+    line: GuestLine,
+    closed: oneshot::Sender<()>,
+}
+
+impl GuestDoor {
+    /// Opens it on the Tokio runtime this is called on.
+    pub fn open(state: DoorState) -> Self {
+        let (connections, incoming) = mpsc::unbounded_channel();
+        let (closed, closing) = oneshot::channel::<()>();
+        let app = router(state.clone(), Side::Guest);
+        tokio::spawn(async move {
+            let _ = axum::serve(GuestListener(incoming), app)
+                .with_graceful_shutdown(async move {
+                    let _ = closing.await;
+                })
+                .await;
+        });
+        Self {
+            state,
+            line: GuestLine {
+                connections,
+                runtime: tokio::runtime::Handle::current(),
+            },
+            closed,
+        }
+    }
+
+    /// The box pass of one of the owner's agent conversations, made the first time it is
+    /// asked for (`Door.swift` `pass(for:paying:)`): the agent sends that conversation's
+    /// requests with it, from the guest, and only this door takes it. Its requests are paid
+    /// on `route`, which the conversation's first task fixed.
+    pub fn pass(&self, conversation: Uuid, route: DoorRoute) -> String {
+        let mut guard = self.state.inner.lock().unwrap();
+        guard
+            .boxes
+            .entry(conversation)
+            .or_insert_with(|| {
+                let pass = generate_app_api_key();
+                AgentBox {
+                    fingerprint: hash_api_key(&pass),
+                    pass,
+                    route,
+                }
+            })
+            .pass
+            .clone()
+    }
+
+    /// Where the guest's connections to this door are served.
+    pub fn line(&self) -> GuestLine {
+        self.line.clone()
+    }
+
+    /// Takes no new connection, and drops the box passes and what was remembered of their
+    /// conversations (`Door.swift` `close`); requests under way finish.
+    pub fn close(self) {
+        let mut guard = self.state.inner.lock().unwrap();
+        let inner = &mut *guard;
+        for (conversation, _) in inner.boxes.drain() {
+            inner.redaction_maps.remove(&conversation);
+        }
+        drop(guard);
+        let _ = self.closed.send(());
+    }
+}
+
+/// Serves the guest's connections to its [`GuestDoor`].
+#[derive(Clone)]
+pub struct GuestLine {
+    connections: mpsc::UnboundedSender<DuplexStream>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl GuestLine {
+    /// Serves one connection from the guest, whose two directions are `reader` and `writer`,
+    /// on two threads of its own; `hang_up` ends the connection once the door is done with it.
+    pub fn serve(
+        &self,
+        mut reader: impl Read + Send + 'static,
+        mut writer: impl Write + Send + 'static,
+        hang_up: impl FnOnce() + Send + 'static,
+    ) {
+        let (door_end, guest_end) = tokio::io::duplex(64 * 1024);
+        if self.connections.send(door_end).is_err() {
+            hang_up();
+            return;
+        }
+        let (mut from_door, mut to_door) = tokio::io::split(guest_end);
+        let runtime = self.runtime.clone();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if runtime.block_on(to_door.write_all(&buf[..n])).is_err() {
+                    break;
+                }
+            }
+            let _ = runtime.block_on(to_door.shutdown());
+        });
+        let runtime = self.runtime.clone();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n @ 1..) = runtime.block_on(from_door.read(&mut buf)) {
+                if writer.write_all(&buf[..n]).and_then(|()| writer.flush()).is_err() {
+                    break;
+                }
+            }
+            hang_up();
+        });
+    }
+}
+
+/// The guest door's connections, as its line hands them over.
+struct GuestListener(mpsc::UnboundedReceiver<DuplexStream>);
+
+impl axum::serve::Listener for GuestListener {
+    type Io = DuplexStream;
+    type Addr = ();
+
+    async fn accept(&mut self) -> (DuplexStream, ()) {
+        match self.0.recv().await {
+            Some(connection) => (connection, ()),
+            // No line is left to hand one over; the door waits to be closed.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where a request came from (`Door.swift` `Side`): an app on this PC, at the localhost
+/// door, or the owner's agent in the Sealed VM, at the guest door. Each side's passes work
+/// on that side only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Host,
+    Guest,
+}
+
 /// Builds the Axum router for `CloakDoor`.
 pub fn build_router(state: DoorState) -> Router {
-    Router::new()
-        .route("/healthz", get(handle_healthz))
-        .route("/v1/models", get(handle_models))
-        .route("/v1/chat/completions", post(handle_chat_completions))
-        .route("/v1/messages", post(handle_anthropic_messages))
-        .route("/v1/messages/count_tokens", post(handle_count_tokens))
-        .fallback(handle_not_found)
-        .with_state(state)
+    router(state, Side::Host)
+}
+
+fn router(state: DoorState, side: Side) -> Router {
+    let routes = Router::new()
+        .route(
+            "/v1/models",
+            get(move |State(state): State<DoorState>, headers: HeaderMap| {
+                handle_models(state, headers, side)
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |State(state): State<DoorState>, headers: HeaderMap, body: Body| {
+                process_completion_request(state, headers, body, false, side)
+            }),
+        )
+        .route(
+            "/v1/messages",
+            post(move |State(state): State<DoorState>, headers: HeaderMap, body: Body| {
+                process_completion_request(state, headers, body, true, side)
+            }),
+        )
+        .route(
+            "/v1/messages/count_tokens",
+            post(move |State(state): State<DoorState>, headers: HeaderMap, body: Body| {
+                handle_count_tokens(state, headers, body, side)
+            }),
+        );
+    let routes = match side {
+        Side::Host => routes.route("/healthz", get(handle_healthz)),
+        // The Mac's guest door answers the model paths only.
+        Side::Guest => routes,
+    };
+    routes.fallback(handle_not_found).with_state(state)
 }
 
 /// Tests live loopback connectivity against `http://127.0.0.1:<port>/healthz` (or `/v1/models`
@@ -765,8 +951,12 @@ fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
 }
 
 struct AdmittedApp {
+    /// The app, or the agent's conversation.
     id: Uuid,
     name: String,
+    /// The owner's agent in the Sealed VM, with no app record: no pause stops it, and its
+    /// requests are counted against no app.
+    agent: bool,
     /// The app's own route or the default for all apps; Local while Local only is on.
     primary: DoorRoute,
     /// The primary route, then the app's allowed alternatives, then, while Smart
@@ -780,11 +970,28 @@ struct AdmittedApp {
     app_per_call_limit: Option<u64>,
 }
 
-fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, DoorFailure> {
+impl AdmittedApp {
+    /// The app its receipts and activity are counted against.
+    fn app_id(&self) -> Option<Uuid> {
+        (!self.agent).then_some(self.id)
+    }
+}
+
+/// Refuses a request from a web page, then one without a pass of `side`'s: an app's pass at
+/// the localhost door, counted to the app, or a box pass at the guest door
+/// (`Door.swift` `admit`).
+fn admit_request(
+    state: &DoorState,
+    headers: &HeaderMap,
+    side: Side,
+) -> Result<AdmittedApp, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
 
     let mut guard = state.inner.lock().unwrap();
+    if side == Side::Guest {
+        return admit_agent(&guard, &presented);
+    }
     if guard.config.door_paused {
         return Err(DoorFailure::connected_apps_paused());
     }
@@ -835,6 +1042,7 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
     Ok(AdmittedApp {
         id,
         name,
+        agent: false,
         primary,
         candidates,
         // The app's own model, else the project/global door model (`Door.swift` `forced`).
@@ -848,6 +1056,33 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
         app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd,
         app_per_call_limit: policy.per_request_limit_micro_usd,
+    })
+}
+
+/// The agent conversation whose box pass `presented` is, every box checked in constant
+/// time: paid on its box's route alone, with no project, model override or app limits, and
+/// no pause stops it (`Door.swift` `admit`, `candidateRoutes`, `prepare`).
+fn admit_agent(inner: &DoorInner, presented: &str) -> Result<AdmittedApp, DoorFailure> {
+    let fingerprint = hash_api_key(presented);
+    let mut found = None;
+    for (&conversation, agent_box) in &inner.boxes {
+        if constant_time_eq(&agent_box.fingerprint, &fingerprint) {
+            found = Some((conversation, agent_box.route));
+        }
+    }
+    let (id, route) = found.ok_or_else(DoorFailure::unauthorized)?;
+    Ok(AdmittedApp {
+        id,
+        // The Mac's Agents window names its requests so.
+        name: "Cloak agent".to_string(),
+        agent: true,
+        primary: route,
+        candidates: vec![route],
+        model_override: None,
+        project_id: None,
+        app_daily_limit: None,
+        app_monthly_limit: None,
+        app_per_call_limit: None,
     })
 }
 
@@ -879,8 +1114,8 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
     ok_response("application/json", body)
 }
 
-async fn handle_models(State(state): State<DoorState>, headers: HeaderMap) -> Response {
-    let admitted = match admit_request(&state, &headers) {
+async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
+    let admitted = match admit_request(&state, &headers, side) {
         Ok(a) => a,
         Err(err) => return err.into_http_response(false),
     };
@@ -894,11 +1129,12 @@ async fn handle_models(State(state): State<DoorState>, headers: HeaderMap) -> Re
 }
 
 async fn handle_count_tokens(
-    State(state): State<DoorState>,
+    state: DoorState,
     headers: HeaderMap,
     body: Body,
+    side: Side,
 ) -> Response {
-    let admitted = match admit_request(&state, &headers) {
+    let admitted = match admit_request(&state, &headers, side) {
         Ok(a) => a,
         Err(err) => return err.into_http_response(true),
     };
@@ -921,22 +1157,6 @@ async fn handle_count_tokens(
     }
 }
 
-async fn handle_chat_completions(
-    State(state): State<DoorState>,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    process_completion_request(state, headers, body, false).await
-}
-
-async fn handle_anthropic_messages(
-    State(state): State<DoorState>,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    process_completion_request(state, headers, body, true).await
-}
-
 async fn handle_not_found() -> Response {
     DoorFailure::new(
         StatusCode::NOT_FOUND,
@@ -951,6 +1171,7 @@ async fn process_completion_request(
     headers: HeaderMap,
     body: Body,
     anthropic: bool,
+    side: Side,
 ) -> Response {
     let started = Instant::now();
     let endpoint = if anthropic {
@@ -959,7 +1180,7 @@ async fn process_completion_request(
         "/v1/chat/completions"
     };
 
-    let admitted = match admit_request(&state, &headers) {
+    let admitted = match admit_request(&state, &headers, side) {
         Ok(a) => a,
         Err(err) => return err.into_http_response(anthropic),
     };
@@ -973,7 +1194,7 @@ async fn process_completion_request(
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 app_name: admitted.name,
                 route: admitted.primary,
                 model: None,
@@ -999,7 +1220,7 @@ async fn process_completion_request(
         state.record_activity(ActivityEntryDto {
             id: Uuid::new_v4(),
             timestamp: Utc::now(),
-            app_id: Some(admitted.id),
+            app_id: admitted.app_id(),
             app_name: admitted.name,
             route: admitted.primary,
             model: None,
@@ -1045,7 +1266,7 @@ async fn process_completion_request(
                 state.record_activity(ActivityEntryDto {
                     id: Uuid::new_v4(),
                     timestamp: Utc::now(),
-                    app_id: Some(admitted.id),
+                    app_id: admitted.app_id(),
                     app_name: admitted.name,
                     route: admitted.primary,
                     model: Some(requested_model),
@@ -1098,7 +1319,7 @@ async fn process_completion_request(
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 app_name: admitted.name,
                 route: admitted.primary,
                 model: Some(requested_model),
@@ -1149,7 +1370,7 @@ async fn process_completion_request(
             reserved_micro_usd = hold;
             let quote = SpendQuote {
                 idempotency_key: quote_id,
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 service: format!("Connected App · {}", admitted.name),
                 provider: provider.to_string(),
                 recipient: None,
@@ -1193,7 +1414,7 @@ async fn process_completion_request(
                 state.record_activity(ActivityEntryDto {
                     id: Uuid::new_v4(),
                     timestamp: Utc::now(),
-                    app_id: Some(admitted.id),
+                    app_id: admitted.app_id(),
                     app_name: admitted.name,
                     route,
                     model: Some(model_label),
@@ -1212,8 +1433,10 @@ async fn process_completion_request(
         }
     }
 
-    // 6. A pause, or Local only switched on, since the request came in stops it unpaid.
-    if let Some(err) = state.refusal_before_send(admitted.id, route) {
+    // 6. A pause, or Local only switched on, since an app's request came in stops it unpaid.
+    if !admitted.agent
+        && let Some(err) = state.refusal_before_send(admitted.id, route)
+    {
         if let Some(res_id) = reservation_id {
             state
                 .inner
@@ -1225,7 +1448,7 @@ async fn process_completion_request(
         state.record_activity(ActivityEntryDto {
             id: Uuid::new_v4(),
             timestamp: Utc::now(),
-            app_id: Some(admitted.id),
+            app_id: admitted.app_id(),
             app_name: admitted.name,
             route,
             model: Some(model_label),
@@ -1259,7 +1482,7 @@ async fn process_completion_request(
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 app_name: admitted.name,
                 route,
                 model: Some(model_label),
@@ -1326,7 +1549,7 @@ async fn process_completion_request(
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 app_name: admitted.name,
                 route,
                 model: Some(model_label),
@@ -1360,7 +1583,7 @@ async fn process_completion_request(
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
-                app_id: Some(admitted.id),
+                app_id: admitted.app_id(),
                 app_name: admitted.name,
                 route,
                 model: Some(model_label),
@@ -2086,6 +2309,76 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
 
+        server.shutdown().await;
+    }
+
+    /// One model request from the guest, on a connection served by the guest door's line as
+    /// the door port's are.
+    async fn ask_guest_door(door: &GuestDoor, pass: &str) -> (StatusCode, String) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut guest = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (host, _) = listener.accept().unwrap();
+        let (reader, writer) = (host.try_clone().unwrap(), host.try_clone().unwrap());
+        door.line().serve(reader, writer, move || {
+            let _ = host.shutdown(std::net::Shutdown::Both);
+        });
+        let body = serde_json::to_vec(&json!({
+            "model": "cloak-local",
+            "messages": [{"role": "user", "content": "hello"}]
+        }))
+        .unwrap();
+        let head = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: cloak\r\nAuthorization: Bearer {pass}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        tokio::task::spawn_blocking(move || {
+            guest.write_all(head.as_bytes()).unwrap();
+            guest.write_all(&body).unwrap();
+            let mut answer = String::new();
+            guest.read_to_string(&mut answer).unwrap();
+            let status: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
+            let body = answer.split("\r\n\r\n").nth(1).unwrap_or_default();
+            (StatusCode::from_u16(status).unwrap(), body.to_string())
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The guest door takes box passes only and the localhost door never takes one; an
+    /// agent's request is paid on its conversation's route, within the spending limits and
+    /// counted against no app; once the guest door closes, its passes open nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_guest_door_takes_only_box_passes_and_pays_by_their_route_within_the_limits() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        cfg.spend_policy.per_call_limit_micro_usd = 10_000;
+
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let app_key = state.create_app("Codex").one_time_api_key;
+        let door = GuestDoor::open(state.clone());
+        let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        assert_eq!(ask_guest_door(&door, &app_key).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(ask_door(&server, &pass, "cloak-local").await.0, StatusCode::UNAUTHORIZED);
+
+        let (status, body) = ask_guest_door(&door, &pass).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        state.update_config(|cfg| cfg.spend_policy.per_call_limit_micro_usd = 100_000);
+        let (status, body) = ask_guest_door(&door, &pass).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Tempo));
+        assert_eq!(state.spend_snapshot().recent_receipts[0].app_id, None);
+
+        door.close();
+        let reopened = GuestDoor::open(state.clone());
+        assert_eq!(ask_guest_door(&reopened, &pass).await.0, StatusCode::UNAUTHORIZED);
+
+        reopened.close();
         server.shutdown().await;
     }
 
