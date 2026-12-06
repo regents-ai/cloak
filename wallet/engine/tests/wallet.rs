@@ -20,6 +20,7 @@ use alloy::{
     primitives::{Address, U256, address},
     providers::{DynProvider, Provider, RootProvider},
     rpc::types::TransactionRequest,
+    signers::{SignerSync, local::PrivateKeySigner},
     sol,
     sol_types::SolCall,
 };
@@ -35,7 +36,7 @@ sol! {
 /// Where the withdraw goes: an address no wallet in these checks holds.
 const THIRD: Address = address!("0x1111111111111111111111111111111111111111");
 /// Nothing listens here.
-const UNREACHABLE: &str = "http://127.0.0.1:1";
+const UNREACHABLE: &str = "https://127.0.0.1:1";
 
 fn binary(name: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_BIN_EXE_cloak-wallet")).with_file_name(name);
@@ -182,8 +183,12 @@ struct Engine {
 type Answer = (Vec<(Duration, Value)>, Result<Value, (String, String)>);
 
 impl Engine {
-    fn start() -> Self {
-        let mut child = Command::new(binary("cloak-wallet"))
+    fn start_with_env(extra_env: &[(&str, &str)]) -> Self {
+        let mut cmd = Command::new(binary("cloak-wallet"));
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -194,6 +199,10 @@ impl Engine {
             output: BufReader::new(child.stdout.take().unwrap()),
             child,
         }
+    }
+
+    fn start() -> Self {
+        Self::start_with_env(&[])
     }
 
     fn call(&mut self, request: &Value) -> Answer {
@@ -866,6 +875,47 @@ fn gasless_broadcaster_zero_eth_oracle_and_retry_safety() {
     assert_eq!(private(&synced_c, &usdc)["available"], "25000000");
     assert_eq!(chain.transaction_count(owner_b), 0);
 
+    // 7. Automatic multi-broadcaster failover in a single `send()`:
+    // Dead primary (`127.0.0.1:1/submit` with a DIFFERENT valid 0zk address) automatically checks
+    // on-chain `nullifiers(tree, nf)`, re-proves to the healthy fallback broadcaster with
+    // shared-nullifier mutual exclusion, and confirms in one call while main EOA stays nonce == 0!
+    let alt_primary_0zk = addr_c.clone();
+    assert_ne!(alt_primary_0zk, broadcaster_addr);
+    let failover_quote = wallet_b_retry.ok(json!({
+        "op": "quote",
+        "action": {"kind": "send", "token": usdc, "amount": "4000000", "to": addr_c},
+        "broadcast": {
+            "mode": "public_broadcaster",
+            "broadcaster": {
+                "url": format!("{UNREACHABLE}/submit"),
+                "railgunAddress": alt_primary_0zk,
+                "feeToken": usdc,
+                "feeAmount": "200000",
+                "maxFeeCap": "250000",
+                "fallbackBroadcasters": [
+                    {
+                        "url": broadcaster_url,
+                        "railgunAddress": broadcaster_addr
+                    }
+                ]
+            }
+        }
+    }));
+    let failover_sent = wallet_b_retry.ok(json!({"op": "send", "quote": failover_quote}));
+    assert_eq!(failover_sent["broadcasterFailoverAttempts"], 1);
+    assert_eq!(failover_sent["broadcasterUsedUrl"], broadcaster_url);
+    assert_eq!(
+        private(&failover_sent["snapshot"], &usdc)["available"],
+        "10200000"
+    );
+    let synced_c = wallet_c.ok(json!({"op": "sync"}));
+    assert_eq!(private(&synced_c, &usdc)["available"], "29000000");
+    assert_eq!(
+        chain.transaction_count(owner_b),
+        0,
+        "automatic multi-broadcaster failover must keep zero-ETH main EOA at nonce 0"
+    );
+
     wallet_b_retry.finish();
     wallet_c.finish();
     drop(chain);
@@ -1049,6 +1099,11 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
         .unwrap()
         .parse()
         .unwrap();
+    let ai_escrow_str = test_chain.description["aiEscrow"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ai_escrow: Address = ai_escrow_str.parse().unwrap();
 
     // 1. supported_chains works even before opening a wallet.
     let mut wallet_a = Engine::start();
@@ -1237,7 +1292,7 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     wallet_b.finish();
 
     // 5. Restart Wallet B: verify monotonic ephemeral index persisted in encrypted .state2,
-    // and execute AI funding #2 (Boundless Tempo USDC.e) to fresh index #1 != index #0!
+    // and execute 2-hop AI funding #2 (Boundless Tempo USDC.e) to fresh index #1 -> MOCK_AI_ESCROW!
     let mut wallet_b2 = Engine::start();
     wallet_b2.open(
         json!({"phrase": phrase_b}),
@@ -1252,13 +1307,15 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
         "sourceTokenAddress": usdc,
         "sourceAmountDecimal": "10",
         "maxSlippageBps": 50,
-        "requireIsolatedTorCircuit": true
+        "requireIsolatedTorCircuit": true,
+        "destinationDepositAddress": ai_escrow_str
     }));
     assert_eq!(ai_q2["target"], "boundlessTempoUsdce");
     assert_eq!(
         ai_q2["addressIndex"], 1,
         "monotonic ephemeral index must survive restart"
     );
+    assert_eq!(ai_q2["destinationDepositAddress"], ai_escrow_str);
     let eph1_str = ai_q2["freshEphemeralAddress"].as_str().unwrap().to_owned();
     let eph1: Address = eph1_str.parse().unwrap();
     assert_ne!(eph1, eph0, "ephemeral addresses must never be reused");
@@ -1272,8 +1329,17 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
         "isolatedTorCircuitId": ai_q2["isolatedTorCircuitId"]
     }));
     assert_eq!(ai_exec2["status"], "confirmed");
+    assert_eq!(ai_exec2["activationStatus"], "activated");
+    assert!(
+        ai_exec2["activationTxHash"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("0x")),
+        "2-hop activation must return confirmed Hop 2 txHash: {ai_exec2}"
+    );
+    // Hop 2 drained eph1 -> MOCK_AI_ESCROW with exact 9.975 USDC while main EOA stays nonce == 0!
+    assert_eq!(chain.token_balance(test_chain.usdc(), eph1), U256::ZERO);
     assert_eq!(
-        chain.token_balance(test_chain.usdc(), eph1),
+        chain.token_balance(test_chain.usdc(), ai_escrow),
         U256::from(9_975_000u64)
     );
     assert_eq!(chain.transaction_count(owner_b), 0);
@@ -1290,8 +1356,13 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     assert_eq!(v_list[0]["addressIndex"], 0);
     assert_eq!(v_list[0]["liveUsdcDecimal"], "9.975");
     assert_eq!(v_list[0]["status"], "funded");
+    assert_eq!(v_list[0]["activationStatus"], "funded_ephemeral_only");
     assert_eq!(v_list[1]["addressIndex"], 1);
-    assert_eq!(v_list[1]["liveUsdcDecimal"], "9.975");
+    assert_eq!(v_list[1]["liveUsdcDecimal"], "0");
+    assert_eq!(v_list[1]["status"], "activated");
+    assert_eq!(v_list[1]["activationStatus"], "activated");
+    assert_eq!(v_list[1]["destinationDepositAddress"], ai_escrow_str);
+    assert!(v_list[1]["activationTxHash"].as_str().is_some());
 
     let snap_before_sweep = wallet_b2.ok(json!({"op": "sync"}));
     let priv_before_sweep = amount(&private(&snap_before_sweep, &usdc)["available"]);
@@ -1317,7 +1388,7 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     assert_eq!(vaults_after["vaults"][0]["status"], "swept");
     assert_eq!(vaults_after["vaults"][0]["liveUsdcDecimal"], "0");
     assert!(vaults_after["vaults"][0]["sweepTxHash"].as_str().is_some());
-    assert_eq!(vaults_after["vaults"][1]["status"], "funded");
+    assert_eq!(vaults_after["vaults"][1]["status"], "activated");
 
     // 7. Real per-UTXO notes_and_utxos MUST now surface both spendable and real spent UTXOs!
     let notes_after = wallet_b2.ok(json!({"op": "notesAndUtxos"}));
@@ -1354,6 +1425,159 @@ fn phase2_views_and_phase3_swap_ai_fund_e2e() {
     wallet_b2.finish();
 
     drop(chain);
+    test_chain.stop();
+}
+
+/// Phase 4B end-to-end: USB-only Ledger & Trezor hardware-derived custody with local
+/// mock-HID enumeration, fail-closed unsafe firmware/app/Bluetooth/disclosure/ecrecover
+/// refusal, real deterministic 0zk wallet derivation, live Anvil deposit, and cross-model
+/// deterministic recovery on a fresh state directory.
+#[test]
+fn hardware_derived_custody_usb_mock_hid_e2e() {
+    let folder = Folder::new("phase4b-hw");
+    let test_chain = TestChain::start(&folder);
+    let usdc = test_chain.usdc().to_checksum(None);
+
+    let mock_devices = json!([
+        {
+            "deviceId": "usb-ledger-safe-01",
+            "vendor": "ledger",
+            "model": "nano_x",
+            "transport": "usb_hid",
+            "firmwareVersion": "2.2.4",
+            "appVersion": "1.12.0"
+        },
+        {
+            "deviceId": "usb-ledger-unsafe-app",
+            "vendor": "ledger",
+            "model": "nano_x",
+            "transport": "usb_hid",
+            "firmwareVersion": "2.2.4",
+            "appVersion": "1.10.4"
+        },
+        {
+            "deviceId": "ble-ledger-blocked",
+            "vendor": "ledger",
+            "model": "nano_x",
+            "transport": "bluetooth",
+            "firmwareVersion": "2.2.4",
+            "appVersion": "1.12.0"
+        }
+    ])
+    .to_string();
+
+    let mut engine = Engine::start_with_env(&[("CLOAK_WALLET_MOCK_HID_DEVICES", &mock_devices)]);
+
+    // 1. Enumerate mock USB devices and verify policy metadata (both snake_case & camelCase).
+    let hw = engine.ok(json!({"op": "hardware_devices", "accountIndex": 0}));
+    assert_eq!(hw["usbOnly"], true);
+    assert_eq!(hw["bluetoothBlocked"], true);
+    assert_eq!(hw["custodyModel"], "hardware_derived_software");
+    assert_eq!(hw["minimumVersions"]["ledgerEthereumApp"], "1.11.0");
+    let devices = hw["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[0]["versionAllowed"], true);
+    assert_eq!(devices[1]["versionAllowed"], false);
+    assert!(
+        devices[1]["blockReason"]
+            .as_str()
+            .unwrap()
+            .contains("1.11.0")
+    );
+    assert_eq!(devices[2]["versionAllowed"], false);
+    assert!(
+        devices[2]["blockReason"]
+            .as_str()
+            .unwrap()
+            .contains("Bluetooth")
+    );
+    let challenge = hw["challengeMessage"].as_str().unwrap().to_owned();
+    assert_eq!(challenge, cloak_wallet::hardware::challenge_message(0));
+
+    // Sign the canonical EIP-191 challenge with a simulated hardware secp256k1 key.
+    let hw_signer = PrivateKeySigner::random();
+    let hw_addr = hw_signer.address().to_checksum(None);
+    let digest = cloak_wallet::hardware::eip191_hash(&challenge);
+    let mut sig_bytes = hw_signer.sign_hash_sync(&digest).unwrap().as_bytes();
+    if sig_bytes[64] < 27 {
+        sig_bytes[64] += 27;
+    }
+    let sig_hex = format!("0x{}", hex::encode(sig_bytes));
+
+    // 2. Fail-closed refusals on unsafe transport, unsafe app/fw, EOL model, missing disclosure, bad sig.
+    let refusals = [
+        json!({"op": "hardware_derive_wallet", "vendor": "ledger", "model": "nano_x", "transport": "bluetooth", "firmwareVersion": "2.2.4", "appVersion": "1.12.0", "accountIndex": 0, "deviceAddress": hw_addr, "signatureHex": sig_hex, "disclosureAcknowledged": true}),
+        json!({"op": "hardware_derive_wallet", "vendor": "ledger", "model": "nano_x", "transport": "usb_hid", "firmwareVersion": "2.2.4", "appVersion": "1.10.4", "accountIndex": 0, "deviceAddress": hw_addr, "signatureHex": sig_hex, "disclosureAcknowledged": true}),
+        json!({"op": "hardware_derive_wallet", "vendor": "ledger", "model": "nano_s", "transport": "usb_hid", "firmwareVersion": "2.1.0", "appVersion": "1.12.0", "accountIndex": 0, "deviceAddress": hw_addr, "signatureHex": sig_hex, "disclosureAcknowledged": true}),
+        json!({"op": "hardware_derive_wallet", "vendor": "trezor", "model": "trezor_safe_3", "transport": "usb_hid", "firmwareVersion": "2.6.9", "accountIndex": 0, "deviceAddress": hw_addr, "signatureHex": sig_hex, "disclosureAcknowledged": true}),
+        json!({"op": "hardware_derive_wallet", "vendor": "ledger", "model": "nano_x", "transport": "usb_hid", "firmwareVersion": "2.2.4", "appVersion": "1.12.0", "accountIndex": 0, "deviceAddress": hw_addr, "signatureHex": sig_hex, "disclosureAcknowledged": false}),
+        json!({"op": "hardware_derive_wallet", "vendor": "ledger", "model": "nano_x", "transport": "usb_hid", "firmwareVersion": "2.2.4", "appVersion": "1.12.0", "accountIndex": 0, "deviceAddress": THIRD.to_checksum(None), "signatureHex": sig_hex, "disclosureAcknowledged": true}),
+    ];
+    for req in refusals {
+        let (code, _) = engine.refused(req);
+        assert_eq!(code, "rejected");
+    }
+
+    // 3. Valid USB Ledger Nano X derives deterministic RAILGUN 0zk wallet & shields 50 USDC live on Anvil!
+    let derived = engine.ok(json!({
+        "op": "hardwareDeriveWallet",
+        "vendor": "ledger",
+        "model": "nano_x",
+        "transport": "usb_hid",
+        "firmwareVersion": "2.2.4",
+        "appVersion": "1.12.0",
+        "accountIndex": 0,
+        "deviceAddress": hw_addr,
+        "signatureHex": sig_hex,
+        "disclosureAcknowledged": true
+    }));
+    let derived_phrase = derived["phrase"].as_str().unwrap().to_owned();
+    let derived_id = derived["walletID"].as_str().unwrap().to_owned();
+    let derived_0zk = derived["privateAddress"].as_str().unwrap().to_owned();
+    assert_eq!(derived["custodyModel"], "hardware_derived_software");
+    assert!(derived_0zk.starts_with("0zk"));
+
+    let opened = engine.open(
+        json!({"phrase": derived_phrase}),
+        test_chain.network(),
+        &folder.join("hw-a"),
+    );
+    assert_eq!(opened["walletID"], derived_id);
+    assert_eq!(opened["privateAddress"], derived_0zk);
+    engine.ok(json!({"op": "faucet"}));
+    let (_, sent, _) = quote_and_send(
+        &mut engine,
+        json!({"kind": "deposit", "token": usdc, "amount": "50000000"}),
+    );
+    assert_eq!(private(&sent["snapshot"], &usdc)["available"], "49875000");
+    engine.finish();
+
+    // 4. Cross-model deterministic recovery: same hardware seed on a Ledger Stax into a brand-new folder
+    // recovers the EXACT same 0zk wallet and live 49.875 USDC balance from chain!
+    let mut recovered_engine = Engine::start();
+    let rederived = recovered_engine.ok(json!({
+        "op": "hardware_derive_seed",
+        "vendor": "ledger",
+        "model": "stax",
+        "transport": "usb_hid",
+        "firmware_version": "1.4.0",
+        "app_version": "1.12.0",
+        "account_index": 0,
+        "device_address": hw_addr,
+        "signature_hex": sig_hex,
+        "disclosure_acknowledged": true
+    }));
+    assert_eq!(rederived["walletID"], derived_id);
+    assert_eq!(rederived["privateAddress"], derived_0zk);
+    recovered_engine.open(
+        json!({"phrase": rederived["phrase"]}),
+        test_chain.network(),
+        &folder.join("hw-recovered"),
+    );
+    let synced = recovered_engine.ok(json!({"op": "sync"}));
+    assert_eq!(private(&synced, &usdc)["available"], "49875000");
+    recovered_engine.finish();
+
     test_chain.stop();
 }
 

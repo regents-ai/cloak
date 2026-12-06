@@ -331,7 +331,7 @@ public enum FormalVerificationCatalog {
         public let invariants: [String]
     }
 
-    public static let tlaConfigCount = 61
+    public static let tlaConfigCount = 66
     public static let z3EvaluatedCount = 6
     public static let z3UnsupportedCount = 0
 
@@ -500,6 +500,19 @@ public enum FormalVerificationCatalog {
                 "NoDoubleSignWhileUncertain",
                 "NeverExceedsTurnSpendCap",
                 "Permit2UptoRequiresAllowance",
+            ]
+        ),
+        SpecItem(
+            id: "ShieldedWalletHardwareCustody",
+            name: "ShieldedWalletHardwareCustody.tla",
+            engine: "Everystate TLA+ (safety + liveness)",
+            mappedCode: "wallet/engine/src/hardware.rs · ShieldedWalletHardwareCustody.swift · ShieldedWalletHardwareHID.swift · ShieldedWalletVault.swift",
+            invariants: [
+                "NoBluetoothOrWirelessDerivation",
+                "NoUnsafeFirmwareOrAppDerivation",
+                "NoUnverifiedSignatureDerivation",
+                "NoUndisclosedOrUnwrappedKeyPersistence",
+                "HardwareDerivationEventuallyResolves",
             ]
         ),
     ]

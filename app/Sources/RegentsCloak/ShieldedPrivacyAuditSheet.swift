@@ -308,11 +308,26 @@ private struct EphemeralVaultRow: View {
                 Text(vault.target)
                     .font(.callout.weight(.medium))
                 ShieldedWalletPill(
-                    words: vault.isSwept ? "Swept to 0zk" : "Funded",
-                    color: vault.isSwept ? .secondary : .green
+                    words: vault.isSwept ? "Swept to 0zk" : (vault.isActivated ? "Activated (2-hop)" : "Funded"),
+                    color: vault.isSwept ? .secondary : (vault.isActivated ? .blue : .green)
                 )
                 Spacer()
                 ShieldedWalletAddress(address: vault.ephemeralAddress)
+            }
+
+            if let dest = vault.destinationDepositAddress, !dest.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Provider:")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ShieldedWalletAddress(address: dest)
+                    if let actHash = vault.activationTxHash, !actHash.isEmpty {
+                        Text("· Hop 2:")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        ShieldedWalletAddress(address: actHash)
+                    }
+                }
             }
 
             HStack(spacing: 10) {

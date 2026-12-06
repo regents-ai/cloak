@@ -57,6 +57,8 @@ const TEST_BROADCASTER_MNEMONIC: &str =
 const ANVIL_RELAYER: Address = address!("0x70997970C51812dc3A010C7d01b50e0d17dc79C8");
 /// Deterministic mock CoW/Across settlement router address on the local test chain.
 const MOCK_SWAP_ROUTER: Address = address!("0x0000000000000000000000000000000000005a01");
+/// Deterministic mock Private AI provider deposit escrow on the local test chain (Hop 2 target).
+const MOCK_AI_ESCROW: Address = address!("0x000000000000000000000000000000000000a101");
 
 /// 70-byte EVM runtime implementing Chainlink `AggregatorV3Interface`:
 /// - `decimals()` (`0x313ce567`) -> `8`
@@ -163,6 +165,7 @@ async fn run(file: &Path) -> Result<(), Failure> {
         "swapUrl": format!("http://127.0.0.1:{broadcaster_port}"),
         "swapRouter": MOCK_SWAP_ROUTER.to_checksum(None),
         "aiFundUrl": format!("http://127.0.0.1:{broadcaster_port}"),
+        "aiEscrow": MOCK_AI_ESCROW.to_checksum(None),
     });
     write_atomically(file, &format!("{description}\n"))?;
     println!("Test chain ready on port {port}.");

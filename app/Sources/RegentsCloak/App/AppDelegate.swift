@@ -201,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var shieldedWallet: AppWindow = {
         let controller = AppWindow {
             let window = ClosingWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 630, height: 510),
+                contentRect: NSRect(x: 0, y: 0, width: 660, height: 680),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )

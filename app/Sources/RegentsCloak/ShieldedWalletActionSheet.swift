@@ -286,6 +286,14 @@ struct ShieldedWalletActionSheet: View {
                                     .monospacedDigit()
                             }
                         }
+                        if let fallbacks = broadcaster.fallbackBroadcasters, !fallbacks.isEmpty {
+                            LabeledContent("Auto-failover") {
+                                ShieldedWalletPill(
+                                    words: "\(fallbacks.count) fallback\(fallbacks.count == 1 ? "" : "s") · shared-nullifier",
+                                    color: .green
+                                )
+                            }
+                        }
                     }
                     if let oracle = terms.oracleSanity, oracle.verified {
                         LabeledContent("Oracle fee check") {
@@ -446,6 +454,7 @@ struct ShieldedWalletActionSheet: View {
                 problem = Problem(field: .broadcast, message: "Broadcaster fee exceeds your max fee cap.")
                 return
             }
+            let fallbacks = wallet.configuredFallbackBroadcasters
             broadcast = ShieldedBroadcastOptions(
                 mode: .publicBroadcaster,
                 broadcaster: ShieldedBroadcasterSpec(
@@ -453,7 +462,8 @@ struct ShieldedWalletActionSheet: View {
                     railgunAddress: bAddr,
                     feeToken: tokenAddress,
                     feeAmount: String(feeUnits.value),
-                    maxFeeCap: String(capUnits.value)),
+                    maxFeeCap: String(capUnits.value),
+                    fallbackBroadcasters: fallbacks.isEmpty ? nil : fallbacks),
                 relayAdapt7702: nil,
                 retryRecoveryKey: nil)
         } else {

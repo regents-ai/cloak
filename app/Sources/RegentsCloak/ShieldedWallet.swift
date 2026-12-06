@@ -83,6 +83,7 @@ struct ShieldedTestChainMetadata: Equatable, Sendable {
     let broadcasterAddress: String?
     let swapURL: String?
     let aiFundURL: String?
+    let aiEscrow: String?
 }
 
 struct ShieldedWalletNetworkConfig {
@@ -138,6 +139,7 @@ struct ShieldedWalletNetworkConfig {
             let broadcasterAddress: String?
             let swapUrl: String?
             let aiFundUrl: String?
+            let aiEscrow: String?
         }
         let data: Data
         do {
@@ -175,7 +177,8 @@ struct ShieldedWalletNetworkConfig {
             broadcasterURL: chain.broadcasterUrl,
             broadcasterAddress: chain.broadcasterAddress,
             swapURL: chain.swapUrl,
-            aiFundURL: chain.aiFundUrl)
+            aiFundURL: chain.aiFundUrl,
+            aiEscrow: chain.aiEscrow)
     }
 
     /// Filters user-entered RPC strings to valid deduplicated `https://` URLs.
@@ -240,9 +243,10 @@ final class ShieldedWallet {
     private(set) var poolSnapshot: PoolAnonymitySnapshot?
     private(set) var notesSnapshot: ShieldedNotesSnapshot?
     private(set) var activitySnapshot: ShieldedActivitySnapshot?
-    /// Live one-time Private AI ephemeral vaults and latest cryptographic privacy self-audit.
+    /// Live one-time Private AI ephemeral vaults, custody posture, and latest privacy audit.
     private(set) var ephemeralVaults: [EphemeralVaultStatus] = []
     private(set) var latestAudit: PrivacyAuditReport?
+    private(set) var custodyMetadata: HardwareCustodyMetadata?
     /// Shared session ledger enforcing single-use quotes and zero ephemeral-address reuse
     /// on the client side in lockstep with the engine's persisted `.state2` records.
     @ObservationIgnored let phase3Ledger = ConsumedSwapQuoteLedger()
@@ -283,6 +287,7 @@ final class ShieldedWallet {
     private static let customRPCsPrefix = "shieldedWalletCustomRPCs."
     private static let broadcasterURLKey = "shieldedWalletBroadcasterURL"
     private static let broadcasterAddressKey = "shieldedWalletBroadcasterAddress"
+    private static let fallbackBroadcastersKey = "shieldedWalletFallbackBroadcasters"
     private static let relayAdapt7702ContractKey = "shieldedWalletRelayAdapt7702Contract"
     private static let relayAdapt7702BuilderKey = "shieldedWalletRelayAdapt7702BuilderRPC"
 
@@ -391,6 +396,39 @@ final class ShieldedWallet {
         }
     }
 
+    /// Optional fallback broadcasters for automatic shared-nullifier failover,
+    /// formatted one per line as `https://broadcaster.example/submit | 0zk...`.
+    var configuredFallbackBroadcastersText: String {
+        get {
+            access(keyPath: \.configuredFallbackBroadcastersText)
+            return UserDefaults.standard.string(forKey: Self.fallbackBroadcastersKey) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.configuredFallbackBroadcastersText) {
+                UserDefaults.standard.set(newValue, forKey: Self.fallbackBroadcastersKey)
+            }
+            endSession()
+        }
+    }
+
+    var configuredFallbackBroadcasters: [ShieldedBroadcasterFallback] {
+        var result: [ShieldedBroadcasterFallback] = []
+        for rawLine in configuredFallbackBroadcastersText.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let parts = line.split(separator: "|", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard parts.count == 2,
+                  !parts[0].isEmpty,
+                  parts[1].hasPrefix("0zk"),
+                  let comps = URLComponents(string: parts[0]),
+                  let scheme = comps.scheme?.lowercased(),
+                  scheme == "https" || (network == .testChain && scheme == "http" && comps.host == "127.0.0.1")
+            else { continue }
+            result.append(ShieldedBroadcasterFallback(url: parts[0], railgunAddress: parts[1]))
+        }
+        return result
+    }
+
     var configured7702Contract: String {
         get {
             access(keyPath: \.configured7702Contract)
@@ -466,6 +504,7 @@ final class ShieldedWallet {
         activitySnapshot = nil
         ephemeralVaults = []
         latestAudit = nil
+        custodyMetadata = ShieldedWalletVault.custodyMetadata()
         savedAt = nil
         artifactStatus = nil
         artifactProgress = nil
@@ -721,6 +760,61 @@ final class ShieldedWallet {
         return report
     }
 
+    /// Queries the sandboxed engine for the canonical hardware-custody policy & challenge
+    /// without requiring an already-open wallet.
+    func queryHardwareDevices(accountIndex: UInt32 = 0) async throws -> HardwareDevicesResponse {
+        let eng = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: false)
+        defer { eng.end() }
+        return try await eng.hardwareDevices(accountIndex: accountIndex)
+    }
+
+    /// Verifies a USB Ledger/Trezor signature inside the sandboxed engine, derives the
+    /// deterministic RAILGUN `0zk` wallet, wraps it with Secure Enclave / Touch ID Keychain
+    /// protection, zeroizes temporary buffers, and opens the wallet.
+    func deriveAndSaveHardwareWallet(_ req: HardwareDeriveWalletRequest) async throws {
+        let eng = try await ShieldedWalletEngine.start(network: nil, allowArtifactLoopback: false)
+        defer { eng.end() }
+        let derived = try await eng.hardwareDeriveWallet(req)
+        var secret = try ShieldedWalletJSON.value(ShieldedWalletSecret.phrase(derived.phrase))
+        defer { Places.zeroize(&secret) }
+        let meta = HardwareCustodyMetadata(
+            custodyModel: derived.custodyModel,
+            vendor: derived.vendor,
+            model: derived.model,
+            transport: derived.transport,
+            firmwareVersion: derived.firmwareVersion,
+            appVersion: derived.appVersion,
+            accountIndex: derived.accountIndex,
+            derivationPath: derived.derivationPath,
+            deviceAddress: derived.deviceAddress,
+            secureEnclaveWrapped: false
+        )
+        try ShieldedWalletVault.addHardwareDerived(secret, metadata: meta)
+        custodyMetadata = ShieldedWalletVault.custodyMetadata() ?? meta
+        reopen()
+    }
+
+    /// Returns a verified default provider deposit address for automatic 2-hop AI activation
+    /// when known (local testchain `aiEscrow`, Cloak's active Boundless/Tempo wallet, or Venice wallet).
+    func suggestedAIDestinationAddress(for target: PrivateAIFundingTarget) async -> String? {
+        if network == .testChain, let escrow = testChainMetadata?.aiEscrow, !escrow.isEmpty {
+            return escrow
+        }
+        guard !Places.isWalletPreview else { return nil }
+        let candidate: String? = switch target {
+        case .boundlessTempoUsdce:
+            try? await WalletKeychain.address()
+        case .veniceBaseUsdc:
+            try? await VeniceWalletKeychain.address()
+        case .zkapiEth:
+            nil
+        }
+        guard let candidate, case .valid(let checksummed) = ShieldedEIP55.validate(candidate) else {
+            return nil
+        }
+        return checksummed
+    }
+
     /// The recovery phrase, after the Mac's own owner check; none when the
     /// person cancels the check, or with a problem beside the button.
     func recoveryPhrase() async -> String? {
@@ -824,6 +918,7 @@ final class ShieldedWallet {
         activitySnapshot = nil
         ephemeralVaults = []
         latestAudit = nil
+        custodyMetadata = ShieldedWalletVault.custodyMetadata()
         savedAt = nil
         artifactStatus = nil
         testChainMetadata = nil
@@ -930,7 +1025,9 @@ final class ShieldedWallet {
 
     private func extraAllowedHTTPSHosts() -> Set<String> {
         var hosts: Set<String> = []
-        for candidate in [configuredBroadcasterURL, configured7702BuilderRPC] {
+        let candidates = [configuredBroadcasterURL, configured7702BuilderRPC]
+            + configuredFallbackBroadcasters.map(\.url)
+        for candidate in candidates {
             if let comps = URLComponents(string: candidate.trimmingCharacters(in: .whitespacesAndNewlines)),
                comps.scheme?.lowercased() == "https",
                let host = comps.host?.lowercased(), !host.isEmpty

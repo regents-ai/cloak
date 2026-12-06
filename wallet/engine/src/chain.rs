@@ -163,13 +163,40 @@ impl QuorumRpc {
     }
 
     pub async fn block_timestamp(&self, number: u64) -> Result<u64, Failure> {
-        let block = self
-            .primary()
-            .get_block_by_number(number.into())
-            .await
-            .map_err(|_| Failure::network("eth_getBlockByNumber"))?
-            .ok_or_else(|| Failure::network("eth_getBlockByNumber"))?;
-        Ok(block.header.timestamp)
+        const MAX_QUORUM_TIMESTAMP_SKEW_SECS: u64 = 60;
+        if !self.quorum_active() {
+            let block = self
+                .primary()
+                .get_block_by_number(number.into())
+                .await
+                .map_err(|_| Failure::network("eth_getBlockByNumber"))?
+                .ok_or_else(|| Failure::network("eth_getBlockByNumber"))?;
+            return Ok(block.header.timestamp);
+        }
+        let mut timestamps = Vec::with_capacity(self.providers.len());
+        for provider in &self.providers {
+            if let Ok(Some(block)) = provider.get_block_by_number(number.into()).await {
+                timestamps.push(block.header.timestamp);
+            }
+        }
+        if timestamps.len() < 2 {
+            return Err(Failure::new(
+                Code::Network,
+                "Could not reach at least two RPC endpoints for block timestamp quorum.",
+                "eth_getBlockByNumber quorum",
+            ));
+        }
+        timestamps.sort_unstable();
+        for pair in timestamps.windows(2) {
+            if pair[1].saturating_sub(pair[0]) <= MAX_QUORUM_TIMESTAMP_SKEW_SECS {
+                return Ok(pair[1]);
+            }
+        }
+        Err(Failure::new(
+            Code::Network,
+            "RPC endpoints disagreed on the block timestamp.",
+            "eth_getBlockByNumber quorum",
+        ))
     }
 
     pub async fn eth_balance(&self, owner: Address, block: BlockId) -> Result<U256, Failure> {

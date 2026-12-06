@@ -44,6 +44,8 @@ pub const MAX_ORACLE_DEVIATION_BPS: u32 = 250;
 pub const MAX_ORACLE_FUTURE_SKEW_SECS: i64 = 120;
 /// Quote lifetime in seconds (5 minutes).
 pub const QUOTE_LIFETIME_SECS: i64 = 300;
+/// Hard upper ceiling on accepted quote lifetime (30 minutes) to reject unbounded far-future TTLs.
+pub const MAX_QUOTE_LIFETIME_SECS: i64 = 1_800;
 
 /// Exact base-unit decimal parser (POSIX `.`, zero floating-point drift).
 pub fn parse_decimal_to_units(raw: &str, decimals: u8) -> Result<u128, Failure> {
@@ -168,8 +170,10 @@ pub fn compute_swap_quote_sha256(quote: &PrivateSwapQuote) -> String {
 
 /// Canonical SHA-256 digest for `PrivateAIFundingQuote` (`cloak.private_ai_fund_quote.v1`),
 /// matching `ShieldedWalletPrivateAIFund.swift::PrivateAIFundingQuote.canonicalDigest` byte-for-byte.
+/// When `destination_deposit_address` is `None`/empty, hashes the exact 24 baseline fields;
+/// when present, appends the lowercased verified EIP-55 destination address as field #25.
 pub fn compute_ai_fund_quote_sha256(quote: &PrivateAIFundingQuote) -> String {
-    let fields: [String; 24] = [
+    let mut fields: Vec<String> = vec![
         "cloak.private_ai_fund_quote.v1".to_owned(),
         quote.quote_id.clone(),
         quote.target.clone(),
@@ -203,6 +207,14 @@ pub fn compute_ai_fund_quote_sha256(quote: &PrivateAIFundingQuote) -> String {
         quote.chainlink_oracle.round_id.clone().unwrap_or_default(),
         quote.expires_at_unix.to_string(),
     ];
+    if let Some(dest) = quote
+        .destination_deposit_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(dest.to_lowercase());
+    }
     let payload = fields.join("\u{001F}");
     hex::encode(Sha256::digest(payload.as_bytes()))
 }
@@ -333,6 +345,13 @@ pub fn verify_swap_quote(
             "swap expired",
         ));
     }
+    if quote.expires_at_unix.saturating_sub(now_unix) > MAX_QUOTE_LIFETIME_SECS {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Swap quote lifetime exceeds the maximum 30-minute safety ceiling.",
+            "swap ttl ceiling",
+        ));
+    }
     verify_oracle_reference(&quote.chainlink_oracle, now_unix)?;
 
     // Check minBuy >= expectedBuy * (1 - slippage) and check expectedBuy vs Chainlink rate.
@@ -417,6 +436,13 @@ pub fn verify_swap_execute(
             Code::Rejected,
             "This swap quote has expired. Request a fresh quote.",
             "swap execute expired",
+        ));
+    }
+    if quote.expires_at_unix.saturating_sub(now_unix) > MAX_QUOTE_LIFETIME_SECS {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Swap quote lifetime exceeds the maximum 30-minute safety ceiling.",
+            "swap execute ttl ceiling",
         ));
     }
     if consumed_hashes
@@ -513,6 +539,37 @@ pub fn verify_ai_fund_execute(
             "This Private AI funding quote has expired. Request a fresh quote.",
             "ai execute expired",
         ));
+    }
+    if quote.expires_at_unix.saturating_sub(now_unix) > MAX_QUOTE_LIFETIME_SECS {
+        return Err(Failure::new(
+            Code::Rejected,
+            "Private AI funding quote lifetime exceeds the maximum 30-minute safety ceiling.",
+            "ai execute ttl ceiling",
+        ));
+    }
+    if let Some(dest_raw) = quote
+        .destination_deposit_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let dest = require_eip55_address(dest_raw, "ai destination")?;
+        if let Some(main) = main_eoa
+            && dest == main
+        {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Destination deposit address cannot equal your main public wallet address.",
+                "ai dest eoa link",
+            ));
+        }
+        if dest == ephemeral {
+            return Err(Failure::new(
+                Code::Rejected,
+                "Destination deposit address must be distinct from the ephemeral hop address.",
+                "ai dest eq eph",
+            ));
+        }
     }
     verify_oracle_reference(&quote.chainlink_oracle, now_unix)?;
     Ok(ephemeral)
@@ -849,6 +906,7 @@ mod tests {
             source_amount_decimal: "25".to_owned(),
             destination_token_symbol: "USDC".to_owned(),
             fresh_ephemeral_address: fresh.to_owned(),
+            destination_deposit_address: None,
             address_index: 0,
             isolated_tor_circuit_id: "cloak-ai-circuit-1".to_owned(),
             route_summary: "Shielded USDC -> Across -> fresh Base ephemeral".to_owned(),
@@ -960,6 +1018,7 @@ mod tests {
             source_amount_decimal: "25".to_owned(),
             destination_token_symbol: "USDC".to_owned(),
             fresh_ephemeral_address: "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359".to_owned(),
+            destination_deposit_address: None,
             address_index: 0,
             isolated_tor_circuit_id: "cloak-ai-golden-01".to_owned(),
             route_summary:
@@ -986,6 +1045,15 @@ mod tests {
         assert_eq!(
             ai_hash,
             "0ec9b700b762be7a3e780dac85084b9d1575c2bcc26c16182a4c19c2c7c1fe5e"
+        );
+
+        let mut ai_two_hop = ai;
+        ai_two_hop.destination_deposit_address =
+            Some("0x000000000000000000000000000000000000a101".to_owned());
+        let two_hop_hash = compute_ai_fund_quote_sha256(&ai_two_hop);
+        assert_ne!(
+            two_hop_hash, ai_hash,
+            "adding destinationDepositAddress must cryptographically bind into exactQuoteSha256"
         );
     }
 }

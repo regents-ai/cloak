@@ -549,11 +549,13 @@ struct ShieldedFundPrivateAIView: View {
     let ledger: ConsumedSwapQuoteLedger
     let knownPublicEOAs: Set<String>
     let sourceChainId: ShieldedChainId
+    let suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)?
     let onAuthenticateOwner: @MainActor (_ reason: String) async -> Bool
     let onFunded: ((PrivateAIFundingExecuteResponse) -> Void)?
 
     @State private var selectedTarget: PrivateAIFundingTarget = .zkapiEth
     @State private var amountText: String = "0.025"
+    @State private var destinationDepositAddress: String = ""
     @State private var activeRequest: PrivateAIFundingQuoteRequest?
     @State private var activeQuote: PrivateAIFundingQuote?
     @State private var consumedHashesSnapshot: Set<String> = []
@@ -569,6 +571,7 @@ struct ShieldedFundPrivateAIView: View {
         ledger: ConsumedSwapQuoteLedger = ConsumedSwapQuoteLedger(),
         knownPublicEOAs: Set<String> = [],
         sourceChainId: ShieldedChainId = .ethereum,
+        suggestedDestination: (@MainActor (PrivateAIFundingTarget) async -> String?)? = nil,
         onAuthenticateOwner: @escaping @MainActor (_ reason: String) async -> Bool = ShieldedOwnerAuthenticator.authenticate,
         onFunded: ((PrivateAIFundingExecuteResponse) -> Void)? = nil
     ) {
@@ -577,12 +580,21 @@ struct ShieldedFundPrivateAIView: View {
         self.ledger = ledger
         self.knownPublicEOAs = knownPublicEOAs
         self.sourceChainId = sourceChainId
+        self.suggestedDestination = suggestedDestination
         self.onAuthenticateOwner = onAuthenticateOwner
         self.onFunded = onFunded
+        let initialTarget: PrivateAIFundingTarget = sourceChainId == .localTestchain ? .boundlessTempoUsdce : .zkapiEth
+        self._selectedTarget = State(initialValue: initialTarget)
+        self._amountText = State(initialValue: initialTarget.presetSourceAmounts[1])
     }
 
     private var sourceSymbolForTarget: String {
         selectedTarget == .zkapiEth ? "ETH" : "USDC"
+    }
+
+    private var normalizedDestinationDeposit: String? {
+        let trimmed = destinationDepositAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private var currentRequest: PrivateAIFundingQuoteRequest {
@@ -592,7 +604,8 @@ struct ShieldedFundPrivateAIView: View {
             sourceTokenSymbol: sourceSymbolForTarget,
             sourceAmountDecimal: amountText.trimmingCharacters(in: .whitespacesAndNewlines),
             maxSlippageBps: 50,
-            requireIsolatedTorCircuit: true
+            requireIsolatedTorCircuit: true,
+            destinationDepositAddress: normalizedDestinationDeposit
         )
     }
 
@@ -600,6 +613,11 @@ struct ShieldedFundPrivateAIView: View {
         TimelineView(.everyMinute) { timeline in
             let nowUnix = Int64(timeline.date.timeIntervalSince1970)
             content(nowUnix: nowUnix)
+        }
+        .task(id: selectedTarget) {
+            if let suggested = await suggestedDestination?(selectedTarget) {
+                destinationDepositAddress = suggested
+            }
         }
     }
 
@@ -616,6 +634,7 @@ struct ShieldedFundPrivateAIView: View {
                         ) {
                             selectedTarget = target
                             amountText = target.presetSourceAmounts[1]
+                            destinationDepositAddress = ""
                             invalidateQuote()
                         }
                     }
@@ -646,6 +665,21 @@ struct ShieldedFundPrivateAIView: View {
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: amountText) { invalidateQuote() }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Provider deposit address (optional · 2-hop auto-activate)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        "Provider deposit address",
+                        text: $destinationDepositAddress,
+                        prompt: Text("0x… EIP-55 (leave empty for ephemeral-only)")
+                    )
+                    .labelsHidden()
+                    .font(.system(.callout, design: .monospaced))
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: destinationDepositAddress) { invalidateQuote() }
+                }
 
                 HStack {
                     Spacer()
@@ -693,13 +727,30 @@ struct ShieldedFundPrivateAIView: View {
             if let funded = fundedResponse {
                 Section("Funding submitted") {
                     LabeledContent("Status") {
-                        ShieldedWalletPill(words: funded.status.title, color: .green)
+                        HStack(spacing: 6) {
+                            ShieldedWalletPill(words: funded.status.title, color: .green)
+                            if funded.isActivated {
+                                ShieldedWalletPill(words: "2-Hop Activated", color: .green)
+                            } else {
+                                ShieldedWalletPill(words: "Funded (Ephemeral)", color: .blue)
+                            }
+                        }
                     }
                     LabeledContent("One-time address") {
                         ShieldedWalletAddress(address: funded.freshEphemeralAddress)
                     }
-                    LabeledContent("Transaction") {
+                    if let dest = funded.destinationDepositAddress, !dest.isEmpty {
+                        LabeledContent("Provider deposit") {
+                            ShieldedWalletAddress(address: dest)
+                        }
+                    }
+                    LabeledContent("Hop 1 (0zk → ephemeral)") {
                         ShieldedWalletAddress(address: funded.txHash)
+                    }
+                    if let actHash = funded.activationTxHash, !actHash.isEmpty {
+                        LabeledContent("Hop 2 (ephemeral → AI rail)") {
+                            ShieldedWalletAddress(address: actHash)
+                        }
                     }
                 }
             }
@@ -733,6 +784,15 @@ struct ShieldedFundPrivateAIView: View {
                         "One-time ephemeral funding address",
                         note: "Derived exclusively for this funding event. Cloak hard-blocks address reuse and refuses any address matching your public EOA."
                     )
+                }
+            }
+
+            if let dest = quote.destinationDepositAddress, !dest.isEmpty {
+                LabeledContent("Hop 2 provider deposit") {
+                    HStack(spacing: 6) {
+                        ShieldedWalletAddress(address: dest)
+                        ShieldedWalletPill(words: "Auto-activate", color: .blue)
+                    }
                 }
             }
 

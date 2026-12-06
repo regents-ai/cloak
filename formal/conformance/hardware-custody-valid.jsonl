@@ -1,0 +1,3 @@
+{"state":{"transport":"usb_hid","versionSafe":true,"sigVerified":true,"disclosureAck":true,"keyWrappedAtRest":true,"round":0,"stage":"idle","derivedCount":0,"wirelessDerived":false,"unsafeVersionDerived":false,"badSigDerived":false,"undisclosedOrRawSaved":false}}
+{"action":"BeginChallenge","state":{"round":1,"stage":"challenged"}}
+{"action":"DeriveAndWrap","state":{"stage":"derived","derivedCount":1}}

@@ -117,6 +117,9 @@ public struct PrivateAIFundingQuoteRequest: Codable, Hashable, Sendable {
     public let sourceAmountDecimal: String
     public let maxSlippageBps: Int
     public let requireIsolatedTorCircuit: Bool
+    /// Optional verified EIP-55 AI provider deposit/escrow address for automatic 2-hop
+    /// activation (`0zk -> ephemeral HD -> destinationDepositAddress`).
+    public let destinationDepositAddress: String?
 
     public init(
         target: PrivateAIFundingTarget,
@@ -125,7 +128,8 @@ public struct PrivateAIFundingQuoteRequest: Codable, Hashable, Sendable {
         sourceTokenAddress: String? = nil,
         sourceAmountDecimal: String,
         maxSlippageBps: Int = 50,
-        requireIsolatedTorCircuit: Bool = true
+        requireIsolatedTorCircuit: Bool = true,
+        destinationDepositAddress: String? = nil
     ) {
         self.target = target
         self.sourceChainId = sourceChainId
@@ -134,6 +138,7 @@ public struct PrivateAIFundingQuoteRequest: Codable, Hashable, Sendable {
         self.sourceAmountDecimal = sourceAmountDecimal
         self.maxSlippageBps = maxSlippageBps
         self.requireIsolatedTorCircuit = requireIsolatedTorCircuit
+        self.destinationDepositAddress = destinationDepositAddress
     }
 
     public func encodeRPC() throws -> Data {
@@ -157,6 +162,8 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
     public let destinationTokenSymbol: String
     /// Fresh single-use ephemeral deposit address derived exclusively for this funding event.
     public let freshEphemeralAddress: String
+    /// Optional verified EIP-55 AI provider deposit address bound for Hop 2 activation.
+    public let destinationDepositAddress: String?
     public let addressIndex: UInt32
     /// Dedicated Tor stream/circuit identifier isolating this funding session.
     public let isolatedTorCircuitId: String
@@ -183,6 +190,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
         sourceAmountDecimal: String,
         destinationTokenSymbol: String? = nil,
         freshEphemeralAddress: String,
+        destinationDepositAddress: String? = nil,
         addressIndex: UInt32,
         isolatedTorCircuitId: String,
         routeSummary: String,
@@ -208,6 +216,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
         self.sourceAmountDecimal = sourceAmountDecimal
         self.destinationTokenSymbol = destSymbol
         self.freshEphemeralAddress = freshEphemeralAddress
+        self.destinationDepositAddress = destinationDepositAddress
         self.addressIndex = addressIndex
         self.isolatedTorCircuitId = isolatedTorCircuitId
         self.routeSummary = routeSummary
@@ -229,6 +238,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
             sourceAmountDecimal: sourceAmountDecimal,
             destinationTokenSymbol: destSymbol,
             freshEphemeralAddress: freshEphemeralAddress,
+            destinationDepositAddress: destinationDepositAddress,
             addressIndex: addressIndex,
             isolatedTorCircuitId: isolatedTorCircuitId,
             routeSummary: routeSummary,
@@ -252,6 +262,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
             sourceAmountDecimal: sourceAmountDecimal,
             destinationTokenSymbol: destinationTokenSymbol,
             freshEphemeralAddress: freshEphemeralAddress,
+            destinationDepositAddress: destinationDepositAddress,
             addressIndex: addressIndex,
             isolatedTorCircuitId: isolatedTorCircuitId,
             routeSummary: routeSummary,
@@ -282,6 +293,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
         sourceAmountDecimal: String,
         destinationTokenSymbol: String,
         freshEphemeralAddress: String,
+        destinationDepositAddress: String? = nil,
         addressIndex: UInt32,
         isolatedTorCircuitId: String,
         routeSummary: String,
@@ -292,7 +304,7 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
         chainlinkOracle: ChainlinkOracleReference,
         expiresAtUnix: Int64
     ) -> String {
-        let fields: [String] = [
+        var fields: [String] = [
             "cloak.private_ai_fund_quote.v1",
             quoteId,
             target.rawValue,
@@ -318,6 +330,9 @@ public struct PrivateAIFundingQuote: Codable, Hashable, Sendable, Identifiable {
             chainlinkOracle.roundId ?? "",
             String(expiresAtUnix),
         ]
+        if let dest = destinationDepositAddress?.trimmingCharacters(in: .whitespacesAndNewlines), !dest.isEmpty {
+            fields.append(dest.lowercased())
+        }
         let payload = fields.joined(separator: "\u{1F}")
         return SHA256.hash(data: Data(payload.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -356,7 +371,10 @@ public struct PrivateAIFundingExecuteResponse: Codable, Hashable, Sendable {
     public let quoteId: String
     public let exactQuoteSha256: String
     public let freshEphemeralAddress: String
+    public let destinationDepositAddress: String?
     public let txHash: String
+    public let activationTxHash: String?
+    public let activationStatus: String?
     public let status: ShieldedActivityStatus
     public let submittedAtUnix: Int64
 
@@ -364,16 +382,26 @@ public struct PrivateAIFundingExecuteResponse: Codable, Hashable, Sendable {
         quoteId: String,
         exactQuoteSha256: String,
         freshEphemeralAddress: String,
+        destinationDepositAddress: String? = nil,
         txHash: String,
+        activationTxHash: String? = nil,
+        activationStatus: String? = nil,
         status: ShieldedActivityStatus,
         submittedAtUnix: Int64
     ) {
         self.quoteId = quoteId
         self.exactQuoteSha256 = exactQuoteSha256
         self.freshEphemeralAddress = freshEphemeralAddress
+        self.destinationDepositAddress = destinationDepositAddress
         self.txHash = txHash
+        self.activationTxHash = activationTxHash
+        self.activationStatus = activationStatus
         self.status = status
         self.submittedAtUnix = submittedAtUnix
+    }
+
+    public var isActivated: Bool {
+        activationStatus?.lowercased() == "activated"
     }
 
     public static func decodeRPC(_ data: Data) throws -> PrivateAIFundingExecuteResponse {
@@ -402,6 +430,7 @@ public enum PrivateAIFundingRejectionReason: Hashable, Sendable, Identifiable {
     case oracleFutureSkew(skewSeconds: Int64)
     case minReceivedBelowOracleFloor(minReceived: String, floor: String)
     case quoteExpired(expiresAtUnix: Int64, nowUnix: Int64)
+    case quoteLifetimeExceedsCeiling(lifetimeSeconds: Int64, maxLifetimeSeconds: Int64)
     case quoteHashMismatch
     case quoteAlreadyConsumed(exactQuoteSha256: String)
 
@@ -424,6 +453,7 @@ public enum PrivateAIFundingRejectionReason: Hashable, Sendable, Identifiable {
         case .oracleFutureSkew: "oracleFutureSkew"
         case .minReceivedBelowOracleFloor: "minReceivedBelowOracleFloor"
         case .quoteExpired: "quoteExpired"
+        case .quoteLifetimeExceedsCeiling: "quoteLifetimeExceedsCeiling"
         case .quoteHashMismatch: "quoteHashMismatch"
         case .quoteAlreadyConsumed(let h): "quoteAlreadyConsumed:\(h)"
         }
@@ -465,6 +495,8 @@ public enum PrivateAIFundingRejectionReason: Hashable, Sendable, Identifiable {
             "Minimum received (\(minReceived)) is below the Chainlink + fee/slippage safety floor (\(floor))."
         case .quoteExpired:
             "This Private AI funding quote has expired. Request a fresh quote before confirming."
+        case .quoteLifetimeExceedsCeiling(let lifetimeSeconds, let maxLifetimeSeconds):
+            "Private AI funding quote lifetime (\(lifetimeSeconds)s) exceeds the maximum allowed safety ceiling (\(maxLifetimeSeconds)s)."
         case .quoteHashMismatch:
             "Quote integrity digest (exactQuoteSha256) does not match the quoted terms."
         case .quoteAlreadyConsumed:
@@ -507,17 +539,21 @@ public enum PrivateAIFundingVerifier {
         public let maxOracleSpreadBps: Int
         /// Require an isolated Tor circuit even under `.privateCloud`.
         public let requireIsolatedTorCircuit: Bool
+        /// Hard upper ceiling on quote lifetime (`expiresAtUnix - nowUnix`, default 1800s = 30 min).
+        public let maxQuoteLifetimeSeconds: Int64
 
         public init(
             hardMaxSlippageBps: Int = 300,
             maxFeeRatioBps: Int = 1500,
             maxOracleSpreadBps: Int = 250,
-            requireIsolatedTorCircuit: Bool = true
+            requireIsolatedTorCircuit: Bool = true,
+            maxQuoteLifetimeSeconds: Int64 = 1_800
         ) {
             self.hardMaxSlippageBps = hardMaxSlippageBps
             self.maxFeeRatioBps = maxFeeRatioBps
             self.maxOracleSpreadBps = maxOracleSpreadBps
             self.requireIsolatedTorCircuit = requireIsolatedTorCircuit
+            self.maxQuoteLifetimeSeconds = maxQuoteLifetimeSeconds
         }
 
         public static let standard = Self()
@@ -562,6 +598,20 @@ public enum PrivateAIFundingVerifier {
             }
         } else {
             reasons.append(.invalidEIP55Address(field: "freshEphemeralAddress", address: quote.freshEphemeralAddress))
+        }
+
+        // 3b. Optional Hop-2 provider destination address: strict EIP-55 + disjoint from main EOA & ephemeral.
+        if let destRaw = quote.destinationDepositAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !destRaw.isEmpty
+        {
+            if let normDest = EthereumAddressValidator.normalizedHex(destRaw, allowZero: false) {
+                let eoaSet = Set(knownPublicEOAs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                if eoaSet.contains(normDest) {
+                    reasons.append(.ephemeralAddressMatchesPublicEOA(address: destRaw))
+                }
+            } else {
+                reasons.append(.invalidEIP55Address(field: "destinationDepositAddress", address: destRaw))
+            }
         }
 
         // 4. Target, chain, and token binding.
@@ -683,9 +733,16 @@ public enum PrivateAIFundingVerifier {
             }
         }
 
-        // 6. Quote expiry.
+        // 6. Quote expiry & upper TTL ceiling.
         if nowUnix >= quote.expiresAtUnix {
             reasons.append(.quoteExpired(expiresAtUnix: quote.expiresAtUnix, nowUnix: nowUnix))
+        } else if quote.expiresAtUnix - nowUnix > policy.maxQuoteLifetimeSeconds {
+            reasons.append(
+                .quoteLifetimeExceedsCeiling(
+                    lifetimeSeconds: quote.expiresAtUnix - nowUnix,
+                    maxLifetimeSeconds: policy.maxQuoteLifetimeSeconds
+                )
+            )
         }
 
         // 7. Canonical exactQuoteSha256 & single-use replay protection.
@@ -727,6 +784,7 @@ extension ConsumedSwapQuoteLedger {
         nowUnix: Int64 = Int64(Date().timeIntervalSince1970),
         policy: PrivateAIFundingVerifier.Policy = .standard
     ) -> PrivateAIFundingVerificationResult {
+        let effectiveNowUnix = advanceAndClampClock(nowUnix)
         let result = PrivateAIFundingVerifier.verify(
             quote: quote,
             against: request,
@@ -734,7 +792,7 @@ extension ConsumedSwapQuoteLedger {
             previouslyUsedEphemeralAddresses: snapshotUsedEphemeralAddresses(),
             knownPublicEOAs: knownPublicEOAs,
             consumedQuoteHashes: snapshotConsumedHashes(),
-            nowUnix: nowUnix,
+            nowUnix: effectiveNowUnix,
             policy: policy
         )
         if result.isApproved,
@@ -943,6 +1001,7 @@ public struct ShieldedWalletPhase3PreviewSource: ShieldedWalletPhase3DataSource 
             sourceAmountDecimal: request.sourceAmountDecimal,
             destinationTokenSymbol: request.target.destinationTokenSymbol,
             freshEphemeralAddress: ephemeral,
+            destinationDepositAddress: request.destinationDepositAddress,
             addressIndex: 1,
             isolatedTorCircuitId: "tor-circuit-aifund-\(request.target.rawValue)-\(referenceNowUnix)",
             routeSummary: routeSummary,
@@ -996,11 +1055,18 @@ public struct EphemeralVaultStatus: Codable, Hashable, Sendable, Identifiable {
     public let liveUsdcDecimal: String
     public let liveEthDecimal: String
     public let fundingTxHash: String
+    public let destinationDepositAddress: String?
+    public let activationTxHash: String?
+    public let activationStatus: String?
     public let createdAtUnix: Int64
     public let status: String
     public let sweepTxHash: String?
 
     public var id: UInt32 { addressIndex }
+
+    public var isActivated: Bool {
+        status.lowercased() == "activated" || activationStatus?.lowercased() == "activated"
+    }
 
     public var hasRecoverableBalance: Bool {
         let usdc = ShieldedDecimalParser.parsePOSIX(liveUsdcDecimal) ?? 0
@@ -1076,7 +1142,9 @@ public struct PrivacyAuditReport: Codable, Hashable, Sendable {
     public let consumedQuoteCount: Int
 
     public var allCriticalChecksPassing: Bool {
-        opaqueStateFilename
+        stateFileEncryptedV2
+            && statePermissionsOctal == "0600"
+            && opaqueStateFilename
             && tamperedArtifactPaths.isEmpty
             && tlsResumptionDisabled
             && ephemeralReuseCount == 0

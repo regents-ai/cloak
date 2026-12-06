@@ -351,6 +351,14 @@ extension AppDelegate {
         // Offer to move out of a mounted DMG / Downloads before opening UI.
         if MoveToApplications.promptIfNeeded() { return }
 
+        #if CLOAK_SHIELDED_WALLET_DEV
+        if Places.isWalletPreview {
+            UserDefaults.standard.set(true, forKey: Self.welcomed)
+            showShieldedWallet()
+            return
+        }
+        #endif
+
         // Once, on the first launch: open Chat in Local with the Welcome sheet
         // on it, which starts nothing until a press. A Mac too small for a
         // local model opens in NEAR AI.

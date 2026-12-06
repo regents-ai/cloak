@@ -58,6 +58,15 @@ pub enum Op {
     SweepEphemeral,
     #[serde(alias = "privacy_audit")]
     PrivacyAudit,
+    // Phase 4B USB-only Ledger & Trezor hardware-derived custody (camelCase + snake_case).
+    #[serde(alias = "hardware_devices")]
+    HardwareDevices,
+    #[serde(
+        alias = "hardware_derive_wallet",
+        alias = "hardwareDeriveSeed",
+        alias = "hardware_derive_seed"
+    )]
+    HardwareDeriveWallet,
 }
 
 #[derive(Deserialize)]
@@ -135,12 +144,21 @@ pub struct BroadcastOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BroadcasterFallback {
+    pub url: String,
+    pub railgun_address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BroadcasterSpec {
     pub url: String,
     pub railgun_address: String,
     pub fee_token: String,
     pub fee_amount: String,
     pub max_fee_cap: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_broadcasters: Vec<BroadcasterFallback>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +293,10 @@ pub struct Sent {
     pub broadcast_mode: BroadcastMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broadcaster_used_url: Option<String>,
+    #[serde(default)]
+    pub broadcaster_failover_attempts: usize,
 }
 
 // MARK: - Phase 2 Read Models (`pool_stats`, `notes_and_utxos`, `activity_history`)
@@ -500,6 +522,10 @@ pub struct PrivateAIFundingQuoteRequest {
     pub max_slippage_bps: u32,
     #[serde(default = "default_true", alias = "require_isolated_tor_circuit")]
     pub require_isolated_tor_circuit: bool,
+    /// Optional verified EIP-55 AI provider deposit/escrow address for automatic Hop 2
+    /// activation (`0zk -> ephemeral HD -> destinationDepositAddress`).
+    #[serde(default, alias = "destination_deposit_address")]
+    pub destination_deposit_address: Option<String>,
 }
 
 fn default_source_chain() -> u64 {
@@ -523,6 +549,8 @@ pub struct PrivateAIFundingQuote {
     pub source_amount_decimal: String,
     pub destination_token_symbol: String,
     pub fresh_ephemeral_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_deposit_address: Option<String>,
     pub address_index: u32,
     pub isolated_tor_circuit_id: String,
     pub route_summary: String,
@@ -556,7 +584,12 @@ pub struct PrivateAIFundingExecuteResponse {
     pub quote_id: String,
     pub exact_quote_sha256: String,
     pub fresh_ephemeral_address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_deposit_address: Option<String>,
     pub tx_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_tx_hash: Option<String>,
+    pub activation_status: String,
     pub status: String,
     pub submitted_at_unix: i64,
 }
@@ -573,6 +606,12 @@ pub struct EphemeralVaultStatus {
     pub live_usdc_decimal: String,
     pub live_eth_decimal: String,
     pub funding_tx_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_deposit_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_tx_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_status: Option<String>,
     pub created_at_unix: i64,
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -586,8 +625,11 @@ pub struct EphemeralVaultsResponse {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SweepEphemeralRequest {
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub op: Option<String>,
     #[serde(alias = "address_index")]
     pub address_index: u32,
 }
@@ -653,6 +695,8 @@ pub enum Reply {
     EphemeralVaults(EphemeralVaultsResponse),
     SweepEphemeral(SweepEphemeralResponse),
     PrivacyAudit(PrivacyAuditReport),
+    HardwareDevices(crate::hardware::HardwareDevicesResponse),
+    HardwareDeriveWallet(crate::hardware::HardwareDeriveWalletResponse),
 }
 
 #[derive(Clone, Serialize)]
