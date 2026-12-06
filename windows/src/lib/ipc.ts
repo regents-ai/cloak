@@ -2070,12 +2070,23 @@ class BrowserMockBackend {
       "Zero retention",
       ...(venicePays === "wallet" ? ["Pays per prompt in USDC on Base"] : []),
     ];
-    if (veniceStop !== null) {
+    // NEAR without its key, or with NEAR's Tor switch on while Cloak's Tor isn't running, stops before sending.
+    const nearStop: string | null =
+      request.route !== "near"
+        ? null
+        : !this.credentialsStatus.hasNearKey
+          ? "Add your NEAR key in Private Cloud."
+          : fw.nearTor && this.phase3Status.torState !== "running"
+            ? "Start Cloak to route NEAR AI through Tor."
+            : null;
+    const nearGuarantees = ["Encrypted end to end", fw.nearTor ? "Over Tor" : "Direct connection"];
+    const stopBeforeSending = veniceStop ?? nearStop;
+    if (stopBeforeSending !== null) {
       return {
         id,
         route: request.route,
         model: request.model,
-        reply: veniceStop,
+        reply: stopBeforeSending,
         blocked: false,
         blockReason: null,
         secretsDetected: scrub.secretCount,
@@ -2086,7 +2097,7 @@ class BrowserMockBackend {
         restoredCount: 0,
         nearSignature: null,
         sentRequest: null,
-        guarantees: veniceGuarantees,
+        guarantees: request.route === "near" ? nearGuarantees : veniceGuarantees,
         timestamp,
         failure: "notSent",
         stopped: false,
@@ -2098,7 +2109,7 @@ class BrowserMockBackend {
     const guarantees = isLocal
       ? ["Stayed on this PC", this.state.localServerUrl ? "Local server" : "Built-in model (CUDA)", "$0.00"]
       : request.route === "near"
-        ? ["Encrypted end to end", fw.nearTor ? "Over Tor" : "Direct connection"]
+        ? nearGuarantees
         : request.route === "zkapi"
           ? [
               "Runs in the Sealed VM, which has no network card",
