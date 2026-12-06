@@ -49,11 +49,25 @@ pub enum ChatStreamError {
     OtherModel,
 }
 
-/// Reads `response`'s body to `[DONE]`, handing each piece of reply text to
-/// `on_text` as it arrives, and returns the whole reply. With `model`, a
-/// chunk may name only that model.
+/// A body that arrives in pieces: a response from a server on this PC, or a
+/// Venice answer coming through `cloak-sender`.
+pub(crate) trait Pieces {
+    /// The next piece; `None` once the body has ended whole.
+    async fn next_piece(&mut self) -> Result<Option<Vec<u8>>, ChatStreamError>;
+}
+
+impl Pieces for reqwest::Response {
+    async fn next_piece(&mut self) -> Result<Option<Vec<u8>>, ChatStreamError> {
+        let bytes = self.chunk().await.map_err(|_| ChatStreamError::Unfinished)?;
+        Ok(bytes.map(|bytes| bytes.to_vec()))
+    }
+}
+
+/// Reads `body` to `[DONE]`, handing each piece of reply text to `on_text`
+/// as it arrives, and returns the whole reply. With `model`, a chunk may
+/// name only that model.
 pub(crate) async fn read_chat_stream(
-    mut response: reqwest::Response,
+    mut body: impl Pieces,
     model: Option<&str>,
     mut on_text: impl FnMut(&str),
 ) -> Result<StreamedReply, ChatStreamError> {
@@ -61,11 +75,7 @@ pub(crate) async fn read_chat_stream(
         model: model.map(str::to_string),
         ..ChatStream::default()
     };
-    while let Some(bytes) = response
-        .chunk()
-        .await
-        .map_err(|_| ChatStreamError::Unfinished)?
-    {
+    while let Some(bytes) = body.next_piece().await? {
         let piece = stream.push(&bytes)?;
         if !piece.is_empty() {
             on_text(&piece);

@@ -260,13 +260,15 @@ pub fn write_pay_frame<W: Write + ?Sized>(writer: &mut W, kind: u8, payload: &[u
 pub trait PayStream: Read + Write + Send {}
 impl<T: Read + Write + Send> PayStream for T {}
 
-/// One open connection to `cloak-pay`, and how to hang it up from another thread.
+/// One open connection to `cloak-pay` or `cloak-sender`, and how to hang it
+/// up from another thread.
 pub struct PayConnection {
     pub stream: Box<dyn PayStream>,
     /// Closes the connection both ways. `cloak-pay` then cancels what it was
     /// asked: a request waiting for its turn leaves the queue, and one in the
     /// API ends before its key is asked for, if it has not been
-    /// (`guest/pay/zz_cloak_pay.go`, `serve`).
+    /// (`guest/pay/zz_cloak_pay.go`, `serve`). `cloak-sender` stops carrying
+    /// a Venice answer once it can no longer write it.
     pub hang_up: Box<dyn FnOnce() + Send>,
 }
 
@@ -275,7 +277,7 @@ pub type PayStreamOpener = Arc<dyn Fn() -> Result<PayConnection, DoorFailure> + 
 /// A connection the caller may stop: hung up when the stop comes, or as soon
 /// as it opens if the stop came first, so a stopped request is never sent.
 #[derive(Default)]
-struct PayLine {
+pub(crate) struct PayLine {
     stopped: bool,
     hang_up: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -283,7 +285,7 @@ struct PayLine {
 impl PayLine {
     /// Keeps an opened connection's hang-up; false, once hung up, if the caller
     /// has already stopped.
-    fn opened(&mut self, hang_up: Box<dyn FnOnce() + Send>) -> bool {
+    pub(crate) fn opened(&mut self, hang_up: Box<dyn FnOnce() + Send>) -> bool {
         if self.stopped {
             hang_up();
             return false;
@@ -292,7 +294,7 @@ impl PayLine {
         true
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.stopped = true;
         if let Some(hang_up) = self.hang_up.take() {
             hang_up();

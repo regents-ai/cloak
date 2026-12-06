@@ -1933,24 +1933,34 @@ impl CloakRuntime {
             self.guest_tor.vm_started(self, id);
         }
 
-        // With "Route through Tor" on, Boundless and the Venice and Boundless
-        // wallets go through the sender on port 8020, out through Cloak's Tor.
+        // Connected apps' Boundless, and with "Tor for Boundless & Venice" on
+        // Chat's Boundless, every Venice request and the wallets, go through
+        // the sender on port 8020, out through Cloak's Tor.
         #[cfg(windows)]
         if vm.vm_id.is_some() {
             let supervisor = Arc::clone(&self.hyperv_supervisor);
             let opener: cloak_door::SenderStreamOpener = Arc::new(move || {
+                let vsock_error = |detail: String| {
+                    session_log::note(
+                        "vm",
+                        format!("could not reach the sender in the Sealed VM: {detail}"),
+                    );
+                    cloak_door::cloak_stopped()
+                };
                 let stream = supervisor
                     .connect_vsock_port(cloak_core::VSOCK_PORT_SENDER)
-                    .map_err(|e| {
-                        session_log::note(
-                            "vm",
-                            format!("could not reach the sender in the Sealed VM: {e:?}"),
-                        );
-                        cloak_door::cloak_stopped()
-                    })?;
+                    .map_err(|e| vsock_error(format!("{e:?}")))?;
                 let _ = stream.set_read_timeout(Some(cloak_door::SENDER_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(cloak_door::SENDER_IO_TIMEOUT));
-                Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+                let peer = stream
+                    .try_clone()
+                    .map_err(|e| vsock_error(format!("{e:?}")))?;
+                Ok(cloak_door::PayConnection {
+                    stream: Box::new(stream),
+                    hang_up: Box::new(move || {
+                        let _ = peer.shutdown(std::net::Shutdown::Both);
+                    }),
+                })
             });
             self.composite_upstream
                 .set_vm_sender_client(Some(Arc::new(SenderSidecarClient::with_opener(opener))));
@@ -3687,8 +3697,14 @@ async fn answer_chat_turn(
             }
 
             let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Venice)?;
-            let client = VeniceClient::new(fw.token_tor, identity)
-                .with_tor_socks_override(managed_tor_socks);
+            let not_started = |g| {
+                CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    "Venice couldn't start on this PC. Restart Cloak, then try again.".to_string(),
+                    g,
+                    "Venice couldn't start".to_string(),
+                )
+            };
             // Pieces are shown restored; one that ends inside a masked
             // name waits until the name is whole.
             let mut shown = StreamingUnscrubber::new(redaction_map.clone());
@@ -3731,52 +3747,72 @@ async fn answer_chat_turn(
                         .venice_api_key()
                         .map(str::to_string);
                     match venice_key {
-                        Some(key) => {
-                            let asked = unless_stopped(&stopped, async {
-                                announce_sending();
-                                client
-                                    .stream_chat_completions(
-                                        &key,
-                                        &requested_model,
-                                        &body,
-                                        &mut show,
-                                    )
-                                    .await
-                            });
-                            match asked.await {
-                                None => stopped_reply("Direct Venice", g),
-                                Some(Ok(raw)) => answered(raw, g),
-                                Some(Err(err)) => {
-                                    note_failure("venice", &err);
-                                    // The key's stops that Venice did not
-                                    // answer with a refusal (`.unreachable`,
-                                    // `.failed`, `.torExitBlocked`).
-                                    if matches!(
-                                        err.code,
-                                        "tor_unavailable"
-                                            | "venice_unavailable"
-                                            | "venice_failed"
-                                            | "venice_stream_failed"
-                                            | "venice_upstream_error"
-                                    ) {
-                                        runtime.forget_chat_identity(&request.chat_id);
-                                    }
-                                    CloudReply::failed(
-                                        ChatTurnFailure::MayHaveSent,
-                                        if err.code == "venice_other_model" {
-                                            err.message
-                                        } else {
-                                            format!(
-                                                "Venice stopped before it answered. {}",
+                        // Over Tor, Venice goes through the Sealed VM, so
+                        // nothing is sent while Cloak is stopped
+                        // (`VeniceMode.running`).
+                        Some(_) if fw.token_tor && runtime.vm_sender().is_none() => {
+                            CloudReply::failed(
+                                ChatTurnFailure::NotSent,
+                                START_CLOAK_WORDS.to_string(),
+                                g,
+                                "Cloak isn't running".to_string(),
+                            )
+                        }
+                        Some(key) => match runtime.ensure_sender_client().await {
+                            Ok(sender) => {
+                                let client = VeniceClient::new(sender, identity, fw.token_tor);
+                                let asked = unless_stopped(&stopped, async {
+                                    announce_sending();
+                                    client
+                                        .stream_chat_completions(
+                                            &key,
+                                            &requested_model,
+                                            &body,
+                                            &mut show,
+                                        )
+                                        .await
+                                });
+                                match asked.await {
+                                    None => stopped_reply("Direct Venice", g),
+                                    Some(Ok(raw)) => answered(raw, g),
+                                    Some(Err(err)) => {
+                                        note_failure("venice", &err);
+                                        // The key's stops that Venice did not
+                                        // answer with a refusal (`.unreachable`,
+                                        // `.failed`, `.torExitBlocked`).
+                                        if matches!(
+                                            err.code,
+                                            "venice_unavailable"
+                                                | "venice_failed"
+                                                | "venice_stream_failed"
+                                                | "venice_upstream_error"
+                                        ) {
+                                            runtime.forget_chat_identity(&request.chat_id);
+                                        }
+                                        CloudReply::failed(
+                                            // The sender's stop before the
+                                            // request left (`VeniceStop.sent`).
+                                            if err.code == "venice_unavailable" {
+                                                ChatTurnFailure::NotSent
+                                            } else {
+                                                ChatTurnFailure::MayHaveSent
+                                            },
+                                            if err.code == "venice_other_model" {
                                                 err.message
-                                            )
-                                        },
-                                        g,
-                                        "Venice didn't answer".to_string(),
-                                    )
+                                            } else {
+                                                format!(
+                                                    "Venice stopped before it answered. {}",
+                                                    err.message
+                                                )
+                                            },
+                                            g,
+                                            "Venice didn't answer".to_string(),
+                                        )
+                                    }
                                 }
                             }
-                        }
+                            Err(_) => not_started(g),
+                        },
                         None => CloudReply::failed(
                             ChatTurnFailure::NotSent,
                             VENICE_KEY_WORDS.to_string(),
@@ -3808,6 +3844,11 @@ async fn answer_chat_turn(
                         Some((address, mut key)) => {
                             let out = match runtime.ensure_sender_client().await {
                                 Ok(sender) => {
+                                    let client = VeniceClient::new(
+                                        Arc::clone(&sender),
+                                        identity,
+                                        fw.token_tor,
+                                    );
                                     let asked = unless_stopped(&stopped, async {
                                         let sign_in = sender
                                             .venice_sign_in(&key, &address, &client.chat_url())
@@ -3848,13 +3889,7 @@ async fn answer_chat_turn(
                                         }
                                     }
                                 }
-                                Err(_) => CloudReply::failed(
-                                    ChatTurnFailure::NotSent,
-                                    "Venice couldn't start on this PC. Restart Cloak, then try again."
-                                        .to_string(),
-                                    g,
-                                    "Venice couldn't start".to_string(),
-                                ),
+                                Err(_) => not_started(g),
                             };
                             wipe_secret_string(&mut key);
                             out
@@ -4946,20 +4981,28 @@ async fn test_venice_connection(
         guard.venice_api_key().map(str::to_string)
     };
     let use_tor = cfg.firewall_snapshot.token_tor;
+    let not_connected = |summary: String| VeniceConnectionCheckDto {
+        ok: false,
+        model_count: 0,
+        sample_models: Vec::new(),
+        via_tor: use_tor,
+        latency_ms: 0,
+        summary,
+    };
     let Some(api_key) = key else {
-        return Ok(VeniceConnectionCheckDto {
-            ok: false,
-            model_count: 0,
-            sample_models: Vec::new(),
-            via_tor: use_tor,
-            latency_ms: 0,
-            summary: "No Venice API key saved yet. Enter your Venice key above and click Save key."
+        return Ok(not_connected(
+            "No Venice API key saved yet. Enter your Venice key above and click Save key."
                 .to_string(),
-        });
+        ));
     };
 
-    let client = VeniceClient::new(use_tor, fresh_64_hex_identity())
-        .with_tor_socks_override(runtime.tor_manager.socks_addr());
+    // Over Tor, the check goes through the Sealed VM, so nothing is sent
+    // while Cloak is stopped.
+    let sender = match runtime.ensure_sender_client().await {
+        Ok(sender) => sender,
+        Err(err) => return Ok(not_connected(err.to_string())),
+    };
+    let client = VeniceClient::new(sender, fresh_64_hex_identity(), use_tor);
     match client.fetch_models(&api_key).await {
         Ok(res) => {
             let count = res.model_ids.len();
@@ -4979,14 +5022,7 @@ async fn test_venice_connection(
         }
         Err(err) => {
             note_failure("venice", &err);
-            Ok(VeniceConnectionCheckDto {
-                ok: false,
-                model_count: 0,
-                sample_models: Vec::new(),
-                via_tor: use_tor,
-                latency_ms: 0,
-                summary: err.message,
-            })
+            Ok(not_connected(err.message))
         }
     }
 }
@@ -5021,8 +5057,13 @@ async fn list_provider_models(
                 .await
         }
         DoorRoute::Venice => {
-            VeniceClient::new(fw.token_tor, fresh_64_hex_identity())
-                .with_tor_socks_override(tor)
+            // Over Tor, the list comes through the Sealed VM, so it waits for
+            // Cloak to run (`WalletView.swift:1042`).
+            if fw.token_tor && runtime.vm_sender().is_none() {
+                return Err(AppError::Runtime("Start Cloak to load Venice models.".to_string()));
+            }
+            let sender = runtime.ensure_sender_client().await?;
+            VeniceClient::new(sender, fresh_64_hex_identity(), fw.token_tor)
                 .fetch_text_models()
                 .await
         }
@@ -7468,8 +7509,8 @@ mod tests {
         );
     }
 
-    /// "Route through Tor" picks the sender for Venice, Boundless and their
-    /// wallets: on, the Sealed VM's alone, and none while Cloak is stopped;
+    /// "Route through Tor" picks the sender for Chat's Venice, Boundless and
+    /// their wallets: on, the Sealed VM's alone, and none while Cloak is stopped;
     /// off, the helper on this PC alone. Arc always has the helper.
     #[tokio::test]
     async fn the_tor_switch_picks_the_sealed_vm_or_the_helper_and_never_both() {
@@ -7509,7 +7550,10 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             let stream =
                 std::net::TcpStream::connect(addr).map_err(|_| cloak_door::cloak_stopped())?;
-            Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+            Ok(cloak_door::PayConnection {
+                stream: Box::new(stream),
+                hang_up: Box::new(|| {}),
+            })
         })));
         rt.composite_upstream.set_vm_sender_client(Some(Arc::clone(&vm)));
         let sender = rt.ensure_sender_client().await.expect("the Sealed VM's sender");
