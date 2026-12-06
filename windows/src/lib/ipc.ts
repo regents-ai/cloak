@@ -974,8 +974,8 @@ class BrowserMockBackend {
       nearSidecarAvailable: true,
       nearSidecarPath: "C:\\Program Files\\Regents Cloak\\binaries\\cloak-near.exe",
       senderSidecarAvailable: true,
-      torSocksAvailable: true,
-      torSocksAddr: "127.0.0.1:9050",
+      torSocksAvailable: false,
+      torSocksAddr: null,
       activeLocalServerUrl: "http://127.0.0.1:11434",
     };
 
@@ -3267,6 +3267,8 @@ class BrowserMockBackend {
     this.phase3Status.torBootstrapPercent = 100;
     this.phase3Status.torSocksAddr = "127.0.0.1:9050";
     this.phase3Status.torSummary = "Connected to Tor.";
+    this.credentialsStatus.torSocksAvailable = true;
+    this.credentialsStatus.torSocksAddr = this.phase3Status.torSocksAddr;
     this.phase3Status.zkapiReady =
       this.phase3Status.torState === "running" &&
       this.phase3Status.vmState === "running";
@@ -3280,6 +3282,8 @@ class BrowserMockBackend {
     this.phase3Status.torBootstrapPercent = 0;
     this.phase3Status.torSocksAddr = null;
     this.phase3Status.torSummary = "Tor is stopped.";
+    this.credentialsStatus.torSocksAvailable = false;
+    this.credentialsStatus.torSocksAddr = null;
     this.phase3Status.zkapiReady = false;
     this.recompute();
     return structuredClone(this.phase3Status);
