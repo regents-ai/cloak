@@ -8,15 +8,17 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
-    AgentAutoWirer, BridgeAsset, CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy,
-    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
-    FormalVerificationCatalog, GpuBackend, InstalledModelStatus, LocalFolderRagIndex,
-    LocalToolDetector, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
-    PlatformKind, PrivacyShieldPolicy, ReceiptBundleCheck, ScrubEngine, ScrubSecretHit,
-    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight, control,
-    default_models_dir, detect_gpu_backend, formal_verification_catalog, generate_app_api_key,
-    is_valid_evm_address, locate_tor_binary, scan_installed_models, sha256_file_hex, storage,
-    verify_receipt_bundle_file,
+    AIProfileCategory, AIProfileReviewState, AgentAutoWirer, AgentPermissionScope, BridgeAsset,
+    CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy, DEFAULT_DOOR_PORT, DetectedCodingTool,
+    DoorRoute, EncryptedCredentialStore, FirewallLevel, FormalVerificationCatalog, GpuBackend,
+    InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
+    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, NewPermissionGrant,
+    PermissionCenter, PermissionDuration, PlatformKind, PortableAIProfileStore, PrivacyShield,
+    PrivacyShieldPolicy, PrivateInboxSource, PrivateInboxStore, ReceiptBundleCheck, RedactionMap,
+    ScrubEngine, ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy,
+    check_hyperv_preflight, control, default_models_dir, detect_gpu_backend,
+    formal_verification_catalog, generate_app_api_key, is_valid_evm_address, locate_tor_binary,
+    scan_installed_models, sha256_file_hex, storage, verify_receipt_bundle_file,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -80,6 +82,14 @@ enum Commands {
     Service(ServiceArgs),
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
     Quickbar(QuickbarArgs),
+    /// Manage your local Portable AI Profile (list, add, approve, dismiss, export).
+    Profile(ProfileArgs),
+    /// Capture and inspect items in Cloak's local Private Inbox.
+    Inbox(InboxArgs),
+    /// Inspect, grant, or revoke agent Context API permissions and temporary inference budgets.
+    Permissions(PermissionsArgs),
+    /// Run zero-network interactive verification demos (e.g. Demo 03 secret-leak Firewall check).
+    Demo(DemoArgs),
 }
 
 #[derive(Debug, Args)]
@@ -431,6 +441,117 @@ struct QuickbarArgs {
     json: bool,
 }
 
+#[derive(Debug, Args)]
+struct ProfileArgs {
+    #[command(subcommand)]
+    action: ProfileAction,
+    /// Optional custom profile directory override.
+    #[arg(long, global = true)]
+    dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileAction {
+    /// List approved and pending Portable AI Profile items.
+    List,
+    /// Add an approved manual item to a category (about_me, how_i_work, my_projects, what_ive_learned, my_instructions).
+    Add {
+        #[arg(long)]
+        category: String,
+        text: String,
+    },
+    /// Approve a pending Review Queue item by UUID.
+    Approve { id: String },
+    /// Dismiss a pending Review Queue item by UUID.
+    Dismiss { id: String },
+    /// Export approved profile items as clean Markdown.
+    Export {
+        /// Optional comma-separated category subset.
+        #[arg(long)]
+        categories: Option<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+struct InboxArgs {
+    #[command(subcommand)]
+    action: InboxAction,
+    /// Optional custom Private Inbox directory override.
+    #[arg(long, global = true)]
+    dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum InboxAction {
+    /// List Private Inbox captures.
+    List,
+    /// Capture a text note into Private Inbox.
+    Capture {
+        #[arg(long, default_value = "")]
+        title: String,
+        body: String,
+    },
+    /// Capture a local document file into Private Inbox (refuses credential/key files).
+    CaptureFile { path: PathBuf },
+}
+
+#[derive(Debug, Args)]
+struct PermissionsArgs {
+    #[command(subcommand)]
+    action: PermissionsAction,
+    /// Optional custom permissions directory override.
+    #[arg(long, global = true)]
+    dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum PermissionsAction {
+    /// List active agent Context API grants.
+    List,
+    /// Grant scoped Context API access to a Connected App ID.
+    Grant {
+        #[arg(long)]
+        app_id: String,
+        #[arg(long)]
+        app_name: String,
+        /// Comma-separated scopes (read_library_files,read_ai_profile,read_memory,read_projects,write_drafts).
+        #[arg(long)]
+        scopes: String,
+        /// Duration: once, one_hour, or until_revoked.
+        #[arg(long, default_value = "one_hour")]
+        duration: String,
+        /// Optional temporary inference spend cap in micro-USD (e.g. 500000 for $0.50).
+        #[arg(long)]
+        budget_micro_usd: Option<u64>,
+        #[arg(long)]
+        purpose: Option<String>,
+    },
+    /// Revoke an active grant by UUID.
+    Revoke { grant_id: String },
+    /// Show the structurally redacted Context API access audit log.
+    Audit,
+}
+
+#[derive(Debug, Args)]
+struct DemoArgs {
+    #[command(subcommand)]
+    action: DemoAction,
+    #[arg(long, global = true)]
+    json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum DemoAction {
+    /// Run Demo 03 offline: verify synthetic secret leak hard-block and reversible PII masking/restore.
+    Firewall,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -454,6 +575,10 @@ fn main() -> ExitCode {
         Commands::Trust(args) => run_trust(args),
         Commands::Service(args) => run_service(args),
         Commands::Quickbar(args) => run_quickbar(args),
+        Commands::Profile(args) => run_profile(args),
+        Commands::Inbox(args) => run_inbox(args),
+        Commands::Permissions(args) => run_permissions(args),
+        Commands::Demo(args) => run_demo(args),
     }
 }
 
@@ -2211,6 +2336,357 @@ fn run_quickbar(args: QuickbarArgs) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn run_profile(args: ProfileArgs) -> ExitCode {
+    let store = args
+        .dir
+        .map(PortableAIProfileStore::new)
+        .unwrap_or_else(PortableAIProfileStore::default_store);
+    match args.action {
+        ProfileAction::List => {
+            let profile = store.load();
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&profile) {
+                    println!("{s}");
+                }
+            } else {
+                println!(
+                    "Portable AI Profile: {} approved, {} pending",
+                    profile.approved_count(),
+                    profile.pending_count()
+                );
+                for item in &profile.items {
+                    println!(
+                        "- [{}] ({:?}) {} — {}",
+                        item.category.raw_key(),
+                        item.review_state,
+                        item.id,
+                        item.text
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        ProfileAction::Add { category, text } => {
+            let Some(cat) = AIProfileCategory::parse(&category) else {
+                eprintln!(
+                    "cloak profile add: unknown category '{category}' (use about_me, how_i_work, my_projects, what_ive_learned, or my_instructions)."
+                );
+                return ExitCode::FAILURE;
+            };
+            match store.add_manual_item(cat, &text) {
+                Ok(item) => {
+                    if args.json {
+                        if let Ok(s) = serde_json::to_string_pretty(&item) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!("Added [{}] {}: {}", cat.title(), item.id, item.text);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak profile add: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        ProfileAction::Approve { id } => review_profile_item(&store, &id, AIProfileReviewState::Approved, args.json),
+        ProfileAction::Dismiss { id } => review_profile_item(&store, &id, AIProfileReviewState::Dismissed, args.json),
+        ProfileAction::Export { categories } => {
+            let cats = match categories {
+                Some(raw) if !raw.trim().is_empty() => raw
+                    .split(',')
+                    .filter_map(AIProfileCategory::parse)
+                    .collect(),
+                _ => AIProfileCategory::ALL.into_iter().collect(),
+            };
+            let md = store.load().export_markdown(&cats);
+            if args.json {
+                println!("{}", serde_json::json!({ "markdown": md }));
+            } else {
+                print!("{md}");
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn review_profile_item(
+    store: &PortableAIProfileStore,
+    raw_id: &str,
+    state: AIProfileReviewState,
+    as_json: bool,
+) -> ExitCode {
+    let Ok(id) = uuid::Uuid::parse_str(raw_id.trim()) else {
+        eprintln!("cloak profile: invalid UUID '{raw_id}'.");
+        return ExitCode::FAILURE;
+    };
+    match store.review_candidate(id, state) {
+        Ok(true) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "id": id.to_string(), "reviewState": state, "updated": true })
+                );
+            } else {
+                println!("Updated {id} -> {state:?}");
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            eprintln!("cloak profile: item {id} not found.");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("cloak profile: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_inbox(args: InboxArgs) -> ExitCode {
+    let store = args
+        .dir
+        .map(PrivateInboxStore::new)
+        .unwrap_or_else(PrivateInboxStore::default_store);
+    match args.action {
+        InboxAction::List => {
+            let items = store.load_all();
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&items) {
+                    println!("{s}");
+                }
+            } else {
+                println!("Private Inbox: {} items ({} to triage)", items.len(), store.pending_count());
+                for item in &items {
+                    println!("- [{}] {:?} {} — {}", item.source.label(), item.status, item.id, item.title);
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        InboxAction::Capture { title, body } => {
+            match store.capture(&title, &body, PrivateInboxSource::Note, None, None) {
+                Ok(item) => {
+                    if args.json {
+                        if let Ok(s) = serde_json::to_string_pretty(&item) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!("Captured {} ({})", item.title, item.id);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak inbox capture: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        InboxAction::CaptureFile { path } => match store.capture_file(&path) {
+            Ok(item) => {
+                if args.json {
+                    if let Ok(s) = serde_json::to_string_pretty(&item) {
+                        println!("{s}");
+                    }
+                } else {
+                    println!("Captured file {} ({})", item.title, item.id);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("cloak inbox capture-file: {err}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn run_permissions(args: PermissionsArgs) -> ExitCode {
+    let mut center = PermissionCenter::open(args.dir.unwrap_or_else(PermissionCenter::default_folder));
+    match args.action {
+        PermissionsAction::List => {
+            let active = center.active_grants();
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&active) {
+                    println!("{s}");
+                }
+            } else {
+                println!("Active agent grants: {}", active.len());
+                for g in &active {
+                    let scopes: Vec<&str> = g.scopes.iter().map(|s| s.raw_key()).collect();
+                    println!("- {} ({}) scopes=[{}]", g.app_name, g.id, scopes.join(","));
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        PermissionsAction::Grant {
+            app_id,
+            app_name,
+            scopes,
+            duration,
+            budget_micro_usd,
+            purpose,
+        } => {
+            let Ok(parsed_app_id) = uuid::Uuid::parse_str(app_id.trim()) else {
+                eprintln!("cloak permissions grant: invalid app UUID '{app_id}'.");
+                return ExitCode::FAILURE;
+            };
+            let parsed_scopes: Vec<AgentPermissionScope> = scopes
+                .split(',')
+                .filter_map(AgentPermissionScope::parse)
+                .filter(|s| !s.is_hard_blocked())
+                .collect();
+            if parsed_scopes.is_empty() {
+                eprintln!("cloak permissions grant: specify at least one grantable scope.");
+                return ExitCode::FAILURE;
+            }
+            let parsed_duration = match duration.trim().to_ascii_lowercase().as_str() {
+                "once" => PermissionDuration::Once,
+                "one_hour" | "1h" => PermissionDuration::OneHour,
+                "until_revoked" | "persistent" => PermissionDuration::UntilRevoked,
+                other => {
+                    eprintln!("cloak permissions grant: unknown duration '{other}'.");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut spec = NewPermissionGrant::new(parsed_app_id, app_name, parsed_scopes, parsed_duration);
+            spec.inference_budget_micro_usd = budget_micro_usd;
+            spec.purpose = purpose;
+            let grant = center.grant(spec);
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&grant) {
+                    println!("{s}");
+                }
+            } else {
+                println!("Granted {} for {}", grant.id, grant.app_name);
+            }
+            ExitCode::SUCCESS
+        }
+        PermissionsAction::Revoke { grant_id } => {
+            let Ok(id) = uuid::Uuid::parse_str(grant_id.trim()) else {
+                eprintln!("cloak permissions revoke: invalid grant UUID '{grant_id}'.");
+                return ExitCode::FAILURE;
+            };
+            if center.revoke(id) {
+                if args.json {
+                    println!("{}", serde_json::json!({ "grantId": id.to_string(), "revoked": true }));
+                } else {
+                    println!("Revoked grant {id}");
+                }
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("cloak permissions revoke: grant {id} not found or already revoked.");
+                ExitCode::FAILURE
+            }
+        }
+        PermissionsAction::Audit => {
+            let events = center.audit_log();
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&events) {
+                    println!("{s}");
+                }
+            } else {
+                println!("Context API audit events: {}", events.len());
+                for ev in events.iter().take(25) {
+                    println!(
+                        "- {} {:?} {} ({}) — {}",
+                        ev.timestamp.to_rfc3339(),
+                        ev.verdict,
+                        ev.app_name,
+                        ev.endpoint,
+                        ev.detail
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run_demo(args: DemoArgs) -> ExitCode {
+    match args.action {
+        DemoAction::Firewall => {
+            let synthetic_stripe = format!("{}{}", "sk_live_", "CloakDemoSyntheticKey00001");
+            let synthetic_aws = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
+            let leaky_payload = serde_json::to_vec(&serde_json::json!({
+                "model": "qwen/qwen3-coder",
+                "messages": [
+                    { "role": "user", "content": "Check checkout failure logs." },
+                    { "role": "tool", "tool_call_id": "demo_1", "content": format!("STRIPE_KEY={synthetic_stripe}\nAWS_ACCESS_KEY_ID={synthetic_aws}") }
+                ]
+            }))
+            .unwrap_or_default();
+            let detected: Vec<String> = PrivacyShield::detect_secrets(&String::from_utf8_lossy(&leaky_payload))
+                .into_iter()
+                .map(|s| s.kind)
+                .collect();
+            let policy = PrivacyShieldPolicy {
+                block_secrets: true,
+                mask_entities: true,
+                neural_pii: false,
+                private_terms: vec!["Northstar Holdings".to_string()],
+                ..PrivacyShieldPolicy::default()
+            };
+            let mut leak_map = RedactionMap::new();
+            let blocked = PrivacyShield::protect_request_json(&leaky_payload, &mut leak_map, &policy).is_err();
+
+            let original = "Email alex.mercer@northstar.example with /Users/alex/northstar-contracts/lease.md about the Northstar Holdings renewal.";
+            let clean_payload = serde_json::to_vec(&serde_json::json!({
+                "model": "qwen/qwen3-coder",
+                "messages": [{ "role": "user", "content": original }]
+            }))
+            .unwrap_or_default();
+            let mut mask_map = RedactionMap::new();
+            let (masked_outbound, masked_count) =
+                match PrivacyShield::protect_request_json(&clean_payload, &mut mask_map, &policy) {
+                    Ok(protected) => {
+                        let content = serde_json::from_slice::<serde_json::Value>(&protected.data)
+                            .ok()
+                            .and_then(|v| v["messages"][0]["content"].as_str().map(ToString::to_string))
+                            .unwrap_or_else(|| original.to_string());
+                        (content, protected.masked_count)
+                    }
+                    Err(_) => (original.to_string(), 0),
+                };
+            let restored = mask_map.restore(&format!("Drafted reply referencing: {masked_outbound}"));
+            let passed = blocked
+                && !detected.is_empty()
+                && masked_count >= 3
+                && !masked_outbound.contains("alex.mercer@northstar.example")
+                && restored.contains("alex.mercer@northstar.example");
+            let doc = serde_json::json!({
+                "passed": passed,
+                "secretBlocked": blocked,
+                "bytesSent": 0,
+                "detectedSecretKinds": detected,
+                "maskedEntityCount": masked_count,
+                "maskedOutboundPrompt": masked_outbound,
+                "restoredLocalReply": restored,
+            });
+            if args.json {
+                if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                    println!("{s}");
+                }
+            } else {
+                println!(
+                    "Demo 03 Firewall check: {} (blocked={}, 0 bytes sent, detected={:?}, masked={})",
+                    if passed { "PASSED" } else { "FAILED" },
+                    blocked,
+                    detected,
+                    masked_count
+                );
+                println!("Outbound masked: {masked_outbound}");
+                println!("Restored locally: {restored}");
+            }
+            if passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
     out.clear();
     let mut limited = reader.take((max_bytes + 2) as u64);
@@ -2380,6 +2856,10 @@ mod tests {
         ])
         .unwrap();
         let _ = Cli::try_parse_from(["cloak", "quickbar", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "profile", "list", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "inbox", "list", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "permissions", "list", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "demo", "firewall", "--json"]).unwrap();
     }
 
     #[test]

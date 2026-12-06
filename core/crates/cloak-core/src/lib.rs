@@ -36,7 +36,10 @@ mod hyperv_boot_files;
 pub mod linux_sandbox;
 pub mod mcp_firewall;
 pub mod models;
+pub mod permissions;
+pub mod portable_profile;
 pub mod privacy_shield;
+pub mod private_inbox;
 pub mod projects;
 pub mod rag;
 pub mod library_archive;
@@ -110,6 +113,25 @@ pub use models::{
 pub use privacy_shield::{
     NeuralPIIFailurePolicy, PrivacyShield, PrivacyShieldError, PrivacyShieldPolicy, RedactionMap,
     RequestProtection, SecretFinding, StreamingUnscrubber,
+};
+pub use library_archive::{
+    Collection as LibraryArchiveCollection, IntelligenceBundle, OpenedArchive, open_archive_bytes,
+    save_archive, seal_intelligence_archive,
+};
+pub use permissions::{
+    AgentPermissionScope, MAX_PERMISSION_AUDIT_EVENTS, NewPermissionGrant, PermissionAuditEvent,
+    PermissionAuditVerdict, PermissionCenter, PermissionCheckResult, PermissionDuration,
+    PermissionGrant,
+};
+pub use portable_profile::{
+    AI_PROFILE_MAX_QUOTE_LENGTH, AI_PROFILE_MAX_TEXT_LENGTH, AIProfileCategory, AIProfileItem,
+    AIProfileProvenance, AIProfileReviewState, AIProfileSourceKind, ImportedConversation,
+    LOCAL_MEMORY_NOTES_LIMIT, LOCAL_MEMORY_USER_LIMIT, LocalMemoryContents, LocalMemoryStore,
+    PortableAIProfile, PortableAIProfileStore, ProfileError, parse_conversation_export_json,
+};
+pub use private_inbox::{
+    PRIVATE_INBOX_MAX_BODY_LENGTH, PRIVATE_INBOX_MAX_TITLE_LENGTH, PrivateInboxError,
+    PrivateInboxItem, PrivateInboxSource, PrivateInboxStatus, PrivateInboxStore,
 };
 pub use projects::{
     PROJECT_LOCAL_NOTES_LIMIT, ProjectProfile, ProjectRoutePreference, effective_door_model,

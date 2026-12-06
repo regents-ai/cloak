@@ -11,13 +11,14 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use chrono::Utc;
 use cloak_core::{
-    ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
-    CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
+    ActivityEntryDto, AgentPermissionScope, CloakConfig, ConnectedAppDto, ConnectedAppPolicy,
+    ConnectedAppRecord, CreatedAppResponse, DoorConnectionCheck, DoorRoute, NewPermissionGrant,
+    PaymentNetworkId, PermissionAuditEvent, PermissionCenter, PermissionGrant, PrivacyShield,
     PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendCostSource, SpendDecision,
     SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceipt, SpendSnapshot,
     VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
@@ -31,6 +32,7 @@ use uuid::Uuid;
 use crate::anthropic::AnthropicBridge;
 use crate::asked::{self, Asked, Memory};
 use crate::cloud::venice_other_model;
+use crate::context_api::{self, ContextProvider, LocalContextSnapshot};
 use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
@@ -197,6 +199,10 @@ struct DoorInner {
     /// What is remembered of each app's or agent conversation's last request to a provider
     /// that rewords; its lock keeps that app's requests in order (`Door.swift` `memories`).
     memories: HashMap<Uuid, Arc<tokio::sync::Mutex<Memory>>>,
+    /// Execution-boundary Personal Permission Center governing Context API & temporary budgets.
+    permission_center: PermissionCenter,
+    /// Fresh local-only knowledge snapshot provider for `/v1/context/*` endpoints.
+    context_provider: ContextProvider,
 }
 
 /// One of the owner's agent conversations in the Sealed VM (`Door.swift` `boxes`): its box
@@ -232,10 +238,65 @@ impl DoorState {
                 provider_health: ProviderHealth::default(),
                 boxes: HashMap::new(),
                 memories: HashMap::new(),
+                permission_center: PermissionCenter::open(PermissionCenter::default_folder()),
+                context_provider: Arc::new(|_| LocalContextSnapshot::empty()),
             })),
             upstream,
             reworder: Arc::default(),
         }
+    }
+
+    pub fn set_permission_center(&self, center: PermissionCenter) {
+        self.inner.lock().unwrap().permission_center = center;
+    }
+
+    pub fn set_context_provider(&self, provider: ContextProvider) {
+        self.inner.lock().unwrap().context_provider = provider;
+    }
+
+    pub fn grant_permission(&self, spec: NewPermissionGrant) -> PermissionGrant {
+        self.inner.lock().unwrap().permission_center.grant(spec)
+    }
+
+    pub fn revoke_permission(&self, grant_id: Uuid) -> bool {
+        self.inner.lock().unwrap().permission_center.revoke(grant_id)
+    }
+
+    pub fn active_permissions(&self) -> Vec<PermissionGrant> {
+        self.inner.lock().unwrap().permission_center.active_grants()
+    }
+
+    pub fn active_permissions_for_app(&self, app_id: Uuid) -> Vec<PermissionGrant> {
+        self.inner
+            .lock()
+            .unwrap()
+            .permission_center
+            .active_grants_for_app(app_id)
+    }
+
+    pub fn permission_audit_log(&self) -> Vec<PermissionAuditEvent> {
+        self.inner
+            .lock()
+            .unwrap()
+            .permission_center
+            .audit_log()
+            .to_vec()
+    }
+
+    pub fn record_permission_inference_spend(&self, app_id: Uuid, micro_usd: u64) {
+        self.inner
+            .lock()
+            .unwrap()
+            .permission_center
+            .record_inference_spend(app_id, micro_usd);
+    }
+
+    pub fn active_inference_budget_remaining_micro_usd(&self, app_id: Uuid) -> Option<u64> {
+        self.inner
+            .lock()
+            .unwrap()
+            .permission_center
+            .active_inference_budget_remaining_micro_usd(app_id)
     }
 
     /// Gives the door the rewording model's rewrites, once; the first one given stands.
@@ -331,6 +392,7 @@ impl DoorState {
         guard.apps.retain(|a| a.id != app_id);
         guard.redaction_maps.remove(&app_id);
         guard.memories.remove(&app_id);
+        guard.permission_center.revoke_all_for_app(app_id);
         guard.apps.len() != before
     }
 
@@ -949,7 +1011,17 @@ fn router(state: DoorState, side: Side) -> Router {
             }),
         );
     let routes = match side {
-        Side::Host => routes.route("/healthz", get(handle_healthz)),
+        Side::Host => routes
+            .route("/healthz", get(handle_healthz))
+            .route("/v1/context/capabilities", get(handle_context_capabilities))
+            .route("/v1/context/profile", get(handle_context_profile))
+            .route("/v1/context/memory", get(handle_context_memory))
+            .route("/v1/context/projects", get(handle_context_projects))
+            .route("/v1/context/search", post(handle_context_search))
+            .route("/v1/context/drafts", post(handle_context_drafts))
+            .route("/v1/context/mcp", post(handle_context_mcp))
+            .route("/v1/context/financial", any(handle_context_financial))
+            .route("/v1/context/publish", any(handle_context_publish)),
         // The Mac's guest door answers the model paths only.
         Side::Guest => routes,
     };
@@ -1219,6 +1291,221 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
     }))
     .unwrap_or_default();
     ok_response("application/json", body)
+}
+
+async fn handle_context_capabilities(State(state): State<DoorState>, headers: HeaderMap) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let guard = state.inner.lock().unwrap();
+    context_api::handle_capabilities(
+        admitted.id,
+        &admitted.name,
+        &guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_profile(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let query = context_api::parse_query_map(uri.query());
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_profile(
+        admitted.id,
+        &admitted.name,
+        &query,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_memory(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let query = context_api::parse_query_map(uri.query());
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_memory(
+        admitted.id,
+        &admitted.name,
+        &query,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_projects(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let query = context_api::parse_query_map(uri.query());
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_projects(
+        admitted.id,
+        &admitted.name,
+        &query,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_search(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return DoorFailure::invalid("Request body exceeds limit.").into_http_response(false);
+        }
+    };
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_search(
+        admitted.id,
+        &admitted.name,
+        &bytes,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_drafts(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return DoorFailure::invalid("Request body exceeds limit.").into_http_response(false);
+        }
+    };
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_write_draft(
+        admitted.id,
+        &admitted.name,
+        &bytes,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_mcp(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let bytes = match to_bytes(body, MAX_REQUEST_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return DoorFailure::invalid("Request body exceeds limit.").into_http_response(false);
+        }
+    };
+    let purpose = context_api::header_purpose(&headers);
+    let provider = state.inner.lock().unwrap().context_provider.clone();
+    let snapshot = provider(admitted.project_id);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_mcp(
+        admitted.id,
+        &admitted.name,
+        &bytes,
+        purpose,
+        &mut guard.permission_center,
+        &snapshot,
+    )
+}
+
+async fn handle_context_financial(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let purpose = context_api::header_purpose(&headers);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_hard_blocked(
+        admitted.id,
+        &admitted.name,
+        AgentPermissionScope::ReadFinancialInfo,
+        "/v1/context/financial",
+        purpose.as_deref(),
+        &mut guard.permission_center,
+    )
+}
+
+async fn handle_context_publish(
+    State(state): State<DoorState>,
+    headers: HeaderMap,
+) -> Response {
+    let admitted = match admit_request(&state, &headers, Side::Host) {
+        Ok(a) => a,
+        Err(err) => return err.into_http_response(false),
+    };
+    let purpose = context_api::header_purpose(&headers);
+    let mut guard = state.inner.lock().unwrap();
+    context_api::handle_hard_blocked(
+        admitted.id,
+        &admitted.name,
+        AgentPermissionScope::ExternalPublication,
+        "/v1/context/publish",
+        purpose.as_deref(),
+        &mut guard.permission_center,
+    )
 }
 
 async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
@@ -1535,7 +1822,34 @@ async fn process_completion_request(
                 ),
             };
             let policy = guard.config.spend_policy.clone();
-            let cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+            let grant_budget_remaining = if side == Side::Host {
+                guard
+                    .permission_center
+                    .active_inference_budget_remaining_micro_usd(admitted.id)
+            } else {
+                None
+            };
+            if grant_budget_remaining == Some(0) {
+                return DoorFailure::new(
+                    StatusCode::FORBIDDEN,
+                    "permission_budget_exhausted",
+                    "This app reached its temporary inference spend budget in Cloak Permissions.",
+                )
+                .into_http_response(anthropic);
+            }
+            let base_cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+            let cap = match (base_cap, grant_budget_remaining) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let effective_per_call = match (admitted.app_per_call_limit, grant_budget_remaining) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
             let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
             outbound_bytes = capped;
             let quote = SpendQuote {
@@ -1561,7 +1875,7 @@ async fn process_completion_request(
                 &policy,
                 admitted.app_daily_limit,
                 admitted.app_monthly_limit,
-                admitted.app_per_call_limit,
+                effective_per_call,
                 Utc::now(),
             )
         };
@@ -1719,12 +2033,14 @@ async fn process_completion_request(
         Ok((content_type, response_body, restored_count)) => {
             if let Some((res_id, outcome)) = settlement {
                 let mut guard = state.inner.lock().unwrap();
+                let mut billed_micro: u64 = 0;
                 match outcome {
                     hold::ChargeOutcome::Reported {
                         compute_micro_usd,
                         diem_micro_usd,
                         usd_micro_usd,
                     } => {
+                        billed_micro = compute_micro_usd;
                         guard.spend_ledger.settle_detailed(
                             res_id,
                             compute_micro_usd,
@@ -1736,6 +2052,7 @@ async fn process_completion_request(
                         );
                     }
                     hold::ChargeOutcome::Estimated { compute_micro_usd } => {
+                        billed_micro = compute_micro_usd;
                         guard.spend_ledger.settle_detailed(
                             res_id,
                             compute_micro_usd,
@@ -1751,6 +2068,11 @@ async fn process_completion_request(
                             .spend_ledger
                             .mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
                     }
+                }
+                if side == Side::Host && billed_micro > 0 {
+                    guard
+                        .permission_center
+                        .record_inference_spend(admitted.id, billed_micro);
                 }
             }
             state.record_outcome(route, None);

@@ -4,6 +4,7 @@ pub mod anthropic;
 mod asked;
 pub mod chat_stream;
 pub mod cloud;
+pub mod context_api;
 pub mod cover;
 pub mod error;
 mod failover;
@@ -25,6 +26,7 @@ pub use cloud::{
     locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
     parse_near_models_answer, probe_local_tor_socks, shutdown_near_helper,
 };
+pub use context_api::{ContextProvider, LocalContextSnapshot, MAX_CONTEXT_SEARCH_HITS};
 pub use cover::{
     CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,
     pick_cover_page, pick_cover_pages,
