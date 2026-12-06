@@ -1453,6 +1453,8 @@ mod tests {
             SecretStore::MIN_PASSPHRASE_ROUNDS,
         )
         .unwrap();
+        #[cfg(windows)]
+        assert_eq!(pass_store.backing(), SecretBacking::WindowsDpapi);
         #[cfg(not(windows))]
         {
             assert_eq!(pass_store.backing(), SecretBacking::PassphraseDerived);
