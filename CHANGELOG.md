@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, installing Cloak now puts `cloak` on your PATH, so a new terminal can run it by name, as Homebrew does on the Mac; uninstalling takes just that entry off again. A PATH too long for the installer to change safely is left as it is.
 - On Windows, before Cloak starts Tor, the Sealed VM, the NEAR or payment helper or a local model, it now checks that the files are exactly the ones it was installed with, as on the Mac. If one was changed or is missing, nothing starts and Cloak says to reinstall it, and `cloak doctor` shows the check for each part.
 - On Windows, with **Tor for Boundless & Venice** on, Boundless chats, paying Venice from your wallet, and your Boundless and Venice wallets now go out through the Sealed VM, as on the Mac, and Chat starts Cloak first when it isn't running; with it off they go straight from this PC and never use Tor. The Arc wallet and bridges between chains now always go straight from this PC, as on the Mac.
 - On Windows, you can now attach an audio recording or a video to a Local AI chat, as on the Mac: Windows writes down what is said, with the time of each line, on your PC, and the local model uses that transcript. Windows understands English only, and nothing is sent anywhere. **Send** now waits until every attached file has been read, so a message can't go without one.

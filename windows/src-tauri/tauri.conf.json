@@ -93,7 +93,12 @@
         "type": "embedBootstrapper"
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "installer/path.nsh"
+      },
+      "wix": {
+        "fragmentPaths": ["installer/path.wxs"],
+        "componentRefs": ["CloakPath"]
       }
     }
   },
