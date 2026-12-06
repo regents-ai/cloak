@@ -27,8 +27,8 @@ use cloak_core::{
     HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, PlatformKind, PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
-    TorManager, WalletKind, default_models_dir, delete_model_files, download_model_files,
-    find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
+    TorManager, WalletKind, default_models_dir, delete_model_files, detect_system_memory_gib,
+    download_model_files, find_curated_model, generate_app_api_key, inspect_model_on_disk, is_safe_model_id,
     is_valid_evm_address, is_valid_relay_request_id, scan_installed_models, storage,
 };
 use cloak_door::{
@@ -1431,6 +1431,7 @@ impl CloakRuntime {
             models_dir: models_dir.to_string_lossy().into_owned(),
             llama_server_available: llama_path.is_some(),
             llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
+            memory_gb: detect_system_memory_gib(),
             models: installed.iter().map(GgufModelStatusDto::from).collect(),
         })
     }

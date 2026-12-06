@@ -78,6 +78,7 @@ All notable changes to Cloak are documented in this file.
 - Windows **Local Models → Free Memory** unloads the built-in model after 5 minutes, 15 minutes or an hour unused, or never, as on the Mac. The next question loads it again. The default is 15 minutes, and a change applies the next time the model starts.
 - Windows **Local Models** has **Thinking Depth**: Quick, Standard or Thorough, as on the Mac. It is the same choice as Chat's response effort menu.
 - **Use Built-in** in Windows **Local Models** now switches Local AI from an outside server to the built-in model that is running, or starts your recommended downloaded model. Before, it named one fixed model even when it wasn't downloaded.
+- Windows **Local Models** shows this PC's memory, and a model that needs more carries an orange **Needs N GB RAM** label, as on the Mac.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

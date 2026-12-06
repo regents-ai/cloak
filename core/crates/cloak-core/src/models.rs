@@ -826,14 +826,13 @@ pub fn detect_gpu_backend() -> GpuBackend {
 pub fn detect_system_memory_gib() -> Option<u64> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::SystemInformation::{
-            GlobalMemoryStatusEx, MEMORYSTATUSEX,
-        };
-        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-        if ok != 0 && status.ullTotalPhys > 0 {
-            return Some(status.ullTotalPhys / (1024 * 1024 * 1024));
+        // The installed amount, as the Mac reads it, so a 16 GB PC reads 16 rather than the
+        // slightly smaller figure Windows leaves usable.
+        use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+        let mut kib: u64 = 0;
+        let ok = unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) };
+        if ok != 0 && kib > 0 {
+            return Some(kib / (1024 * 1024));
         }
         None
     }

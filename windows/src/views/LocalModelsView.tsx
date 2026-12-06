@@ -9,6 +9,7 @@ import {
   HardDrive,
   Hash,
   Link2,
+  MemoryStick,
   Pause,
   Play,
   RefreshCw,
@@ -447,6 +448,11 @@ export function LocalModelsView({
               </span>
               <span className="text-[13.5px] font-semibold">{model.name}</span>
               {model.recommended && <StatusPill tone="green">Recommended</StatusPill>}
+              {catalog?.memoryGb != null && catalog.memoryGb < model.needsMemoryGb && (
+                <span className="inline-flex" title="Needs more memory than this PC has">
+                  <StatusPill tone="amber">Needs {model.needsMemoryGb} GB RAM</StatusPill>
+                </span>
+              )}
               {isRunningHere && (
                 <StatusPill
                   tone="green"
@@ -670,6 +676,14 @@ export function LocalModelsView({
             >
               {catalog?.gpuBackend ?? "Detecting GPU…"}
             </StatusPill>
+            {catalog?.memoryGb != null && (
+              <StatusPill
+                tone="neutral"
+                icon={<MemoryStick aria-hidden="true" className="h-3 w-3" />}
+              >
+                {catalog.memoryGb} GB RAM
+              </StatusPill>
+            )}
             <StatusPill
               tone={catalog?.llamaServerAvailable ? "green" : "amber"}
             >

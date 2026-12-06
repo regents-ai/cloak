@@ -567,6 +567,8 @@ export interface GgufModelStatusDto {
   filename: string;
   downloadGb: number;
   workingMemoryGb: number;
+  /** Memory this PC needs to run the model, in whole GB. */
+  needsMemoryGb: number;
   testedContext: string;
   capabilities: string[];
   hasVisionMmproj: boolean;
@@ -584,6 +586,8 @@ export interface GgufCatalogSnapshotDto {
   modelsDir: string;
   llamaServerAvailable: boolean;
   llamaServerPath: string | null;
+  /** This PC's installed memory in whole GB; null when Windows doesn't report it. */
+  memoryGb: number | null;
   models: GgufModelStatusDto[];
 }
 

@@ -1513,6 +1513,10 @@ pub struct GgufModelStatusDto {
     pub filename: String,
     pub download_gb: f64,
     pub working_memory_gb: f64,
+    /// Memory this PC needs to run the model: its working memory, 2 GB for the engine and
+    /// 4 GB kept for Windows, the Mac's rule (`Manifest.swift` `localOverhead`, `Checks.swift`
+    /// `keptForMacOS`).
+    pub needs_memory_gb: u64,
     pub tested_context: String,
     pub capabilities: Vec<String>,
     pub has_vision_mmproj: bool,
@@ -1575,6 +1579,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             filename,
             download_gb,
             working_memory_gb: spec.memory_gib,
+            needs_memory_gb: (spec.memory_gib + 2.0 + 4.0).ceil() as u64,
             tested_context,
             capabilities,
             has_vision_mmproj: spec.has_mmproj,
@@ -1599,6 +1604,8 @@ pub struct GgufCatalogSnapshotDto {
     pub models_dir: String,
     pub llama_server_available: bool,
     pub llama_server_path: Option<String>,
+    /// This PC's installed memory in whole GB; `None` when Windows doesn't report it.
+    pub memory_gb: Option<u64>,
     pub models: Vec<GgufModelStatusDto>,
 }
 
