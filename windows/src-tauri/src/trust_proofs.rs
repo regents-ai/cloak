@@ -1069,9 +1069,12 @@ async fn run_bounded(
 }
 
 /// Runs a fixed `script` in a hidden Windows PowerShell. Nothing from outside is
-/// put into a script: the one file it may check arrives in `CLOAK_VERIFY_TARGET`.
+/// put into a script: what it reads arrives in one environment variable, `input`.
 #[cfg(windows)]
-async fn run_powershell(script: &'static str, target: Option<&Path>) -> Result<String, String> {
+pub(crate) async fn run_powershell(
+    script: &'static str,
+    input: Option<(&'static str, &std::ffi::OsStr)>,
+) -> Result<String, String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = tokio::process::Command::new(crate::workspace_voice::system_powershell()?);
     command
@@ -1085,8 +1088,8 @@ async fn run_powershell(script: &'static str, target: Option<&Path>) -> Result<S
             script,
         ])
         .creation_flags(CREATE_NO_WINDOW);
-    if let Some(target) = target {
-        command.env("CLOAK_VERIFY_TARGET", target);
+    if let Some((name, value)) = input {
+        command.env(name, value);
     }
     let output = run_bounded(command, POWERSHELL_LIMIT).await?;
     if !output.status.success() {
@@ -1138,7 +1141,8 @@ try { \
 
 #[cfg(windows)]
 async fn code_signature(exe: &Path) -> CodeSignatureDto {
-    match run_powershell(AUTHENTICODE_SCRIPT, Some(exe)).await {
+    let target = Some(("CLOAK_VERIFY_TARGET", exe.as_os_str()));
+    match run_powershell(AUTHENTICODE_SCRIPT, target).await {
         Ok(answer) => authenticode_signature(&answer),
         Err(reason) => CodeSignatureDto::unverified(reason),
     }

@@ -3,6 +3,7 @@ mod clipboard_guard;
 mod control;
 mod cover_traffic;
 mod diagnostics;
+mod expiry_care;
 mod funds;
 mod library;
 mod local_memory;
@@ -200,6 +201,9 @@ pub struct CloakRuntime {
     /// What Trust & Proofs knows in this session: the NEAR checks that passed and the
     /// redacted receipt of each cloud turn.
     trust_state: trust_proofs::TrustState,
+    /// Wakes the expiry guard when the automatic withdrawal's switch or the kept deposit
+    /// expiry changes.
+    expiry_nudge: tokio::sync::Notify,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -354,6 +358,7 @@ impl CloakRuntime {
             quick_bar_refusal: Mutex::new(None),
             update_found: Mutex::new(None),
             trust_state: trust_proofs::TrustState::default(),
+            expiry_nudge: tokio::sync::Notify::new(),
         }
     }
 
@@ -599,6 +604,7 @@ impl CloakRuntime {
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
+            auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry,
         }
     }
 
@@ -801,7 +807,8 @@ impl CloakRuntime {
     /// The spending limits stay too, so a reset never raises one; the Mac turns them off.
     /// The Quick Bar's shortcut stays as well: `restore_defaults` chooses the default one
     /// first, so the shortcut saved is always the one Windows holds. Each offline dataset's
-    /// scale stays, as the Mac keeps them.
+    /// scale stays, as the Mac keeps them. The zkAPI deposit's expiry stays for its
+    /// reminders, as on the Mac; the automatic withdrawal turns off.
     fn restore_settings(&self) -> Result<(), AppError> {
         self.local_upstream
             .set_local_server_url(None)
@@ -819,6 +826,7 @@ impl CloakRuntime {
                 spend_policy: cfg.spend_policy.clone(),
                 quick_bar_shortcut: cfg.quick_bar_shortcut.take(),
                 offline_data_levels: std::mem::take(&mut cfg.offline_data_levels),
+                deposit_expires: cfg.deposit_expires,
                 ..CloakConfig::default()
             };
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
@@ -5957,6 +5965,8 @@ pub fn run() {
                     }
                 }
             });
+            // Remind before the zkAPI deposit expires, and withdraw it when opted in (plan row 130).
+            expiry_care::spawn_expiry_guard(Arc::clone(&runtime));
             // Start the opt-in local Clipboard Secret Guard poller (inactive unless enabled).
             clipboard_guard::spawn_clipboard_secret_guard(
                 app.handle().clone(),
@@ -6084,6 +6094,7 @@ pub fn run() {
             funds::quote_zkapi_withdrawal,
             funds::quote_zkapi_send_eth,
             funds::approve_zkapi_quote,
+            expiry_care::set_auto_withdraw_before_expiry,
             funds::get_venice_credit_balance,
             funds::top_up_venice_credit,
             funds::close_boundless_channel,

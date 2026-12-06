@@ -155,6 +155,8 @@ export interface AppStateSnapshot {
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
+  /** The person opted into withdrawing the zkAPI deposit 3 days before it expires (row 130). */
+  autoWithdrawBeforeExpiry: boolean;
 }
 
 export interface DetectedCodingTool {

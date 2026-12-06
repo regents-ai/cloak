@@ -638,6 +638,8 @@ pub struct AppStateSnapshot {
     pub spend_snapshot: SpendSnapshot,
     pub spend_policy: SpendPolicyDto,
     pub platform: String,
+    /// The person opted into withdrawing the zkAPI deposit 3 days before it expires (row 130).
+    pub auto_withdraw_before_expiry: bool,
 }
 
 /// Coding agent CLI/IDE detected locally or inside WSL2.

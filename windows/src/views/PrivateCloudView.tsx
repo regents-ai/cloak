@@ -1449,6 +1449,8 @@ export function PrivateCloudView({
             stop={cloudStop?.stop ?? null}
             starting={cloudStop?.part === "tor" ? torBusy : vmBusy}
             onStartAgain={() => void (cloudStop?.part === "tor" ? handleToggleTor() : handleToggleVm())}
+            autoWithdraw={state.autoWithdrawBeforeExpiry}
+            onStateUpdated={onStateUpdated}
             onBalancesChanged={refreshBalances}
             onShowQr={(title, address, assetHint) => setQrTarget({ title, address, assetHint })}
             onAnnounce={onAnnounce}

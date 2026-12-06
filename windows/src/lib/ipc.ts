@@ -776,6 +776,7 @@ class BrowserMockBackend {
         ],
       },
       platform: "windows",
+      autoWithdrawBeforeExpiry: false,
     };
 
     this.tools = [
@@ -3124,6 +3125,11 @@ class BrowserMockBackend {
     return this.recompute();
   }
 
+  setAutoWithdrawBeforeExpiry(on: boolean): AppStateSnapshot {
+    this.state.autoWithdrawBeforeExpiry = on;
+    return this.recompute();
+  }
+
   revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto | null {
     if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
     // Stands in for the Windows Hello prompt; a cancel shows nothing.
@@ -4231,6 +4237,11 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("approve_zkapi_quote", { route, quoteId })
       : Promise.resolve().then(() => mock.approveZkapiQuote(route)),
+
+  setAutoWithdrawBeforeExpiry: (on: boolean): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_auto_withdraw_before_expiry", { on })
+      : Promise.resolve(mock.setAutoWithdrawBeforeExpiry(on)),
 
   getVeniceCreditBalance: (): Promise<VeniceCreditBalanceDto> =>
     isTauriRuntime()
