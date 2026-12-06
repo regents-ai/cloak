@@ -571,24 +571,48 @@ public enum AIProfileExtractor {
             return []
         }
 
+        let rawEntries: [(category: String, text: String, quote: String)] = jsonArray.compactMap { entry in
+            guard let rawCategory = (entry["category"] as? String) ?? (entry["section"] as? String),
+                  let rawText = (entry["text"] as? String) ?? (entry["fact"] as? String) ?? (entry["summary"] as? String)
+            else { return nil }
+            let rawQuote = (entry["quote"] as? String) ?? (entry["source_quote"] as? String) ?? ""
+            return (rawCategory, rawText, rawQuote)
+        }
+
+        return buildVerifiedCandidates(
+            rawEntries: rawEntries,
+            conversation: conversation,
+            scrubbedTranscript: scrubbedTranscript,
+            secretsRedacted: secretsRedacted,
+            detectSecrets: detectSecrets,
+            now: now
+        )
+    }
+
+    /// Shared strict grounding & secret-filtering pipeline used by both `vmlx-swift`/`llama.cpp`
+    /// JSON extraction and Apple `FoundationModels` `@Generable` extraction.
+    public static func buildVerifiedCandidates(
+        rawEntries: [(category: String, text: String, quote: String)],
+        conversation: ImportedConversation,
+        scrubbedTranscript: String,
+        secretsRedacted: Int = 0,
+        detectSecrets: (String) -> [String] = { _ in [] },
+        now: Date = .now
+    ) -> [AIProfileItem] {
         let normalizedTranscript = normalizeForQuoteCheck(scrubbedTranscript)
         var results: [AIProfileItem] = []
         var seenKeys = Set<String>()
 
-        for entry in jsonArray {
-            guard let rawCategory = (entry["category"] as? String) ?? (entry["section"] as? String),
-                  let category = AIProfileCategory.parse(rawCategory),
-                  let rawText = (entry["text"] as? String) ?? (entry["fact"] as? String) ?? (entry["summary"] as? String)
-            else { continue }
+        for entry in rawEntries {
+            guard let category = AIProfileCategory.parse(entry.category) else { continue }
 
-            let cleanedText = AIProfileItem.clampedText(rawText)
+            let cleanedText = AIProfileItem.clampedText(entry.text)
             guard cleanedText.count >= 6 else { continue }
 
             // Safety belt: never stage a candidate whose text contains a raw secret or credential.
             guard detectSecrets(cleanedText).isEmpty else { continue }
 
-            let rawQuote = (entry["quote"] as? String) ?? (entry["source_quote"] as? String) ?? ""
-            let verifiedQuote = verifyQuote(rawQuote, in: scrubbedTranscript, normalizedTranscript: normalizedTranscript)
+            let verifiedQuote = verifyQuote(entry.quote, in: scrubbedTranscript, normalizedTranscript: normalizedTranscript)
 
             var flags: [String] = []
             if secretsRedacted > 0 {

@@ -398,6 +398,9 @@ public final class Door {
         let autoFailoverRoutes: @Sendable (MacRoute) -> [MacRoute]
         /// Optional callback recording live rail success/failure for `SmartRouterHealthTracker`.
         let onRailOutcome: @Sendable (MacRoute, Bool, String?) -> Void
+        /// Resolves the fresh local-only personal knowledge snapshot for an authenticated Connected App
+        /// (passing the app's optional bound `projectID` so project isolation is strictly preserved).
+        let contextProvider: @Sendable (UUID?) -> LocalContextSnapshot
 
         public init(
             reword: @escaping @Sendable ([String]) async throws(RewriteStop) -> [String], queue: PayQueue,
@@ -428,7 +431,8 @@ public final class Door {
             boundlessAttribution: @escaping @Sendable () -> Bool = { false },
             neuralDetector: NeuralSpanDetector? = nil,
             autoFailoverRoutes: @escaping @Sendable (MacRoute) -> [MacRoute] = { _ in [] },
-            onRailOutcome: @escaping @Sendable (MacRoute, Bool, String?) -> Void = { _, _, _ in }
+            onRailOutcome: @escaping @Sendable (MacRoute, Bool, String?) -> Void = { _, _, _ in },
+            contextProvider: @escaping @Sendable (UUID?) -> LocalContextSnapshot = { _ in .empty }
         ) {
             self.reword = reword
             self.queue = queue
@@ -478,6 +482,7 @@ public final class Door {
             self.neuralDetector = neuralDetector
             self.autoFailoverRoutes = autoFailoverRoutes
             self.onRailOutcome = onRailOutcome
+            self.contextProvider = contextProvider
         }
     }
 
@@ -666,10 +671,21 @@ public final class Door {
         case guest
     }
 
-    public init(file: URL, wallet: URL, parts: Parts, port: @escaping () -> UInt16) {
+    /// Execution-boundary Personal Permission Center governing external agent access to
+    /// `/v1/context/*` REST and MCP endpoints.
+    public let permissionCenter: PermissionCenter
+
+    public init(
+        file: URL,
+        wallet: URL,
+        parts: Parts,
+        permissionCenter: PermissionCenter? = nil,
+        port: @escaping () -> UInt16
+    ) {
         self.file = file
         self.walletFolder = wallet
         self.parts = parts
+        self.permissionCenter = permissionCenter ?? PermissionCenter()
         self.chosen = port
     }
 
@@ -682,6 +698,12 @@ public final class Door {
 
     /// What Anthropic SDK / Claude Code (`ANTHROPIC_BASE_URL`) is pointed at.
     public var baseURL: String { "http://127.0.0.1:\(port)" }
+
+    /// Loopback REST base URL for the Personal Context API (`/v1/context/*`).
+    public var contextBaseURL: String { "http://127.0.0.1:\(port)/v1/context" }
+
+    /// Loopback Streamable HTTP MCP JSON-RPC 2.0 endpoint for the Personal Context API.
+    public var contextMCPURL: String { "http://127.0.0.1:\(port)/v1/context/mcp" }
 
     /// Refreshes the published spend snapshot from `parts.spendLedger`.
     public func refreshSpendSnapshot() async {
@@ -775,6 +797,7 @@ public final class Door {
         guard case .read(let key?) = access, keep(apps.filter { $0.id != id }, key: key) else { return }
         memories[id] = nil
         redactionMaps[id] = nil
+        permissionCenter.revokeAll(for: id)
     }
 
     private func keep(_ apps: [AgentApp], key: SymmetricKey) -> Bool {
@@ -1468,6 +1491,21 @@ public final class Door {
     /// its end.
     private func route(_ request: HTTPRequest, body: [UInt8], for app: UUID, route: MacRoute, from side: Side) async -> Routed {
         let path = request.path
+        // Local Context API runs 100% on this Mac under PermissionCenter (never touches cloud providers).
+        if path.hasPrefix("/v1/context") {
+            guard side == .mac, let appRecord = apps.first(where: { $0.id == app }) else {
+                return .answer(Failure.pass.response(anthropic: false))
+            }
+            let snapshot = parts.contextProvider(appRecord.policy.projectID)
+            let response = await LocalContextAPI.handle(
+                request,
+                body: body,
+                app: appRecord,
+                permissionCenter: permissionCenter,
+                snapshot: snapshot
+            )
+            return .answer(response)
+        }
         let isAnthropic = path.hasPrefix("/v1/messages")
         do throws(Failure) {
             let candidates = candidateRoutes(primary: route, for: app, from: side)

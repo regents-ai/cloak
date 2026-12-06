@@ -60,6 +60,19 @@ struct WorkspaceGroundedResult: Sendable, Equatable {
 
 @MainActor
 enum WorkspaceAnswer {
+    /// True when the user enabled macOS 26 Apple Foundation Models and no external server overrides local inference.
+    static func usesAppleFoundation(chat: Chat) -> Bool {
+        chat.settings.localUseAppleFoundationModels && chat.settings.externalLocalSelection == nil
+    }
+
+    /// True when the currently selected workspace local engine (Apple Intelligence or built-in Cloak model) is ready.
+    static func isReady(chat: Chat) -> Bool {
+        if usesAppleFoundation(chat: chat) {
+            return AppleFoundationEngine.currentStatus().isAvailable
+        }
+        return chat.settings.externalLocalSelection == nil && chat.llamaBlock == nil
+    }
+
     static func helper() -> URL? {
         guard Places.isDev else { return nil }
         let url = Bundle.main.bundleURL.appending(path: "Contents/Helpers/cloak-workspace-agent")
@@ -84,6 +97,52 @@ enum WorkspaceAnswer {
         }
         guard !hits.isEmpty else {
             throw WorkspaceStop("No matching source passages.")
+        }
+
+        if usesAppleFoundation(chat: chat) {
+            onStage?(.verifyingSources)
+            let roots = chat.settings.localContextOptions.approvedFolders.map(LocalFolderRAGIndex.canonicalPath)
+            let valid = await Task.detached(priority: .userInitiated) {
+                hits.allSatisfy { LocalLibraryOriginal.read($0, folders: roots) != nil }
+            }.value
+            guard valid else {
+                throw WorkspaceStop("A source changed or is no longer approved. Search again.")
+            }
+            onStage?(.answering)
+            let partialBridge: (@Sendable (String) -> Void)?
+            if let onPartial {
+                partialBridge = { text in
+                    Task { @MainActor in onPartial(text) }
+                }
+            } else {
+                partialBridge = nil
+            }
+            let reply = try await AppleFoundationEngine.answerGrounded(
+                question: trimmedQuestion,
+                hits: hits,
+                onPartial: partialBridge
+            )
+            try Task.checkCancellation()
+            let stillValid = await Task.detached(priority: .userInitiated) {
+                reply.chosenHits.allSatisfy { LocalLibraryOriginal.read($0, folders: roots) != nil }
+            }.value
+            guard stillValid else {
+                throw WorkspaceStop("A source changed or is no longer approved. Search again.")
+            }
+            let citedSources = reply.citedIndices.map { idx in
+                WorkspaceCitedSource(number: idx, hit: reply.chosenHits[idx - 1])
+            }
+            let checkedSources = reply.chosenHits.enumerated().map { idx, hit in
+                WorkspaceCitedSource(number: idx + 1, hit: hit)
+            }
+            return WorkspaceGroundedResult(
+                answer: reply.text,
+                thinking: nil,
+                citedSources: citedSources,
+                checkedSources: checkedSources,
+                modelLabel: AppleFoundationEngine.displayLabel,
+                usedAgentSelection: false
+            )
         }
 
         let scope = try ScopeMonitor(chat: chat)
@@ -164,6 +223,22 @@ enum WorkspaceAnswer {
     static func cited(_ question: String, hits: [LocalFolderRAGHit], chat: Chat) async throws -> String {
         let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hits.isEmpty else { return "No matching source passages." }
+
+        if usesAppleFoundation(chat: chat) {
+            let roots = chat.settings.localContextOptions.approvedFolders.map(LocalFolderRAGIndex.canonicalPath)
+            let valid = await Task.detached(priority: .userInitiated) {
+                hits.allSatisfy { LocalLibraryOriginal.read($0, folders: roots) != nil }
+            }.value
+            guard valid else {
+                throw WorkspaceStop("A source changed or is no longer approved. Search again.")
+            }
+            let selected = try await AppleFoundationEngine.selectPassages(question: trimmedQuestion, hits: hits)
+            guard !selected.isEmpty else {
+                return "The model could not identify a passage that answers this question."
+            }
+            return selected.map { "\($0.formattedHeader)\n\($0.passage)" }.joined(separator: "\n\n")
+        }
+
         let scope = try ScopeMonitor(chat: chat)
         let verifiedHits = try await verifyAllHits(hits, scope: scope)
 
@@ -208,6 +283,14 @@ enum WorkspaceAnswer {
         chat: Chat,
         onStage: (@MainActor @Sendable (LocalAnswerStage) -> Void)? = nil
     ) async throws -> [AIProfileItem] {
+        if usesAppleFoundation(chat: chat) {
+            onStage?(.answering)
+            return try await AppleFoundationEngine.extractProfileCandidates(
+                from: conversation,
+                scrub: { PrivacyShield.scrubSecrets(in: $0) },
+                detectSecrets: { PrivacyShield.detectSecrets(in: $0).map(\.kind) }
+            )
+        }
         let model = try readyBuiltInModel(chat: chat)
         let (transcript, secretsRedacted) = conversation.transcriptForExtraction { text in
             PrivacyShield.scrubSecrets(in: text)
@@ -245,6 +328,10 @@ enum WorkspaceAnswer {
         let clean = brief.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, clean.count <= 2_000 else {
             throw RecipeError("Describe the recipe in 1–2,000 characters.")
+        }
+        if usesAppleFoundation(chat: chat) {
+            onStage?(.answering)
+            return try await AppleFoundationEngine.draftRecipe(brief: clean)
         }
         let model = try readyBuiltInModel(chat: chat)
         let prompt = RenewalRecipe.draftingPrompt(brief: clean)

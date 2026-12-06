@@ -182,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
     lazy var credits = AppWindow { CreditsView.window() }
     lazy var localWorkspace = AppWindow { [unowned self] in
-        let view = LocalWorkspaceView(chat: self.conversations, showChat: self.showChat)
+        let view = LocalWorkspaceView(chat: self.conversations, door: self.door, showChat: self.showChat)
         let window = ClosingWindow(
             contentRect: NSRect(x: 0, y: 0, width: 940, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -586,11 +586,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else if let errorCode, let kind = SmartRouterFailureKind.classify(errorCode: errorCode) {
                         SmartRouterHealthTracker.shared.recordFailure(for: rail, kind: kind)
                     }
+                },
+                contextProvider: { appProjectID in
+                    let defaults = UserDefaults.standard
+                    let allProjects = AppSettings.projectProfiles(in: defaults)
+                    let scopedProject: ProjectProfile? = if let appProjectID {
+                        allProjects.first { $0.id == appProjectID }
+                    } else {
+                        AppSettings.activeProjectProfile(in: defaults)
+                    }
+                    let folders = ProjectProfileResolver.effectiveApprovedFolders(
+                        active: scopedProject,
+                        globalFolders: AppSettings.localApprovedFolders(in: defaults)
+                    )
+                    let memoryEnabled = AppSettings.localUseMemory(in: defaults)
+                    let syncHermes = AppSettings.localSyncHermesMemory(in: defaults)
+                    let memory = memoryEnabled
+                        ? LocalMemoryStore().load(syncHermes: syncHermes)
+                        : LocalMemoryStore.Contents()
+                    return LocalContextSnapshot(
+                        approvedFolders: folders,
+                        profile: PortableAIProfileStore.shared.load(),
+                        sharedProfileCategories: AppSettings.localSharedProfileCategories(in: defaults),
+                        memoryEnabled: memoryEnabled,
+                        memory: memory,
+                        scopedProject: scopedProject,
+                        ragIndex: .shared
+                    )
                 }),
             port: { AppSettings.standard.doorPort })
         instance.onSecretTripwire = { prompt in
             guard AppSettings.standard.doorTripwireHUD else { return .block }
             return await PrivacyTripwireHUDController.shared.decide(for: prompt)
+        }
+        instance.permissionCenter.onRequestPermission = { prompt in
+            guard AppSettings.standard.contextAPIPromptOnAccess else { return .deny }
+            return await PermissionPromptHUDController.shared.decide(for: prompt)
         }
         return instance
     }()

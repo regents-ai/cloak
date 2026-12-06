@@ -620,7 +620,7 @@ struct ConversationImportSheet: View {
     @State private var work: Task<Void, Never>?
 
     private var settings: AppSettings { chat.settings }
-    private var isModelReady: Bool { settings.externalLocalSelection == nil && chat.llamaBlock == nil }
+    private var isModelReady: Bool { WorkspaceAnswer.isReady(chat: chat) }
 
     private var filteredConversations: [ImportedConversation] {
         guard let loaded else { return [] }
@@ -738,6 +738,22 @@ struct ConversationImportSheet: View {
             }
             .padding(10)
             .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        } else if WorkspaceAnswer.usesAppleFoundation(chat: chat) {
+            let fmStatus = AppleFoundationEngine.currentStatus()
+            if !fmStatus.isAvailable {
+                HStack(spacing: 10) {
+                    Text(fmStatus.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Use Cloak Model") {
+                        settings.localUseAppleFoundationModels = false
+                    }
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
         } else if let block = chat.llamaBlock {
             HStack(spacing: 10) {
                 Text(block.words)

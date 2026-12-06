@@ -49,7 +49,7 @@ struct LibraryAnswersView: View {
     private var folders: [String] { settings.localContextOptions.approvedFolders }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var hasSearchedCurrentQuery: Bool { !trimmedQuery.isEmpty && searchedQuery == trimmedQuery }
-    private var isModelReady: Bool { settings.externalLocalSelection == nil && chat.llamaBlock == nil }
+    private var isModelReady: Bool { WorkspaceAnswer.isReady(chat: chat) }
 
     var body: some View {
         ScrollView {
@@ -166,6 +166,13 @@ struct LibraryAnswersView: View {
     private var modelStatusPill: some View {
         if settings.externalLocalSelection != nil {
             StatusPill("External model", .attention)
+        } else if WorkspaceAnswer.usesAppleFoundation(chat: chat) {
+            let fmStatus = AppleFoundationEngine.currentStatus()
+            if fmStatus.isAvailable {
+                StatusPill("Apple Intelligence", .ready, symbol: "sparkles")
+            } else {
+                StatusPill("Apple AI: \(fmStatus.pillLabel)", fmStatus == .modelNotReady ? .working : .attention)
+            }
         } else if let download = chat.answerDownload {
             switch (download.state, chat.llamaBlock) {
             case (.installed, nil):
@@ -195,6 +202,30 @@ struct LibraryAnswersView: View {
             }
             .padding(10)
             .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        } else if WorkspaceAnswer.usesAppleFoundation(chat: chat) {
+            let fmStatus = AppleFoundationEngine.currentStatus()
+            if !fmStatus.isAvailable {
+                HStack(spacing: 10) {
+                    Text(fmStatus.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if fmStatus.canOpenSystemSettings {
+                        Button("Apple Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                    Button("Use Cloak Model") {
+                        settings.localUseAppleFoundationModels = false
+                    }
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
         } else if let block = chat.llamaBlock {
             HStack(spacing: 10) {
                 Text(block.words)

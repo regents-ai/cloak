@@ -1,3 +1,4 @@
+import AppKit
 import CloakChat
 import CloakControl
 import CloakDoor
@@ -5,6 +6,7 @@ import SwiftUI
 
 struct LocalWorkspaceView: View {
     let chat: Chat
+    let door: Door
     let showChat: @MainActor () -> Void
 
     private enum Page: String, CaseIterable, Identifiable {
@@ -12,6 +14,7 @@ struct LocalWorkspaceView: View {
         case library = "Library"
         case aiProfile = "AI Profile"
         case memoryProjects = "Memory & Projects"
+        case permissions = "Permissions"
         case voice = "Voice Inbox"
         case recipes = "Recipes & offline"
         case media = "Media search"
@@ -26,6 +29,7 @@ struct LocalWorkspaceView: View {
             case .library: "books.vertical"
             case .aiProfile: "person.text.rectangle"
             case .memoryProjects: "tray.full"
+            case .permissions: "hand.raised"
             case .voice: "waveform"
             case .recipes: "list.bullet.rectangle"
             case .media: "photo.on.rectangle"
@@ -38,6 +42,7 @@ struct LocalWorkspaceView: View {
     @State private var page: Page? = .overview
     @State private var profileSummary = PortableAIProfileStore.shared.load()
     @State private var snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+    @State private var appleFMStatus = AppleFoundationEngine.currentStatus()
 
     var body: some View {
         NavigationSplitView {
@@ -51,6 +56,16 @@ struct LocalWorkspaceView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Color.orange.opacity(0.22), in: Capsule())
+                    } else if item == .permissions {
+                        let active = door.permissionCenter.activeGrants.count
+                        if active > 0 {
+                            Spacer()
+                            Text("\(active)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.22), in: Capsule())
+                        }
                     }
                 }
                 .sidebarHover(selected: page == item)
@@ -71,6 +86,10 @@ struct LocalWorkspaceView: View {
                 }
             case .memoryProjects:
                 MemoryProjectsView(settings: chat.settings)
+            case .permissions:
+                PermissionsView(door: door, settings: chat.settings) {
+                    AppDelegate.current?.showAgents()
+                }
             case .voice:
                 VoiceNotesView(
                     supervisor: chat.supervisor,
@@ -121,6 +140,7 @@ struct LocalWorkspaceView: View {
     private func refreshCounts() {
         profileSummary = PortableAIProfileStore.shared.load()
         snapshotCount = LocalKnowledgeHistoryStore.shared.list().count
+        appleFMStatus = AppleFoundationEngine.currentStatus()
     }
 
     private func runApprovedRecipe(
@@ -165,6 +185,15 @@ struct LocalWorkspaceView: View {
         )
     }
 
+    private var appleFMTone: Tone {
+        switch appleFMStatus {
+        case .available: .ready
+        case .modelNotReady: .working
+        case .appleIntelligenceNotEnabled: .attention
+        case .deviceNotEligible, .unavailable: .off
+        }
+    }
+
     private var overview: some View {
         Form {
             Section("Local chat model") {
@@ -190,6 +219,33 @@ struct LocalWorkspaceView: View {
                 Button("Manage models…") { AppDelegate.current?.showLocalModelsSettings(.models) }
             }
 
+            Section("Apple Intelligence") {
+                LabeledContent("On-device Foundation Models") {
+                    StatusPill(appleFMStatus.pillLabel, appleFMTone)
+                }
+                Toggle("Use Apple Foundation Models for Library, Profile & Recipes", isOn: Binding(
+                    get: { chat.settings.localUseAppleFoundationModels },
+                    set: { chat.settings.localUseAppleFoundationModels = $0 }
+                ))
+                Text(appleFMStatus.explanation)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Button("Refresh Status") {
+                        appleFMStatus = AppleFoundationEngine.currentStatus()
+                    }
+                    .controlSize(.small)
+                    if appleFMStatus.canOpenSystemSettings {
+                        Button("Apple Intelligence Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Siri-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             Section("Personal intelligence") {
                 LabeledContent("Portable AI Profile") {
                     HStack(spacing: 6) {
@@ -205,9 +261,14 @@ struct LocalWorkspaceView: View {
                     LabeledContent("Active project", value: project.name)
                 }
                 LabeledContent("Version snapshots", value: snapshotCount.formatted())
+                LabeledContent("Agent permissions") {
+                    let count = door.permissionCenter.activeGrants.count
+                    StatusPill(count == 0 ? "None active" : "\(count) active", count == 0 ? .off : .ready)
+                }
                 HStack(spacing: 8) {
                     Button("Open AI Profile") { page = .aiProfile }
                     Button("Memory & Projects") { page = .memoryProjects }
+                    Button("Permissions") { page = .permissions }
                 }
             }
 

@@ -214,6 +214,10 @@ struct AgentsView: View {
                 Text("Apps")
                 StatusPill(state.text, state.tone)
                 Spacer()
+                Button("Permissions…") {
+                    AppDelegate.current?.showLocalWorkspace()
+                }
+                .controlSize(.small)
                 Button(settings.doorPaused ? "Resume" : "Pause") {
                     settings.doorPaused.toggle()
                 }

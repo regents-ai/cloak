@@ -57,6 +57,8 @@ final class AppSettings {
         case localSyncHermesMemory
         case localUseAIProfile
         case localSharedProfileCategories
+        case localUseAppleFoundationModels
+        case contextAPIPromptOnAccess
         case localApprovedFolders
         case localUseCalendar
         case localUseReminders
@@ -931,7 +933,7 @@ final class AppSettings {
     var localUseMemory: Bool {
         get {
             access(keyPath: \.localUseMemory)
-            return defaults.bool(forKey: Key.localUseMemory.rawValue)
+            return Self.localUseMemory(in: defaults)
         }
         set {
             withMutation(keyPath: \.localUseMemory) {
@@ -940,18 +942,26 @@ final class AppSettings {
         }
     }
 
+    nonisolated static func localUseMemory(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.localUseMemory.rawValue)
+    }
+
     /// Mirrors `USER.md` and `MEMORY.md` with `~/.hermes/memories/` when Local
     /// Memory is enabled. Off by default.
     var localSyncHermesMemory: Bool {
         get {
             access(keyPath: \.localSyncHermesMemory)
-            return defaults.bool(forKey: Key.localSyncHermesMemory.rawValue)
+            return Self.localSyncHermesMemory(in: defaults)
         }
         set {
             withMutation(keyPath: \.localSyncHermesMemory) {
                 defaults.set(newValue, forKey: Key.localSyncHermesMemory.rawValue)
             }
         }
+    }
+
+    nonisolated static func localSyncHermesMemory(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: Key.localSyncHermesMemory.rawValue)
     }
 
     /// Includes selected approved Portable AI Profile categories strictly in Local Mode chats.
@@ -972,10 +982,7 @@ final class AppSettings {
     var localSharedProfileCategories: Set<AIProfileCategory> {
         get {
             access(keyPath: \.localSharedProfileCategories)
-            guard let raw = defaults.stringArray(forKey: Key.localSharedProfileCategories.rawValue) else {
-                return Set(AIProfileCategory.allCases)
-            }
-            return Set(raw.compactMap(AIProfileCategory.init(rawValue:)))
+            return Self.localSharedProfileCategories(in: defaults)
         }
         set {
             let ordered = AIProfileCategory.allCases.filter { newValue.contains($0) }.map(\.rawValue)
@@ -985,11 +992,48 @@ final class AppSettings {
         }
     }
 
+    nonisolated static func localSharedProfileCategories(in defaults: UserDefaults) -> Set<AIProfileCategory> {
+        guard let raw = defaults.stringArray(forKey: Key.localSharedProfileCategories.rawValue) else {
+            return Set(AIProfileCategory.allCases)
+        }
+        return Set(raw.compactMap(AIProfileCategory.init(rawValue:)))
+    }
+
+    /// Opt-in flag to run Library Q&A, AI Profile extraction, and local recipe drafting
+    /// on macOS 26's built-in on-device Apple Foundation Models (zero model download).
+    /// Off by default; fails closed with exact system availability when Apple Intelligence is unready.
+    var localUseAppleFoundationModels: Bool {
+        get {
+            access(keyPath: \.localUseAppleFoundationModels)
+            return defaults.bool(forKey: Key.localUseAppleFoundationModels.rawValue)
+        }
+        set {
+            withMutation(keyPath: \.localUseAppleFoundationModels) {
+                defaults.set(newValue, forKey: Key.localUseAppleFoundationModels.rawValue)
+            }
+        }
+    }
+
+    /// Whether ungranted Connected App requests to `/v1/context/*` open the interactive
+    /// macOS Permission Prompt HUD (`[Deny] [Allow once] [Allow for 1 hour]`).
+    /// On by default; when off, ungranted Context API requests fail closed until granted manually.
+    var contextAPIPromptOnAccess: Bool {
+        get {
+            access(keyPath: \.contextAPIPromptOnAccess)
+            return defaults.object(forKey: Key.contextAPIPromptOnAccess.rawValue) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.contextAPIPromptOnAccess) {
+                defaults.set(newValue, forKey: Key.contextAPIPromptOnAccess.rawValue)
+            }
+        }
+    }
+
     /// User-approved read-only folder paths searched locally in Local Mode.
     var localApprovedFolders: [String] {
         get {
             access(keyPath: \.localApprovedFolders)
-            return defaults.stringArray(forKey: Key.localApprovedFolders.rawValue) ?? []
+            return Self.localApprovedFolders(in: defaults)
         }
         set {
             let unique = Array(NSOrderedSet(array: newValue)) as? [String] ?? newValue
@@ -997,6 +1041,10 @@ final class AppSettings {
                 defaults.set(unique, forKey: Key.localApprovedFolders.rawValue)
             }
         }
+    }
+
+    nonisolated static func localApprovedFolders(in defaults: UserDefaults) -> [String] {
+        defaults.stringArray(forKey: Key.localApprovedFolders.rawValue) ?? []
     }
 
     /// Opt-in read-only Calendar events (next 7 days) strictly in Local Mode.
@@ -1727,6 +1775,8 @@ final class AppSettings {
             case .localSyncHermesMemory: withMutation(keyPath: \.localSyncHermesMemory, remove)
             case .localUseAIProfile: withMutation(keyPath: \.localUseAIProfile, remove)
             case .localSharedProfileCategories: withMutation(keyPath: \.localSharedProfileCategories, remove)
+            case .localUseAppleFoundationModels: withMutation(keyPath: \.localUseAppleFoundationModels, remove)
+            case .contextAPIPromptOnAccess: withMutation(keyPath: \.contextAPIPromptOnAccess, remove)
             case .localApprovedFolders: withMutation(keyPath: \.localApprovedFolders, remove)
             case .localUseCalendar: withMutation(keyPath: \.localUseCalendar, remove)
             case .localUseReminders: withMutation(keyPath: \.localUseReminders, remove)

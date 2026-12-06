@@ -73,7 +73,7 @@ struct RecipesWorkspaceView: View {
     private var folders: [String] { chat.settings.localContextOptions.approvedFolders }
     private var recipe: RenewalRecipe { recipes.first { $0.id == pickedID } ?? .builtIn }
     private var working: Bool { operation != nil }
-    private var isLocalModelReady: Bool { chat.settings.externalLocalSelection == nil && chat.llamaBlock == nil }
+    private var isLocalModelReady: Bool { WorkspaceAnswer.isReady(chat: chat) }
     private var briefSecretKinds: [String] {
         PrivacyShield.detectSecrets(in: brief).map(\.kind)
     }
@@ -184,6 +184,19 @@ struct RecipesWorkspaceView: View {
                 StatusPill("External model", .attention)
                 if let openModels {
                     Button("Models…", action: openModels).controlSize(.small)
+                }
+            }
+        } else if WorkspaceAnswer.usesAppleFoundation(chat: chat) {
+            let fmStatus = AppleFoundationEngine.currentStatus()
+            if fmStatus.isAvailable {
+                StatusPill("Apple Intelligence", .ready, symbol: "sparkles")
+            } else {
+                HStack(spacing: 6) {
+                    StatusPill("Apple AI: \(fmStatus.pillLabel)", fmStatus == .modelNotReady ? .working : .attention)
+                    Button("Use Cloak Model") {
+                        chat.settings.localUseAppleFoundationModels = false
+                    }
+                    .controlSize(.small)
                 }
             }
         } else if let download = chat.answerDownload {

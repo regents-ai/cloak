@@ -50,6 +50,20 @@ struct LocalAccessPane: View {
                     Switch("Portable AI Profile", isOn: $settings.localUseAIProfile)
                 }
 
+                let fmStatus = AppleFoundationEngine.currentStatus()
+                Row(
+                    "Apple Foundation Models",
+                    note: fmStatus.explanation
+                ) {
+                    HStack(spacing: 8) {
+                        StatusPill(
+                            fmStatus.pillLabel,
+                            fmStatus.isAvailable ? .ready : (fmStatus == .modelNotReady ? .working : .off)
+                        )
+                        Switch("Apple Foundation Models", isOn: $settings.localUseAppleFoundationModels)
+                    }
+                }
+
                 Row(
                     "Memory",
                     note: "Hermes-compatible memory (USER.md and MEMORY.md), readable only by you on this Mac and kept out of Spotlight and Time Machine. Only Local uses it."
