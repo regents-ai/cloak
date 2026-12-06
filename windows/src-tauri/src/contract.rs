@@ -19,6 +19,7 @@ use cloak_core::{
     SpendSnapshot as CoreSpendSnapshot, StartupCheck, TorState, TorStatus, VmState,
     VmStatus, WireOutcome as CoreWireOutcome, WiringMode,
 };
+use cloak_door::RewriteStop;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -1718,6 +1719,82 @@ impl From<&AdapterStatus> for UnfilteredAdapterDto {
             total_bytes: status.spec.file.size,
             downloaded_bytes: status.downloaded_bytes,
             installed: status.installed,
+        }
+    }
+}
+
+/// The model that rewords a message on this PC (command 300), as the Mac's `ModelDownload` shows
+/// it for `Manifest.rewordingModel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewordingModelDto {
+    /// The id its download goes by, in command 94's progress events and for Pause and Cancel
+    /// (commands 86 and 87).
+    pub id: String,
+    pub name: String,
+    pub state: RewordingModelState,
+    pub total_bytes: u64,
+    /// Bytes already on this PC, a paused download's included; Download continues after them.
+    pub downloaded_bytes: u64,
+    /// Memory this PC needs while Cloak rewords: all of Cloak's and 4 GB kept for Windows, the
+    /// Mac's rule (`Checks.hardwareCheck`).
+    pub needs_memory_gb: u64,
+    pub fits: bool,
+    /// Why Download can't start, in the Mac's words (`DownloadSection.text`).
+    pub blocked: Option<String>,
+    /// Installed on a PC it fits.
+    pub can_reword: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RewordingModelState {
+    Installed,
+    NotInstalled,
+    Downloading,
+}
+
+/// How a rewrite ended (command 303): its reworded texts, or why it stopped, with the words for
+/// the screen (the Mac's `Chat.Stop`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RewordOutcomeDto {
+    Reworded {
+        texts: Vec<String>,
+    },
+    Stopped {
+        reason: RewordStopReason,
+        title: String,
+        /// What to do next; empty when there is nothing to do.
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RewordStopReason {
+    TooLong,
+    TimedOut,
+    Refused,
+    Cancelled,
+    Stopped,
+}
+
+impl From<Result<Vec<String>, RewriteStop>> for RewordOutcomeDto {
+    fn from(outcome: Result<Vec<String>, RewriteStop>) -> Self {
+        match outcome {
+            Ok(texts) => Self::Reworded { texts },
+            Err(stop) => Self::Stopped {
+                reason: match stop {
+                    RewriteStop::TooLong(_) => RewordStopReason::TooLong,
+                    RewriteStop::TimedOut => RewordStopReason::TimedOut,
+                    RewriteStop::Refused => RewordStopReason::Refused,
+                    RewriteStop::Cancelled => RewordStopReason::Cancelled,
+                    RewriteStop::Stopped => RewordStopReason::Stopped,
+                },
+                title: stop.to_string(),
+                detail: stop.next(),
+            },
         }
     }
 }

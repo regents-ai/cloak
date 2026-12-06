@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use crate::error::DoorFailure;
+use crate::rewrite::{MAX_CHARACTERS, grouped};
 
 /// The roles the provider takes (`Asked.roles`).
 const ROLES: [&str; 6] = [
@@ -19,8 +20,6 @@ const ROLES: [&str; 6] = [
 ];
 /// The most messages in one request (`Asked.maxMessages`).
 const MAX_MESSAGES: usize = 4096;
-/// The most characters of text in one user message (decision 6, `Rewrite.maxCharacters`).
-const MAX_CHARACTERS: usize = 10_000;
 
 /// What the door reads from a chat request.
 pub(crate) struct Asked {
@@ -161,19 +160,13 @@ fn select(message: &Value) -> Result<(), DoorFailure> {
 
 /// The daemon's words for a message over decision 6's cap (`Failure.tooLong`).
 fn too_long(characters: usize) -> DoorFailure {
-    let digits = characters.to_string();
-    let mut grouped = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
     DoorFailure::new(
         StatusCode::PAYLOAD_TOO_LARGE,
         "input_too_long",
         format!(
-            "This message is {grouped} characters long, over the limit of 10,000 characters. Shorten it and try again."
+            "This message is {} characters long, over the limit of {} characters. Shorten it and try again.",
+            grouped(characters),
+            grouped(MAX_CHARACTERS)
         ),
     )
 }
