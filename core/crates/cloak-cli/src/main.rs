@@ -1403,8 +1403,7 @@ fn run_bridge(args: BridgeArgs) -> ExitCode {
                         }
                     }
                 } else if let Some(bin) = sender_path.as_deref() {
-                    let tor = probe_local_tor_socks(Duration::from_millis(200));
-                    SenderSidecarClient::spawn(bin, tor, &storage::default_data_dir())
+                    SenderSidecarClient::spawn(bin, &storage::default_data_dir())
                 } else {
                     Err(cloak_door::DoorFailure::invalid(
                         "cloak-sender binary not found; provide --sender-tcp or build guest/sender",

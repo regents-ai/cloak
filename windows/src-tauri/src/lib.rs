@@ -134,6 +134,9 @@ const TRAY_PANEL_REOPEN_DELAY: Duration = Duration::from_millis(300);
 const MIN_DOOR_PORT: u16 = 1024;
 /// Said when a model server off this PC is chosen for Local AI.
 const LOCAL_ONLY_WORDS: &str = "Cloak only works with model servers on this PC. Pick another one.";
+/// Said when "Route through Tor" is on and Cloak is not running, so nothing
+/// was sent (`RemoteStop.unreachable`, `WalletView.swift:1743`).
+const START_CLOAK_WORDS: &str = "Start Cloak, then try again.";
 
 /// A refusal or failure, said to the person in its own plain words.
 #[derive(Debug, Error)]
@@ -255,9 +258,9 @@ pub struct CloakRuntime {
     rewording: rewording::Rewording,
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
-    /// The payment helper, with the Tor address it was started with: it is
-    /// told its way out once, when it starts.
-    sender_client: tokio::sync::Mutex<Option<(Option<SocketAddr>, Arc<SenderSidecarClient>)>>,
+    /// The payment helper on this PC, which goes direct: started on the
+    /// first request while "Route through Tor" is off.
+    sender_client: tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
     door_running: AtomicBool,
     bound_port: AtomicU16,
@@ -529,25 +532,30 @@ impl CloakRuntime {
         }
     }
 
-    async fn invalidate_sender_client(&self) {
-        self.composite_upstream.set_sender_client(None);
-        let mut guard = self.sender_client.lock().await;
-        *guard = None;
+    /// The Sealed VM's sender on port 8020, there while Cloak runs.
+    fn vm_sender(&self) -> Option<Arc<SenderSidecarClient>> {
+        self.composite_upstream.vm_sender_client()
     }
 
+    /// The sender for a Venice or Boundless request, as "Route through Tor"
+    /// says. With it on, the Sealed VM's, and nothing is sent while Cloak is
+    /// stopped (`Wallet.canConnect`, `RemoteStop.unreachable`). With it off,
+    /// the helper on this PC.
     async fn ensure_sender_client(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
-        let use_tor = self.door_state.config().firewall_snapshot.token_tor;
-        let tor_socks = if use_tor {
-            self.active_tor_socks()
-        } else {
-            None
-        };
+        if self.door_state.config().firewall_snapshot.token_tor {
+            return self
+                .vm_sender()
+                .ok_or_else(|| AppError::Runtime(START_CLOAK_WORDS.to_string()));
+        }
+        self.helper_sender().await
+    }
+
+    /// The helper on this PC, started on first use, which goes direct. Arc and
+    /// bridges between chains always use it, whatever "Route through Tor" says,
+    /// as on the Mac (`ArcMode.directExchange`, `CrossRailBridgeSheet.exchange`).
+    async fn helper_sender(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
         let mut guard = self.sender_client.lock().await;
-        // A helper started for another way out, before the Tor switch
-        // changed, is replaced, so what a request says about Tor stays true.
-        if let Some((started_with, existing)) = guard.as_ref()
-            && *started_with == tor_socks
-        {
+        if let Some(existing) = guard.as_ref() {
             return Ok(Arc::clone(existing));
         }
 
@@ -557,7 +565,7 @@ impl CloakRuntime {
         let data_dir = self.data_dir.clone();
 
         let spawned = tokio::task::spawn_blocking(move || {
-            SenderSidecarClient::spawn(&sidecar_path, tor_socks, &data_dir)
+            SenderSidecarClient::spawn(&sidecar_path, &data_dir)
         })
         .await?
         .map_err(|e| {
@@ -568,7 +576,7 @@ impl CloakRuntime {
         let arc = Arc::new(spawned);
         self.composite_upstream
             .set_sender_client(Some(Arc::clone(&arc)));
-        *guard = Some((tor_socks, Arc::clone(&arc)));
+        *guard = Some(Arc::clone(&arc));
         Ok(arc)
     }
 
@@ -576,6 +584,7 @@ impl CloakRuntime {
         let _ = self.managed_llama.stop();
         self.rewording.stop();
         self.set_zkapi_client(None);
+        self.composite_upstream.set_vm_sender_client(None);
         self.agent_tasks.vm_stopped();
         self.guest_tor.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
@@ -778,11 +787,16 @@ impl CloakRuntime {
             (guard.has_near_key(), guard.has_venice_key())
         };
         let near_path = locate_near_sidecar();
-        let sender_path = locate_sender_sidecar();
         let tor_addr = self.active_tor_socks();
-        let active_local = self
-            .door_state
-            .config()
+        let cfg = self.door_state.config();
+        // The sender "Route through Tor" picks: the Sealed VM's, which this
+        // PC can boot, or the helper, which is installed.
+        let sender_available = if cfg.firewall_snapshot.token_tor {
+            self.hyperv_supervisor.preflight().ready_to_boot
+        } else {
+            locate_sender_sidecar().is_some()
+        };
+        let active_local = cfg
             .local_server_url
             .or_else(|| self.managed_llama.base_url());
 
@@ -791,7 +805,7 @@ impl CloakRuntime {
             has_venice_key,
             near_sidecar_available: near_path.is_some(),
             near_sidecar_path: near_path.map(|p| p.to_string_lossy().into_owned()),
-            sender_sidecar_available: sender_path.is_some(),
+            sender_sidecar_available: sender_available,
             tor_socks_available: tor_addr.is_some(),
             tor_socks_addr: tor_addr.map(|a| a.to_string()),
             active_local_server_url: active_local,
@@ -826,7 +840,7 @@ impl CloakRuntime {
             VenicePays::Key => has_venice_key,
             VenicePays::Wallet => {
                 venice_wallet_held
-                    && funds::ensure_token_wallet(&cfg, self.active_tor_socks().is_some()).is_ok()
+                    && funds::ensure_token_wallet(&cfg, self.vm_sender().is_some()).is_ok()
             }
         };
         if venice_ready {
@@ -1333,11 +1347,10 @@ impl CloakRuntime {
             return Ok(ChainBalanceSummaryDto::from_core(summary, &addresses));
         }
 
-        // Token-inference chains (Arc, Base, Tempo) via supervised `cloak-sender` sidecar.
-        let has_any_evm_wallet =
-            addresses.arc.is_some() || addresses.base.is_some() || addresses.tempo.is_some();
+        // Tempo and Base through the sender "Route through Tor" picks; Arc from
+        // the helper on this PC, direct, as on the Mac.
         if profile.allows_token_inference()
-            && has_any_evm_wallet
+            && (addresses.base.is_some() || addresses.tempo.is_some())
             && let Ok(sender) = self.ensure_sender_client().await
         {
             if let Some(ref tempo_addr) = addresses.tempo {
@@ -1357,11 +1370,13 @@ impl CloakRuntime {
             {
                 inputs.venice_wallet_micro_usd = base_micros;
             }
-            if let Some(ref arc_addr) = addresses.arc
-                && let Ok(arc_snap) = sender.read_arc_balance(arc_addr).await
-            {
-                inputs.arc_bridge_micro_usd = arc_snap.erc20_micro_usd;
-            }
+        }
+        if profile.allows_token_inference()
+            && let Some(ref arc_addr) = addresses.arc
+            && let Ok(helper) = self.helper_sender().await
+            && let Ok(arc_snap) = helper.read_arc_balance(arc_addr).await
+        {
+            inputs.arc_bridge_micro_usd = arc_snap.erc20_micro_usd;
         }
 
         // The zkAPI deposit and its funding address, read from the payer while
@@ -1507,7 +1522,7 @@ impl CloakRuntime {
             })?
         };
 
-        let sender = self.ensure_sender_client().await?;
+        let sender = self.helper_sender().await?;
         let quote = sender
             .relay_quote(
                 request.origin,
@@ -1628,7 +1643,7 @@ impl CloakRuntime {
                 .ok_or_else(|| missing_bridge_wallet(cached.origin))?
         };
 
-        let sender = match self.ensure_sender_client().await {
+        let sender = match self.helper_sender().await {
             Ok(s) => s,
             Err(err) => {
                 wipe_secret_string(&mut private_key_hex);
@@ -1760,7 +1775,7 @@ impl CloakRuntime {
             }
         }
 
-        let sender = self.ensure_sender_client().await?;
+        let sender = self.helper_sender().await?;
         let status = sender.relay_status(trimmed).await.map_err(|e| {
             note_failure("bridge", &e);
             AppError::Bridge(e.message)
@@ -1918,6 +1933,29 @@ impl CloakRuntime {
             self.guest_tor.vm_started(self, id);
         }
 
+        // With "Route through Tor" on, Boundless and the Venice and Boundless
+        // wallets go through the sender on port 8020, out through Cloak's Tor.
+        #[cfg(windows)]
+        if vm.vm_id.is_some() {
+            let supervisor = Arc::clone(&self.hyperv_supervisor);
+            let opener: cloak_door::SenderStreamOpener = Arc::new(move || {
+                let stream = supervisor
+                    .connect_vsock_port(cloak_core::VSOCK_PORT_SENDER)
+                    .map_err(|e| {
+                        session_log::note(
+                            "vm",
+                            format!("could not reach the sender in the Sealed VM: {e:?}"),
+                        );
+                        cloak_door::cloak_stopped()
+                    })?;
+                let _ = stream.set_read_timeout(Some(cloak_door::SENDER_IO_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(cloak_door::SENDER_IO_TIMEOUT));
+                Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+            });
+            self.composite_upstream
+                .set_vm_sender_client(Some(Arc::new(SenderSidecarClient::with_opener(opener))));
+        }
+
         #[cfg(windows)]
         if vm.zkapi_ready {
             let supervisor = Arc::clone(&self.hyperv_supervisor);
@@ -1956,6 +1994,7 @@ impl CloakRuntime {
 
     pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
         self.set_zkapi_client(None);
+        self.composite_upstream.set_vm_sender_client(None);
         self.agent_tasks.vm_stopped();
         self.guest_tor.vm_stopped();
         self.phase3_status_for_vm(self.hyperv_supervisor.stop())
@@ -3747,11 +3786,11 @@ async fn answer_chat_turn(
                     }
                 }
                 // The Mac's wallet send (`VeniceMode.send`, `Venice.ask`): the
-                // wallet terms, a profile that allows Venice and Tor when it is
-                // on, then the wallet, then a sign-in for this one request,
-                // signed by Cloak's payment helper. The key never leaves it.
+                // wallet terms, a profile that allows Venice and Cloak running
+                // when Tor is on, then the wallet, then a sign-in for this one
+                // request, signed by Cloak's sender. The key never leaves it.
                 VenicePays::Wallet => {
-                    funds::ensure_token_wallet(&cfg, runtime.active_tor_socks().is_some())?;
+                    funds::ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
                     let wallet = {
                         let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
                         guard
@@ -3851,12 +3890,13 @@ async fn answer_chat_turn(
                     g,
                     "Boundless Tempo wallet required".to_string(),
                 ),
-                Some(_) if fw.token_tor && runtime.active_tor_socks().is_none() => CloudReply::failed(
+                // Over Tor, Boundless goes through the Sealed VM, so nothing is
+                // sent while Cloak is stopped (`RemoteStop.unreachable`).
+                Some(_) if fw.token_tor && runtime.vm_sender().is_none() => CloudReply::failed(
                     ChatTurnFailure::NotSent,
-                    "Boundless sends over Tor, and Tor isn't running.\n\nPress **Start Tor** in **Private Cloud**, or turn off **Tor for Boundless & Venice**."
-                        .to_string(),
+                    START_CLOAK_WORDS.to_string(),
                     g,
-                    "Tor required for Boundless Tempo".to_string(),
+                    "Cloak isn't running".to_string(),
                 ),
                 Some(key) => match runtime.ensure_sender_client().await {
                     Ok(sender) => {
@@ -4999,9 +5039,11 @@ async fn list_provider_models(
                     "Boundless lists its models once a Tempo wallet is set up in Funds.".to_string(),
                 ));
             }
-            if fw.token_tor && runtime.active_tor_socks().is_none() {
+            // Over Tor, the list comes through the Sealed VM, so it waits for
+            // Cloak to run (`WalletView.swift:1158`).
+            if fw.token_tor && runtime.vm_sender().is_none() {
                 return Err(AppError::Runtime(
-                    "Boundless lists its models once Tor is running.".to_string(),
+                    "Start Cloak to load the Boundless models.".to_string(),
                 ));
             }
             runtime.ensure_sender_client().await?.list_boundless_models().await
@@ -5610,8 +5652,6 @@ async fn run_tor(
         (Ok(_), false) => session_log::note("tor", "stopped"),
         (Err(err), _) => session_log::note("tor", format!("could not start: {err}")),
     }
-    // Reset cached sender sidecar so next launch binds to the fresh Tor SOCKS5 port.
-    runtime.invalidate_sender_client().await;
     sync_tray_and_emit(app, &runtime.snapshot());
     let _ = app.emit(EVENT_TOR_CHANGED, ());
     status
@@ -7426,6 +7466,71 @@ mod tests {
             reopened.snapshot().local_server_url.as_deref(),
             Some("http://127.0.0.1:11434")
         );
+    }
+
+    /// "Route through Tor" picks the sender for Venice, Boundless and their
+    /// wallets: on, the Sealed VM's alone, and none while Cloak is stopped;
+    /// off, the helper on this PC alone. Arc always has the helper.
+    #[tokio::test]
+    async fn the_tor_switch_picks_the_sealed_vm_or_the_helper_and_never_both() {
+        use cloak_door::{
+            SENDER_FRAME_ANSWER, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, read_wire_frame,
+            write_wire_frame,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = TempDirGuard::new("sender-route");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        rt.door_state.update_config(|cfg| cfg.firewall_snapshot.token_tor = true);
+
+        // Tor on and Cloak stopped: nothing to send through, and no helper starts.
+        let stopped = rt.ensure_sender_client().await.err().expect("no sender");
+        assert_eq!(stopped.to_string(), START_CLOAK_WORDS);
+        assert!(rt.sender_client.lock().await.is_none());
+
+        // A sender that answers every request with an empty model list.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
+                let Some((SENDER_FRAME_REQUEST, _)) = read_wire_frame(&mut stream).unwrap() else {
+                    continue;
+                };
+                write_wire_frame(&mut stream, SENDER_FRAME_ANSWER, br#"{"ok":{"models":[]}}"#)
+                    .unwrap();
+            }
+        });
+
+        // Tor on and Cloak running: the Sealed VM's sender, through its opener.
+        let opened = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&opened);
+        let vm = Arc::new(SenderSidecarClient::with_opener(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let stream =
+                std::net::TcpStream::connect(addr).map_err(|_| cloak_door::cloak_stopped())?;
+            Ok(Box::new(stream) as Box<dyn cloak_door::PayStream>)
+        })));
+        rt.composite_upstream.set_vm_sender_client(Some(Arc::clone(&vm)));
+        let sender = rt.ensure_sender_client().await.expect("the Sealed VM's sender");
+        assert!(Arc::ptr_eq(&sender, &vm));
+        sender.list_boundless_models().await.expect("listed");
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        assert!(rt.sender_client.lock().await.is_none());
+
+        // Tor off: the helper on this PC, never the Sealed VM's sender.
+        let helper = Arc::new(SenderSidecarClient::connect_tcp(addr).unwrap());
+        *rt.sender_client.lock().await = Some(Arc::clone(&helper));
+        rt.door_state.update_config(|cfg| cfg.firewall_snapshot.token_tor = false);
+        let sender = rt.ensure_sender_client().await.expect("the helper");
+        assert!(Arc::ptr_eq(&sender, &helper));
+        sender.list_boundless_models().await.expect("listed");
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+
+        // Arc and bridges between chains: the helper, with Tor on too, as on the Mac.
+        rt.door_state.update_config(|cfg| cfg.firewall_snapshot.token_tor = true);
+        let arc = rt.helper_sender().await.expect("the helper");
+        assert!(Arc::ptr_eq(&arc, &helper));
     }
 
     #[test]

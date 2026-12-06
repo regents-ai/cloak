@@ -147,13 +147,12 @@ fn main() -> std::process::ExitCode {
 
     let mut args = std::env::args().skip(1);
     let mut bind_port: u16 = 0;
-    let mut socks_addr: Option<SocketAddr> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tcp" => {
                 let Some(raw) = args.next() else {
-                    eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port> [--socks 127.0.0.1:<port>]");
+                    eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
                     return std::process::ExitCode::from(2);
                 };
                 let Ok(addr) = raw.parse::<SocketAddr>() else {
@@ -166,23 +165,8 @@ fn main() -> std::process::ExitCode {
                 }
                 bind_port = addr.port();
             }
-            "--socks" => {
-                let Some(raw) = args.next() else {
-                    eprintln!("cloak-sender: missing --socks address");
-                    return std::process::ExitCode::from(2);
-                };
-                let Ok(addr) = raw.parse::<SocketAddr>() else {
-                    eprintln!("cloak-sender: invalid --socks address '{raw}'");
-                    return std::process::ExitCode::from(2);
-                };
-                if !addr.ip().is_loopback() {
-                    eprintln!("cloak-sender: refusing non-loopback --socks address '{raw}'");
-                    return std::process::ExitCode::from(2);
-                }
-                socks_addr = Some(addr);
-            }
             _ => {
-                eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port> [--socks 127.0.0.1:<port>]");
+                eprintln!("usage: cloak-sender --tcp 127.0.0.1:<port>");
                 return std::process::ExitCode::from(2);
             }
         }
@@ -222,9 +206,7 @@ fn main() -> std::process::ExitCode {
             .build()
             .expect("runtime"),
     );
-    let mut net = cloak_sender::Network::direct();
-    net.tor = socks_addr;
-    let network = Arc::new(net);
+    let network = Arc::new(cloak_sender::Network::direct());
 
     println!("ready 127.0.0.1:{bound_port}");
     let _ = std::io::stdout().flush();

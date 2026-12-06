@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, with **Tor for Boundless & Venice** on, Boundless chats, paying Venice from your wallet, and your Boundless and Venice wallets now go out through the Sealed VM, as on the Mac, and Chat starts Cloak first when it isn't running; with it off they go straight from this PC and never use Tor. The Arc wallet and bridges between chains now always go straight from this PC, as on the Mac.
 - On Windows, you can now attach an audio recording or a video to a Local AI chat, as on the Mac: Windows writes down what is said, with the time of each line, on your PC, and the local model uses that transcript. Windows understands English only, and nothing is sent anywhere. **Send** now waits until every attached file has been read, so a message can't go without one.
 - On Windows, Cloak can now download the model that rewords your messages and reword a message with it on your PC, the groundwork for rewording before a cloud send as the Mac does. Chat doesn't use it yet, and it has not been tried on a Windows PC.
 - On Windows, Chat now reads the words in scanned PDF pages and in attached photos on your PC, as the Mac does, so a local model can use them; a model that can't see photos gets the words in a photo instead of being blocked, and nothing is sent anywhere.

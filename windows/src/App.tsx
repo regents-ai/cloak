@@ -284,6 +284,10 @@ function MainShell() {
     try {
       const next = await cloakIpc.updateFirewallRule(patch);
       setState(next);
+      // Boundless is ready by a different test with the Tor switch on or off.
+      if (patch.tokenTor !== undefined) {
+        cloakIpc.getProviderCredentialsStatus().then(setCredentialsStatus, () => {});
+      }
     } catch (err) {
       announce(String(err));
     }
@@ -405,6 +409,19 @@ function MainShell() {
       setPhase3Status(refreshed);
       const stop = part === "tor" ? refreshed.torStop : refreshed.vmStop;
       announce(stop ? stop.title : String(err));
+    }
+  };
+
+  /** Chat's start before a send over Tor (the Mac's `Chat.startThen`): starts Tor, then the Sealed VM. */
+  const handleStartCloak = async () => {
+    try {
+      let status = await cloakIpc.getPhase3RuntimeStatus();
+      if (status.torState !== "running") status = await cloakIpc.startTorDaemon();
+      if (status.vmState !== "running") status = await cloakIpc.startZkapiVm();
+      setPhase3Status(status);
+    } catch (err) {
+      setPhase3Status(await cloakIpc.getPhase3RuntimeStatus());
+      throw err;
     }
   };
 
@@ -689,6 +706,7 @@ function MainShell() {
             onOpenLocalModels={() => setSection("local")}
             onOpenPrivateCloud={() => setSection("cloud")}
             onStartAgain={handleStartAgain}
+            onStartCloak={handleStartCloak}
             onAnnounce={announce}
             openRequest={chatRequest}
             onOpenRequestHandled={() => setChatRequest(null)}

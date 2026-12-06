@@ -1509,10 +1509,10 @@ export function PrivateCloudView({
         status={
           creds?.senderSidecarAvailable ? (
             <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>
-              Helper ready
+              Ready
             </StatusPill>
           ) : (
-            <StatusPill tone="neutral">Helper not installed</StatusPill>
+            <StatusPill tone="neutral">Unavailable</StatusPill>
           )
         }
         advancedOpen={Boolean(openAdvanced.boundless)}

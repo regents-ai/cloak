@@ -2479,8 +2479,8 @@ class BrowserMockBackend {
       if (!this.vaultWallets.some((w) => w.kind === "tempo")) {
         throw new Error("Boundless lists its models once a Tempo wallet is set up in Funds.");
       }
-      if (fw.tokenTor && !torRunning) {
-        throw new Error("Boundless lists its models once Tor is running.");
+      if (fw.tokenTor && this.phase3Status.vmState !== "running") {
+        throw new Error("Start Cloak to load the Boundless models.");
       }
     }
     if (route === "zkapi" && !this.phase3Status.zkapiReady) {
