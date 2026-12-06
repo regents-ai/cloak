@@ -66,6 +66,26 @@ function characters(text: string, limit: number): string[] {
   return kept;
 }
 
+/**
+ * The cloud the Quick Bar offers, as the Mac's `readyQuickBarCloudProvider`
+ * (`RegentsCloakApp.swift:273`): NEAR AI, the only cloud the Quick Bar asks here,
+ * while Allowed connections lets NEAR through, its key is saved and, with NEAR's
+ * Tor switch on, Cloak's Tor is running (`NearMode.swift:184` `sendBlock`); null
+ * while none can answer at once.
+ */
+async function readyCloudProvider(): Promise<string | null> {
+  const [snapshot, credentials, runtime] = await Promise.all([
+    cloakIpc.getAppState(),
+    cloakIpc.getProviderCredentialsStatus(),
+    cloakIpc.getPhase3RuntimeStatus(),
+  ]);
+  const nearReady =
+    routeAllowedInProfile("near", snapshot.securityProfile) &&
+    credentials.hasNearKey &&
+    (!snapshot.firewallSnapshot.nearTor || runtime.torState === "running");
+  return nearReady ? "NEAR AI" : null;
+}
+
 /** The question as sent: the typed text, with the attached clipboard in a code block under it (`QuickPrompt.swift:307`). */
 function composedPrompt(draft: string, clipboard: string | null): string {
   const typed = draft.trim();
@@ -121,6 +141,8 @@ function Chip({
 export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [route, setRoute] = useState<DoorRoute>("local");
+  /** The cloud offered beside Local, or null while none is ready (`QuickPrompt.swift:751`). */
+  const [cloudProvider, setCloudProvider] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [reply, setReply] = useState<ChatTurnResponse | null>(null);
@@ -190,6 +212,25 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
 
   const onHidden = useEffectEvent(clear);
 
+  /**
+   * Reads which cloud can answer now and offers it; with none ready the bar answers
+   * on this PC, as the Mac's does on the Mac (`QuickPrompt.swift:183`).
+   */
+  const readCloud = async (): Promise<string | null> => {
+    const provider = await readyCloudProvider();
+    setCloudProvider(provider);
+    if (provider === null) setRoute("local");
+    return provider;
+  };
+
+  /** Local or the cloud, read again first: a cloud no longer ready leaves the bar on Local (`QuickPrompt.swift:277`). */
+  const selectRoute = async (picked: DoorRoute) => {
+    const provider = await readCloud();
+    if (picked === "near" && provider === null) return;
+    setRoute(picked);
+    setError(null);
+  };
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let unlistenHidden: (() => void) | undefined;
@@ -210,13 +251,13 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     };
   }, []);
 
-  // Each time the Quick Bar comes forward it looks at the clipboard and the
-  // approved folders, as the Mac does when it opens (`QuickPrompt.swift:178`,
-  // `:196`). The stand-in mounts the bar each time it opens; the app's window
-  // stays loaded and is focused when shown.
+  // Each time the Quick Bar comes forward it looks at the clipboard, the
+  // approved folders and which cloud is ready, as the Mac does when it opens
+  // (`QuickPrompt.swift:176`, `:178`, `:196`). The stand-in mounts the bar each
+  // time it opens; the app's window stays loaded and is focused when shown.
   useEffect(() => {
     const present = () => {
-      void Promise.all([cloakIpc.readClipboardText(), cloakIpc.listRagFolders()])
+      void Promise.all([cloakIpc.readClipboardText(), cloakIpc.listRagFolders(), readCloud()])
         .then(([text, folders]) => {
           setClipboardAvailable((text?.trim() ?? "") !== "");
           setFolderCount(folders.length);
@@ -234,12 +275,6 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     return () => void listening.then((stop) => stop());
   }, []);
 
-  useEffect(() => {
-    if (state && !routeAllowedInProfile(route, state.securityProfile)) {
-      setRoute("local");
-    }
-  }, [state, route]);
-
   // The question as it will be sent, attached clipboard included.
   const prompt = composedPrompt(input, attached?.text ?? null);
 
@@ -255,8 +290,6 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     }, 80);
     return () => window.clearTimeout(timer);
   }, [prompt, state?.firewallSnapshot.maskEntities]);
-
-  const cloudAllowed = state ? routeAllowedInProfile("near", state.securityProfile) : false;
 
   /** Takes the clipboard's text into the question (`QuickPrompt.swift:233`); the text, or null when there is none. */
   const attachClipboard = async (): Promise<string | null> => {
@@ -300,22 +333,28 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     setNotice(`Scrubbed ${secretCount} secret${secretCount === 1 ? "" : "s"} on clipboard locally.`);
   };
 
-  /** Asks the typed text with the clipboard text attached, if any (`QuickPrompt.swift:318`). */
+  /**
+   * Asks the typed text with the clipboard text attached, if any (`QuickPrompt.swift:318`).
+   * The cloud goes only while it is still ready; otherwise this PC answers (`:331`).
+   */
   const ask = async (draft: string, clipboard: string | null) => {
     cancelDictation();
     const question = composedPrompt(draft, clipboard);
     if (!question || turn !== null || !state) return;
     const id = crypto.randomUUID();
-    const model = route === "local" ? state.defaultModel : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
     const current = () => currentTurn.current === id;
     currentTurn.current = id;
-    setTurn({ id, model });
     setReply(null);
     setAnswer("");
     setError(null);
     setNotice(null);
     try {
-      if (route === "local") {
+      const provider = await readCloud();
+      if (!current()) return;
+      const sendRoute: DoorRoute = route === "near" && provider !== null ? "near" : "local";
+      const model = sendRoute === "local" ? state.defaultModel : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
+      setTurn({ id, model });
+      if (sendRoute === "local") {
         await startAnswerModel();
         if (!current()) return;
       }
@@ -323,7 +362,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
         {
           turnId: id,
           chatId: crypto.randomUUID(),
-          route,
+          route: sendRoute,
           model,
           prompt: question,
           wording: { kind: "asWritten" },
@@ -432,52 +471,50 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* Local / Private Cloud Toggle */}
-          <div
-            role="group"
-            aria-label="Quick Bar route"
-            className="inline-flex rounded-[6px] p-0.5"
-            style={{
-              background: "var(--bg-card)",
-              border: "1px solid var(--border-hairline)",
-            }}
-          >
-            <button
-              type="button"
-              aria-pressed={route === "local"}
-              onClick={() => setRoute("local")}
-              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
-              style={
-                route === "local"
-                  ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
-                  : { color: "var(--text-secondary)" }
-              }
+        {/* A fixed height, so offering a cloud or not never changes the bar's height. */}
+        <div className="flex h-9 items-center gap-1.5">
+          {/* Local and the ready cloud, shown only while one is ready (`QuickPrompt.swift:751`). */}
+          {cloudProvider !== null && (
+            <div
+              role="group"
+              aria-label="Quick Bar route"
+              title="Switch between 100% offline local answers and Private Cloud (with local secret scrubbing)."
+              className="inline-flex rounded-[6px] p-0.5"
+              style={{
+                background: "var(--bg-card)",
+                border: "1px solid var(--border-hairline)",
+              }}
             >
-              <Laptop aria-hidden="true" className="h-3 w-3" />
-              Local
-            </button>
-            <button
-              type="button"
-              disabled={!cloudAllowed}
-              aria-pressed={route === "near"}
-              onClick={() => cloudAllowed && setRoute("near")}
-              title={
-                cloudAllowed
-                  ? "Send scrubbed prompt to NEAR TEE"
-                  : "Blocked by current Security Profile"
-              }
-              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              style={
-                route === "near"
-                  ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
-                  : { color: "var(--text-secondary)" }
-              }
-            >
-              <Cloud aria-hidden="true" className="h-3 w-3" />
-              Cloud
-            </button>
-          </div>
+              <button
+                type="button"
+                aria-pressed={route === "local"}
+                onClick={() => void selectRoute("local").catch((err) => setError(String(err)))}
+                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                style={
+                  route === "local"
+                    ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                    : { color: "var(--text-secondary)" }
+                }
+              >
+                <Laptop aria-hidden="true" className="h-3 w-3" />
+                Local
+              </button>
+              <button
+                type="button"
+                aria-pressed={route === "near"}
+                onClick={() => void selectRoute("near").catch((err) => setError(String(err)))}
+                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                style={
+                  route === "near"
+                    ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                    : { color: "var(--text-secondary)" }
+                }
+              >
+                <Cloud aria-hidden="true" className="h-3 w-3" />
+                {cloudProvider}
+              </button>
+            </div>
+          )}
 
           <button
             type="button"

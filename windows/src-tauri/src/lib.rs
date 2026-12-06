@@ -3727,9 +3727,25 @@ async fn answer_chat_turn(
                 g.push(citations_chip(cites.len()));
             }
 
-            match (near_key, near_client().await) {
-                (Some(key), Ok(client)) => {
-                    let client = client.with_tor_socks_override(managed_tor_socks);
+            match (
+                near_key,
+                near_turn_tor(fw.near_tor, managed_tor_socks),
+                near_client().await,
+            ) {
+                (None, _, _) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    NEAR_KEY_WORDS.to_string(),
+                    g,
+                    "No NEAR key".to_string(),
+                ),
+                (Some(_), Err(words), _) => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    words.to_string(),
+                    g,
+                    "Tor isn't running".to_string(),
+                ),
+                (Some(key), Ok(tor), Ok(client)) => {
+                    let client = client.with_tor_socks_override(tor);
                     let asked = unless_stopped(&stopped, async {
                         announce_sending();
                         client
@@ -3813,13 +3829,7 @@ async fn answer_chat_turn(
                         }
                     }
                 }
-                (None, _) => CloudReply::failed(
-                    ChatTurnFailure::NotSent,
-                    NEAR_KEY_WORDS.to_string(),
-                    g,
-                    "No NEAR key".to_string(),
-                ),
-                (Some(_), Err(err)) => {
+                (Some(_), Ok(_), Err(err)) => {
                     note_failure("near", &err);
                     runtime.trust_state.check_stopped(&requested_model, err.code);
                     CloudReply::failed(
@@ -4403,6 +4413,25 @@ impl CloudReply {
 
 /// The chip under a reply that never left this PC.
 const STAYED_LOCAL: &str = "Stayed on this PC";
+
+/// Said when a NEAR turn would go through Tor while Cloak's Tor isn't running
+/// (`RegentsCloakApp.swift:379`).
+const NEAR_TOR_WORDS: &str = "Start Cloak to route NEAR AI through Tor.";
+
+/// The Tor a NEAR chat turn goes through, as the Mac's `NearMode.route`
+/// (`NearMode.swift:147`): none with NEAR's Tor switch off, else Cloak's own,
+/// never another Tor found on this PC. While the switch is on and Cloak's Tor
+/// isn't running, the turn sends nothing and says why.
+fn near_turn_tor(
+    near_tor: bool,
+    cloak_tor: Option<SocketAddr>,
+) -> Result<Option<SocketAddr>, &'static str> {
+    match (near_tor, cloak_tor) {
+        (false, _) => Ok(None),
+        (true, Some(tor)) => Ok(Some(tor)),
+        (true, None) => Err(NEAR_TOR_WORDS),
+    }
+}
 
 /// The chip under a cloud reply for how it travelled.
 fn transport_chip(via_tor: bool) -> String {
@@ -7745,6 +7774,17 @@ mod tests {
             reopened.snapshot().local_server_url.as_deref(),
             Some("http://127.0.0.1:11434")
         );
+    }
+
+    /// A NEAR turn with NEAR's Tor switch on goes only through Cloak's own Tor,
+    /// and while it isn't running nothing is sent.
+    #[test]
+    fn a_near_turn_over_tor_goes_only_through_cloaks_own_tor() {
+        let cloak_tor: SocketAddr = "127.0.0.1:19050".parse().expect("an address");
+        assert!(near_turn_tor(true, None).is_err());
+        assert_eq!(near_turn_tor(true, Some(cloak_tor)), Ok(Some(cloak_tor)));
+        assert_eq!(near_turn_tor(false, None), Ok(None));
+        assert_eq!(near_turn_tor(false, Some(cloak_tor)), Ok(None));
     }
 
     /// "Route through Tor" picks the sender for Chat's Venice, Boundless and
