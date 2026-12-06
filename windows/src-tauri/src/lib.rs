@@ -1,5 +1,6 @@
 mod chat_history;
 mod clipboard_guard;
+mod control;
 mod cover_traffic;
 mod diagnostics;
 mod funds;
@@ -5898,6 +5899,8 @@ pub fn run() {
             );
             // Start cover traffic on the PC (runs only while Tor is up and its switch is on).
             cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
+            // Answer `cloak` on the command line (plan row 120).
+            control::start(app.handle(), Arc::clone(&runtime));
 
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
             let rt_bg = Arc::clone(&runtime);
