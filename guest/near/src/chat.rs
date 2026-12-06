@@ -16,12 +16,15 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::e2ee::{ReplyKey, SealKey, CHAT_PATH};
-use crate::fetch::{connect, families, mozilla, request, TlsSession, NEAR};
+use crate::fetch::{
+    connect, families, fetch_ita_tokens_with_policy, fetch_report_with_policy, mozilla, request,
+    TlsSession, NEAR,
+};
 use crate::gpu::keys_cover;
 use crate::signature::{fetch_and_verify_signature, SignatureError, SignatureOutcome};
 use crate::{
-    fetch_collateral, fetch_ita_keys, fetch_ita_tokens, fetch_report, verify_gpu, verify_intel,
-    Collateral, FetchError, Pins, Proof, Refusal, Route, Routes,
+    fetch_collateral, fetch_ita_keys, verify_gpu, verify_intel, Collateral, FetchError, Pins,
+    Proof, Refusal, Route, Routes,
 };
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -393,7 +396,15 @@ fn prove_with_policy(
     kept: &mut Kept,
     require_pq: bool,
 ) -> Result<Passed, Stop> {
-    let fetched = fetch_report(&routes.near, model).map_err(Stop::Fetch)?;
+    let fetched = fetch_report_with_policy(&routes.near, model, &mozilla(), require_pq)
+        .map_err(|err| {
+            if require_pq && matches!(&err, FetchError::Connect(msg) if msg.contains("post-quantum"))
+            {
+                Stop::Connect(err)
+            } else {
+                Stop::Fetch(err)
+            }
+        })?;
     if require_pq && !fetched.tls.is_hybrid_pqc() {
         return Err(Stop::Connect(FetchError::Connect(format!(
             "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
@@ -412,7 +423,20 @@ fn prove_with_policy(
         now,
     )
     .map_err(Stop::Refused)?;
-    let tokens = fetch_ita_tokens(&routes.near, model, &fetched.nonce).map_err(Stop::Fetch)?;
+    let tokens = fetch_ita_tokens_with_policy(
+        &routes.near,
+        model,
+        &fetched.nonce,
+        &mozilla(),
+        require_pq,
+    )
+    .map_err(|err| {
+        if require_pq && matches!(&err, FetchError::Connect(msg) if msg.contains("post-quantum")) {
+            Stop::Connect(err)
+        } else {
+            Stop::Fetch(err)
+        }
+    })?;
     // Intel dates its tokens by its own clock, so they are checked at a time
     // read after they came.
     let now = seconds()?;

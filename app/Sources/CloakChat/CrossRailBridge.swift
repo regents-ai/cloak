@@ -393,18 +393,117 @@ public struct CrossRailBridgeJournal: Sendable {
         self.file = file
     }
 
-    public func load() -> [Record] {
-        guard let data = try? Data(contentsOf: file),
-            let decoded = try? JSONDecoder().decode([Record].self, from: data)
-        else { return [] }
-        return decoded
+    /// Loads the persisted cross-rail bridge journal, quarantining unreadable/corrupt
+    /// JSON bytes into a `0o600` sibling `.corrupt-*` file without clobbering the
+    /// original file on disk.
+    public func loadChecked() -> (records: [Record], corruption: CorruptLedgerState?) {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            return ([], nil)
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: file)
+        } catch {
+            return (
+                [],
+                CorruptLedgerState(
+                    quarantinedFile: nil,
+                    detectedAt: .now,
+                    reason: "unreadable cross-rail bridge journal: \(error.localizedDescription)")
+            )
+        }
+        if let decoded = try? JSONDecoder().decode([Record].self, from: data) {
+            return (decoded, nil)
+        }
+        let backupURL = Self.ensureQuarantinedCorruptBytes(data, beside: file)
+        return (
+            [],
+            CorruptLedgerState(
+                quarantinedFile: backupURL,
+                detectedAt: .now,
+                reason: "corrupt JSON cross-rail bridge journal (\(data.count) bytes)")
+        )
     }
 
+    public func load() -> [Record] {
+        loadChecked().records
+    }
+
+    /// Persists `records` atomically at `0o600`. Refuses to overwrite an unreadable
+    /// or corrupt journal on disk until explicit recovery via `acknowledgeAndResetCorruptJournal()`.
     public func save(_ records: [Record]) {
+        if FileManager.default.fileExists(atPath: file.path) {
+            guard let existing = try? Data(contentsOf: file),
+                (try? JSONDecoder().decode([Record].self, from: existing)) != nil
+            else {
+                if let corruptBytes = try? Data(contentsOf: file) {
+                    _ = Self.ensureQuarantinedCorruptBytes(corruptBytes, beside: file)
+                }
+                return
+            }
+        }
         let bounded = Array(records.prefix(15))
         try? Places.makeOwnerOnly(file.deletingLastPathComponent())
         guard let data = try? JSONEncoder().encode(bounded) else { return }
         try? Places.writeOwnerOnlyAtomically(data, to: file)
+    }
+
+    /// Explicit recovery path after a corrupt journal has been quarantined.
+    @discardableResult
+    public func acknowledgeAndResetCorruptJournal() -> URL? {
+        var backupURL: URL?
+        if let corruptBytes = try? Data(contentsOf: file),
+            (try? JSONDecoder().decode([Record].self, from: corruptBytes)) == nil
+        {
+            backupURL = Self.ensureQuarantinedCorruptBytes(corruptBytes, beside: file)
+        } else {
+            backupURL = Self.existingQuarantineFile(beside: file)
+        }
+        try? Places.makeOwnerOnly(file.deletingLastPathComponent())
+        if let data = try? JSONEncoder().encode([Record]()) {
+            try? Places.writeOwnerOnlyAtomically(data, to: file)
+        }
+        return backupURL
+    }
+
+    private static func existingQuarantineFile(beside file: URL, matching data: Data? = nil) -> URL? {
+        let dir = file.deletingLastPathComponent()
+        let stem = file.deletingPathExtension().lastPathComponent
+        let prefix = "\(stem).corrupt-"
+        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        for item in items.sorted(by: { $0.lastPathComponent > $1.lastPathComponent })
+            where item.lastPathComponent.hasPrefix(prefix)
+        {
+            if let data {
+                if (try? Data(contentsOf: item)) == data { return item }
+            } else {
+                return item
+            }
+        }
+        return nil
+    }
+
+    private static func ensureQuarantinedCorruptBytes(_ data: Data, beside file: URL) -> URL? {
+        if let existing = existingQuarantineFile(beside: file, matching: data) {
+            return existing
+        }
+        let dir = file.deletingLastPathComponent()
+        try? Places.makeOwnerOnly(dir)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate, .withTime, .withDashSeparatorInDate]
+        let stamp = formatter.string(from: .now).replacingOccurrences(of: ":", with: "-")
+        let stem = file.deletingPathExtension().lastPathComponent
+        let ext = file.pathExtension.isEmpty ? "json" : file.pathExtension
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let backupURL = dir.appending(path: "\(stem).corrupt-\(stamp)-\(suffix).\(ext)")
+        do {
+            try Places.writeOwnerOnlyAtomically(data, to: backupURL)
+            return backupURL
+        } catch {
+            return nil
+        }
     }
 }
 

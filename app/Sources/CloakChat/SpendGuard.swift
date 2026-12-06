@@ -121,6 +121,7 @@ public enum SpendRejection: Error, Equatable, Sendable {
     case exceedsMonthlyLimit(requested: UInt64, remaining: UInt64, limit: UInt64)
     case duplicateInFlight(idempotencyKey: String)
     case ledgerCorrupted(quarantinedPath: String?, reason: String)
+    case clockRollback(observed: Date, highWaterMark: Date)
 
     public var message: String {
         switch self {
@@ -145,6 +146,8 @@ public enum SpendRejection: Error, Equatable, Sendable {
         case .ledgerCorrupted(let quarantinedPath, let reason):
             let backupNote = quarantinedPath.map { " Unreadable ledger preserved at \($0)." } ?? ""
             return "Blocked by Cloak Spend Guardrails: spending ledger could not be verified (\(reason)).\(backupNote) Recover and reset Spend Guardrails in Connected Apps before resuming paid sends."
+        case .clockRollback:
+            return "Blocked by Cloak Spend Guardrails: system clock moved backward before the ledger's last recorded timestamp. Restore accurate system time before resuming paid sends."
         }
     }
 }
@@ -317,6 +320,7 @@ public actor SpendLedger {
         var dailyCommittedByAppMicroUSD: [String: UInt64]?
         var monthlyCommittedMicroUSD: [String: UInt64]?
         var monthlyCommittedByAppMicroUSD: [String: UInt64]?
+        var highWaterTimestamp: Date?
     }
 
     private var receipts: [SpendReceipt] = []
@@ -334,10 +338,15 @@ public actor SpendLedger {
     /// Non-nil when an existing ledger file failed to read or decode. Blocks new spends
     /// and prevents `persist()` from overwriting the unreadable file until explicit recovery.
     private var corruptState: CorruptLedgerState?
+    /// Persisted monotonic high-water timestamp so system clock rollbacks can never
+    /// reset daily/monthly spend caps or evict tracked day buckets.
+    private var highWaterTimestamp: Date?
     private let file: URL?
     private let maxStoredReceipts: Int
     private static let maxTrackedDays = 14
     private static let maxTrackedMonths = 12
+    /// Maximum benign backward NTP skew permitted within the same calendar day.
+    private static let allowedClockSkewSeconds: TimeInterval = 300
 
     public init(file: URL? = nil, maxStoredReceipts: Int = 200) {
         self.file = file
@@ -358,18 +367,21 @@ public actor SpendLedger {
             let loadedDailyByApp: [String: UInt64]?
             let loadedMonthly: [String: UInt64]?
             let loadedMonthlyByApp: [String: UInt64]?
+            let loadedHighWater: Date?
             if let ledger = try? JSONDecoder().decode(PersistedLedger.self, from: data) {
                 loadedReceipts = ledger.receipts
                 loadedDaily = ledger.dailyCommittedMicroUSD
                 loadedDailyByApp = ledger.dailyCommittedByAppMicroUSD
                 loadedMonthly = ledger.monthlyCommittedMicroUSD
                 loadedMonthlyByApp = ledger.monthlyCommittedByAppMicroUSD
+                loadedHighWater = ledger.highWaterTimestamp
             } else if let legacy = try? JSONDecoder().decode([SpendReceipt].self, from: data) {
                 loadedReceipts = legacy
                 loadedDaily = nil
                 loadedDailyByApp = nil
                 loadedMonthly = nil
                 loadedMonthlyByApp = nil
+                loadedHighWater = nil
             } else {
                 // Fail closed: preserve the unreadable bytes in an owner-only quarantine
                 // copy and refuse spending until the user explicitly recovers.
@@ -478,6 +490,26 @@ public actor SpendLedger {
                 }
                 self.monthlyCommittedByAppMicroUSD = rebuiltMonthlyByApp
             }
+            // Reconstruct monotonic high-water timestamp from persisted high-water mark,
+            // existing receipts, and latest tracked day key so older ledgers upgrade safely.
+            var inferredHighWater = loadedHighWater
+            for receipt in self.receipts {
+                if let current = inferredHighWater {
+                    if receipt.timestamp > current { inferredHighWater = receipt.timestamp }
+                } else {
+                    inferredHighWater = receipt.timestamp
+                }
+            }
+            if let latestDay = self.dailyCommittedMicroUSD.keys.max(),
+                let dayStart = Self.dateFromDayKey(latestDay)
+            {
+                if let current = inferredHighWater {
+                    if dayStart > current { inferredHighWater = dayStart }
+                } else {
+                    inferredHighWater = dayStart
+                }
+            }
+            self.highWaterTimestamp = inferredHighWater
         }
     }
 
@@ -518,7 +550,18 @@ public actor SpendLedger {
                     quarantinedPath: corrupt.quarantinedFile?.lastPathComponent,
                     reason: corrupt.reason))
             }
+            if let hwm = highWaterTimestamp {
+                let rollbackSeconds = hwm.timeIntervalSince(now)
+                let dayRegressed = Self.dayKey(for: now) < Self.dayKey(for: hwm)
+                let monthRegressed = Self.monthKey(for: now) < Self.monthKey(for: hwm)
+                if rollbackSeconds > Self.allowedClockSkewSeconds || dayRegressed || monthRegressed {
+                    return .rejected(.clockRollback(observed: now, highWaterMark: hwm))
+                }
+            }
         }
+        // Within benign same-day NTP skew (<= allowedClockSkewSeconds), evaluate spend
+        // against the monotonic effective timestamp so caps never undercount.
+        let effectiveNow = if let hwm = highWaterTimestamp, now < hwm { hwm } else { now }
 
         // 3. Enforce global deterministic spending policy when enabled.
         if policy.enabled {
@@ -537,7 +580,7 @@ public actor SpendLedger {
             guard quote.maxMicroUSD <= policy.perCallLimitMicroUSD else {
                 return .rejected(.exceedsPerCallLimit(requested: quote.maxMicroUSD, limit: policy.perCallLimitMicroUSD))
             }
-            let (spent, reserved) = totalsToday(at: now)
+            let (spent, reserved) = totalsToday(at: effectiveNow)
             let committed = spent.saturatingAdd(reserved)
             let remaining = policy.dailyLimitMicroUSD > committed ? (policy.dailyLimitMicroUSD - committed) : 0
             guard quote.maxMicroUSD <= remaining else {
@@ -547,7 +590,7 @@ public actor SpendLedger {
                     limit: policy.dailyLimitMicroUSD))
             }
             if let monthlyLimit = policy.monthlyLimitMicroUSD {
-                let (mSpent, mReserved) = totalsThisMonth(at: now)
+                let (mSpent, mReserved) = totalsThisMonth(at: effectiveNow)
                 let mCommitted = mSpent.saturatingAdd(mReserved)
                 let mRemaining = monthlyLimit > mCommitted ? (monthlyLimit - mCommitted) : 0
                 guard quote.maxMicroUSD <= mRemaining else {
@@ -564,7 +607,7 @@ public actor SpendLedger {
             if let appPerCall = appPerCallLimitMicroUSD, quote.maxMicroUSD > appPerCall {
                 return .rejected(.exceedsPerCallLimit(requested: quote.maxMicroUSD, limit: appPerCall))
             }
-            let summary = totals(for: appID, at: now)
+            let summary = totals(for: appID, at: effectiveNow)
             if let appDaily = appDailyLimitMicroUSD {
                 let remaining = summary.remainingTodayMicroUSD(limit: appDaily)
                 guard quote.maxMicroUSD <= remaining else {
@@ -590,7 +633,7 @@ public actor SpendLedger {
             id: UUID(),
             idempotencyKey: quote.idempotencyKey,
             appID: quote.appID,
-            timestamp: now,
+            timestamp: effectiveNow,
             service: quote.service,
             provider: quote.provider,
             recipient: quote.recipient,
@@ -604,6 +647,11 @@ public actor SpendLedger {
             status: .reserved,
             leavesThisMac: quote.leavesThisMac
         )
+        if let currentHWM = highWaterTimestamp {
+            if effectiveNow > currentHWM { highWaterTimestamp = effectiveNow }
+        } else {
+            highWaterTimestamp = effectiveNow
+        }
         receipts.insert(receipt, at: 0)
         trimStoredReceipts()
         persist()
@@ -689,6 +737,7 @@ public actor SpendLedger {
         dailyCommittedByAppMicroUSD = [:]
         monthlyCommittedMicroUSD = [:]
         monthlyCommittedByAppMicroUSD = [:]
+        highWaterTimestamp = now
         if carryForwardSpentTodayMicroUSD > 0 {
             recordDailySpend(carryForwardSpentTodayMicroUSD, on: now, appID: nil)
         }
@@ -833,6 +882,16 @@ public actor SpendLedger {
         return String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
     }
 
+    private static func dateFromDayKey(_ key: String) -> Date? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 3,
+            let year = Int(parts[0]),
+            let month = Int(parts[1]),
+            let day = Int(parts[2])
+        else { return nil }
+        return Calendar.current.date(from: DateComponents(year: year, month: month, day: day))
+    }
+
     private static func monthKey(for date: Date) -> String {
         let comps = Calendar.current.dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", comps.year ?? 0, comps.month ?? 0)
@@ -855,7 +914,8 @@ public actor SpendLedger {
             dailyCommittedMicroUSD: dailyCommittedMicroUSD,
             dailyCommittedByAppMicroUSD: dailyCommittedByAppMicroUSD,
             monthlyCommittedMicroUSD: monthlyCommittedMicroUSD,
-            monthlyCommittedByAppMicroUSD: monthlyCommittedByAppMicroUSD)
+            monthlyCommittedByAppMicroUSD: monthlyCommittedByAppMicroUSD,
+            highWaterTimestamp: highWaterTimestamp)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? Places.writeOwnerOnlyAtomically(data, to: file)
     }

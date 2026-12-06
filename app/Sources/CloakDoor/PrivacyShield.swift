@@ -125,11 +125,13 @@ public struct RedactionMap: Sendable {
     ) throws(NeuralDetectionError) -> (masked: String, replacements: Int) {
         guard !text.isEmpty else { return (text, 0) }
         var working = self
-        // Reserve any pre-existing literal `[KIND_N]` tokens in `text` so newly minted
+        let normalizedInput = PrivacyShield.stripInvisibleSmugglingChars(text)
+        let hadSmugglingChars = normalizedInput != text
+        // Reserve any pre-existing literal `[KIND_N]` tokens in `normalizedInput` so newly minted
         // aliases NEVER collide with or corrupt user-authored bracket literals on restore.
-        working.reserveExistingAliases(in: text)
+        working.reserveExistingAliases(in: normalizedInput)
 
-        var current = text
+        var current = normalizedInput
         var total = 0
 
         // 1. Structured developer & crypto patterns first (with fast UTF-8 anchor pre-checks
@@ -215,6 +217,10 @@ public struct RedactionMap: Sendable {
         }
 
         self = working
+        // Preserve untouched emoji ZWJ/VS16 sequences when stripping revealed zero entities.
+        if total == 0 && hadSmugglingChars {
+            return (text, 0)
+        }
         return (current, total)
     }
 
@@ -1011,19 +1017,45 @@ public enum PrivacyShield {
         "password", "mnemonic",
     ]
 
-    /// Strips invisible zero-width Unicode format characters (`U+200B`, `U+200C`, `U+200D`,
-    /// `U+2060`, `U+FEFF`) used to split secret signatures. Zero allocation on normal text.
-    private static func stripInvisibleSmugglingChars(_ text: String) -> String {
-        guard RedactionMap.utf8ContainsByte(text, 0xE2) || RedactionMap.utf8ContainsByte(text, 0xEF) else {
+    /// True for invisible format/bidi/tag/variation-selector Unicode scalars commonly used to
+    /// split secret signatures or entity patterns while rendering invisibly to humans.
+    @inline(__always)
+    private static func isInvisibleSmugglingScalar(_ s: UnicodeScalar) -> Bool {
+        let v = s.value
+        switch v {
+        case 0x00AD, // Soft Hyphen
+             0x034F, // Combining Grapheme Joiner
+             0x061C, // Arabic Letter Mark
+             0x180E, // Mongolian Vowel Separator
+             0x200B...0x200F, // ZWSP, ZWNJ, ZWJ, LRM, RLM
+             0x202A...0x202E, // Bidi embedding/override controls (LRE..RLO)
+             0x2060...0x206F, // Word Joiner, invisible operators, Bidi isolates (LRI..PDI)
+             0xFE00...0xFE0F, // Variation Selectors 1..16
+             0xFEFF,          // BOM / ZWNBSP
+             0xE0000...0xE007F, // Unicode Tags block
+             0xE0100...0xE01EF: // Variation Selectors Supplement
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Strips invisible Unicode format, bidi control, tag, and variation-selector scalars used
+    /// to split secret signatures or entity patterns. Zero allocation on ASCII and normal text.
+    static func stripInvisibleSmugglingChars(_ text: String) -> String {
+        // Fast ASCII rejection: every smuggling scalar starts with a UTF-8 lead byte >= 0xC2.
+        var hasNonASCII = false
+        for byte in text.utf8 where byte >= 0xC2 {
+            hasNonASCII = true
+            break
+        }
+        guard hasNonASCII else { return text }
+        guard text.unicodeScalars.contains(where: isInvisibleSmugglingScalar) else {
             return text
         }
-        let hasInvisible = text.unicodeScalars.contains { s in
-            s == "\u{200B}" || s == "\u{200C}" || s == "\u{200D}" || s == "\u{2060}" || s == "\u{FEFF}"
-        }
-        guard hasInvisible else { return text }
         var cleaned = String.UnicodeScalarView()
         cleaned.reserveCapacity(text.unicodeScalars.count)
-        for s in text.unicodeScalars where s != "\u{200B}" && s != "\u{200C}" && s != "\u{200D}" && s != "\u{2060}" && s != "\u{FEFF}" {
+        for s in text.unicodeScalars where !isInvisibleSmugglingScalar(s) {
             cleaned.append(s)
         }
         return String(cleaned)
@@ -1072,9 +1104,9 @@ public enum PrivacyShield {
         return findings
     }
 
-    /// Scans all text values across the ENTIRE outbound OpenAI chat-completions JSON
+    /// Scans all text keys and values across the ENTIRE outbound OpenAI chat-completions JSON
     /// (`messages[]`, `tools[]`, `functions[]`, `system`, `instructions`, `metadata`, etc.)
-    /// for secrets. Used as an instant fail-fast pre-check before touching models, rewriter, or Tor.
+    /// AND any shadowed duplicate JSON keys for secrets.
     public static func scanRequestJSONForSecrets(_ body: Data) -> [SecretFinding] {
         guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             // Fail closed on parser differentials (e.g., GoJSON-accepted 1e9999 or lone UTF-16 surrogates
@@ -1084,6 +1116,14 @@ public enum PrivacyShield {
         var seen: Set<String> = []
         var all: [SecretFinding] = []
         collectSecrets(in: root, seen: &seen, findings: &all)
+        let rawAudit = inspectRawJSONStringsAndDuplicates(body)
+        if rawAudit.hasDuplicateKeys {
+            for str in rawAudit.strings where !isBinaryMediaBase64DataURI(str) {
+                for finding in detectSecrets(in: str) where seen.insert(finding.kind).inserted {
+                    all.append(finding)
+                }
+            }
+        }
         return all
     }
 
@@ -1129,19 +1169,21 @@ public enum PrivacyShield {
         guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             return nil
         }
+        let rawAudit = inspectRawJSONStringsAndDuplicates(body)
         var total = 0
         let scrubbedObj = scrubSecretsObject(root, count: &total)
-        guard total > 0,
+        let canonicalRemovedDuplicate = total == 0 && rawAudit.hasDuplicateKeys
+        guard total > 0 || canonicalRemovedDuplicate,
               let updated = try? JSONSerialization.data(withJSONObject: scrubbedObj, options: [])
         else { return nil }
         // Fail closed: re-verify zero secrets remain in the final serialized wire bytes.
         guard scanRequestJSONForSecrets(updated).isEmpty else { return nil }
-        return (updated, total)
+        return (updated, max(total, 1))
     }
 
     private static func scrubSecretsObject(_ value: Any, count: inout Int) -> Any {
         if let str = value as? String {
-            if str.hasPrefix("data:image/") || str.hasPrefix("data:audio/") {
+            if isBinaryMediaBase64DataURI(str) {
                 return str
             }
             let (cleaned, n) = scrubSecrets(in: str)
@@ -1151,7 +1193,9 @@ public enum PrivacyShield {
         if let dict = value as? [String: Any] {
             var out: [String: Any] = Dictionary(minimumCapacity: dict.count)
             for (k, v) in dict {
-                out[k] = scrubSecretsObject(v, count: &count)
+                let (cleanedKey, keyCount) = scrubSecrets(in: k)
+                count += keyCount
+                out[cleanedKey] = scrubSecretsObject(v, count: &count)
             }
             return out
         }
@@ -1218,10 +1262,18 @@ public enum PrivacyShield {
                 "Blocked before sending: the Firewall could not read this request safely.")
         }
 
+        let rawAudit = inspectRawJSONStringsAndDuplicates(body)
         if policy.blockSecrets {
             var seen: Set<String> = []
             var findings: [SecretFinding] = []
             collectSecrets(in: root, seen: &seen, findings: &findings)
+            if rawAudit.hasDuplicateKeys {
+                for str in rawAudit.strings where !isBinaryMediaBase64DataURI(str) {
+                    for finding in detectSecrets(in: str) where seen.insert(finding.kind).inserted {
+                        findings.append(finding)
+                    }
+                }
+            }
             if !findings.isEmpty {
                 let summary = findings.map(\.kind).joined(separator: ", ")
                 throw Failure(
@@ -1232,6 +1284,15 @@ public enum PrivacyShield {
         }
 
         guard policy.maskEntities else {
+            if rawAudit.hasDuplicateKeys {
+                guard let canonical = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]) else {
+                    throw Failure(
+                        500,
+                        "shield_encode_failed",
+                        "Blocked before sending: the Firewall could not canonicalize duplicate JSON keys.")
+                }
+                return RequestProtection(data: canonical, maskedCount: 0, degradedNeuralReason: nil)
+            }
             return RequestProtection(data: body, maskedCount: 0, degradedNeuralReason: nil)
         }
 
@@ -1365,7 +1426,7 @@ public enum PrivacyShield {
         }
 
         map = workingMap
-        guard totalMasked > 0 else {
+        guard totalMasked > 0 || rawAudit.hasDuplicateKeys else {
             return RequestProtection(data: body, maskedCount: 0, degradedNeuralReason: degradedReason)
         }
         guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes]) else {
@@ -1472,10 +1533,114 @@ public enum PrivacyShield {
                 collectSecrets(in: item, seen: &seen, findings: &findings)
             }
         } else if let dict = value as? [String: Any] {
-            for (_, nested) in dict {
+            for (key, nested) in dict {
+                for finding in detectSecrets(in: key) where seen.insert(finding.kind).inserted {
+                    findings.append(finding)
+                }
                 collectSecrets(in: nested, seen: &seen, findings: &findings)
             }
         }
+    }
+
+    /// Single-pass RFC 8259 raw JSON string & duplicate-key inspector.
+    /// Defeats first-key-wins vs last-key-wins JSON parser differentials across
+    /// Apple Foundation (`JSONSerialization`) and upstream JSON parsers.
+    private static func inspectRawJSONStringsAndDuplicates(_ data: Data) -> (strings: [String], hasDuplicateKeys: Bool) {
+        enum Container {
+            case object(seenKeys: Set<String>, expectingKey: Bool)
+            case array
+        }
+
+        var stack: [Container] = []
+        var strings: [String] = []
+        var hasDuplicates = false
+
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var i = 0
+
+            @inline(__always)
+            func isWhitespace(_ b: UInt8) -> Bool {
+                b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+            }
+
+            while i < count {
+                let b = bytes[i]
+                switch b {
+                case 0x20, 0x09, 0x0A, 0x0D:
+                    i += 1
+                case 0x7B: // '{'
+                    stack.append(.object(seenKeys: [], expectingKey: true))
+                    i += 1
+                case 0x5B: // '['
+                    stack.append(.array)
+                    i += 1
+                case 0x7D, 0x5D: // '}' or ']'
+                    if !stack.isEmpty { stack.removeLast() }
+                    i += 1
+                case 0x2C: // ','
+                    if !stack.isEmpty, case .object(let keys, _) = stack[stack.count - 1] {
+                        stack[stack.count - 1] = .object(seenKeys: keys, expectingKey: true)
+                    }
+                    i += 1
+                case 0x3A: // ':'
+                    if !stack.isEmpty, case .object(let keys, _) = stack[stack.count - 1] {
+                        stack[stack.count - 1] = .object(seenKeys: keys, expectingKey: false)
+                    }
+                    i += 1
+                case 0x22: // '"'
+                    let start = i
+                    i += 1
+                    var hasEscape = false
+                    while i < count {
+                        let c = bytes[i]
+                        if c == 0x5C { // '\\'
+                            hasEscape = true
+                            i += 2
+                            continue
+                        }
+                        if c == 0x22 { // closing '"'
+                            break
+                        }
+                        i += 1
+                    }
+                    guard i < count else { break }
+                    let end = i
+                    i += 1
+
+                    let decoded: String
+                    if hasEscape {
+                        let slice = Data(bytes[start...end])
+                        if let unescaped = (try? JSONSerialization.jsonObject(with: slice, options: .fragmentsAllowed)) as? String {
+                            decoded = unescaped
+                        } else {
+                            decoded = String(decoding: bytes[(start + 1)..<end], as: UTF8.self)
+                        }
+                    } else {
+                        decoded = String(decoding: bytes[(start + 1)..<end], as: UTF8.self)
+                    }
+
+                    strings.append(decoded)
+
+                    if !stack.isEmpty, case .object(var keys, let expectingKey) = stack[stack.count - 1], expectingKey {
+                        var lookahead = i
+                        while lookahead < count && isWhitespace(bytes[lookahead]) {
+                            lookahead += 1
+                        }
+                        if lookahead < count && bytes[lookahead] == 0x3A { // followed by ':'
+                            if !keys.insert(decoded).inserted {
+                                hasDuplicates = true
+                            }
+                            stack[stack.count - 1] = .object(seenKeys: keys, expectingKey: false)
+                        }
+                    }
+                default:
+                    i += 1
+                }
+            }
+        }
+        return (strings, hasDuplicates)
     }
 
     /// Masks human-readable descriptive fields in an OpenAI `tools[]` entry (`description`

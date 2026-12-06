@@ -1917,6 +1917,8 @@ public final class Door {
                 switch rejection {
                 case .ledgerCorrupted:
                     throw Failure(503, "spend_ledger_corrupted", rejection.message)
+                case .clockRollback:
+                    throw Failure(503, "spend_clock_rollback", rejection.message)
                 default:
                     throw Failure(402, "budget_limit_exceeded", rejection.message)
                 }

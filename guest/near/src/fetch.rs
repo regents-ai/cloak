@@ -129,9 +129,26 @@ impl From<io::Error> for FetchError {
 /// report under a fresh nonce, on one connection whose certificate key it
 /// records.
 pub fn fetch_report(route: &Route, model: &str) -> Result<Fetched, FetchError> {
+    fetch_report_with_policy(route, model, &mozilla(), false)
+}
+
+/// Same as [`fetch_report`], enforcing `require_pq` BEFORE transmitting byte 0
+/// of the HTTP `GET /v1/attestation/report` request when `require_pq` is `true`.
+pub(crate) fn fetch_report_with_policy(
+    route: &Route,
+    model: &str,
+    roots: &RootCertStore,
+    require_pq: bool,
+) -> Result<Fetched, FetchError> {
     let nonce =
         crate::random().ok_or_else(|| FetchError::Connect("no randomness for the nonce".into()))?;
-    let (mut tls, spki_sha256, tls_session) = connect(route, NEAR, &mozilla())?;
+    let (mut tls, spki_sha256, tls_session) = connect(route, NEAR, roots)?;
+    if require_pq && !tls_session.is_hybrid_pqc() {
+        return Err(FetchError::Connect(format!(
+            "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
+            tls_session.key_exchange, tls_session.protocol
+        )));
+    }
     let path = format!(
         "/v1/attestation/report?model={}&provider=near&signing_algo=ed25519&include_tls_fingerprint=true&nonce={}",
         percent_encode(model),
@@ -170,6 +187,14 @@ pub fn fetch_report(route: &Route, model: &str) -> Result<Fetched, FetchError> {
 /// Tor or direct), returning the raw JSON bytes. When `require_pq` is `true`,
 /// refuses connections whose TLS handshake did not negotiate hybrid ML-KEM.
 pub fn fetch_models(route: &Route, require_pq: bool) -> Result<Vec<u8>, FetchError> {
+    fetch_models_with_roots(route, &mozilla(), require_pq)
+}
+
+pub(crate) fn fetch_models_with_roots(
+    route: &Route,
+    roots: &RootCertStore,
+    require_pq: bool,
+) -> Result<Vec<u8>, FetchError> {
     let max_attempts = match route {
         Route::Direct => 1,
         Route::Tor(_) => PATHS,
@@ -192,7 +217,7 @@ pub fn fetch_models(route: &Route, require_pq: bool) -> Result<Vec<u8>, FetchErr
             }
         };
         let result = (|| {
-            let (mut tls, _, tls_session) = connect(&attempt_route, NEAR, &mozilla())?;
+            let (mut tls, _, tls_session) = connect(&attempt_route, NEAR, roots)?;
             if require_pq && !tls_session.is_hybrid_pqc() {
                 return Err(FetchError::Connect(format!(
                     "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
@@ -304,6 +329,18 @@ pub fn fetch_ita_tokens(
     model: &str,
     nonce: &[u8; 32],
 ) -> Result<Vec<u8>, FetchError> {
+    fetch_ita_tokens_with_policy(route, model, nonce, &mozilla(), false)
+}
+
+/// Same as [`fetch_ita_tokens`], enforcing `require_pq` BEFORE transmitting
+/// byte 0 of the HTTP `GET /v1/attestation/ita-token` request.
+pub(crate) fn fetch_ita_tokens_with_policy(
+    route: &Route,
+    model: &str,
+    nonce: &[u8; 32],
+    roots: &RootCertStore,
+    require_pq: bool,
+) -> Result<Vec<u8>, FetchError> {
     let path = format!(
         "/v1/attestation/ita-token?model={}&signing_algo=ed25519&include_tls_fingerprint=true&nonce={}",
         percent_encode(model),
@@ -326,12 +363,14 @@ pub fn fetch_ita_tokens(
                 })
             }
         };
-        match get(
+        match get_with_policy(
             &attempt_route,
             NEAR,
             &path,
             &[("Accept", "application/json"), ("x-no-aliasing", "true")],
             INTEL_LIMIT,
+            roots,
+            require_pq,
         ) {
             Err(FetchError::Status { code, .. })
                 if matches!(code, 403 | 429 | 502 | 503 | 504) && asks < TOKEN_ASKS =>
@@ -365,6 +404,18 @@ fn get(
     headers: &[(&str, &str)],
     limit: usize,
 ) -> Result<Answer, FetchError> {
+    get_with_policy(route, host, path, headers, limit, &mozilla(), false)
+}
+
+fn get_with_policy(
+    route: &Route,
+    host: &'static str,
+    path: &str,
+    headers: &[(&str, &str)],
+    limit: usize,
+    roots: &RootCertStore,
+    require_pq: bool,
+) -> Result<Answer, FetchError> {
     let max_attempts = match route {
         Route::Direct => 1,
         Route::Tor(_) => PATHS,
@@ -387,7 +438,13 @@ fn get(
             }
         };
         let result = (|| {
-            let (mut tls, _, _) = connect(&attempt_route, host, &mozilla())?;
+            let (mut tls, _, tls_session) = connect(&attempt_route, host, roots)?;
+            if require_pq && !tls_session.is_hybrid_pqc() {
+                return Err(FetchError::Connect(format!(
+                    "strict post-quantum TLS required, but gateway negotiated classical key exchange '{}' ({})",
+                    tls_session.key_exchange, tls_session.protocol
+                )));
+            }
             let answer = request(&mut tls, "GET", host, path, headers, None, limit)?;
             match answer.status {
                 200 => Ok(answer),
