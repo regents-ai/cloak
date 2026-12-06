@@ -19,28 +19,51 @@ const CODING_ORDER: [DoorRoute; 4] = [
     DoorRoute::Zkapi,
 ];
 
-/// How long a provider rests after a failure, by its error code
-/// (`SmartRouterFailureKind.classify`, `cooldownSeconds`): a rate limit 90
-/// seconds, no funds 300, an outage 120; other failures none.
-fn rest_after(code: &str) -> Option<Duration> {
-    let code = code.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| code.contains(word));
-    if has(&["429", "rate_limit", "too_many"]) {
-        Some(Duration::from_secs(90))
-    } else if has(&["no_funds", "no_deposit", "no_wallet", "insufficient", "402"]) {
-        Some(Duration::from_secs(300))
-    } else if has(&[
-        "unavailable",
-        "timed_out",
-        "tor_down",
-        "tor_exit_blocked",
-        "failed",
-        "502",
-        "503",
-    ]) {
-        Some(Duration::from_secs(120))
-    } else {
-        None
+/// How long a provider rests after a failure to send, as the Mac rests it
+/// for the code its door gives the same failure (`onRailOutcome`,
+/// `SmartRouterFailureKind.classify`, `cooldownSeconds`): no funds 300
+/// seconds, an outage 120, anything else none. The Mac's door gives every
+/// NEAR or Venice failure as `near_failed` or `venice_failed`, and no code
+/// that reads as a rate limit.
+fn rest_after(route: DoorRoute, code: &str) -> Option<Duration> {
+    const NO_FUNDS: Duration = Duration::from_secs(300);
+    const OUTAGE: Duration = Duration::from_secs(120);
+    match (route, code) {
+        (DoorRoute::Near | DoorRoute::Venice, _) => Some(OUTAGE),
+        // `insufficient_funds` (`RemoteStop.noFunds`), `no_deposit` (`PayStop.noDeposit`).
+        (DoorRoute::Tempo, "insufficient_funds") | (DoorRoute::Zkapi, "funding_required") => {
+            Some(NO_FUNDS)
+        }
+        // `tor_down`, `tor_exit_blocked` and `failed`: the sender's own stop, a
+        // deposit change not kept, or an answer that does not read.
+        (
+            DoorRoute::Tempo,
+            "tor_down"
+            | "tor_exit_blocked"
+            | "sender_failed"
+            | "deposit_persist_failed"
+            | "invalid_upstream_response",
+        ) => Some(OUTAGE),
+        // `model_budget_unavailable`, `tor_down`, `failed`, and `timed_out`: the
+        // payer's frames failing or ending before the answer (`PayQueue.exchange`).
+        (
+            DoorRoute::Zkapi,
+            "model_budget_unavailable"
+            | "tor_down"
+            | "provider_failed"
+            | "zkapi_failed"
+            | "zkapi_task_failed"
+            | "pay_frame_too_large"
+            | "pay_stream_closed"
+            | "pay_frame_error"
+            | "pay_invalid_held"
+            | "pay_invalid_answer"
+            | "pay_unknown_frame",
+        ) => Some(OUTAGE),
+        // The sender or payer not reached (`cloak_stopped`, `wallet_unreachable`),
+        // a refused wallet or request, a model it can't use, a busy wallet, a
+        // withdrawal, a stop, or no wallet yet.
+        _ => None,
     }
 }
 
@@ -63,7 +86,7 @@ impl ProviderHealth {
                 self.resting_until.remove(&route);
             }
             Some(code) => {
-                if let Some(rest) = rest_after(code) {
+                if let Some(rest) = rest_after(route, code) {
                     self.resting_until.insert(route, now + rest);
                 }
             }
@@ -122,15 +145,22 @@ mod tests {
                 .is_empty()
         );
 
-        health.record(DoorRoute::Near, Some("rate_limited"), now);
-        health.record(DoorRoute::Tempo, Some("model_not_found"), now);
+        health.record(DoorRoute::Near, Some("near_unauthorized"), now);
+        health.record(DoorRoute::Tempo, Some("insufficient_funds"), now);
         assert_eq!(
             health.failover(DoorRoute::Venice, private, now),
-            [DoorRoute::Tempo, DoorRoute::Zkapi, DoorRoute::Near]
+            [DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo]
         );
-        let later = now + Duration::from_secs(90);
+        let outage_over = now + Duration::from_secs(120);
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, later),
+            health.failover(DoorRoute::Venice, private, outage_over),
+            [DoorRoute::Near, DoorRoute::Zkapi, DoorRoute::Tempo]
+        );
+        let funds_over = now + Duration::from_secs(300);
+        health.record(DoorRoute::Tempo, Some("model_unavailable"), funds_over);
+        health.record(DoorRoute::Zkapi, Some("zkapi_unreachable"), funds_over);
+        assert_eq!(
+            health.failover(DoorRoute::Venice, private, funds_over),
             [DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Zkapi]
         );
         health.record(DoorRoute::Near, Some("near_timed_out"), now);

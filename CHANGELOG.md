@@ -76,6 +76,7 @@ All notable changes to Cloak are documented in this file.
 - With approved folders, press **Search Folders** in the Windows Quick Bar to use them in the answer. The Quick Bar no longer searches your folders unless it is on.
 - Hiding the Windows Quick Bar with Alt+Space or from the tray now stops its answer and clears it, as Esc does and as on the Mac.
 - A Windows connected app's message with a linked image, a stored file, a part Cloak can't read, or more than 10,000 characters of text is turned away before anything leaves the PC, with the same message the Mac gives.
+- With **Smart Private Cloud failover** on in Windows, a cloud provider that just failed is tried last for exactly the failures that do so on the Mac: for 5 minutes after it runs out of funds, and 2 minutes after an outage. A model the provider can't use, or Boundless not running yet, no longer sends it to the back.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

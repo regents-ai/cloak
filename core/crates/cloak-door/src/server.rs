@@ -1322,6 +1322,8 @@ async fn process_completion_request(
             ok_response(content_type, response_body)
         }
         // The provider answered, so it may have charged: the hold stays counted.
+        // Its rest is unchanged, as on the Mac, whose code for this
+        // (`invalid_upstream_response`) neither starts nor ends one.
         Err(err) => {
             if let Some((res_id, _)) = settlement {
                 state
@@ -1331,7 +1333,6 @@ async fn process_completion_request(
                     .spend_ledger
                     .mark_ambiguous(res_id);
             }
-            state.record_outcome(route, Some(err.code));
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
