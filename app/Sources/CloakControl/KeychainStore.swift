@@ -37,6 +37,37 @@ public enum KeychainStore {
         )
     }
 
+    /// True when a dev/test run would otherwise hit the legacy file-based login
+    /// keychain without a `login.keychain-db` present, which makes macOS pop a
+    /// blocking `SecurityAgent` "Keychain Not Found" modal on the desktop.
+    ///
+    /// Production (`!isDev`) always returns `false`.
+    public static func shouldSkipLegacyKeychain(
+        isDev: Bool = Places.isDev,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        guard isDev else { return false }
+        if environment["CLOAK_DEV_NO_KEYCHAIN"] == "1" {
+            return true
+        }
+        let isolatedHome: String? = {
+            if let fixed = environment["CFFIXED_USER_HOME"], !fixed.isEmpty {
+                return fixed
+            }
+            if let home = environment["HOME"],
+               home.hasPrefix("/tmp/") || home.hasPrefix("/private/tmp/") || home.hasPrefix("/var/folders/") {
+                return home
+            }
+            return nil
+        }()
+        guard let home = isolatedHome else { return false }
+        let keychains = URL(fileURLWithPath: home).appending(path: "Library/Keychains")
+        let hasLoginDB = fileManager.fileExists(atPath: keychains.appending(path: "login.keychain-db").path)
+        let hasLegacyLogin = fileManager.fileExists(atPath: keychains.appending(path: "login.keychain").path)
+        return !hasLoginDB && !hasLegacyLogin
+    }
+
     public static func dataProtectionQuery(_ base: [String: Any]) -> [String: Any] {
         var q = base
         q[kSecUseDataProtectionKeychain as String] = true
@@ -66,6 +97,10 @@ public enum KeychainStore {
             if status != errSecItemNotFound && status != errSecMissingEntitlement {
                 return (status, nil)
             }
+        }
+
+        if shouldSkipLegacyKeychain() {
+            return (errSecNoSuchKeychain, nil)
         }
 
         var legacy = base
@@ -123,6 +158,10 @@ public enum KeychainStore {
             }
         }
 
+        if shouldSkipLegacyKeychain() {
+            return (errSecNoSuchKeychain, nil)
+        }
+
         var legacy = base
         legacy[kSecReturnAttributes as String] = true
         legacy[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -160,6 +199,10 @@ public enum KeychainStore {
             }
         }
 
+        if shouldSkipLegacyKeychain() {
+            return errSecNoSuchKeychain
+        }
+
         var legacy = base
         legacy[kSecAttrLabel as String] = label
         legacy[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -189,6 +232,10 @@ public enum KeychainStore {
             }
         }
 
+        if shouldSkipLegacyKeychain() {
+            return errSecNoSuchKeychain
+        }
+
         var legacyAdd = base
         legacyAdd[kSecAttrLabel as String] = label
         legacyAdd[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -212,6 +259,9 @@ public enum KeychainStore {
             if dpStatus != errSecSuccess && dpStatus != errSecItemNotFound && dpStatus != errSecMissingEntitlement {
                 return dpStatus
             }
+        }
+        if shouldSkipLegacyKeychain() {
+            return dpStatus == errSecSuccess ? errSecSuccess : errSecNoSuchKeychain
         }
         let legacyStatus = SecItemDelete(base as CFDictionary)
         if legacyStatus == errSecSuccess || legacyStatus == errSecItemNotFound {

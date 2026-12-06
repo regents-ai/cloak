@@ -301,6 +301,47 @@ struct StateMachineTests {
         #expect((dp[kSecUseDataProtectionKeychain as String] as? Bool) == true)
         #expect((dp[kSecAttrAccessGroup as String] as? String) == "367G3Z7G3J.sh.regents.cloak")
         #expect(KeychainStore.usesDataProtection == false)
+
+        let tempHome = FileManager.default.temporaryDirectory
+            .appending(path: "cloak-kc-guard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+        try? FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
+
+        // Production never skips the login keychain even with test env vars.
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: false,
+            environment: ["CLOAK_DEV_NO_KEYCHAIN": "1", "CFFIXED_USER_HOME": tempHome.path]
+        ) == false)
+
+        // Dev skips when explicitly requested or when isolated HOME / CFFIXED_USER_HOME lacks a login keychain.
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["CLOAK_DEV_NO_KEYCHAIN": "1"]
+        ) == true)
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["CFFIXED_USER_HOME": tempHome.path]
+        ) == true)
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["HOME": "/tmp/cloak-throwaway-\(UUID().uuidString)"]
+        ) == true)
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["HOME": "/Users/developer"]
+        ) == false)
+
+        // Once login.keychain-db exists in the isolated home, dev may access it normally.
+        let keychainsDir = tempHome.appending(path: "Library/Keychains")
+        try? FileManager.default.createDirectory(at: keychainsDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(
+            atPath: keychainsDir.appending(path: "login.keychain-db").path,
+            contents: Data()
+        )
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["CFFIXED_USER_HOME": tempHome.path]
+        ) == false)
     }
 
     // MARK: - Dollar Amount Validation (Crypto Funding Fail Paths)
