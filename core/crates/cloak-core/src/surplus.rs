@@ -58,17 +58,23 @@ pub const SURPLUS_MIN_TIMEOUT_SECONDS: u64 = 30;
 pub const SURPLUS_MAX_TIMEOUT_SECONDS: u64 = 600;
 
 /// Strict allowlist of outbound HTTP request headers permitted toward Surplus Intelligence.
+/// Matches `guest/sender/src/lib.rs::SURPLUS_HEADERS` byte-for-byte.
 pub const SURPLUS_ALLOWED_REQUEST_HEADERS: &[&str] = &[
     "accept",
     "authorization",
     "content-type",
     "payment-signature",
-    "x-payment",
+    "x-min-discount",
+    "x-si-require",
     "x-si-route-objective",
-    "x-si-provider",
-    "x-si-min-privacy",
-    "x-si-zdr",
+    "x-si-route-tolerance-pct",
+    "x-si-support-hint",
 ];
+
+/// Hard cap for a one-shot Surplus route verification probe ($0.05 = 50,000 micro-USD).
+pub const SURPLUS_ROUTE_PROBE_MAX_MICRO_USD: u64 = 50_000;
+/// Maximum output tokens requested by a Surplus route verification probe.
+pub const SURPLUS_ROUTE_PROBE_MAX_TOKENS: u32 = 24;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SurplusError {
@@ -255,11 +261,70 @@ impl SurplusChatPolicy {
     }
 }
 
-/// Builds a validated Surplus model identifier, safely appending `:zdr` and/or
-/// `:min{N}` routing suffixes without duplication or traversal characters.
+/// Builds the exact Surplus Intelligence chat completions path for ZDR and minimum discount.
+/// Mirrors live `api.surplusintelligence.ai` & `guest/sender/src/lib.rs::is_allowed_surplus_path`:
+/// - `/v1/chat/completions`
+/// - `/zdr/v1/chat/completions`
+/// - `/min{1..99}/v1/chat/completions`
+/// - `/zdr/min{1..99}/v1/chat/completions`
+pub fn surplus_chat_completions_path(
+    require_zdr: bool,
+    min_discount_pct: Option<u8>,
+) -> Result<String, SurplusError> {
+    let mut prefix = String::new();
+    if require_zdr {
+        prefix.push_str("/zdr");
+    }
+    if let Some(pct) = min_discount_pct {
+        if !(1..=99).contains(&pct) {
+            return Err(SurplusError::InvalidModelId(format!(
+                "min discount percent {pct} out of range 1..=99"
+            )));
+        }
+        prefix.push_str(&format!("/min{pct}"));
+    }
+    Ok(format!("{prefix}/v1/chat/completions"))
+}
+
+/// Builds allowlisted Surplus chat headers from policy (`x-si-require: data.zdr`,
+/// `x-si-route-objective`, `x-min-discount`, optional `authorization` and `payment-signature`).
+pub fn build_surplus_chat_headers(
+    require_zdr: bool,
+    route_objective: SurplusRouteObjective,
+    min_discount_pct: Option<u8>,
+    api_key: Option<&str>,
+    payment_signature: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".to_string(), "application/json".to_string());
+    headers.insert("accept".to_string(), "application/json".to_string());
+    headers.insert(
+        "x-si-route-objective".to_string(),
+        route_objective.wire_value().to_string(),
+    );
+    if require_zdr {
+        headers.insert("x-si-require".to_string(), "data.zdr".to_string());
+    }
+    if let Some(pct) = min_discount_pct
+        && (1..=99).contains(&pct)
+    {
+        headers.insert("x-min-discount".to_string(), pct.to_string());
+    }
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        headers.insert("authorization".to_string(), format!("Bearer {key}"));
+    }
+    if let Some(sig) = payment_signature.map(str::trim).filter(|s| !s.is_empty()) {
+        headers.insert("payment-signature".to_string(), sig.to_string());
+    }
+    filter_surplus_request_headers(&headers)
+}
+
+/// Validates a Surplus base model identifier (rejecting traversal/control/whitespace).
+/// Note: ZDR and `min{N}` routing use URL prefixes (`/zdr/v1/chat/completions`,
+/// `/min{N}/v1/chat/completions`) and `x-si-require: data.zdr` rather than model suffixes.
 pub fn build_surplus_model_id(
     base_model: &str,
-    require_zdr: bool,
+    _require_zdr: bool,
     min_discount_pct: Option<u8>,
 ) -> Result<String, SurplusError> {
     let trimmed = base_model.trim();
@@ -269,42 +334,39 @@ pub fn build_surplus_model_id(
         || trimmed.contains('\\')
         || trimmed.contains('?')
         || trimmed.contains('#')
-        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || trimmed
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return Err(SurplusError::InvalidModelId(trimmed.to_string()));
     }
-
-    let mut out = trimmed.to_string();
-    let lower = out.to_ascii_lowercase();
-    if require_zdr && !lower.contains(":zdr") {
-        out.push_str(":zdr");
+    if let Some(pct) = min_discount_pct
+        && !(1..=99).contains(&pct)
+    {
+        return Err(SurplusError::InvalidModelId(format!(
+            "min discount percent {pct} out of range 1..=99"
+        )));
     }
-    if let Some(pct) = min_discount_pct {
-        if pct == 0 || pct > 95 {
-            return Err(SurplusError::InvalidModelId(format!(
-                "min discount percent {pct} out of range 1..=95"
-            )));
-        }
-        if !out.to_ascii_lowercase().contains(":min") {
-            out.push_str(&format!(":min{pct}"));
-        }
-    }
-    Ok(out)
+    Ok(trimmed.to_string())
 }
 
 /// Strictly validates an outbound Surplus Intelligence URL against the allowlisted
-/// origin, path, and query schema. Mirrors `guest/sender/src/lib.rs::surplus_url`.
+/// origin, path, and query schema. Matches `guest/sender/src/lib.rs::is_allowed_surplus_path`.
 pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusError> {
     if raw_url.is_empty()
         || raw_url.len() > 512
         || raw_url.bytes().any(|b| b.is_ascii_control())
         || raw_url.contains('\\')
     {
-        return Err(SurplusError::DisallowedUrl("control or backslash characters".into()));
+        return Err(SurplusError::DisallowedUrl(
+            "control or backslash characters".into(),
+        ));
     }
     let lowered = raw_url.to_ascii_lowercase();
     if lowered.contains("%2e") || lowered.contains("%2f") || lowered.contains("%5c") {
-        return Err(SurplusError::DisallowedUrl("percent-encoded path traversal".into()));
+        return Err(SurplusError::DisallowedUrl(
+            "percent-encoded path traversal".into(),
+        ));
     }
 
     let parsed = reqwest::Url::parse(raw_url)
@@ -317,10 +379,14 @@ pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusErro
         return Err(SurplusError::DisallowedUrl("userinfo not permitted".into()));
     }
     if parsed.port().is_some() {
-        return Err(SurplusError::DisallowedUrl("custom port not permitted".into()));
+        return Err(SurplusError::DisallowedUrl(
+            "custom port not permitted".into(),
+        ));
     }
     if parsed.fragment().is_some() {
-        return Err(SurplusError::DisallowedUrl("URL fragment not permitted".into()));
+        return Err(SurplusError::DisallowedUrl(
+            "URL fragment not permitted".into(),
+        ));
     }
     if parsed.host_str() != Some(SURPLUS_API_HOST) {
         return Err(SurplusError::DisallowedUrl(format!(
@@ -331,34 +397,82 @@ pub fn is_allowed_surplus_url(raw_url: &str) -> Result<reqwest::Url, SurplusErro
 
     let path = parsed.path();
     if path.contains("..") || path.contains("//") {
-        return Err(SurplusError::DisallowedUrl("path traversal rejected".into()));
+        return Err(SurplusError::DisallowedUrl(
+            "path traversal rejected".into(),
+        ));
     }
 
     let allowed_exact = matches!(
         path,
         "/v1/models"
+            | "/v1/prices"
             | "/v1/chat/completions"
-            | "/api/markets"
+            | "/v1/buyer/me"
+            | "/v1/buyer/preferences"
             | "/api/providers"
-            | "/api/credits"
-            | "/api/keys"
+            | "/api/markets"
+            | "/zdr/v1/chat/completions"
     );
-    let allowed_key_item = path.strip_prefix("/api/keys/").is_some_and(|rest| {
+    let allowed_request_item = path.strip_prefix("/v1/requests/").is_some_and(|rest| {
         !rest.is_empty()
             && rest.len() <= 128
+            && !rest.contains('/')
             && rest
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     });
+    let allowed_market_item = path.strip_prefix("/api/markets/").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.len() <= 160
+            && !rest.contains('/')
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    });
+    let allowed_prefixed_chat = path
+        .strip_suffix("/v1/chat/completions")
+        .is_some_and(|prefix| {
+            let segments: Vec<&str> = prefix.split('/').filter(|s| !s.is_empty()).collect();
+            if segments.is_empty() || segments.len() > 2 {
+                return false;
+            }
+            let mut saw_zdr = false;
+            let mut saw_min = false;
+            for seg in segments {
+                if seg == "zdr" {
+                    if saw_zdr {
+                        return false;
+                    }
+                    saw_zdr = true;
+                } else if let Some(digits) = seg.strip_prefix("min") {
+                    if saw_min
+                        || digits.is_empty()
+                        || !digits.bytes().all(|b| b.is_ascii_digit())
+                        || !digits
+                            .parse::<u8>()
+                            .ok()
+                            .is_some_and(|pct| (1..=99).contains(&pct))
+                    {
+                        return false;
+                    }
+                    saw_min = true;
+                } else {
+                    return false;
+                }
+            }
+            saw_zdr || saw_min
+        });
 
-    if !allowed_exact && !allowed_key_item {
-        return Err(SurplusError::DisallowedUrl(format!("path {path} not allowlisted")));
+    if !allowed_exact && !allowed_request_item && !allowed_market_item && !allowed_prefixed_chat {
+        return Err(SurplusError::DisallowedUrl(format!(
+            "path {path} not allowlisted"
+        )));
     }
 
     if let Some(query) = parsed.query() {
-        if path == "/v1/chat/completions" {
+        if path.ends_with("/v1/chat/completions") {
             return Err(SurplusError::DisallowedUrl(
-                "query parameters not permitted on /v1/chat/completions".into(),
+                "query parameters not permitted on chat completions".into(),
             ));
         }
         for (k, v) in parsed.query_pairs() {
@@ -449,8 +563,9 @@ impl SurplusX402Terms {
             .get("payment-required")
             .or_else(|| lower_headers.get("x-payment-required"))
         {
-            decode_base64_flexible(encoded)
-                .ok_or_else(|| SurplusError::InvalidChallenge("invalid base64 PAYMENT-REQUIRED".into()))?
+            decode_base64_flexible(encoded).ok_or_else(|| {
+                SurplusError::InvalidChallenge("invalid base64 PAYMENT-REQUIRED".into())
+            })?
         } else {
             body.to_vec()
         };
@@ -463,10 +578,7 @@ impl SurplusX402Terms {
             .and_then(JsonValue::as_array)
             .ok_or_else(|| SurplusError::InvalidChallenge("missing accepts[] array".into()))?;
 
-        let resource_json = root
-            .get("resource")
-            .filter(|v| v.is_object())
-            .cloned();
+        let resource_json = root.get("resource").filter(|v| v.is_object()).cloned();
 
         let candidate_schemes: &[SurplusPaymentScheme] = if prefer_upto {
             &[SurplusPaymentScheme::Upto, SurplusPaymentScheme::Exact]
@@ -496,7 +608,9 @@ impl SurplusX402Terms {
                 .get("maxTimeoutSeconds")
                 .and_then(JsonValue::as_u64);
             let extra = entry_val.get("extra").and_then(JsonValue::as_object);
-            let token_name = extra.and_then(|e| e.get("name")).and_then(JsonValue::as_str);
+            let token_name = extra
+                .and_then(|e| e.get("name"))
+                .and_then(JsonValue::as_str);
             let token_version = extra
                 .and_then(|e| e.get("version"))
                 .and_then(JsonValue::as_str);
@@ -526,9 +640,7 @@ impl SurplusX402Terms {
             }
 
             if desired == SurplusPaymentScheme::Upto {
-                let valid_fac = facilitator
-                    .as_deref()
-                    .is_some_and(is_non_zero_evm_address);
+                let valid_fac = facilitator.as_deref().is_some_and(is_non_zero_evm_address);
                 if !valid_fac {
                     continue;
                 }
@@ -704,9 +816,8 @@ pub fn parse_decimal_uint256_be(decimal: &str) -> Result<[u8; 32], SurplusError>
 
 /// Computes the Base Mainnet Uniswap Permit2 EIP-712 `DOMAIN_SEPARATOR` (intentionally omits `version`).
 pub fn base_permit2_domain_separator() -> [u8; 32] {
-    let type_hash = keccak256(
-        b"EIP712Domain(string name,uint256 chainId,address verifyingContract)",
-    );
+    let type_hash =
+        keccak256(b"EIP712Domain(string name,uint256 chainId,address verifyingContract)");
     let name_hash = keccak256(b"Permit2");
     let chain_word = encode_u64_word(SURPLUS_BASE_CHAIN_ID);
     let verifying_word = encode_address_word(
@@ -793,7 +904,10 @@ pub fn permit2_signing_digest(transfer: &SurplusPermit2Transfer) -> Result<[u8; 
             "Permit2 token must be Base Mainnet USDC".into(),
         ));
     }
-    if !transfer.spender.eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY) {
+    if !transfer
+        .spender
+        .eq_ignore_ascii_case(SURPLUS_UPTO_PERMIT2_PROXY)
+    {
         return Err(SurplusError::SigningFailed(
             "Permit2 spender must be x402UptoPermit2Proxy".into(),
         ));
@@ -822,8 +936,7 @@ pub fn permit2_signing_digest(transfer: &SurplusPermit2Transfer) -> Result<[u8; 
     tp_buf.extend_from_slice(&encode_u64_word(transfer.amount_micro_usd));
     let token_perm_hash = keccak256(&tp_buf);
 
-    let witness_typehash =
-        keccak256(b"Witness(address to,address facilitator,uint256 validAfter)");
+    let witness_typehash = keccak256(b"Witness(address to,address facilitator,uint256 validAfter)");
     let mut w_buf = Vec::with_capacity(128);
     w_buf.extend_from_slice(&witness_typehash);
     w_buf.extend_from_slice(&encode_address_word(to));
@@ -1044,7 +1157,10 @@ impl SurplusPaymentResponse {
         let bytes = decode_base64_flexible(raw)?;
         let json: JsonValue = serde_json::from_slice(&bytes).ok()?;
         let obj = json.as_object()?;
-        let success = obj.get("success").and_then(JsonValue::as_bool).unwrap_or(true);
+        let success = obj
+            .get("success")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
         let transaction = obj
             .get("transaction")
             .or_else(|| obj.get("txHash"))
@@ -1074,19 +1190,26 @@ impl SurplusPaymentResponse {
     }
 }
 
-/// Per-turn transparency & verification receipt parsed from Surplus `X-SI-*` response headers.
+/// Per-turn transparency & verification receipt parsed from live Surplus `X-SI-*`
+/// and `PAYMENT-RESPONSE` headers + inline SSE usage costs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SurplusTurnReceipt {
     pub requested_model: Option<String>,
     pub actual_model: Option<String>,
     pub provider: Option<String>,
+    pub provider_family: Option<String>,
     pub cost_usd: Option<String>,
+    pub buyer_cost_micro_usd: Option<u64>,
+    pub list_cost_micro_usd: Option<u64>,
     pub discount_pct: Option<f64>,
     pub savings_usd: Option<String>,
     pub request_id: Option<String>,
     pub privacy_level: Option<String>,
     pub zdr: Option<bool>,
+    pub marketplace_attempts: Option<u32>,
+    pub routing_decision_ms: Option<u64>,
+    pub adapted_params: Option<String>,
     pub payment_scheme: Option<SurplusPaymentScheme>,
     pub settlement_tx: Option<String>,
     pub settled_micro_usd: Option<u64>,
@@ -1110,25 +1233,82 @@ impl SurplusTurnReceipt {
             .as_ref()
             .and_then(|p| p.amount.as_deref())
             .and_then(|s| s.parse::<u64>().ok());
+        let buyer_cost_micro_usd =
+            lookup("x-si-buyer-cost-micro").and_then(|v| v.parse::<u64>().ok());
+        let list_cost_micro_usd =
+            lookup("x-si-list-cost-micro").and_then(|v| v.parse::<u64>().ok());
 
-        Self {
+        let mut receipt = Self {
             requested_model: lookup("x-si-requested-model")
                 .or_else(|| requested_model.map(str::to_string)),
             actual_model: lookup("x-si-actual-model").or_else(|| lookup("x-si-model")),
-            provider: lookup("x-si-provider"),
+            provider: lookup("x-si-served-by").or_else(|| lookup("x-si-provider")),
+            provider_family: lookup("x-si-provider-family"),
             cost_usd: lookup("x-si-cost-usd"),
+            buyer_cost_micro_usd,
+            list_cost_micro_usd,
             discount_pct: lookup("x-si-discount-pct").and_then(|v| v.parse::<f64>().ok()),
             savings_usd: lookup("x-si-savings-usd"),
-            request_id: lookup("x-si-request-id"),
+            request_id: lookup("x-request-id").or_else(|| lookup("x-si-request-id")),
             privacy_level: lookup("x-si-privacy-level"),
             zdr: lookup("x-si-zdr").map(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            marketplace_attempts: lookup("x-si-marketplace-attempts")
+                .or_else(|| lookup("x-si-attempts"))
+                .and_then(|v| v.parse::<u32>().ok()),
+            routing_decision_ms: lookup("x-si-routing-decision-ms")
+                .and_then(|v| v.parse::<u64>().ok()),
+            adapted_params: lookup("x-si-adapted-params"),
             payment_scheme,
             settlement_tx: payment.and_then(|p| p.transaction),
             settled_micro_usd,
+        };
+        receipt.recompute_derived_pricing();
+        receipt
+    }
+
+    /// Merges inline SSE / JSON completion `buyer_cost_micro` & `list_cost_micro`
+    /// and actual returned model name into the receipt.
+    pub fn merge_inline_costs(
+        &mut self,
+        actual_model: Option<&str>,
+        buyer_cost_micro: Option<u64>,
+        list_cost_micro: Option<u64>,
+    ) {
+        if self.actual_model.is_none()
+            && let Some(m) = actual_model.map(str::trim).filter(|s| !s.is_empty())
+        {
+            self.actual_model = Some(m.to_string());
+        }
+        if let Some(buyer) = buyer_cost_micro {
+            self.buyer_cost_micro_usd = Some(buyer);
+        }
+        if let Some(list) = list_cost_micro {
+            self.list_cost_micro_usd = Some(list);
+        }
+        self.recompute_derived_pricing();
+    }
+
+    fn recompute_derived_pricing(&mut self) {
+        if let Some(buyer) = self.buyer_cost_micro_usd {
+            if self.cost_usd.is_none() {
+                self.cost_usd = Some(format_micro_usd(buyer));
+            }
+            if let Some(list) = self.list_cost_micro_usd
+                && list > buyer
+            {
+                let saved = list - buyer;
+                if self.savings_usd.is_none() {
+                    self.savings_usd = Some(format_micro_usd(saved));
+                }
+                if self.discount_pct.is_none() {
+                    self.discount_pct =
+                        Some(((saved as f64 / list as f64) * 1000.0).round() / 10.0);
+                }
+            }
         }
     }
 
-    /// True if Surplus returned a different model than requested (after stripping `:zdr`/`:minN` suffixes).
+    /// True if Surplus returned a different model than requested.
     pub fn is_model_mismatch(&self) -> bool {
         let (Some(req), Some(act)) = (&self.requested_model, &self.actual_model) else {
             return false;
@@ -1143,19 +1323,61 @@ impl SurplusTurnReceipt {
         let req = self.requested_model.as_deref().unwrap_or("unknown");
         let act = self.actual_model.as_deref().unwrap_or("unknown");
         let prov = self.provider.as_deref().unwrap_or("unknown");
+        let fam = self.provider_family.as_deref().unwrap_or("unknown");
         let rid = self.request_id.as_deref().unwrap_or("none");
         let priv_lvl = self.privacy_level.as_deref().unwrap_or("unspecified");
         format!(
             "Surplus Model Verification Report (no prompt/reply content)\n\
              requested_model: {req}\n\
              actual_model: {act}\n\
-             provider: {prov}\n\
+             served_by: {prov}\n\
+             provider_family: {fam}\n\
              request_id: {rid}\n\
              privacy_level: {priv_lvl}\n\
              mismatch_detected: {}",
             self.is_model_mismatch()
         )
     }
+}
+
+/// One model listed by Surplus Intelligence (`GET /v1/models` + `/api/markets`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusCatalogModel {
+    pub id: String,
+    pub display_name: String,
+    pub provider_family: String,
+    pub list_input_usd_per_mtok: Option<f64>,
+    pub list_output_usd_per_mtok: Option<f64>,
+    pub surplus_input_usd_per_mtok: Option<f64>,
+    pub surplus_output_usd_per_mtok: Option<f64>,
+    pub discount_pct: Option<f64>,
+    pub zdr_supported: bool,
+    pub min_privacy: Option<String>,
+    pub context_length: Option<u64>,
+}
+
+/// On-chain Permit2 allowance status for the isolated Surplus Base wallet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusPermit2Status {
+    pub address: String,
+    pub usdc_balance_micro_usd: u64,
+    pub eth_balance_wei: String,
+    pub allowance_micro_usd: u64,
+    pub has_gas_for_approval: bool,
+    pub upto_ready: bool,
+}
+
+/// Result of a capped ($0.05 max, 24 max_tokens) live Surplus route verification probe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurplusRouteProbeResult {
+    pub ok: bool,
+    pub model: String,
+    pub latency_ms: u64,
+    pub receipt: Option<SurplusTurnReceipt>,
+    pub summary: String,
 }
 
 fn keccak256(data: &[u8]) -> [u8; 32] {
@@ -1301,7 +1523,9 @@ fn decode_base64_flexible(value: &str) -> Option<Vec<u8>> {
         0 => normalized,
         rem => format!("{normalized}{}", "=".repeat(4 - rem)),
     };
-    base64::engine::general_purpose::STANDARD.decode(padded).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(padded)
+        .ok()
 }
 
 #[cfg(test)]
@@ -1394,9 +1618,21 @@ mod tests {
             .is_ok()
         );
         assert!(
-            is_allowed_surplus_url("https://api.surplusintelligence.ai/api/keys/inf_key_123")
+            is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/requests/req_123")
                 .is_ok()
         );
+        assert!(
+            is_allowed_surplus_url("https://api.surplusintelligence.ai/zdr/v1/chat/completions")
+                .is_ok()
+        );
+        assert!(
+            is_allowed_surplus_url(
+                "https://api.surplusintelligence.ai/zdr/min25/v1/chat/completions"
+            )
+            .is_ok()
+        );
+        assert!(is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/buyer/me").is_ok());
+        assert!(is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/prices").is_ok());
 
         // Reject traversal, evil hosts, query on chat, userinfo, port, http.
         assert!(is_allowed_surplus_url("http://api.surplusintelligence.ai/v1/models").is_err());
@@ -1407,9 +1643,7 @@ mod tests {
         assert!(
             is_allowed_surplus_url("https://user@api.surplusintelligence.ai/v1/models").is_err()
         );
-        assert!(
-            is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/../admin").is_err()
-        );
+        assert!(is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/../admin").is_err());
         assert!(
             is_allowed_surplus_url("https://api.surplusintelligence.ai/v1/%2e%2e/admin").is_err()
         );
@@ -1422,15 +1656,21 @@ mod tests {
 
         let mut headers = BTreeMap::new();
         headers.insert("Authorization".into(), "Bearer inf_test".into());
-        headers.insert("X-SI-ZDR".into(), "true".into());
+        headers.insert("X-SI-Require".into(), "data.zdr".into());
         headers.insert("Cookie".into(), "session=leak".into());
         headers.insert("X-Forwarded-For".into(), "1.2.3.4".into());
-        headers.insert("X-SI-Provider".into(), "good\r\nEvil: 1".into());
+        headers.insert("X-SI-Route-Objective".into(), "price\r\nEvil: 1".into());
 
         let filtered = filter_surplus_request_headers(&headers);
         assert_eq!(filtered.len(), 2);
-        assert_eq!(filtered.get("authorization").map(String::as_str), Some("Bearer inf_test"));
-        assert_eq!(filtered.get("x-si-zdr").map(String::as_str), Some("true"));
+        assert_eq!(
+            filtered.get("authorization").map(String::as_str),
+            Some("Bearer inf_test")
+        );
+        assert_eq!(
+            filtered.get("x-si-require").map(String::as_str),
+            Some("data.zdr")
+        );
     }
 
     #[test]
@@ -1457,21 +1697,42 @@ mod tests {
 
         assert_eq!(
             policy.validate(SecurityProfile::LocalOnly, Some(&zdr_on)),
-            Err(SurplusError::BlockedBySecurityProfile(SecurityProfile::LocalOnly))
+            Err(SurplusError::BlockedBySecurityProfile(
+                SecurityProfile::LocalOnly
+            ))
         );
         assert_eq!(
             policy.validate(SecurityProfile::AnonCloud, Some(&zdr_on)),
-            Err(SurplusError::BlockedBySecurityProfile(SecurityProfile::AnonCloud))
+            Err(SurplusError::BlockedBySecurityProfile(
+                SecurityProfile::AnonCloud
+            ))
         );
         assert_eq!(
             policy.validate(SecurityProfile::PrivateCloud, Some(&zdr_off)),
             Err(SurplusError::ZdrUnavailable)
         );
-        assert!(policy.validate(SecurityProfile::PrivateCloud, Some(&zdr_on)).is_ok());
+        assert!(
+            policy
+                .validate(SecurityProfile::PrivateCloud, Some(&zdr_on))
+                .is_ok()
+        );
 
-        let tagged = build_surplus_model_id("openai/gpt-5", true, Some(30)).unwrap();
-        assert_eq!(tagged, "openai/gpt-5:zdr:min30");
-        assert_eq!(build_surplus_model_id("openai/gpt-5:zdr", true, None).unwrap(), "openai/gpt-5:zdr");
+        assert_eq!(
+            surplus_chat_completions_path(true, Some(30)).unwrap(),
+            "/zdr/min30/v1/chat/completions"
+        );
+        assert_eq!(
+            surplus_chat_completions_path(true, None).unwrap(),
+            "/zdr/v1/chat/completions"
+        );
+        assert_eq!(
+            surplus_chat_completions_path(false, None).unwrap(),
+            "/v1/chat/completions"
+        );
+        assert_eq!(
+            build_surplus_model_id("openai/gpt-5", true, Some(30)).unwrap(),
+            "openai/gpt-5"
+        );
     }
 
     #[test]
@@ -1494,7 +1755,11 @@ mod tests {
         assert_eq!(exact_terms.max_timeout_seconds, 180);
 
         // Enforce per-turn cap and SpendPolicy fail-closed.
-        assert!(upto_terms.enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None).is_ok());
+        assert!(
+            upto_terms
+                .enforce_budget(SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, None)
+                .is_ok()
+        );
         assert!(matches!(
             upto_terms.enforce_budget(50_000, None),
             Err(SurplusError::ExceedsTurnCap { .. })
@@ -1533,7 +1798,8 @@ mod tests {
         let body = sample_dual_402_challenge();
 
         // 1. EIP-3009 exact sign + ecrecover + header encode
-        let exact_terms = SurplusX402Terms::parse_challenge(&BTreeMap::new(), &body, false).unwrap();
+        let exact_terms =
+            SurplusX402Terms::parse_challenge(&BTreeMap::new(), &body, false).unwrap();
         let exact_transfer = SurplusEip3009Transfer {
             from: wallet_addr.clone(),
             to: exact_terms.pay_to.clone(),
@@ -1555,7 +1821,10 @@ mod tests {
             &exact_terms.token_version,
         )
         .unwrap();
-        assert_eq!(recover_eth_signer(&exact_digest, &exact_sig).unwrap(), wallet_addr);
+        assert_eq!(
+            recover_eth_signer(&exact_digest, &exact_sig).unwrap(),
+            wallet_addr
+        );
 
         let exact_hdr =
             encode_exact_payment_signature_header(&exact_transfer, &exact_sig, &exact_terms)

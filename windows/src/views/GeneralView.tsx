@@ -24,6 +24,7 @@ import {
   type SecurityProfile,
 } from "../types/cloak";
 import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { KnowledgeHistoryModal } from "../components/KnowledgeHistoryModal";
 import { LocalMemoryModal } from "../components/LocalMemoryModal";
 import { ProjectsModal } from "../components/ProjectsModal";
 import { cloakIpc } from "../lib/ipc";
@@ -277,11 +278,13 @@ export function GeneralView({
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const closeCredits = useCallback(() => setCreditsOpen(false), []);
   const activeProject = state.projectProfiles.find((p) => p.id === state.activeProjectId) ?? null;
 
   const updateLocalContext = async (opts: {
     useMemory?: boolean;
+    useAiProfile?: boolean;
     syncHermes?: boolean;
     shareMachineInfo?: boolean;
   }) => {
@@ -595,9 +598,12 @@ export function GeneralView({
               Shared only with Local AI on this PC. Never sent to cloud providers.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="cloak-btn-secondary" onClick={() => setMemoryOpen(true)}>
               Edit Memory…
+            </button>
+            <button type="button" className="cloak-btn-secondary" onClick={() => setHistoryOpen(true)}>
+              Version History…
             </button>
             <button type="button" className="cloak-btn-secondary" onClick={() => setProjectsOpen(true)}>
               Projects…
@@ -637,6 +643,25 @@ export function GeneralView({
             label="Local memory"
             checked={state.localUseMemory}
             onChange={(useMemory) => void updateLocalContext({ useMemory })}
+          />
+        </div>
+        <div
+          className="flex items-center justify-between gap-4 px-4 py-3"
+          style={{ borderTop: "1px solid var(--border-hairline)" }}
+        >
+          <div>
+            <label htmlFor="local-ai-profile-switch" className="text-[13.5px] font-medium block">
+              Portable AI Profile
+            </label>
+            <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              Includes approved categories from your Portable AI Profile in Local AI turns (never sent to cloud providers).
+            </p>
+          </div>
+          <Switch
+            id="local-ai-profile-switch"
+            label="Portable AI Profile"
+            checked={state.localUseAiProfile ?? true}
+            onChange={(useAiProfile) => void updateLocalContext({ useAiProfile })}
           />
         </div>
         <div
@@ -795,6 +820,12 @@ export function GeneralView({
         open={memoryOpen}
         onAnnounce={onAnnounce}
         onClose={() => setMemoryOpen(false)}
+      />
+
+      <KnowledgeHistoryModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onRestored={() => onAnnounce("Restored local knowledge snapshot.")}
       />
 
       <ProjectsModal

@@ -60,6 +60,7 @@ import {
 import { BridgeModal } from "../components/BridgeModal";
 import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
 import { NearTracesModal } from "../components/NearTracesModal";
+import { SurplusProviderSection } from "../components/SurplusProviderSection";
 import { VeniceAccountCreditSection } from "../components/VeniceAccountCreditSection";
 import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTermsGate";
 import {
@@ -1214,6 +1215,36 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
+          2b. Surplus Intelligence (@AskSurplus)
+         ================================================================ */}
+      <SurplusProviderSection
+        state={state}
+        creds={creds}
+        surplusWallet={wallets.find((w) => w.kind === "surplus") ?? null}
+        canReachCloud={profile === "privateCloud"}
+        onStateUpdated={onStateUpdated}
+        onCredentialsUpdated={(updated) => {
+          setCreds(updated);
+          onCredentialsUpdated(updated);
+        }}
+        onCreateSurplusWallet={() => {
+          setWalletError(null);
+          setNewWalletKind("surplus");
+          setNewWalletLabel("Surplus Base Wallet");
+          setShowCreateWallet(true);
+        }}
+        onShowWalletQr={(wallet) =>
+          setQrTarget({
+            title: wallet.label,
+            address: wallet.address,
+            assetHint: VAULT_WALLET_KIND_META[wallet.kind].asset,
+          })
+        }
+        onRevealWalletKey={(wallet) => setRevealKeyWallet(wallet)}
+        onAnnounce={onAnnounce}
+      />
+
+      {/* ================================================================
           3. zkAPI
          ================================================================ */}
       <ProviderCard
@@ -1840,7 +1871,7 @@ export function PrivateCloudView({
               onChange={(e) => setNewWalletKind(e.target.value as VaultWalletKind)}
               className="cloak-input w-full"
             >
-              {(["venice", "tempo", "arc", "zkapi"] as VaultWalletKind[]).map((kind) => (
+              {(["venice", "surplus", "tempo", "arc", "zkapi"] as VaultWalletKind[]).map((kind) => (
                 <option key={kind} value={kind}>
                   {VAULT_WALLET_KIND_META[kind].label} · {VAULT_WALLET_KIND_META[kind].asset}
                 </option>

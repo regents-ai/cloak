@@ -48,6 +48,10 @@ fn rest_after(route: DoorRoute, code: &str) -> Option<Duration> {
     const OUTAGE: Duration = Duration::from_secs(120);
     match (route, code) {
         (DoorRoute::Near | DoorRoute::Venice, _) => Some(OUTAGE),
+        (DoorRoute::Surplus, "insufficient_funds" | "surplus_wallet_required" | "surplus_cap_exceeded") => {
+            Some(NO_FUNDS)
+        }
+        (DoorRoute::Surplus, "surplus_unreachable" | "surplus_failed" | "tor_down") => Some(OUTAGE),
         // `insufficient_funds` (`RemoteStop.noFunds`), `no_deposit` (`PayStop.noDeposit`).
         (DoorRoute::Tempo, "insufficient_funds") | (DoorRoute::Zkapi, "funding_required") => {
             Some(NO_FUNDS)

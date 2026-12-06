@@ -94,13 +94,17 @@ import {
   BOUNDLESS_DEFAULT_MODEL,
   NEAR_CATALOG,
   NEAR_DEFAULT_MODEL,
+  SURPLUS_CATALOG,
+  SURPLUS_DEFAULT_MODEL,
   boundlessRows,
   localModelName,
   nearRows,
   parseBoundlessModels,
   parseNearModels,
+  parseSurplusModels,
   parseVeniceModels,
   parseZkapiModels,
+  surplusRows,
   veniceDefault,
   veniceRows,
   zkapiDefault,
@@ -109,6 +113,7 @@ import {
   type CloudRoute,
   type ModelRow,
   type NearModel,
+  type SurplusModel,
   type VeniceModel,
   type ZkapiModel,
 } from "../lib/models";
@@ -137,6 +142,7 @@ import {
   SentButton,
   SentDialog,
   SignatureLine,
+  SurplusReceiptLine,
   signatureBorder,
   type ContinueOption,
   type ContinueSource,
@@ -220,6 +226,7 @@ function localModelSupportsVision(
 interface ModelLists {
   near: NearModel[] | null;
   venice: VeniceModel[] | null;
+  surplus: SurplusModel[] | null;
   tempo: BoundlessModel[] | null;
   zkapi: ZkapiModel[] | null;
 }
@@ -227,6 +234,7 @@ interface ModelLists {
 const MODEL_PARSERS: { [R in CloudRoute]: (raw: unknown) => NonNullable<ModelLists[R]> } = {
   near: parseNearModels,
   venice: parseVeniceModels,
+  surplus: parseSurplusModels,
   tempo: parseBoundlessModels,
   zkapi: parseZkapiModels,
 };
@@ -248,9 +256,10 @@ function starterPromptsFor(platform: CloakPlatform) {
   ];
 }
 
-/** Venice and Boundless, the Mac's Token Inference providers, are the only two a started chat switches between (`Chat.swift:1046`). */
+/** Venice, Surplus, and Boundless are the token-inference providers a started chat can switch between in place. */
 function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
-  return from !== to && (from === "venice" || from === "tempo") && (to === "venice" || to === "tempo");
+  const tokenRoute = (r: DoorRoute) => r === "venice" || r === "surplus" || r === "tempo";
+  return from !== to && tokenRoute(from) && tokenRoute(to);
 }
 
 /** zkAPI, Boundless, and Venice chats have the agent, its model requests paid as theirs are (`Chat.Kind.hasAgent`). */
@@ -268,6 +277,7 @@ const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: 
 /** A suggested provider and what it gives, as the Mac's suggestions name it (`SmartPrivateRouter.swift:62`). */
 const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   near: "NEAR TEE · Hardware-attested TEE",
+  surplus: "Surplus · Discounted ZDR · Base USDC",
   tempo: "Boundless · Local rewrite · Tempo USDC.e",
   zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
 };
@@ -890,7 +900,8 @@ export function ChatView({
   const [suggesting, setSuggesting] = useState(false);
   const [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
 
-  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, tempo: null, zkapi: null });
+  const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, surplus: null, tempo: null, zkapi: null });
+  const [surplusFilter, setSurplusFilter] = useState("");
   const [nearFailed, setNearFailed] = useState(false);
   const loads = useRef(new Map<CloudRoute, Promise<unknown>>());
   const [managed, setManaged] = useState<ManagedLlamaStatusDto | null>(null);
@@ -1054,6 +1065,14 @@ export function ChatView({
         enabled: routeAllowedInProfile("venice", state.securityProfile),
         tooltip: routeAllowedInProfile("venice", state.securityProfile)
           ? "Venice, which keeps nothing you send."
+          : ROUTE_OFF,
+      },
+      {
+        route: "surplus",
+        label: "Surplus",
+        enabled: routeAllowedInProfile("surplus", state.securityProfile),
+        tooltip: routeAllowedInProfile("surplus", state.securityProfile)
+          ? "Discounted zero-retention routing across 500+ models via isolated Base USDC or Surplus API key."
           : ROUTE_OFF,
       },
     ];
@@ -1272,6 +1291,20 @@ export function ChatView({
         const rows = cloudChoices("venice", veniceRows(lists.venice ?? [], state.veniceAllTiers));
         return { rows, red: [], status: rows.length === 0 ? "Venice models will appear when Cloak can reach Venice." : null, note: null };
       }
+      case "surplus": {
+        const allModels = lists.surplus ?? SURPLUS_CATALOG;
+        const q = surplusFilter.trim().toLowerCase();
+        const filtered = q
+          ? allModels.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
+          : allModels;
+        const rows = cloudChoices("surplus", surplusRows(filtered));
+        return {
+          rows,
+          red: [],
+          status: rows.length === 0 ? "No Surplus models match that search." : null,
+          note: null,
+        };
+      }
       case "tempo": {
         const rows = cloudChoices("tempo", boundlessRows(lists.tempo ?? []));
         return { rows, red: [], status: rows.length === 0 ? "Set up Boundless in Private Cloud to load its model list." : null, note: null };
@@ -1281,7 +1314,7 @@ export function ChatView({
         return { rows, red: [], status: rows.length === 0 ? "Start Cloak to load zkAPI models." : null, note: null };
       }
     }
-  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers]);
+  }, [route, looking, managed, builtIns, downloading, localServers, lists, nearFailed, state.veniceAllTiers, surplusFilter]);
 
   /** The model a new chat on `newRoute` starts with; empty when Venice or zkAPI has listed none yet. */
   const startingModel = (newRoute: DoorRoute): string => {
@@ -1292,6 +1325,8 @@ export function ChatView({
         return state.chatModels.near ?? NEAR_DEFAULT_MODEL;
       case "venice":
         return veniceDefault(lists.venice, state.chatModels.venice, state.veniceAllTiers) ?? "";
+      case "surplus":
+        return state.chatModels.surplus ?? SURPLUS_DEFAULT_MODEL;
       case "tempo":
         return state.chatModels.tempo ?? BOUNDLESS_DEFAULT_MODEL;
       case "zkapi":
@@ -1806,7 +1841,12 @@ export function ChatView({
       ...projectItem,
       {
         label: "Provider",
-        value: route === "tempo" ? "Boundless, paid per prompt in USDC.e" : "Venice, zero retention",
+        value:
+          route === "tempo"
+            ? "Boundless, paid per prompt in USDC.e"
+            : route === "surplus"
+              ? `Surplus Intelligence · ${state.surplusRequireZdr !== false ? "ZDR enforced" : "standard"}`
+              : "Venice, zero retention",
         ok: true,
       },
       { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor },
@@ -1878,7 +1918,7 @@ export function ChatView({
       routeAllowedInProfile(sendRoute, state.securityProfile) &&
       (task || sendRoute === "zkapi"
         ? !cloakRunning
-        : sendRoute === "venice" || sendRoute === "tempo"
+        : sendRoute === "venice" || sendRoute === "tempo" || sendRoute === "surplus"
           ? fw.tokenTor && !cloakRunning
           : sendRoute === "near" &&
             fw.nearTor &&
@@ -1982,6 +2022,8 @@ export function ChatView({
         restoredCount: resp.restoredCount,
         nearSignature: resp.nearSignature ?? undefined,
         sentRequest: resp.sentRequest ?? undefined,
+        surplusReceipt: resp.surplusReceipt ?? undefined,
+        usageReceipt: resp.usageReceipt ?? undefined,
         attestationSummary: resp.attestationSummary,
         citations: resp.citations,
         guarantees: resp.guarantees,
@@ -2511,9 +2553,13 @@ export function ChatView({
     state.firewallSnapshot.blockSecrets &&
     (preview?.secretCount ?? 0) > 0;
 
-  /** The Tor switch this provider follows: NEAR has its own, Venice and Boundless share one (`ChatView.swift:2620`, `:3827`). */
+  /** The Tor switch this provider follows: NEAR has its own, Venice/Surplus/Boundless share one (`ChatView.swift:2620`, `:3827`). */
   const torRule: "nearTor" | "tokenTor" | null =
-    route === "near" ? "nearTor" : route === "venice" || route === "tempo" ? "tokenTor" : null;
+    route === "near"
+      ? "nearTor"
+      : route === "venice" || route === "tempo" || route === "surplus"
+        ? "tokenTor"
+        : null;
   const torOn = torRule !== null && state.firewallSnapshot[torRule];
   const torTip =
     torRule === "nearTor"
@@ -2524,9 +2570,29 @@ export function ChatView({
         : "Tor is off for NEAR, so NEAR sees this PC's address. Click to send over Tor."
       : torOn
         ? cloakRunning
-          ? `Tor is on, so ${route === "venice" ? "Venice" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.`
+          ? `Tor is on, so ${route === "venice" ? "Venice" : route === "surplus" ? "Surplus" : "Boundless"} sees a Tor address, not yours. It's slower. Click to go direct.`
           : "Tor is on. Cloak starts when you send and connects through Tor. Click to go direct."
         : "Tor is off, so it's faster, and the provider sees this PC's address. Click to send over Tor.";
+
+  const threadUsage = useMemo(() => {
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let costMicroUsd = 0;
+    for (const m of messages) {
+      if (m.role !== "assistant" || m.blocked) continue;
+      if (m.tokens) {
+        inputTokens += m.tokens.input;
+        outputTokens += m.tokens.output;
+      }
+      if (m.costMicroUsd && m.costMicroUsd > 0) {
+        costMicroUsd += m.costMicroUsd;
+      }
+    }
+    return {
+      totalTokens: inputTokens + outputTokens,
+      costMicroUsd,
+    };
+  }, [messages]);
 
   return (
     <div className="flex h-full min-h-0 gap-4">
@@ -2605,6 +2671,28 @@ export function ChatView({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              {(threadUsage.totalTokens > 0 || threadUsage.costMicroUsd > 0) && (
+                <button
+                  type="button"
+                  onClick={onOpenPrivateCloud}
+                  title="Thread usage summary · Open Private Cloud & Cloud Spend Activity"
+                  className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)]"
+                  style={{
+                    background: "var(--bg-card-subtle)",
+                    border: "1px solid var(--border-hairline)",
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  {threadUsage.totalTokens > 0 && (
+                    <span>{threadUsage.totalTokens.toLocaleString()} tok</span>
+                  )}
+                  {threadUsage.costMicroUsd > 0 && (
+                    <span style={{ color: "var(--text-primary)" }}>
+                      {formatMicroUsd(threadUsage.costMicroUsd)}
+                    </span>
+                  )}
+                </button>
+              )}
               {route === "near" && nearTraceTurns.length > 0 && (
                 <button
                   type="button"
@@ -2678,6 +2766,16 @@ export function ChatView({
                   </option>
                 )}
               </select>
+              {route === "surplus" && (
+                <input
+                  type="search"
+                  aria-label="Filter Surplus models"
+                  value={surplusFilter}
+                  onChange={(e) => setSurplusFilter(e.target.value)}
+                  placeholder="Search models…"
+                  className="cloak-input w-[150px] py-1 text-[11.5px]"
+                />
+              )}
             </div>
             {state.securityProfile === "privateCloud" && (
               <button
@@ -2916,6 +3014,9 @@ export function ChatView({
                       )}
 
                       {msg.nearSignature && <SignatureLine signature={msg.nearSignature} answer={msg.text} />}
+                      {msg.surplusReceipt && (
+                        <SurplusReceiptLine receipt={msg.surplusReceipt} onAnnounce={onAnnounce} />
+                      )}
 
                       {msg.attestationSummary && (
                         <div
@@ -3925,6 +4026,7 @@ export function ChatView({
         key={sentFor}
         request={sentShown}
         signature={sentReply?.nearSignature}
+        surplusReceipt={sentReply?.surplusReceipt}
         restoredCount={sentReply?.restoredCount}
         waiting={sentReply === undefined}
         onClose={closeSent}

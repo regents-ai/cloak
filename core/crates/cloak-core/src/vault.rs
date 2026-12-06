@@ -204,16 +204,18 @@ pub enum WalletKind {
     Venice,
     Tempo,
     Arc,
+    Surplus,
 }
 
 impl WalletKind {
-    pub const ALL: [Self; 3] = [Self::Venice, Self::Tempo, Self::Arc];
+    pub const ALL: [Self; 4] = [Self::Venice, Self::Tempo, Self::Arc, Self::Surplus];
 
     pub const fn title(self) -> &'static str {
         match self {
             Self::Venice => "Venice Base Wallet",
             Self::Tempo => "Boundless Tempo Wallet",
             Self::Arc => "Arc Mainnet Wallet",
+            Self::Surplus => "Surplus Base Wallet",
         }
     }
 
@@ -222,12 +224,13 @@ impl WalletKind {
             Self::Venice => "Base (chainID 8453 · USDC)",
             Self::Tempo => "Tempo (chainID 4217 · USDC.e)",
             Self::Arc => "Arc Mainnet (chainID 5042 · USDC)",
+            Self::Surplus => "Base (chainID 8453 · USDC · Isolated)",
         }
     }
 
     pub const fn chain_id(self) -> u64 {
         match self {
-            Self::Venice => 8453,
+            Self::Venice | Self::Surplus => 8453,
             Self::Tempo => 4217,
             Self::Arc => 5042,
         }

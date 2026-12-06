@@ -283,7 +283,7 @@ export function StatusPill({
   icon,
   children,
 }: {
-  tone: "green" | "amber" | "red" | "neutral";
+  tone: "green" | "amber" | "red" | "blue" | "neutral";
   icon?: ReactNode;
   children: ReactNode;
 }) {
@@ -306,11 +306,17 @@ export function StatusPill({
               background: "var(--status-red-bg)",
               borderColor: "var(--status-red-border)",
             }
-          : {
-              color: "var(--text-secondary)",
-              background: "var(--bg-hover)",
-              borderColor: "var(--border-hairline)",
-            };
+          : tone === "blue"
+            ? {
+                color: "var(--status-blue)",
+                background: "color-mix(in srgb, var(--status-blue) 12%, transparent)",
+                borderColor: "color-mix(in srgb, var(--status-blue) 30%, transparent)",
+              }
+            : {
+                color: "var(--text-secondary)",
+                background: "var(--bg-hover)",
+                borderColor: "var(--border-hairline)",
+              };
 
   return (
     <span

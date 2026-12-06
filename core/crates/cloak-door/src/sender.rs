@@ -612,7 +612,7 @@ fn venice_failure(body: &[u8]) -> (Option<String>, bool) {
 /// What comes back of a Venice request through `cloak-sender`, in order:
 /// the status, the body's pieces as they arrive, then the end.
 enum VeniceArrival {
-    Head(u16),
+    Head(u16, BTreeMap<String, String>),
     Piece(Vec<u8>),
     End,
 }
@@ -646,13 +646,23 @@ where
         };
         let arrival = match (kind, headed) {
             (SENDER_FRAME_HEAD, false) => {
-                let status = serde_json::from_slice::<Value>(&payload)
-                    .ok()
-                    .and_then(|head| head.get("status")?.as_u64())
+                let head_val = serde_json::from_slice::<Value>(&payload)
+                    .map_err(|_| lost("the head did not read"))?;
+                let status = head_val
+                    .get("status")
+                    .and_then(Value::as_u64)
                     .and_then(|status| u16::try_from(status).ok())
                     .ok_or_else(|| lost("the head did not read"))?;
+                let mut resp_headers = BTreeMap::new();
+                if let Some(obj) = head_val.get("headers").and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() {
+                            resp_headers.insert(k.to_ascii_lowercase(), s.to_string());
+                        }
+                    }
+                }
                 headed = true;
-                VeniceArrival::Head(status)
+                VeniceArrival::Head(status, resp_headers)
             }
             (SENDER_FRAME_PIECE, true) => VeniceArrival::Piece(payload),
             (SENDER_FRAME_ANSWER, false) => {
@@ -699,6 +709,7 @@ impl Drop for VeniceLine {
 /// carrying the answer, as a chat's Stop does on the Mac.
 pub(crate) struct VeniceAnswer {
     pub status: u16,
+    pub headers: BTreeMap<String, String>,
     arrivals: tokio::sync::mpsc::Receiver<Result<VeniceArrival, VeniceStop>>,
     _line: VeniceLine,
 }
@@ -710,7 +721,7 @@ impl VeniceAnswer {
             Some(Ok(VeniceArrival::Piece(bytes))) => Ok(Some(bytes)),
             Some(Ok(VeniceArrival::End)) => Ok(None),
             Some(Err(stop)) => Err(stop),
-            Some(Ok(VeniceArrival::Head(_))) | None => Err(VeniceStop::new(
+            Some(Ok(VeniceArrival::Head(_, _))) | None => Err(VeniceStop::new(
                 VeniceStopKind::Unreachable,
                 true,
                 "the answer broke off",
@@ -2037,8 +2048,9 @@ impl SenderSidecarClient {
             }
         });
         match arrivals.recv().await {
-            Some(Ok(VeniceArrival::Head(status))) => Ok(VeniceAnswer {
+            Some(Ok(VeniceArrival::Head(status, resp_headers))) => Ok(VeniceAnswer {
                 status,
+                headers: resp_headers,
                 arrivals,
                 _line: line,
             }),
@@ -2049,6 +2061,161 @@ impl SenderSidecarClient {
                 "the Venice request's task failed",
             )),
         }
+    }
+
+    /// Carries one Surplus Intelligence request through `cloak-sender` (`op: "surplus"`),
+    /// returning status, lowercase response headers (including `payment-required`,
+    /// `payment-response`, and `x-si-*`), and streaming body pieces.
+    pub(crate) async fn surplus_stream(
+        &self,
+        identity: &str,
+        method: &'static str,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        body: Option<&[u8]>,
+    ) -> Result<VeniceAnswer, VeniceStop> {
+        let request = serde_json::to_vec(&json!({
+            "op": "surplus",
+            "identity": identity,
+            "method": method,
+            "url": url,
+            "headers": headers,
+            "body": body.map(String::from_utf8_lossy),
+        }))
+        .map_err(|_| {
+            VeniceStop::new(
+                VeniceStopKind::Unreachable,
+                false,
+                "the Surplus request did not encode",
+            )
+        })?;
+        let opener = Arc::clone(&self.opener);
+        let line = VeniceLine(Arc::new(Mutex::new(PayLine::default())));
+        let thread_line = Arc::clone(&line.0);
+        let (arrived, mut arrivals) = tokio::sync::mpsc::channel(16);
+        tokio::task::spawn_blocking(move || {
+            let Ok(PayConnection { mut stream, hang_up }) = opener() else {
+                let _ = arrived.blocking_send(Err(VeniceStop::new(
+                    VeniceStopKind::Unreachable,
+                    false,
+                    "the sender could not be reached",
+                )));
+                return;
+            };
+            let open = thread_line
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .opened(hang_up);
+            if !open {
+                return;
+            }
+            let carried = exchange_venice(&mut stream, &request, |arrival| {
+                arrived.blocking_send(Ok(arrival)).is_ok()
+            });
+            if let Err(stop) = carried {
+                let _ = arrived.blocking_send(Err(stop));
+            }
+        });
+        match arrivals.recv().await {
+            Some(Ok(VeniceArrival::Head(status, resp_headers))) => Ok(VeniceAnswer {
+                status,
+                headers: resp_headers,
+                arrivals,
+                _line: line,
+            }),
+            Some(Err(stop)) => Err(stop),
+            Some(Ok(_)) | None => Err(VeniceStop::new(
+                VeniceStopKind::Unreachable,
+                true,
+                "the Surplus request's task failed",
+            )),
+        }
+    }
+
+    /// Reads one Surplus response whole (status, headers, body).
+    pub(crate) async fn surplus_whole(
+        &self,
+        identity: &str,
+        method: &'static str,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), VeniceStop> {
+        let answer = self
+            .surplus_stream(identity, method, url, headers, body)
+            .await?;
+        let status = answer.status;
+        let resp_headers = answer.headers.clone();
+        Ok((status, resp_headers, answer.whole().await?))
+    }
+
+    /// Reads Base USDC, Base ETH, and Uniswap Permit2 allowance for `address` via
+    /// `cloak-sender` (`op: "surplus_permit2_status"`).
+    pub async fn surplus_permit2_status(
+        &self,
+        address: &str,
+    ) -> Result<cloak_core::SurplusPermit2Status, DoorFailure> {
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "surplus_permit2_status",
+                    "address": address,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        let parse_u64 = |field: &str| -> u64 {
+            match ok.get(field) {
+                Some(Value::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
+                Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+                _ => 0,
+            }
+        };
+        let usdc = parse_u64("usdcBalance").max(parse_u64("usdc_balance"));
+        let allowance = parse_u64("allowance").max(parse_u64("permit2Allowance"));
+        let eth_wei = ok
+            .get("ethBalance")
+            .or_else(|| ok.get("eth_balance"))
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "0".to_string());
+        let has_gas = eth_wei.parse::<u128>().unwrap_or(0) >= 20_000_000_000_000; // >= 0.00002 ETH
+        Ok(cloak_core::SurplusPermit2Status {
+            address: address.to_string(),
+            usdc_balance_micro_usd: usdc,
+            eth_balance_wei: eth_wei,
+            allowance_micro_usd: allowance,
+            has_gas_for_approval: has_gas,
+            upto_ready: allowance > 0,
+        })
+    }
+
+    /// Submits a bounded Base USDC Permit2 `approve` transaction via `cloak-sender`
+    /// (`op: "surplus_permit2_approve"`, `amount_micro_usd == 0` revokes).
+    pub async fn surplus_permit2_approve(
+        &self,
+        private_key_hex: &str,
+        amount_micro_usd: u64,
+    ) -> Result<String, DoorFailure> {
+        let key = normalize_b256_hex(private_key_hex)?;
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "surplus_permit2_approve",
+                    "key": key,
+                    "amount": amount_micro_usd.to_string(),
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        ok.get("transaction")
+            .or_else(|| ok.get("txHash"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(DoorFailure::invalid_upstream)
     }
 
     /// One Venice request through `cloak-sender`, its answer read whole, up

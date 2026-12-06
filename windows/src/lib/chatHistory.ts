@@ -9,7 +9,9 @@ import type {
   NearSignature,
   RagCitationDto,
   SentRequest,
+  SurplusTurnReceipt,
   TokenCounts,
+  CloudUsageReceipt,
   VenicePays,
 } from "../types/cloak";
 import { cloakIpc } from "./ipc";
@@ -96,6 +98,10 @@ export interface ChatMessage {
   attachments?: SentAttachment[];
   /** What the provider counted for a reply. */
   tokens?: TokenCounts;
+  /** Surplus Intelligence marketplace receipt (served_by, discount, cost). */
+  surplusReceipt?: SurplusTurnReceipt | null;
+  /** Unified cloud usage & cost receipt. */
+  usageReceipt?: CloudUsageReceipt | null;
   /** Placeholders Cloak put back into a reply on this PC. */
   restoredCount?: number;
   /** Set only on a failed reply, which is never saved. */

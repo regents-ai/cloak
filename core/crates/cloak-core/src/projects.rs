@@ -23,6 +23,7 @@ pub enum ProjectRoutePreference {
     Near,
     Venice,
     Tempo,
+    Surplus,
     Zkapi,
 }
 
@@ -34,6 +35,7 @@ impl ProjectRoutePreference {
             Self::Near => Some(DoorRoute::Near),
             Self::Venice => Some(DoorRoute::Venice),
             Self::Tempo => Some(DoorRoute::Tempo),
+            Self::Surplus => Some(DoorRoute::Surplus),
             Self::Zkapi => Some(DoorRoute::Zkapi),
         }
     }

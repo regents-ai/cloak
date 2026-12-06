@@ -29,6 +29,7 @@ import type {
   CircleGatewayTransferReceipt,
   ClipboardScrubResultDto,
   ClipboardSecretAlertDto,
+  CloudCostEstimate,
   CoverEntry,
   ConnectedAppDto,
   CrashNoticeDto,
@@ -118,7 +119,7 @@ import {
   routeRewords,
 } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
-import { NEAR_DEFAULT_MODEL, type CloudRoute } from "./models";
+import { NEAR_DEFAULT_MODEL, SURPLUS_CATALOG, type CloudRoute } from "./models";
 
 export const EVENT_STATE_CHANGED = "cloak://state-changed";
 export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
@@ -460,6 +461,7 @@ const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
   local: "This PC",
   near: "cloud-api.near.ai",
   venice: "api.venice.ai",
+  surplus: "api.surplus.computer",
   tempo: "api.boundless.computer",
   zkapi: "zkapi.regents.sh",
 };
@@ -468,6 +470,7 @@ const PREVIEW_DESTINATIONS: Record<DoorRoute, string> = {
 const PREVIEW_SPENDING: Record<Exclude<DoorRoute, "venice">, [string, string]> = {
   local: ["None", "Answered on this PC."],
   near: ["NEAR key", "Billed to your NEAR AI account."],
+  surplus: ["Surplus Base USDC / key", "Discounted zero-retention inference billed via isolated Base wallet or Surplus API key."],
   tempo: ["Tempo wallet", "Paid per message in USDC.e from your Tempo wallet."],
   zkapi: ["zkAPI deposit", "Each message uses a fresh one-time key from your zkAPI deposit."],
 };
@@ -504,6 +507,18 @@ const PREVIEW_PROVIDER_MODELS: Record<CloudRoute, unknown> = {
       { id: "llama-3.3-70b", type: "text", model_spec: { name: "Llama 3.3 70B", privacy: "private", offline: false, availableContextTokens: 131_072, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 0.7 }, output: { usd: 2.8 } }, deprecation: { autoRemap: true } } },
       { id: "claude-sonnet-5-5", type: "text", model_spec: { name: "Claude Sonnet 5.5", privacy: "anonymized", offline: false, availableContextTokens: 200_000, capabilities: { supportsTeeAttestation: false }, pricing: { input: { usd: 3.6 }, output: { usd: 18 } } } },
     ],
+  },
+  surplus: {
+    object: "list",
+    data: SURPLUS_CATALOG.map((m) => ({
+      id: m.id,
+      displayName: m.name,
+      surplusInputUsdPerMtok: m.input,
+      surplusOutputUsdPerMtok: m.output,
+      discountPct: m.discountPct,
+      zdrSupported: m.zdr,
+      contextLength: m.contextLength,
+    })),
   },
   tempo: {
     object: "list",
@@ -805,8 +820,25 @@ class BrowserMockBackend {
       activeProjectId: null,
       nearShareTraces: false,
       localUseMemory: false,
+      localUseAiProfile: true,
       localSyncHermesMemory: false,
       localShareMachineInfo: false,
+      surplusRequireZdr: true,
+      surplusPrivacyLevel: "private",
+      surplusTrustedOnly: true,
+      surplusRouteObjective: "balanced",
+      surplusMinDiscountPct: null,
+      surplusProviderPin: null,
+      surplusMaxTurnMicroUSD: 250_000,
+      surplusPreferPermit2Upto: false,
+      surplusUncertainPayment: null,
+      trayCreditGlance: {
+        kind: "veniceDiem",
+        tone: "green",
+        headline: "Venice DIEM: 2.75 DIEM (~$2.75) · Surplus ready",
+        detail: "Today: $0.42 spent across Venice DIEM & Base USDC.",
+        actionLabel: "Open Funds",
+      },
       walletTermsAccepted: false,
       walletTermsAcceptedAt: null,
       spendPolicy: {
@@ -1587,6 +1619,7 @@ class BrowserMockBackend {
       welcomed: this.state.welcomed,
       chatModels,
       venicePays: this.state.venicePays,
+      surplusUncertainPayment: this.state.surplusUncertainPayment ?? null,
       spendPolicy: this.state.spendPolicy,
       spendSnapshot: this.state.spendSnapshot,
     };
@@ -1651,6 +1684,9 @@ class BrowserMockBackend {
     const ready: Record<CloudRoute, boolean> = {
       near: this.credentialsStatus.hasNearKey,
       venice: this.credentialsStatus.hasVeniceKey,
+      surplus:
+        Boolean(this.credentialsStatus.hasSurplusKey) ||
+        (this.state.walletTermsAccepted && this.vaultWallets.some((w) => w.kind === "surplus")),
       tempo:
         this.state.walletTermsAccepted &&
         this.credentialsStatus.senderSidecarAvailable &&
@@ -1661,9 +1697,9 @@ class BrowserMockBackend {
         ["ready", "settling"].includes(this.zkapiWallet().state.kind),
     };
     const order: Record<SmartPrivatePreset, CloudRoute[]> = {
-      fast: ["near", "venice", "tempo", "zkapi"],
-      coding: ["near", "tempo", "venice", "zkapi"],
-      reasoning: ["zkapi", "near", "tempo", "venice"],
+      fast: ["near", "surplus", "venice", "tempo", "zkapi"],
+      coding: ["near", "surplus", "tempo", "venice", "zkapi"],
+      reasoning: ["zkapi", "near", "surplus", "tempo", "venice"],
     };
     return (["coding", "reasoning", "fast"] as const).map((preset) => {
       const first = order[preset].find((route) => ready[route] && routeAllowedInProfile(route, profile));
@@ -2002,7 +2038,44 @@ class BrowserMockBackend {
       content: browserScrub(m.reworded ?? m.content, this.state.firewallSnapshot.maskEntities, this.effectivePrivateWords()).scrubbed,
     }));
     const fingerprint = JSON.stringify([sent.route, sent.viaTor, sent.model, sent.message, earlier]);
-    return { state: "ready", request: sent, earlier, fingerprint };
+    const totalChars = sent.message.length + earlier.reduce((sum, m) => sum + m.content.length, 0);
+    const approxInputTokens = Math.max(1, Math.ceil(totalChars / 4));
+    const typicalReplyMinTokens = 200;
+    const typicalReplyMaxTokens = 1000;
+    const rateIn =
+      request.route === "surplus" ? 0.15 : request.route === "venice" ? 0.45 : request.route === "near" ? 0.3 : request.route === "tempo" ? 0.45 : 1.0;
+    const rateOut =
+      request.route === "surplus" ? 0.6 : request.route === "venice" ? 1.8 : request.route === "near" ? 1.2 : request.route === "tempo" ? 1.9 : 3.0;
+    const lowMicroUSD = Math.max(100, Math.round(approxInputTokens * rateIn + typicalReplyMinTokens * rateOut));
+    const highMicroUSD = Math.max(lowMicroUSD, Math.round(approxInputTokens * rateIn + typicalReplyMaxTokens * rateOut));
+    const overCap =
+      this.state.spendPolicy.enabled &&
+      highMicroUSD > this.state.spendPolicy.perCallLimitMicroUsd;
+    const costEstimate: CloudCostEstimate = {
+      route: request.route,
+      model: request.model,
+      approxInputTokens,
+      typicalReplyMinTokens,
+      typicalReplyMaxTokens,
+      lowMicroUSD,
+      highMicroUSD,
+      fundingSourceLabel:
+        request.route === "surplus"
+          ? "Surplus isolated Base USDC / API key"
+          : request.route === "venice"
+            ? "Venice DIEM / USD credits or Base USDC"
+            : request.route === "near"
+              ? "NEAR AI account credits"
+              : request.route === "tempo"
+                ? "Boundless Tempo USDC.e"
+                : "zkAPI ETH deposit",
+      availableCapacityNote: overCap
+        ? "Estimated turn ceiling exceeds your per-request spend cap."
+        : null,
+      isCapacityWarning: overCap,
+      displayRange: `Est. $${(lowMicroUSD / 1_000_000).toFixed(4)} – $${(highMicroUSD / 1_000_000).toFixed(4)}`,
+    };
+    return { state: "ready", request: sent, earlier, fingerprint, costEstimate };
   }
 
   private async answerChatTurn(
@@ -2122,20 +2195,32 @@ class BrowserMockBackend {
     }
 
     const isLocal = request.route === "local";
-    const cost = isLocal ? 0 : request.route === "zkapi" ? 18_000 : 12_000;
+    const cost = isLocal
+      ? 0
+      : request.route === "zkapi"
+        ? 18_000
+        : request.route === "surplus"
+          ? 7_200
+          : 12_000;
     const guarantees = isLocal
       ? ["Stayed on this PC", this.state.localServerUrl ? "Local server" : "Built-in model (CUDA)", "$0.00"]
       : request.route === "near"
         ? nearGuarantees
-        : request.route === "zkapi"
+        : request.route === "surplus"
           ? [
-              "Runs in the Sealed VM, which has no network card",
-              "Tor and Cover Traffic always on",
-              "Nothing links to your account or wallet",
+              this.state.surplusRequireZdr !== false ? "Zero-data-retention (ZDR) enforced" : "Standard privacy",
+              fw.tokenTor ? "Over Tor" : "Direct connection",
+              "Isolated Base USDC wallet / API key",
             ]
-          : request.route === "tempo"
-            ? [fw.tokenTor ? "Over Tor" : "Direct connection", "Pays per prompt in USDC.e on Tempo"]
-            : veniceGuarantees;
+          : request.route === "zkapi"
+            ? [
+                "Runs in the Sealed VM, which has no network card",
+                "Tor and Cover Traffic always on",
+                "Nothing links to your account or wallet",
+              ]
+            : request.route === "tempo"
+              ? [fw.tokenTor ? "Over Tor" : "Direct connection", "Pays per prompt in USDC.e on Tempo"]
+              : veniceGuarantees;
 
     // A turn starts after 300 ms, a cloud one announcing what it sends. Local AI
     // and Venice then write their reply in pieces; the others answer whole.
@@ -2254,6 +2339,48 @@ class BrowserMockBackend {
         ? "NEAR TEE verified (4 servers, 8 GPUs · PQ-TLS)"
         : null;
 
+    const surplusReceipt =
+      request.route === "surplus"
+        ? {
+            requestedModel: request.model,
+            actualModel: request.model,
+            provider: "deepinfra-zdr-us-west",
+            providerFamily: "deepinfra",
+            requestId: `surp-${id.slice(0, 8)}`,
+            marketplaceAttempts: 1,
+            routingDecisionMs: 14,
+            buyerCostMicroUsd: cost,
+            listCostMicroUsd: Math.round(cost / 0.6),
+            costUsd: (cost / 1_000_000).toFixed(4),
+            discountPct: 40,
+            paymentScheme: "exact" as const,
+            adaptedParams: null,
+            modelMismatch: false,
+          }
+        : null;
+
+    const usageReceipt = !isLocal
+      ? {
+          fundingKind:
+            request.route === "venice" && venicePays === "key"
+              ? ("account_credit" as const)
+              : request.route === "near"
+                ? ("account_credit" as const)
+                : ("wallet_payment" as const),
+          costSource: "reported" as const,
+          status: "settled" as const,
+          promptTokens: 1204,
+          completionTokens: 356,
+          totalTokens: 1560,
+          computeValueMicroUSD: cost,
+          railLabel: sentRequest?.spendingMethod ?? request.route,
+          note:
+            request.route === "surplus"
+              ? "40% saved vs list price · ZDR"
+              : null,
+        }
+      : null;
+
     return {
       id,
       route: request.route,
@@ -2267,8 +2394,11 @@ class BrowserMockBackend {
       secretKinds: scrub.secretKinds,
       entitiesMasked: scrub.entityCount,
       costMicroUsd: cost,
-      // Preview counts, on the providers that report them (NEAR and Venice).
-      tokens: request.route === "near" || request.route === "venice" ? { input: 1204, output: 356 } : null,
+      // Preview counts, on the providers that report them (NEAR, Venice, and Surplus).
+      tokens:
+        request.route === "near" || request.route === "venice" || request.route === "surplus"
+          ? { input: 1204, output: 356 }
+          : null,
       restoredCount: restored,
       nearSignature,
       sentRequest,
@@ -2276,6 +2406,8 @@ class BrowserMockBackend {
       timestamp,
       citations,
       attestationSummary,
+      surplusReceipt,
+      usageReceipt,
     };
   }
 
@@ -3462,8 +3594,9 @@ class BrowserMockBackend {
     return this.readLocalMemory();
   }
 
-  setLocalContextSettings(opts: { useMemory?: boolean; syncHermes?: boolean; shareMachineInfo?: boolean }): AppStateSnapshot {
+  setLocalContextSettings(opts: { useMemory?: boolean; useAiProfile?: boolean; syncHermes?: boolean; shareMachineInfo?: boolean }): AppStateSnapshot {
     if (opts.useMemory !== undefined) this.state.localUseMemory = opts.useMemory;
+    if (opts.useAiProfile !== undefined) this.state.localUseAiProfile = opts.useAiProfile;
     if (opts.syncHermes !== undefined) this.state.localSyncHermesMemory = opts.syncHermes;
     if (opts.shareMachineInfo !== undefined) this.state.localShareMachineInfo = opts.shareMachineInfo;
     return this.recompute();
@@ -3697,13 +3830,15 @@ class BrowserMockBackend {
     const labelFor = (id: string) =>
       id === "venice"
         ? "Venice"
-        : id === "boundless"
-          ? "Boundless"
-          : id === "near"
-            ? "NEAR AI"
-            : id === "zkapi"
-              ? "Anon Inference"
-              : id;
+        : id === "surplus"
+          ? "Surplus"
+          : id === "boundless"
+            ? "Boundless"
+            : id === "near"
+              ? "NEAR AI"
+              : id === "zkapi"
+                ? "Anon Inference"
+                : id;
     for (const r of list) {
       const pid = (r.provider ?? "venice").toLowerCase();
       const row = byProvider.get(pid) ?? {
@@ -4913,6 +5048,7 @@ export const cloakIpc = {
 
   setLocalContextSettings: (opts: {
     useMemory?: boolean;
+    useAiProfile?: boolean;
     syncHermes?: boolean;
     shareMachineInfo?: boolean;
   }): Promise<AppStateSnapshot> =>

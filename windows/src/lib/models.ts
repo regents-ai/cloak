@@ -333,6 +333,96 @@ export function zkapiDefault(models: ZkapiModel[] | null, picked: string | undef
 }
 
 // ---------------------------------------------------------------------------
+// Surplus Intelligence (@AskSurplus — macOS 0.7.1 parity)
+// ---------------------------------------------------------------------------
+
+export interface SurplusModel {
+  id: string;
+  name: string;
+  input: number | null;
+  output: number | null;
+  discountPct: number | null;
+  zdr: boolean;
+  contextLength: number | null;
+}
+
+export const SURPLUS_DEFAULT_MODEL = "openai/gpt-4o-mini";
+
+export const SURPLUS_CATALOG: SurplusModel[] = [
+  { id: "openai/gpt-4o-mini", name: "GPT-4o Mini", input: 0.09, output: 0.36, discountPct: 40, zdr: true, contextLength: 128_000 },
+  { id: "anthropic/claude-sonnet-4", name: "Claude Sonnet 4", input: 1.95, output: 9.75, discountPct: 35, zdr: true, contextLength: 200_000 },
+  { id: "deepseek/deepseek-r1", name: "DeepSeek R1", input: 0.28, output: 1.1, discountPct: 49, zdr: true, contextLength: 128_000 },
+  { id: "meta-llama/llama-3.3-70b-instruct", name: "Llama 3.3 70B Instruct", input: 0.16, output: 0.24, discountPct: 60, zdr: true, contextLength: 131_072 },
+  { id: "qwen/qwen3-235b-a22b", name: "Qwen3 235B A22B", input: 0.22, output: 0.9, discountPct: 51, zdr: true, contextLength: 131_072 },
+];
+
+export function parseSurplusModels(raw: unknown): SurplusModel[] {
+  const root = record(raw);
+  const items = Array.isArray(raw) ? raw : Array.isArray(root?.data) ? (root.data as unknown[]) : [];
+  const seen = new Set<string>();
+  const parsed: SurplusModel[] = [];
+  for (const value of items) {
+    const item = record(value);
+    const id = item?.id;
+    if (!item || typeof id !== "string" || id === "" || seen.has(id)) continue;
+    seen.add(id);
+    const pricing = record(item.pricing);
+    const input =
+      numeric(item.surplusInputUsdPerMtok) ??
+      numeric(item.surplus_input_usd_per_mtok) ??
+      numeric(pricing?.input) ??
+      numeric(pricing?.prompt);
+    const output =
+      numeric(item.surplusOutputUsdPerMtok) ??
+      numeric(item.surplus_output_usd_per_mtok) ??
+      numeric(pricing?.output) ??
+      numeric(pricing?.completion);
+    const discountPct = numeric(item.discountPct) ?? numeric(item.discount_pct);
+    const zdr =
+      typeof item.zdrSupported === "boolean"
+        ? item.zdrSupported
+        : typeof item.zdr === "boolean"
+          ? item.zdr
+          : true;
+    const rawName =
+      typeof item.displayName === "string"
+        ? item.displayName.trim()
+        : typeof item.name === "string"
+          ? item.name.trim()
+          : "";
+    parsed.push({
+      id,
+      name: rawName || lastSegment(id),
+      input,
+      output,
+      discountPct,
+      zdr,
+      contextLength:
+        Number.isInteger(item.contextLength)
+          ? (item.contextLength as number)
+          : Number.isInteger(item.context_length)
+            ? (item.context_length as number)
+            : null,
+    });
+  }
+  return parsed.length > 0 ? parsed : SURPLUS_CATALOG;
+}
+
+export function surplusRows(models: SurplusModel[]): ModelRow[] {
+  return models.map((m) => {
+    const parts: string[] = [];
+    if (m.discountPct !== null && m.discountPct > 0) parts.push(`${Math.round(m.discountPct)}% off`);
+    if (m.zdr) parts.push("ZDR");
+    if (m.input !== null && m.output !== null) parts.push(price(m.input, m.output));
+    return {
+      id: m.id,
+      name: `${m.name} (${m.id})`,
+      detail: parts.join(" · ") || "Surplus Intelligence",
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Shared wording
 // ---------------------------------------------------------------------------
 

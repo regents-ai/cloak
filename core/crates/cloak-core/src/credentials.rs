@@ -120,6 +120,8 @@ struct PersistedCredentials {
     near_api_key: Option<String>,
     venice_api_key: Option<String>,
     #[serde(default)]
+    surplus_api_key: Option<String>,
+    #[serde(default)]
     wallets: Vec<StoredWallet>,
 }
 
@@ -129,6 +131,9 @@ impl Drop for PersistedCredentials {
             k.zeroize();
         }
         if let Some(ref mut k) = self.venice_api_key {
+            k.zeroize();
+        }
+        if let Some(ref mut k) = self.surplus_api_key {
             k.zeroize();
         }
     }
@@ -150,6 +155,7 @@ impl fmt::Debug for EncryptedCredentialStore {
             .field("path", &self.path)
             .field("has_near_key", &self.has_near_key())
             .field("has_venice_key", &self.has_venice_key())
+            .field("has_surplus_key", &self.has_surplus_key())
             .field("wallet_count", &self.payload.wallets.len())
             .finish()
     }
@@ -201,6 +207,10 @@ impl EncryptedCredentialStore {
         self.venice_api_key().is_some()
     }
 
+    pub fn has_surplus_key(&self) -> bool {
+        self.surplus_api_key().is_some()
+    }
+
     pub fn near_api_key(&self) -> Option<&str> {
         self.payload
             .near_api_key
@@ -212,6 +222,14 @@ impl EncryptedCredentialStore {
     pub fn venice_api_key(&self) -> Option<&str> {
         self.payload
             .venice_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn surplus_api_key(&self) -> Option<&str> {
+        self.payload
+            .surplus_api_key
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -232,6 +250,16 @@ impl EncryptedCredentialStore {
             old.zeroize();
         }
         self.payload.venice_api_key = key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        self.persist()
+    }
+
+    pub fn set_surplus_api_key(&mut self, key: Option<String>) -> Result<(), CredentialError> {
+        if let Some(ref mut old) = self.payload.surplus_api_key {
+            old.zeroize();
+        }
+        self.payload.surplus_api_key = key
             .map(|k| k.trim().to_string())
             .filter(|k| !k.is_empty());
         self.persist()

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatMicroUsd,
   routeAllowedInProfile,
   type AppStateSnapshot,
   type ChatTurnResponse,
@@ -31,7 +32,7 @@ import {
 import { cloakIpc, isTauriRuntime, plural } from "../lib/ipc";
 import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
-import { NEAR_DEFAULT_MODEL } from "../lib/models";
+import { NEAR_DEFAULT_MODEL, SURPLUS_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
 import { AnswerText } from "../components/AnswerText";
 import { StatusPill } from "../components/Controls";
@@ -67,23 +68,31 @@ function characters(text: string, limit: number): string[] {
 }
 
 /**
- * The cloud the Quick Bar offers, as the Mac's `readyQuickBarCloudProvider`
- * (`RegentsCloakApp.swift:273`): NEAR AI, the only cloud the Quick Bar asks here,
- * while Allowed connections lets NEAR through, its key is saved and, with NEAR's
- * Tor switch on, Cloak's Tor is running (`NearMode.swift:184` `sendBlock`); null
- * while none can answer at once.
+ * The clouds the Quick Bar offers, as the Mac's `readyQuickBarCloudProvider`
+ * (`RegentsCloakApp.swift:273`): NEAR AI and Surplus Intelligence only while
+ * Allowed connections permits the route, its key is saved, and (when Tor is on)
+ * Cloak's Tor is running (`NearMode.swift:184` `sendBlock`).
  */
-async function readyCloudProvider(): Promise<string | null> {
+interface ReadyCloudProviders {
+  near: boolean;
+  surplus: boolean;
+}
+
+async function readyCloudProviders(): Promise<ReadyCloudProviders> {
   const [snapshot, credentials, runtime] = await Promise.all([
     cloakIpc.getAppState(),
     cloakIpc.getProviderCredentialsStatus(),
     cloakIpc.getPhase3RuntimeStatus(),
   ]);
-  const nearReady =
+  const near =
     routeAllowedInProfile("near", snapshot.securityProfile) &&
     credentials.hasNearKey &&
     (!snapshot.firewallSnapshot.nearTor || runtime.torState === "running");
-  return nearReady ? "NEAR AI" : null;
+  const surplus =
+    routeAllowedInProfile("surplus", snapshot.securityProfile) &&
+    Boolean(credentials.hasSurplusKey) &&
+    (!snapshot.firewallSnapshot.tokenTor || runtime.torState === "running");
+  return { near, surplus };
 }
 
 /** The question as sent: the typed text, with the attached clipboard in a code block under it (`QuickPrompt.swift:307`). */
@@ -141,8 +150,11 @@ function Chip({
 export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [route, setRoute] = useState<DoorRoute>("local");
-  /** The cloud offered beside Local, or null while none is ready (`QuickPrompt.swift:751`). */
-  const [cloudProvider, setCloudProvider] = useState<string | null>(null);
+  /** Clouds ready to answer beside Local right now (`QuickPrompt.swift:751`). */
+  const [readyClouds, setReadyClouds] = useState<ReadyCloudProviders>({
+    near: false,
+    surplus: false,
+  });
   const [input, setInput] = useState("");
   const [preview, setPreview] = useState<ScrubPreviewResult | null>(null);
   const [reply, setReply] = useState<ChatTurnResponse | null>(null);
@@ -214,20 +226,25 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const onHidden = useEffectEvent(clear);
 
   /**
-   * Reads which cloud can answer now and offers it; with none ready the bar answers
+   * Reads which clouds can answer now and offers them; with none ready the bar answers
    * on this PC, as the Mac's does on the Mac (`QuickPrompt.swift:183`).
    */
-  const readCloud = async (): Promise<string | null> => {
-    const provider = await readyCloudProvider();
-    setCloudProvider(provider);
-    if (provider === null) setRoute("local");
-    return provider;
+  const readCloud = async (): Promise<ReadyCloudProviders> => {
+    const ready = await readyCloudProviders();
+    setReadyClouds(ready);
+    setRoute((currentRoute) => {
+      if (currentRoute === "near" && !ready.near) return "local";
+      if (currentRoute === "surplus" && !ready.surplus) return "local";
+      return currentRoute;
+    });
+    return ready;
   };
 
-  /** Local or the cloud, read again first: a cloud no longer ready leaves the bar on Local (`QuickPrompt.swift:277`). */
+  /** Local or a ready cloud, checked live first: a cloud no longer ready leaves the bar on Local (`QuickPrompt.swift:277`). */
   const selectRoute = async (picked: DoorRoute) => {
-    const provider = await readCloud();
-    if (picked === "near" && provider === null) return;
+    const ready = await readCloud();
+    if (picked === "near" && !ready.near) return;
+    if (picked === "surplus" && !ready.surplus) return;
     setRoute(picked);
     setError(null);
   };
@@ -388,10 +405,20 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     setError(null);
     setNotice(null);
     try {
-      const provider = await readCloud();
+      const ready = await readCloud();
       if (!current()) return;
-      const sendRoute: DoorRoute = route === "near" && provider !== null ? "near" : "local";
-      const model = sendRoute === "local" ? state.defaultModel : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
+      const sendRoute: DoorRoute =
+        route === "near" && ready.near
+          ? "near"
+          : route === "surplus" && ready.surplus
+            ? "surplus"
+            : "local";
+      const model =
+        sendRoute === "local"
+          ? state.defaultModel
+          : sendRoute === "surplus"
+            ? (state.chatModels.surplus ?? SURPLUS_DEFAULT_MODEL)
+            : (state.chatModels.near ?? NEAR_DEFAULT_MODEL);
       setTurn({ id, model });
       if (sendRoute === "local") {
         await startAnswerModel();
@@ -512,8 +539,8 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
 
         {/* A fixed height, so offering a cloud or not never changes the bar's height. */}
         <div className="flex h-9 items-center gap-1.5">
-          {/* Local and the ready cloud, shown only while one is ready (`QuickPrompt.swift:751`). */}
-          {cloudProvider !== null && (
+          {/* Local and any ready cloud, shown only while at least one is ready (`QuickPrompt.swift:751`). */}
+          {(readyClouds.near || readyClouds.surplus) && (
             <div
               role="group"
               aria-label="Quick Bar route"
@@ -538,20 +565,40 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
                 <Laptop aria-hidden="true" className="h-3 w-3" />
                 Local
               </button>
-              <button
-                type="button"
-                aria-pressed={route === "near"}
-                onClick={() => void selectRoute("near").catch((err) => setError(String(err)))}
-                className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
-                style={
-                  route === "near"
-                    ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
-                    : { color: "var(--text-secondary)" }
-                }
-              >
-                <Cloud aria-hidden="true" className="h-3 w-3" />
-                {cloudProvider}
-              </button>
+              {readyClouds.near && (
+                <button
+                  type="button"
+                  aria-pressed={route === "near"}
+                  onClick={() => void selectRoute("near").catch((err) => setError(String(err)))}
+                  title="Send scrubbed prompt to NEAR TEE"
+                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                  style={
+                    route === "near"
+                      ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                      : { color: "var(--text-secondary)" }
+                  }
+                >
+                  <Cloud aria-hidden="true" className="h-3 w-3" />
+                  NEAR AI
+                </button>
+              )}
+              {readyClouds.surplus && (
+                <button
+                  type="button"
+                  aria-pressed={route === "surplus"}
+                  onClick={() => void selectRoute("surplus").catch((err) => setError(String(err)))}
+                  title="Send scrubbed prompt to Surplus Intelligence (discounted ZDR)"
+                  className="inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                  style={
+                    route === "surplus"
+                      ? { background: "var(--cta-bg)", color: "var(--cta-text)" }
+                      : { color: "var(--text-secondary)" }
+                  }
+                >
+                  <Sparkles aria-hidden="true" className="h-3 w-3" />
+                  Surplus
+                </button>
+              )}
             </div>
           )}
 
@@ -805,7 +852,24 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           </p>
         ) : null}
         {answerText.trim() !== "" && (
-          <div className="mt-2.5 flex justify-end">
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+              {reply?.tokens && (
+                <span>
+                  {reply.tokens.input.toLocaleString()} in · {reply.tokens.output.toLocaleString()} out
+                </span>
+              )}
+              {reply && reply.costMicroUsd > 0 && (
+                <span style={{ color: "var(--text-secondary)" }}>
+                  · {formatMicroUsd(reply.costMicroUsd)}
+                </span>
+              )}
+              {reply?.surplusReceipt?.discountPct != null && reply.surplusReceipt.discountPct > 0 && (
+                <span style={{ color: "var(--status-green)" }}>
+                  · {Math.round(reply.surplusReceipt.discountPct)}% saved
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void copyAnswer()}
