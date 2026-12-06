@@ -40,6 +40,12 @@ final class VeniceMode {
     private(set) var keyAccountStop: VeniceStop?
     /// True while checking the Venice API-key account & daily credits.
     private(set) var checkingKeyAccount = false
+    /// Read-only on-chain Base holdings (`VVV`, `sVVV`, liquid `DIEM`), strictly
+    /// separate from Venice API daily DIEM credits and Base USDC x402 credit.
+    private(set) var onChainHoldings: VeniceOnChainHoldings?
+    private(set) var checkingHoldings = false
+    private(set) var holdingsError: String?
+    @ObservationIgnored private var holdingsGeneration: UInt64 = 0
     /// Credit balance on Venice for wallet billing.
     private(set) var credit: VeniceAccount?
     /// Last wallet account-balance read stop.
@@ -188,11 +194,16 @@ final class VeniceMode {
         modelsGeneration &+= 1
         balancesGeneration &+= 1
         keyAccountGeneration &+= 1
+        holdingsGeneration &+= 1
         models = nil
         modelsFetchedAt = nil
         keyAccount = nil
         keyAccountStop = nil
         checkingKeyAccount = false
+        onChainHoldings = nil
+        checkingHoldings = false
+        holdingsError = nil
+        VeniceKeyExpiryReminders.sync(expiration: nil)
         credit = nil
         funds = nil
         terms = nil
@@ -373,6 +384,7 @@ final class VeniceMode {
         hasKey = true
         keyAccount = nil
         keyAccountStop = nil
+        VeniceKeyExpiryReminders.sync(expiration: nil)
         await refresh()
     }
 
@@ -386,6 +398,7 @@ final class VeniceMode {
         keyAccount = nil
         keyAccountStop = nil
         checkingKeyAccount = false
+        VeniceKeyExpiryReminders.sync(expiration: nil)
     }
 
     // MARK: Refresh & x402 Top-Up
@@ -450,6 +463,7 @@ final class VeniceMode {
             guard keyAccountGeneration == gen, !Task.isCancelled, hasKey == true else { return }
             keyAccount = acct
             keyAccountStop = nil
+            VeniceKeyExpiryReminders.sync(expiration: acct.keyExpiration)
         } catch let stop as VeniceStop {
             guard keyAccountGeneration == gen, !Task.isCancelled, stop.kind != .cancelled, running else { return }
             if Self.shouldRotateCircuit(for: stop.kind) {
@@ -458,11 +472,53 @@ final class VeniceMode {
             if stop.kind == .key {
                 // Never preserve stale cached balances after Venice rejects the key.
                 keyAccount = nil
+                VeniceKeyExpiryReminders.sync(expiration: nil)
             }
             keyAccountStop = stop
         } catch {
             guard keyAccountGeneration == gen, !Task.isCancelled, running else { return }
             keyAccountStop = VeniceStop(.keychain, sent: false, "could not read Venice API key")
+        }
+    }
+
+    /// Reads read-only Base Mainnet `VVV`, `sVVV`, and liquid `DIEM` balances for
+    /// `address` via batched `eth_call`. Strictly respects `settings.tokenTor`
+    /// (routes through `supervisor.torSocket` when Tor is enabled; never bypasses Tor).
+    func refreshOnChainHoldings(address: String) async {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            holdingsGeneration &+= 1
+            onChainHoldings = nil
+            holdingsError = nil
+            checkingHoldings = false
+            return
+        }
+        guard settings.securityProfile.allowsTokenInference else {
+            holdingsError = "Cloud wallet reads are disabled in the '\(settings.securityProfile.title)' security profile."
+            return
+        }
+        holdingsGeneration &+= 1
+        let gen = holdingsGeneration
+        checkingHoldings = true
+        holdingsError = nil
+        defer {
+            if holdingsGeneration == gen {
+                checkingHoldings = false
+            }
+        }
+        let requireTor = settings.tokenTor
+        let torSocket = requireTor ? supervisor.torSocket : nil
+        do throws(VeniceTokenHoldingsError) {
+            let result = try await VeniceTokenHoldingsClient.fetch(
+                address: trimmed,
+                torSocket: torSocket,
+                requireTor: requireTor)
+            guard holdingsGeneration == gen, !Task.isCancelled else { return }
+            onChainHoldings = result
+            holdingsError = nil
+        } catch {
+            guard holdingsGeneration == gen, !Task.isCancelled else { return }
+            holdingsError = error.localizedDescription
         }
     }
 

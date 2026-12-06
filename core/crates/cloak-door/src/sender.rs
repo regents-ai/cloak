@@ -188,6 +188,16 @@ pub struct TempoWalletSnapshot {
     pub deposit_gone: bool,
 }
 
+/// Read-only on-chain Base Mainnet `VVV`, `sVVV`, and liquid `DIEM` balances
+/// (raw 18-decimal wei strings, strictly separate from Venice API daily DIEM credits).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceOnChainTokens {
+    pub vvv_wei: String,
+    pub svvv_wei: String,
+    pub diem_wei: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArcBalanceSnapshot {
@@ -1376,6 +1386,41 @@ impl SenderSidecarClient {
             )
             .await?;
         Ok(parse_amount_u64(ok.get("balance")))
+    }
+
+    /// Reads Base Mainnet `VVV`, `sVVV`, and liquid `DIEM` ERC-20 balances (18-decimal wei)
+    /// via `op: "venice_tokens"`. Read-only; strictly separate from Venice API daily credits.
+    pub async fn read_venice_tokens(
+        &self,
+        address: &str,
+    ) -> Result<VeniceOnChainTokens, DoorFailure> {
+        ensure_valid_address(address, "Base wallet address")?;
+        let ok = self
+            .call_op(
+                json!({
+                    "op": "venice_tokens",
+                    "address": address,
+                }),
+                |_| Ok(()),
+            )
+            .await?;
+        Ok(VeniceOnChainTokens {
+            vvv_wei: ok
+                .get("vvvWei")
+                .and_then(Value::as_str)
+                .unwrap_or("0")
+                .to_string(),
+            svvv_wei: ok
+                .get("svvvWei")
+                .and_then(Value::as_str)
+                .unwrap_or("0")
+                .to_string(),
+            diem_wei: ok
+                .get("diemWei")
+                .and_then(Value::as_str)
+                .unwrap_or("0")
+                .to_string(),
+        })
     }
 
     /// Reads Arc Mainnet (`5042`) USDC balances and Circle Gateway unified balances via `op: "arc_status"`.

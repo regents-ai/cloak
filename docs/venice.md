@@ -1,5 +1,38 @@
 # Venice
 
+Venice (venice.ai) is a first-class Private Cloud provider in Cloak alongside
+Boundless, Surplus Intelligence, and NEAR AI.
+
+> **Current status (0.6.12–0.7.0+):** Venice is shipped end-to-end across native
+> Chat, Quick Bar, Connected Apps (`Door`), Built-in Agent tasks (`Payment.venice`),
+> Funds (`VeniceAccountCreditSection` + `Funds → Activity`), Trust & Proofs
+> (`CloudReceiptBundle`), and the Menu Bar credit glance. The sections below
+> preserve the original November 2026 design notes followed by the live
+> production contracts.
+
+## Current Implementation (0.6.12–0.7.0+)
+
+### Ecosystem Distinction (Strictly Separated Everywhere)
+
+| Asset / Credit | Role | Where Cloak Shows It |
+| --- | --- | --- |
+| **DIEM API credit** | Recurring daily inference credit from staked DIEM (`$1`/day per staked DIEM, consumed via a standard Venice Inference API key) | `VeniceAccountCreditSection` (Funds → Overview, Funds → Venice, Settings → Wallets), Menu Bar credit glance, Chat model picker, `Funds → Activity` (`DIEM Credits` bucket) |
+| **USD / Bundled account credits** | Account-level credit balances on a Venice API key (`balances.USD`, `balances.BUNDLED_CREDITS`) | `VeniceAccountCreditSection`, `Funds → Activity` (`Account Credits` bucket) |
+| **Venice x402 credit** | Separate wallet-funded prepaid credit topped up from Cloak's dedicated Base USDC wallet | `Funds → Venice` (Base USDC Wallet mode), `UnifiedBalanceSummary` on-chain USD totals, `Funds → Activity` (`Wallet Stablecoins` bucket) |
+| **On-chain `VVV` / `sVVV` / liquid `DIEM`** | Base Mainnet ERC-20 holdings (18 decimals: VVV `0xacfE…21bf`, sVVV `0x321b…40Ff`, DIEM `0xF4d9…a024`) | Optional read-only collapsible section in `Funds → Venice` (`VeniceTokenHoldingsClient` batched `eth_call`, Tor-respecting via `supervisor.torSocket` and `guest/sender` `op: "venice_tokens"`) |
+
+### Accounting, Rate Limits, Pre-Send Estimates & Audit Bundles
+
+- **Dual-currency `VeniceCost` parsing (`Venice.swift`):** Both streamed SSE chunks and non-streamed JSON completions parse `cost.diem` and `cost.usd` via `VeniceCost` (`computeValueUSD = diem + usd`, `diemMicroUnits`, `usdMicroUnits`). Missing `cost` (e.g. earned-credit completions) never fabricates `$0.00` — it falls back to explicit `.estimated` token calculation or `.unresolved` / `.unknown`.
+- **Rich `GET /api_keys/rate_limits` (`VeniceAccount`):** Decodes `balances.DIEM`, `balances.USD`, `balances.BUNDLED_CREDITS`, `accessPermitted`, `nextEpochBegins` (live refresh countdown), `keyExpiration` (with 7-day and 1-day local macOS notifications via `ExpiryGuard.veniceKeyReminders`), lossy per-model `rateLimits` (`RPM`, `RPD`, `TPM`, `TPD`), and local `checkedAt` freshness. Key replacement or removal rotates the Tor circuit and invalidates stale snapshots immediately.
+- **Connected Apps & Built-in Agent (`Door.swift`, `SpendGuard.swift`, `Chat+Submit.swift`):** API-key Venice requests reserve and settle as `SpendFundingKind.accountCredit` (`network: nil`, `chainID: nil`) — enforcing conservative daily/monthly/per-call caps without requiring EVM networks or fabricating Base USDC transfers. Built-in Agent tasks (`Payment.venice`) route through `Door` on Venice DIEM/x402 with local rewording and Privacy Shield redaction.
+- **Pre-send cost & capacity previews (`CloudCostEstimate`):** `Review request` shows estimated prompt tokens, model per-1M rates, typical 250–1,000 reply token cost range, and live Venice DIEM balance / refresh countdown (or expired/denied warnings) without invalidating `PreparedCloudRequest.fingerprint`.
+- **Unified `Funds → Activity` & `CloudReceiptBundle`:** Combines Native Chat (`Turn.cloudUsage`) and Connected Apps (`SpendReceipt`) across timeframes and providers with owner-only (`0600`) metadata-only CSV/JSON exports, and preserves structured `CloudUsageReceipt` inside tamper-evident `CloudReceiptBundle` SHA-256 digests (backwards-compatible with legacy v1 bundles).
+
+---
+
+## Original Design Notes (November 2026)
+
 Venice (venice.ai) as a second provider inside Private Cloud, beside
 today's provider at Boundless. First pass, 20 November 2026: the client is
 built and checked. Second, 21 November: the sender's Venice requests in the
@@ -35,8 +68,9 @@ github.com/veniceai/x402-client, and x402's legacy client (npm `x402`
   Anonymous ones only once the owner turns on All tiers.
 - Venice's own system prompt is off, web search is off, and thinking is
   kept out of the answer.
-- Agent tasks keep today's provider in this pass: the Agent switch shows
-  only while Boundless is the provider.
+- Agent tasks now support Venice (`Payment.venice` through `Door`) in addition
+  to Boundless (`Payment.tempo`) and Anon Inference (`Payment.zkapi`), keeping
+  existing agent threads pinned to the provider they started on.
 
 ## What is built
 
@@ -51,8 +85,8 @@ the app yet.
 | `Venice.models(transport:)` | `GET models?type=text`, no key, read strictly: each model's id, name, tier, whether it is offline or remapped, context and prices per million tokens |
 | `VeniceTier` | Venice's tier in Venice's word (Anonymous, Private, TEE), with `about`, the tooltip, and `isVenicePrivate` for the picker's filter |
 | `VeniceChat` | What a saved chat keeps: model and tier. `check(in:)` stops a chat whose model is not listed, is remapped, changed tier or is offline, before anything is sent |
-| `Venice.account()` | Key: `GET api_keys/rate_limits` (balance in dollars and DIEM, whether the key may spend). Wallet: `GET x402/balance/{address}`, signed |
-| `Venice.ask(_:turn:in:partial:)` | One message: a fresh list and the chat's check, then `POST chat/completions` streamed, partial text as it comes, the last usage chunk, an error mid-stream, cancellation |
+| `Venice.account()` | Key: `GET api_keys/rate_limits` (`DIEM`, `USD`, `BUNDLED_CREDITS`, `accessPermitted`, `nextEpochBegins`, `keyExpiration`, per-model `rateLimits`, `checkedAt`). Wallet: `GET x402/balance/{address}`, signed |
+| `Venice.ask(_:turn:in:partial:)` | One message: a fresh list and the chat's check, then `POST chat/completions` streamed, partial text as it comes, `VeniceCost` (`cost.diem` + `cost.usd`) and token counts, an error mid-stream, cancellation |
 | `VeniceStop` | Why a request stopped, as one of sixteen kinds, each with a title and a few words for the screen, and a `text` for the log made only from Cloak's own words, the status and known code names. A 402 that asks for credentials is the key's or the sign-in's refusal, never a short balance |
 | `VeniceWallet.signIn(for:signer:now:nonce:)` | The `SIGN-IN-WITH-X` header for one URL, signed by the caller's signer |
 | `Venice.topUpTerms()`, `topUp(_:on:by:)` | The top-up's challenge (402, Base USDC only), the EIP-3009 authorization to sign, and the payment header |
@@ -91,6 +125,7 @@ and `withdraw`, each one `R` frame of JSON:
 {"op":"venice_sign","key":"0x<32 bytes>","message":"api.venice.ai wants you to sign in with your Ethereum account:\n..."}
 {"op":"venice_typed","key":"0x<32 bytes>","typed":"<eth_signTypedData_v4 JSON, as text>"}
 {"op":"venice_funds","address":"0x<20 bytes>"}
+{"op":"venice_tokens","address":"0x<20 bytes>"}
 ```
 
 `venice` carries the whole URL the client built (`VeniceRequest.url`)

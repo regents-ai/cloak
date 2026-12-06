@@ -62,6 +62,8 @@ import type {
   OfflineProgressDto,
   Phase3RuntimeStatusDto,
   PinnedAppCloud,
+  CloudSpendExportResultDto,
+  CloudSpendSummaryDto,
   PinnedAppDto,
   ProofFreshness,
   ProjectProfileDto,
@@ -94,6 +96,7 @@ import type {
   VerifyReceiptBundleResultDto,
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
+  VeniceOnChainHoldingsDto,
   VenicePays,
   VeniceTopUpOutcome,
   VoiceNoteDto,
@@ -825,22 +828,36 @@ class BrowserMockBackend {
             id: "rcpt-1",
             timestamp: new Date(now - 18 * 60_000).toISOString(),
             service: "Codex (WSL2) · Qwen3.8-27B",
-            network: "base",
-            asset: "USDC",
+            provider: "venice",
+            network: "account",
+            asset: "Venice credits",
+            fundingKind: "accountCredit",
+            costSource: "reported",
             leavesThisPc: "Rewritten & alias-shielded prompt",
             authorizedMaxMicroUsd: 250_000,
             actualChargeMicroUsd: 240_000,
+            diemCreditsMicroUsd: 240_000,
+            usdCreditsMicroUsd: null,
+            railLabel: "Venice Account · DIEM / USD credits",
+            usageDetailSummary: "0.2400 DIEM (~$0.24)",
             status: "settled",
           },
           {
             id: "rcpt-2",
             timestamp: new Date(now - 46 * 60_000).toISOString(),
-            service: "Claude Code · Venice",
+            service: "Claude Code · Venice x402",
+            provider: "venice",
             network: "base",
             asset: "USDC",
+            fundingKind: "walletPayment",
+            costSource: "reported",
             leavesThisPc: "Rewritten prompt only",
             authorizedMaxMicroUsd: 200_000,
             actualChargeMicroUsd: 180_000,
+            diemCreditsMicroUsd: null,
+            usdCreditsMicroUsd: 180_000,
+            railLabel: "Base · USDC",
+            usageDetailSummary: "$0.18",
             status: "settled",
           },
         ],
@@ -3561,17 +3578,186 @@ class BrowserMockBackend {
   }
 
   getVeniceCreditBalance(): VeniceCreditBalanceDto {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    const hasKey = this.credentialsStatus.hasVeniceKey;
+    if (!hasKey && !this.state.walletTermsAccepted) {
+      throw new Error("Accept Wallet Terms first.");
+    }
+    const nextEpoch = new Date(Date.now() + 11 * 3600_000 + 24 * 60_000).toISOString();
+    const expiry = new Date(Date.now() + 18 * 86_400_000).toISOString();
     return {
-      apiKeyUsd: this.credentialsStatus.hasVeniceKey ? this.veniceCreditUsd : null,
-      apiKeyDiem: this.credentialsStatus.hasVeniceKey ? 1.2 : null,
-      apiKeyCanSpend: this.credentialsStatus.hasVeniceKey ? true : null,
-      walletCreditUsd: this.veniceCreditUsd,
-      walletCanConsume: true,
+      apiKeyUsd: hasKey ? this.veniceCreditUsd : null,
+      apiKeyDiem: hasKey ? 1.2 : null,
+      apiKeyBundledCredits: hasKey ? 0.5 : null,
+      apiKeyCanSpend: hasKey ? true : null,
+      apiKeyNextEpochBegins: hasKey ? nextEpoch : null,
+      apiKeyExpiration: hasKey ? expiry : null,
+      apiKeyRateLimits: hasKey
+        ? [
+            {
+              model: "qwen3-235b",
+              requestsPerMinute: 60,
+              requestsPerDay: 2000,
+              tokensPerMinute: 120_000,
+              tokensPerDay: 2_000_000,
+            },
+            {
+              model: "llama-3.3-70b",
+              requestsPerMinute: 80,
+              requestsPerDay: 4000,
+              tokensPerMinute: 180_000,
+              tokensPerDay: 4_000_000,
+            },
+          ]
+        : [],
+      apiKeyCheckedAt: hasKey ? new Date().toISOString() : null,
+      apiKeyStop: null,
+      walletCreditUsd: this.state.walletTermsAccepted ? this.veniceCreditUsd : null,
+      walletCanConsume: this.state.walletTermsAccepted ? true : null,
       walletCreditStop: null,
-      walletBaseUsdcMicro: 12_500_000,
-      topUpLeastMicroUsd: 5_000_000,
+      walletBaseUsdcMicro: this.state.walletTermsAccepted ? 12_500_000 : null,
+      topUpLeastMicroUsd: this.state.walletTermsAccepted ? 5_000_000 : null,
       viaTor: this.state.firewallSnapshot.tokenTor,
+    };
+  }
+
+  getVeniceOnchainHoldings(address: string): VeniceOnChainHoldingsDto {
+    const clean = address.trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(clean)) {
+      throw new Error("Enter a valid 0x Base address.");
+    }
+    return {
+      address: clean,
+      vvvWei: "125000000000000000000",
+      svvvWei: "42500000000000000000",
+      diemWei: "2750000000000000000",
+      vvvFormatted: "125",
+      svvvFormatted: "42.5",
+      diemFormatted: "2.75",
+      checkedAt: new Date().toISOString(),
+      viaTor: this.state.firewallSnapshot.tokenTor,
+    };
+  }
+
+  getCloudSpendSummary(timeframe: string, provider: string): CloudSpendSummaryDto {
+    const now = Date.now();
+    const cutoff =
+      timeframe === "today"
+        ? new Date(new Date().setHours(0, 0, 0, 0)).getTime()
+        : timeframe === "7d"
+          ? now - 7 * 86_400_000
+          : timeframe === "30d"
+            ? now - 30 * 86_400_000
+            : 0;
+    const pFilter = provider.toLowerCase();
+    const list = this.state.spendSnapshot.recentReceipts.filter((r) => {
+      if (new Date(r.timestamp).getTime() < cutoff) return false;
+      if (pFilter && pFilter !== "all") {
+        const rp = (r.provider ?? "venice").toLowerCase();
+        if (!rp.includes(pFilter)) return false;
+      }
+      return true;
+    });
+    let diemCreditsMicroUsd = 0;
+    let accountCreditsUsdMicroUsd = 0;
+    let walletStablecoinMicroUsd = 0;
+    let totalComputeMicroUsd = 0;
+    let reportedCount = 0;
+    let estimatedCount = 0;
+    let unresolvedCount = 0;
+    const byProvider = new Map<
+      string,
+      {
+        providerId: string;
+        providerName: string;
+        requestCount: number;
+        reportedCount: number;
+        estimatedCount: number;
+        unresolvedCount: number;
+        diemMicroUsd: number;
+        accountCreditUsdMicroUsd: number;
+        walletStablecoinMicroUsd: number;
+        totalComputeMicroUsd: number;
+      }
+    >();
+    const labelFor = (id: string) =>
+      id === "venice"
+        ? "Venice"
+        : id === "boundless"
+          ? "Boundless"
+          : id === "near"
+            ? "NEAR AI"
+            : id === "zkapi"
+              ? "Anon Inference"
+              : id;
+    for (const r of list) {
+      const pid = (r.provider ?? "venice").toLowerCase();
+      const row = byProvider.get(pid) ?? {
+        providerId: pid,
+        providerName: labelFor(pid),
+        requestCount: 0,
+        reportedCount: 0,
+        estimatedCount: 0,
+        unresolvedCount: 0,
+        diemMicroUsd: 0,
+        accountCreditUsdMicroUsd: 0,
+        walletStablecoinMicroUsd: 0,
+        totalComputeMicroUsd: 0,
+      };
+      row.requestCount += 1;
+      if (r.status === "ambiguous" || r.costSource === "unknown") {
+        unresolvedCount += 1;
+        row.unresolvedCount += 1;
+      } else if (r.status === "settled") {
+        if (r.costSource === "estimated") {
+          estimatedCount += 1;
+          row.estimatedCount += 1;
+        } else {
+          reportedCount += 1;
+          row.reportedCount += 1;
+        }
+        const charge = r.actualChargeMicroUsd ?? 0;
+        totalComputeMicroUsd += charge;
+        row.totalComputeMicroUsd += charge;
+        if (r.fundingKind === "accountCredit") {
+          const diem = r.diemCreditsMicroUsd ?? 0;
+          const usd = r.usdCreditsMicroUsd ?? (diem === 0 ? charge : 0);
+          diemCreditsMicroUsd += diem;
+          accountCreditsUsdMicroUsd += usd;
+          row.diemMicroUsd += diem;
+          row.accountCreditUsdMicroUsd += usd;
+        } else if (pid !== "zkapi") {
+          walletStablecoinMicroUsd += charge;
+          row.walletStablecoinMicroUsd += charge;
+        }
+      }
+      byProvider.set(pid, row);
+    }
+    return {
+      timeframe,
+      providerFilter: provider,
+      generatedAt: new Date().toISOString(),
+      totalRequests: list.length,
+      reportedCount,
+      estimatedCount,
+      unresolvedCount,
+      diemCreditsMicroUsd,
+      accountCreditsUsdMicroUsd,
+      walletStablecoinMicroUsd,
+      totalComputeMicroUsd,
+      providerBreakdowns: Array.from(byProvider.values()).map((row) => ({
+        ...row,
+        shareOfCompute:
+          totalComputeMicroUsd > 0 ? row.totalComputeMicroUsd / totalComputeMicroUsd : 0,
+      })),
+    };
+  }
+
+  exportCloudSpendReport(format: "csv" | "json", timeframe: string, provider: string): CloudSpendExportResultDto {
+    const summary = this.getCloudSpendSummary(timeframe, provider);
+    return {
+      fileName: `cloak-cloud-activity-preview.${format}`,
+      entryCount: summary.totalRequests,
+      format,
     };
   }
 
@@ -4792,6 +4978,25 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("get_venice_credit_balance")
       : Promise.resolve(mock.getVeniceCreditBalance()),
+
+  getVeniceOnchainHoldings: (address: string): Promise<VeniceOnChainHoldingsDto> =>
+    isTauriRuntime()
+      ? invoke("get_venice_onchain_holdings", { address })
+      : Promise.resolve().then(() => mock.getVeniceOnchainHoldings(address)),
+
+  getCloudSpendSummary: (timeframe: string, provider: string): Promise<CloudSpendSummaryDto> =>
+    isTauriRuntime()
+      ? invoke("get_cloud_spend_summary", { timeframe, provider })
+      : Promise.resolve(mock.getCloudSpendSummary(timeframe, provider)),
+
+  exportCloudSpendReport: (
+    format: "csv" | "json",
+    timeframe: string,
+    provider: string
+  ): Promise<CloudSpendExportResultDto | null> =>
+    isTauriRuntime()
+      ? invoke("export_cloud_spend_report", { format, timeframe, provider })
+      : Promise.resolve(mock.exportCloudSpendReport(format, timeframe, provider)),
 
   topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpOutcome> =>
     isTauriRuntime()

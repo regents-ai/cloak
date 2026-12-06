@@ -28,12 +28,83 @@ impl Tokens {
     }
 }
 
+/// Dual-currency request cost reported by Venice (`cost.diem` + `cost.usd`).
+/// Matches `VeniceCost` in `Venice.swift`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceCost {
+    pub usd: Option<f64>,
+    pub diem: Option<f64>,
+}
+
+impl VeniceCost {
+    fn parse_non_negative(v: Option<&Value>) -> Option<f64> {
+        let num = match v {
+            Some(Value::Number(n)) => n.as_f64()?,
+            Some(Value::String(s)) => s.trim().parse::<f64>().ok()?,
+            _ => return None,
+        };
+        if num.is_finite() && num >= 0.0 {
+            Some(num)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_value(cost: &Value) -> Option<Self> {
+        let usd = Self::parse_non_negative(cost.get("usd"));
+        let diem = Self::parse_non_negative(cost.get("diem"));
+        if usd.is_none() && diem.is_none() {
+            return None;
+        }
+        Some(Self { usd, diem })
+    }
+
+    pub fn from_completion_json(bytes: &[u8]) -> Option<Self> {
+        let root: Value = serde_json::from_slice(bytes).ok()?;
+        let cost = root.get("cost")?;
+        Self::from_value(cost)
+    }
+
+    pub fn has_reported_component(&self) -> bool {
+        self.usd.is_some() || self.diem.is_some()
+    }
+
+    pub fn diem_micro_units(&self) -> Option<u64> {
+        let d = self.diem?;
+        if d <= 0.0 {
+            return None;
+        }
+        Some((d * 1_000_000.0).round() as u64)
+    }
+
+    pub fn usd_micro_units(&self) -> Option<u64> {
+        let u = self.usd?;
+        if u <= 0.0 {
+            return None;
+        }
+        Some((u * 1_000_000.0).round() as u64)
+    }
+
+    /// Total compute value in micro-USD (`1 DIEM == $1.00` daily credit + `usd`).
+    pub fn total_compute_micro_usd(&self) -> Option<u64> {
+        if !self.has_reported_component() {
+            return None;
+        }
+        let d = self.diem_micro_units().unwrap_or(0);
+        let u = self.usd_micro_units().unwrap_or(0);
+        Some(d.saturating_add(u))
+    }
+}
+
 /// A streamed reply read to `[DONE]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StreamedReply {
     pub text: String,
     /// What the provider counted, when a chunk reported it.
     pub tokens: Option<Tokens>,
+    /// Dual-currency Venice `cost` (`diem` + `usd`), when a chunk reported it.
+    pub cost: Option<VeniceCost>,
 }
 
 /// Why a streamed reply ended without a whole answer.
@@ -88,6 +159,7 @@ pub(crate) async fn read_chat_stream(
         Ok(StreamedReply {
             text: stream.text,
             tokens: stream.tokens,
+            cost: stream.cost,
         })
     } else {
         Err(ChatStreamError::Unfinished)
@@ -105,6 +177,7 @@ struct ChatStream {
     text: String,
     finish: Option<String>,
     tokens: Option<Tokens>,
+    cost: Option<VeniceCost>,
     done: bool,
 }
 
@@ -187,6 +260,9 @@ impl ChatStream {
         if let Some(tokens) = chunk.get("usage").and_then(Tokens::from_usage) {
             self.tokens = Some(tokens);
         }
+        if let Some(cost) = chunk.get("cost").and_then(VeniceCost::from_value) {
+            self.cost = Some(cost);
+        }
         self.text.push_str(&piece);
         Ok(piece)
     }
@@ -267,5 +343,35 @@ mod tests {
             read_chat_stream(response(named), Some("M"), |_| {}).await,
             Err(ChatStreamError::OtherModel)
         );
+    }
+
+    #[tokio::test]
+    async fn venice_stream_retains_diem_and_usd_cost_components() {
+        let diem_only = concat!(
+            "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4},\"cost\":{\"usd\":0,\"diem\":0.25}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let reply = read_chat_stream(response(diem_only), Some("qwen"), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "Hi");
+        assert_eq!(reply.tokens, Some(Tokens { input: 12, output: 4 }));
+        let cost = reply.cost.expect("expected Venice cost");
+        assert_eq!(cost.diem_micro_units(), Some(250_000));
+        assert_eq!(cost.usd_micro_units(), None);
+        assert_eq!(cost.total_compute_micro_usd(), Some(250_000));
+
+        let mixed = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Ok\"},\"finish_reason\":\"stop\"}],\"cost\":{\"usd\":\"0.025\",\"diem\":\"0.10\"}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let reply_mixed = read_chat_stream(response(mixed), None, |_| {})
+            .await
+            .unwrap();
+        let cost_mixed = reply_mixed.cost.expect("expected mixed Venice cost");
+        assert_eq!(cost_mixed.diem_micro_units(), Some(100_000));
+        assert_eq!(cost_mixed.usd_micro_units(), Some(25_000));
+        assert_eq!(cost_mixed.total_compute_micro_usd(), Some(125_000));
     }
 }

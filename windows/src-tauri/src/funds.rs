@@ -15,9 +15,9 @@ use cloak_door::{
     ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation, CircleCctpBurnReceipt,
     CircleCctpMintReceipt, CircleGatewayDepositReceipt, CircleGatewayEstimate, CircleGatewayStatus,
     CircleGatewayTransferReceipt, DoorFailure, PayPress, PayQuote, PayRoute, VeniceClient,
-    VeniceStop, VeniceStopKind, VeniceTopUp, WithdrawalFeeEstimate, ZkApiClient, ZkApiState,
-    ZkApiWallet, fresh_64_hex_identity, is_tx_hash, press_stop_words, quote_went_stale,
-    read_stop_words, recommended_gateway_max_fee,
+    VeniceModelRateLimit, VeniceStop, VeniceStopKind, VeniceTopUp, WithdrawalFeeEstimate,
+    ZkApiClient, ZkApiState, ZkApiWallet, fresh_64_hex_identity, is_tx_hash, press_stop_words,
+    quote_went_stale, read_stop_words, recommended_gateway_max_fee,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -61,7 +61,14 @@ pub enum ZkApiApproveOutcome {
 pub struct VeniceCreditBalanceDto {
     pub api_key_usd: Option<f64>,
     pub api_key_diem: Option<f64>,
+    pub api_key_bundled_credits: Option<f64>,
     pub api_key_can_spend: Option<bool>,
+    pub api_key_next_epoch_begins: Option<String>,
+    pub api_key_expiration: Option<String>,
+    pub api_key_rate_limits: Vec<VeniceModelRateLimit>,
+    pub api_key_checked_at: Option<String>,
+    /// Plain-English reason why the Venice API key balance did not read.
+    pub api_key_stop: Option<String>,
     pub wallet_credit_usd: Option<f64>,
     pub wallet_can_consume: Option<bool>,
     /// One or two words for why the wallet's credit did not read.
@@ -70,6 +77,54 @@ pub struct VeniceCreditBalanceDto {
     /// The least Venice takes for a top-up, in USDC millionths, when its terms read.
     pub top_up_least_micro_usd: Option<u64>,
     pub via_tor: bool,
+}
+
+/// Read-only on-chain Base Mainnet `VVV`, `sVVV`, and liquid `DIEM` balances
+/// (strictly separate from Venice API daily DIEM inference credits).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VeniceOnChainHoldingsDto {
+    pub address: String,
+    pub vvv_wei: String,
+    pub svvv_wei: String,
+    pub diem_wei: String,
+    pub vvv_formatted: String,
+    pub svvv_formatted: String,
+    pub diem_formatted: String,
+    pub checked_at: String,
+    pub via_tor: bool,
+}
+
+/// Formats an 18-decimal base-10 wei string with up to 4 fractional digits using
+/// exact string math (no floating-point precision loss for large balances).
+pub(crate) fn format_erc20_18(wei: &str) -> String {
+    let trimmed = wei.trim().trim_start_matches('0');
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return "0".to_string();
+    }
+    let (whole, frac_raw) = if trimmed.len() <= 18 {
+        let mut padded = String::with_capacity(18);
+        for _ in 0..(18 - trimmed.len()) {
+            padded.push('0');
+        }
+        padded.push_str(trimmed);
+        ("0", padded)
+    } else {
+        let split = trimmed.len() - 18;
+        (&trimmed[..split], trimmed[split..].to_string())
+    };
+    let frac4 = &frac_raw[..4];
+    let frac_trimmed = frac4.trim_end_matches('0');
+    if frac_trimmed.is_empty() {
+        if whole == "0" {
+            // Non-zero dust below 0.0001
+            "<0.0001".to_string()
+        } else {
+            whole.to_string()
+        }
+    } else {
+        format!("{whole}.{frac_trimmed}")
+    }
 }
 
 /// How one press of Top Up ended (`VeniceMode.topUp`).
@@ -394,21 +449,41 @@ pub async fn get_venice_credit_balance(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<VeniceCreditBalanceDto, AppError> {
     let cfg = runtime.door_state.config();
-    ensure_token_wallet(&cfg, runtime.vm_sender().is_some())?;
+    if cfg.security_profile() != SecurityProfile::PrivateCloud {
+        return Err(AppError::SecurityProfileBlocked(
+            "Set Allowed connections to Cloud allowed to check Venice credits.".to_string(),
+        ));
+    }
+    if cfg.firewall_snapshot.token_tor && runtime.vm_sender().is_none() {
+        return Err(AppError::Runtime(crate::START_CLOAK_WORDS.to_string()));
+    }
     let (api_key, venice_wallet) = {
         let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
         let key = guard.venice_api_key().map(str::to_string);
-        let wallet = guard
-            .wallet_address_for_kind(WalletKind::Venice)
-            .zip(guard.wallet_private_key_for_kind(WalletKind::Venice))
-            .map(|(a, k)| (a.to_string(), k.to_string()));
+        let wallet = if cfg.wallet_terms_accepted() {
+            guard
+                .wallet_address_for_kind(WalletKind::Venice)
+                .zip(guard.wallet_private_key_for_kind(WalletKind::Venice))
+                .map(|(a, k)| (a.to_string(), k.to_string()))
+        } else {
+            None
+        };
         (key, wallet)
     };
+    if api_key.is_none() && !cfg.wallet_terms_accepted() {
+        ensure_wallet_terms(&cfg)?;
+    }
     let use_tor = cfg.firewall_snapshot.token_tor;
     let mut out = VeniceCreditBalanceDto {
         api_key_usd: None,
         api_key_diem: None,
+        api_key_bundled_credits: None,
         api_key_can_spend: None,
+        api_key_next_epoch_begins: None,
+        api_key_expiration: None,
+        api_key_rate_limits: Vec::new(),
+        api_key_checked_at: None,
+        api_key_stop: None,
         wallet_credit_usd: None,
         wallet_can_consume: None,
         wallet_credit_stop: None,
@@ -422,11 +497,22 @@ pub async fn get_venice_credit_balance(
     if let Some(key) = api_key {
         let sender = runtime.ensure_sender_client().await?;
         let client = VeniceClient::new(sender, fresh_64_hex_identity(), use_tor);
-        if let Ok(bal) = client.fetch_api_key_balance(&key).await {
-            out.api_key_usd = bal.usd;
-            out.api_key_diem = bal.diem;
-            out.api_key_can_spend = Some(bal.can_spend);
-            out.via_tor = bal.via_tor;
+        match client.fetch_api_key_balance(&key).await {
+            Ok(bal) => {
+                out.api_key_usd = bal.usd;
+                out.api_key_diem = bal.diem;
+                out.api_key_bundled_credits = bal.bundled_credits;
+                out.api_key_can_spend = Some(bal.can_spend);
+                out.api_key_next_epoch_begins = bal.next_epoch_begins;
+                out.api_key_expiration = bal.key_expiration;
+                out.api_key_rate_limits = bal.rate_limits;
+                out.api_key_checked_at = Some(bal.checked_at);
+                out.via_tor = bal.via_tor;
+            }
+            Err(err) => {
+                note_failure("venice", &err);
+                out.api_key_stop = Some(err.message);
+            }
         }
     }
 
@@ -448,6 +534,43 @@ pub async fn get_venice_credit_balance(
         }
     }
     Ok(out)
+}
+
+/// Reads on-chain Base Mainnet `VVV`, `sVVV`, and liquid `DIEM` balances for a
+/// user-provided watch address via `cloak-sender` (`op: "venice_tokens"`).
+/// Read-only; never signs transactions and stays strictly separate from Venice API credits.
+#[tauri::command]
+pub async fn get_venice_onchain_holdings(
+    address: String,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<VeniceOnChainHoldingsDto, AppError> {
+    let cfg = runtime.door_state.config();
+    if cfg.security_profile() != SecurityProfile::PrivateCloud {
+        return Err(AppError::SecurityProfileBlocked(
+            "Set Allowed connections to Cloud allowed to read on-chain Base holdings.".to_string(),
+        ));
+    }
+    let use_tor = cfg.firewall_snapshot.token_tor;
+    if use_tor && runtime.vm_sender().is_none() {
+        return Err(AppError::Runtime(crate::START_CLOAK_WORDS.to_string()));
+    }
+    let clean = address.trim().to_string();
+    let sender = runtime.ensure_sender_client().await?;
+    let tokens = sender
+        .read_venice_tokens(&clean)
+        .await
+        .map_err(|f| wallet_stop(f, "Base tokens", use_tor, false))?;
+    Ok(VeniceOnChainHoldingsDto {
+        address: clean,
+        vvv_formatted: format_erc20_18(&tokens.vvv_wei),
+        svvv_formatted: format_erc20_18(&tokens.svvv_wei),
+        diem_formatted: format_erc20_18(&tokens.diem_wei),
+        vvv_wei: tokens.vvv_wei,
+        svvv_wei: tokens.svvv_wei,
+        diem_wei: tokens.diem_wei,
+        checked_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        via_tor: use_tor,
+    })
 }
 
 #[tauri::command]
@@ -1087,5 +1210,16 @@ mod tests {
             VeniceTopUpOutcome::new(Ok(VeniceTopUp { credited: 5.0, balance: 7.5 }), true),
             VeniceTopUpOutcome::Added { credited: 5.0, balance: 7.5 }
         );
+    }
+
+    #[test]
+    fn formats_18_decimal_erc20_wei_without_float_loss() {
+        assert_eq!(format_erc20_18("0"), "0");
+        assert_eq!(format_erc20_18(""), "0");
+        assert_eq!(format_erc20_18("1000000000000000000"), "1");
+        assert_eq!(format_erc20_18("1250000000000000000"), "1.25");
+        assert_eq!(format_erc20_18("1234567890000000000000"), "1234.5678");
+        assert_eq!(format_erc20_18("50000000000000"), "<0.0001");
+        assert_eq!(format_erc20_18("100000000000000"), "0.0001");
     }
 }

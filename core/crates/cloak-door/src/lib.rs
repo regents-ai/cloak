@@ -16,13 +16,13 @@ pub mod server;
 pub mod zkapi;
 
 pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
-pub use chat_stream::{ChatStreamError, StreamedReply, Tokens};
+pub use chat_stream::{ChatStreamError, StreamedReply, Tokens, VeniceCost};
 pub use cloud::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
     NearAttestationProof, NearCompletionResult, NearResponseSignature, NearSidecarClient,
     NearSignatureBlock, NearSigner, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, VeniceClient,
-    VeniceKeyCreditBalance, VeniceModelsResult, cloak_stopped, locate_near_sidecar,
-    locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
+    VeniceKeyCreditBalance, VeniceModelRateLimit, VeniceModelsResult, cloak_stopped,
+    locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
     parse_near_models_answer, probe_local_tor_socks, shutdown_near_helper,
 };
 pub use cover::{
@@ -46,9 +46,9 @@ pub use sender::{
     SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP, SENDER_FRAME_KEPT,
     SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, SENDER_IO_TIMEOUT,
     SENDER_MAX_FRAME_BYTES, SenderSidecarClient, SenderStreamOpener, TempoWalletSnapshot,
-    ValidatedBridgeExecution, VeniceStop, VeniceStopKind, VeniceTopUp, VeniceWalletBalance,
-    exchange_sender_frames, fresh_64_hex_identity, is_nonzero_evm_address, is_tx_hash,
-    read_wire_frame, recommended_gateway_max_fee, write_wire_frame,
+    ValidatedBridgeExecution, VeniceOnChainTokens, VeniceStop, VeniceStopKind, VeniceTopUp,
+    VeniceWalletBalance, exchange_sender_frames, fresh_64_hex_identity, is_nonzero_evm_address,
+    is_tx_hash, read_wire_frame, recommended_gateway_max_fee, write_wire_frame,
 };
 pub use server::{
     BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LoopbackUpstreamAdapter,

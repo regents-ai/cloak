@@ -144,9 +144,19 @@ extension Chat {
         id.split(separator: "/").last.map(String.init) ?? id
     }
 
+    /// Whether a built-in agent thread in Private Cloud should route to Venice
+    /// (DIEM / account credits or Base USDC x402) rather than Boundless (Tempo).
+    /// Existing agent threads stay pinned to the provider they started on.
+    func usesVeniceForAgent(in conversation: Conversation?) -> Bool {
+        if let conversation, !conversation.turns.isEmpty {
+            return conversation.isVenice || conversation.tokenProvider == "venice"
+        }
+        return usesVenice(for: conversation)
+    }
+
     /// Provider label shown beside the model name where a mode routes to a
-    /// named remote provider. Built-in Pi Agent in Private Cloud always routes
-    /// through Boundless + Tempo (`run()`), never Venice.
+    /// named remote provider. Built-in Pi Agent in Private Cloud supports both
+    /// Venice (DIEM/account credits or Base USDC x402) and Boundless + Tempo.
     func activeProviderName(for mode: Kind, conversation: Conversation? = nil) -> String? {
         let isAgentThread = conversation.map(isAgent) ?? agentOn
         return switch mode {
@@ -154,7 +164,7 @@ extension Chat {
         case .near: "NEAR"
         case .token:
             if isAgentThread {
-                "Boundless"
+                usesVeniceForAgent(in: conversation) ? "Venice" : "Boundless"
             } else if usesVenice(for: conversation) {
                 "Venice"
             } else if usesSurplus(for: conversation) {
@@ -179,7 +189,7 @@ extension Chat {
         case .near:
             return NearModel.displayName(for: resolvedNearModelID(for: conversation), in: nearMode.models)
         case .token:
-            if !isAgentThread && usesVenice(for: conversation) {
+            if (isAgentThread ? usesVeniceForAgent(in: conversation) : usesVenice(for: conversation)) {
                 if let pinnedID = conversation?.venice?.model {
                     if let live = veniceMode.models?.first(where: { $0.id == pinnedID }) {
                         return live.name

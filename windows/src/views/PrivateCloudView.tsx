@@ -58,7 +58,9 @@ import {
   Switch,
 } from "../components/Controls";
 import { BridgeModal } from "../components/BridgeModal";
+import { CloudSpendActivitySection } from "../components/CloudSpendActivitySection";
 import { NearTracesModal } from "../components/NearTracesModal";
+import { VeniceAccountCreditSection } from "../components/VeniceAccountCreditSection";
 import { WalletTermsGateCard, WalletTermsModal } from "../components/WalletTermsGate";
 import {
   ArcTransfersModal,
@@ -197,16 +199,17 @@ export function PrivateCloudView({
 
   /** Reads every balance again; gives back Venice's figures for a top-up that may still settle. */
   const refreshBalances = useCallback(async (): Promise<VeniceCreditBalanceDto | null> => {
-    if (!termsAccepted) return null;
+    const canReadVenice = profile === "privateCloud" && (termsAccepted || Boolean(creds?.hasVeniceKey));
+    if (!termsAccepted && !canReadVenice) return null;
     setRefreshingBalances(true);
     try {
       const [next, vCredit] = await Promise.all([
-        cloakIpc.getWalletBalances(),
-        profile === "privateCloud"
+        termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null),
+        canReadVenice
           ? cloakIpc.getVeniceCreditBalance().catch(() => null)
           : Promise.resolve(null),
       ]);
-      setBalances(next);
+      if (next) setBalances(next);
       if (vCredit) setVeniceCredit(vCredit);
       return vCredit;
     } catch {
@@ -214,18 +217,19 @@ export function PrivateCloudView({
     } finally {
       setRefreshingBalances(false);
     }
-  }, [termsAccepted, profile]);
+  }, [termsAccepted, profile, creds?.hasVeniceKey]);
 
   const refreshCloudState = useCallback(async () => {
-    const [status, list, bal, vCredit, p3] = await Promise.all([
+    const [status, list, bal, p3] = await Promise.all([
       cloakIpc.getProviderCredentialsStatus(),
       cloakIpc.listVaultWallets(),
       termsAccepted ? cloakIpc.getWalletBalances().catch(() => null) : Promise.resolve(null),
-      termsAccepted && profile === "privateCloud"
-        ? cloakIpc.getVeniceCreditBalance().catch(() => null)
-        : Promise.resolve(null),
       cloakIpc.getPhase3RuntimeStatus().catch(() => null),
     ]);
+    const vCredit =
+      profile === "privateCloud" && (termsAccepted || status.hasVeniceKey)
+        ? await cloakIpc.getVeniceCreditBalance().catch(() => null)
+        : null;
     setCreds(status);
     onCredentialsUpdated(status);
     setWallets(list);
@@ -1003,7 +1007,7 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="Venice"
-        rail={state.venicePays === "key" ? "Venice API key · zero-retention" : "Base USDC · zero-retention"}
+        rail={state.venicePays === "key" ? "Venice account (DIEM / USD credits) · zero-retention" : "Base USDC (x402 prepaid) · zero-retention"}
         summary="Venice says it does not keep your prompts."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1069,8 +1073,8 @@ export function PrivateCloudView({
               value={state.venicePays}
               onChange={(pays) => void handleSetVenicePays(pays)}
               options={[
-                { value: "wallet", label: "Base USDC Wallet" },
-                { value: "key", label: "Venice API Key" },
+                { value: "wallet", label: "Base USDC (x402)" },
+                { value: "key", label: "Venice Account (DIEM)" },
               ]}
             />
           </div>
@@ -1126,18 +1130,25 @@ export function PrivateCloudView({
           </div>
         </form>
 
+        <VeniceAccountCreditSection
+          hasVeniceKey={Boolean(creds?.hasVeniceKey)}
+          canReachCloud={profile === "privateCloud"}
+          credit={veniceCredit}
+          refreshing={refreshingBalances}
+          onRefresh={() => void refreshBalances()}
+        />
+
         {termsAccepted && profile === "privateCloud" && (
           <div
             className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[12px]"
             style={{ borderTop: "1px solid var(--border-hairline)" }}
           >
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              <span style={{ color: "var(--text-secondary)" }}>Venice credit:</span>
+              <span style={{ color: "var(--text-secondary)" }}>Venice x402 wallet credit (Base USDC):</span>
               <span className="font-semibold">
                 {veniceCredit?.walletCreditUsd != null
                   ? dollarsToCents(veniceCredit.walletCreditUsd)
-                  : (veniceCredit?.walletCreditStop ??
-                    (veniceCredit?.apiKeyUsd != null ? dollarsToCents(veniceCredit.apiKeyUsd) : "Not read"))}
+                  : (veniceCredit?.walletCreditStop ?? "Not read")}
               </span>
               {veniceCredit?.walletBaseUsdcMicro !== null && veniceCredit?.walletBaseUsdcMicro !== undefined && (
                 <span style={{ color: "var(--text-muted)" }}>
@@ -1590,7 +1601,15 @@ export function PrivateCloudView({
       </ProviderCard>
 
       {/* ================================================================
-          5. Wallets and backup
+          5. Cloud Spend & Activity
+         ================================================================ */}
+      <CloudSpendActivitySection
+        recentReceipts={state.spendSnapshot.recentReceipts}
+        onAnnounce={onAnnounce}
+      />
+
+      {/* ================================================================
+          6. Wallets and backup
          ================================================================ */}
       <section aria-labelledby="vault-heading" className="cloak-card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

@@ -178,3 +178,27 @@ extension ExpiryGuard {
         attachWatch(task)
     }
 }
+
+/// Schedules 7-day and 1-day local macOS notifications for Venice Inference API
+/// keys that carry a `keyExpiration` date, without ever prompting for notification
+/// permission unexpectedly. Always clears pending alerts when the key is removed.
+@MainActor
+enum VeniceKeyExpiryReminders {
+    private static var syncTask: Task<Void, Never>?
+
+    static func sync(expiration: Date?) {
+        syncTask?.cancel()
+        syncTask = Task {
+            Notifier.shared.removePending(ExpiryGuard.veniceKeyExpiryIDs)
+            guard let expiration else { return }
+            let reminders = ExpiryGuard.veniceKeyReminders(for: expiration, now: .now)
+            guard !reminders.isEmpty else { return }
+            await Notifier.shared.refresh()
+            guard !Task.isCancelled, Notifier.shared.permission == .allowed else { return }
+            for item in reminders {
+                guard !Task.isCancelled else { return }
+                await Notifier.shared.deliver(id: item.id, title: item.title, body: item.body, at: item.fireAt)
+            }
+        }
+    }
+}

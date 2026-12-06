@@ -163,6 +163,42 @@ impl Default for SpendPolicy {
     }
 }
 
+/// Distinguishes actual on-chain / wallet payment activity from provider
+/// account-credit consumption (such as Venice DIEM daily credits or NEAR AI
+/// API-key credits). Matches `SpendFundingKind` in `SpendGuard.swift`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendFundingKind {
+    WalletPayment,
+    AccountCredit,
+}
+
+/// How a receipt's compute usage value and credit breakdown were obtained.
+/// Matches `SpendCostSource` in `SpendGuard.swift`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpendCostSource {
+    Reported,
+    Estimated,
+    Unknown,
+}
+
+/// Formats 6-decimal micro-DIEM cleanly (e.g. `250_000` -> `"0.25"`, `1_234_500` -> `"1.2345"`).
+pub fn format_diem(micro_units: u64) -> String {
+    let whole = micro_units / 1_000_000;
+    let remainder = micro_units % 1_000_000;
+    let cents = remainder / 10_000;
+    let sub_cents = remainder % 10_000;
+    if sub_cents == 0 {
+        return format!("{whole}.{cents:02}");
+    }
+    let mut frac = format!("{remainder:06}");
+    while frac.len() > 2 && frac.ends_with('0') {
+        frac.pop();
+    }
+    format!("{whole}.{frac}")
+}
+
 /// Pre-authorization quote evaluated deterministically before signing or paying.
 /// Never carries prompt text, prompt hashes, or local file paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,11 +208,14 @@ pub struct SpendQuote {
     pub service: String,
     pub provider: String,
     pub recipient: Option<String>,
-    pub network: PaymentNetworkId,
-    pub expected_chain_id: u64,
+    /// On-chain network for `WalletPayment`; `None` for `AccountCredit`.
+    pub network: Option<PaymentNetworkId>,
+    /// Expected EVM chain ID for `WalletPayment`; `None` for `AccountCredit`.
+    pub expected_chain_id: Option<u64>,
     pub asset: String,
     pub max_micro_usd: u64,
     pub leaves_this_device: String,
+    pub funding_kind: SpendFundingKind,
 }
 
 /// Recorded state when the on-disk spending ledger could not be read or decoded.
@@ -256,8 +295,9 @@ pub enum SpendReceiptStatus {
     Failed,
 }
 
-/// Explicit, privacy-safe payment receipt. Stores only settlement identifiers
-/// and amounts — never prompts, prompt hashes, or repository paths.
+/// Explicit, privacy-safe payment or account-credit usage receipt. Stores only
+/// settlement identifiers and normalized amounts — never prompts, prompt hashes,
+/// or repository paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpendReceipt {
@@ -269,9 +309,12 @@ pub struct SpendReceipt {
     pub service: String,
     pub provider: String,
     pub recipient: Option<String>,
-    pub network: PaymentNetworkId,
-    #[serde(rename = "chainID", alias = "chainId")]
-    pub chain_id: u64,
+    /// Payment network for wallet transfers; `None` for account-credit consumption.
+    #[serde(default)]
+    pub network: Option<PaymentNetworkId>,
+    /// EVM chain ID for wallet transfers; `None` for account-credit consumption.
+    #[serde(default, rename = "chainID", alias = "chainId")]
+    pub chain_id: Option<u64>,
     pub asset: String,
     #[serde(rename = "authorizedMaxMicroUSD", alias = "authorizedMaxMicroUsd")]
     pub authorized_max_micro_usd: u64,
@@ -283,6 +326,83 @@ pub struct SpendReceipt {
     pub status: SpendReceiptStatus,
     #[serde(alias = "leavesThisMac")]
     pub leaves_this_device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_kind: Option<SpendFundingKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_source: Option<SpendCostSource>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "diemCreditsMicroUSD",
+        alias = "diemCreditsMicroUsd"
+    )]
+    pub diem_credits_micro_usd: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "usdCreditsMicroUSD",
+        alias = "usdCreditsMicroUsd"
+    )]
+    pub usd_credits_micro_usd: Option<u64>,
+}
+
+impl SpendReceipt {
+    pub fn effective_funding_kind(&self) -> SpendFundingKind {
+        self.funding_kind.unwrap_or_else(|| {
+            if self.network.is_none() {
+                SpendFundingKind::AccountCredit
+            } else {
+                SpendFundingKind::WalletPayment
+            }
+        })
+    }
+
+    pub fn is_account_credit(&self) -> bool {
+        self.effective_funding_kind() == SpendFundingKind::AccountCredit
+    }
+
+    pub fn rail_label(&self) -> String {
+        if self.is_account_credit() {
+            let mut chars = self.provider.chars();
+            let cap = match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "Provider".to_string(),
+            };
+            return format!("{cap} account · {}", self.asset);
+        }
+        if let Some(net) = self.network {
+            return format!("{} · {}", net.name(), self.asset);
+        }
+        self.asset.clone()
+    }
+
+    pub fn usage_detail_summary(&self) -> Option<String> {
+        let source = self.cost_source?;
+        match source {
+            SpendCostSource::Reported => {
+                let diem = self.diem_credits_micro_usd.unwrap_or(0);
+                let usd = self.usd_credits_micro_usd.unwrap_or(0);
+                if diem > 0 && usd > 0 {
+                    Some(format!(
+                        "{} DIEM + {} USD/bundled",
+                        format_diem(diem),
+                        format_micro_usd(usd)
+                    ))
+                } else if diem > 0 {
+                    Some(format!("{} DIEM credits", format_diem(diem)))
+                } else if usd > 0 {
+                    Some(format!("{} USD/bundled credits", format_micro_usd(usd)))
+                } else {
+                    None
+                }
+            }
+            SpendCostSource::Estimated => Some(match self.actual_charge_micro_usd {
+                Some(actual) => format!("Est. {} (cost omitted)", format_micro_usd(actual)),
+                None => "Estimated usage (cost omitted)".to_string(),
+            }),
+            SpendCostSource::Unknown => Some("Usage unknown (unresolved)".to_string()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -597,14 +717,22 @@ impl SpendLedger {
         app_per_call_limit_micro_usd: Option<u64>,
         now: DateTime<Utc>,
     ) -> SpendDecision {
-        // 1. Always verify chain ID matches the manifest before signing anything.
-        let expected_chain = quote.network.chain_id();
-        if quote.expected_chain_id != expected_chain {
-            return SpendDecision::Rejected(SpendRejection::WrongChain {
-                expected: expected_chain,
-                actual: quote.expected_chain_id,
-                network: quote.network,
-            });
+        // 1. Always verify chain ID matches the manifest before signing any on-chain wallet payment.
+        if quote.funding_kind == SpendFundingKind::WalletPayment {
+            let Some(network) = quote.network else {
+                return SpendDecision::Rejected(SpendRejection::NetworkNotAllowed(
+                    PaymentNetworkId::Base,
+                ));
+            };
+            let expected_chain = network.chain_id();
+            let actual_chain = quote.expected_chain_id.unwrap_or(0);
+            if actual_chain != expected_chain {
+                return SpendDecision::Rejected(SpendRejection::WrongChain {
+                    expected: expected_chain,
+                    actual: actual_chain,
+                    network,
+                });
+            }
         }
 
         // 2. Idempotency check: retries never double-charge or double-reserve.
@@ -643,8 +771,11 @@ impl SpendLedger {
 
         // 3. Enforce global deterministic spending policy when enabled.
         if policy.enabled {
-            if !policy.allowed_networks.contains(&quote.network) {
-                return SpendDecision::Rejected(SpendRejection::NetworkNotAllowed(quote.network));
+            if quote.funding_kind == SpendFundingKind::WalletPayment {
+                let network = quote.network.unwrap_or(PaymentNetworkId::Base);
+                if quote.network.is_none() || !policy.allowed_networks.contains(&network) {
+                    return SpendDecision::Rejected(SpendRejection::NetworkNotAllowed(network));
+                }
             }
             if !policy.allowed_providers.is_empty()
                 && !policy
@@ -752,6 +883,10 @@ impl SpendLedger {
             tx_hash: None,
             status: SpendReceiptStatus::Reserved,
             leaves_this_device: quote.leaves_this_device.clone(),
+            funding_kind: Some(quote.funding_kind),
+            cost_source: None,
+            diem_credits_micro_usd: None,
+            usd_credits_micro_usd: None,
         };
         self.receipts.insert(0, receipt);
         self.trim_stored_receipts();
@@ -767,6 +902,30 @@ impl SpendLedger {
         network_fee_micro_usd: Option<u64>,
         tx_hash: Option<String>,
     ) {
+        self.settle_detailed(
+            reservation_id,
+            actual_micro_usd,
+            network_fee_micro_usd,
+            tx_hash,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// Reconciles a `.reserved` receipt with explicit cost source and credit
+    /// breakdown (DIEM vs USD/bundled credits vs estimated token usage).
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_detailed(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+        cost_source: Option<SpendCostSource>,
+        diem_credits_micro_usd: Option<u64>,
+        usd_credits_micro_usd: Option<u64>,
+    ) {
         let Some(index) = self
             .receipts
             .iter()
@@ -778,6 +937,9 @@ impl SpendLedger {
         self.receipts[index].network_fee_micro_usd = network_fee_micro_usd;
         self.receipts[index].tx_hash = tx_hash;
         self.receipts[index].status = SpendReceiptStatus::Settled;
+        self.receipts[index].cost_source = cost_source;
+        self.receipts[index].diem_credits_micro_usd = diem_credits_micro_usd;
+        self.receipts[index].usd_credits_micro_usd = usd_credits_micro_usd;
         let committed = actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0));
         let ts = self.receipts[index].timestamp;
         let app_id = self.receipts[index].app_id;
@@ -789,6 +951,15 @@ impl SpendLedger {
     /// Marks an uncertain in-flight reservation as `.ambiguous`, conservatively counting its
     /// reserved ceiling against today's and this month's spend.
     pub fn mark_ambiguous(&mut self, reservation_id: Uuid) {
+        self.mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown);
+    }
+
+    /// Marks an uncertain or unpriced reservation as `.ambiguous` with explicit `cost_source`.
+    pub fn mark_ambiguous_with_source(
+        &mut self,
+        reservation_id: Uuid,
+        cost_source: SpendCostSource,
+    ) {
         let Some(index) = self
             .receipts
             .iter()
@@ -797,6 +968,7 @@ impl SpendLedger {
             return;
         };
         self.receipts[index].status = SpendReceiptStatus::Ambiguous;
+        self.receipts[index].cost_source = Some(cost_source);
         let ceiling = self.receipts[index].authorized_max_micro_usd;
         let ts = self.receipts[index].timestamp;
         let app_id = self.receipts[index].app_id;
@@ -836,6 +1008,12 @@ impl SpendLedger {
             app_totals: self.all_app_totals(now),
             corruption: self.corrupt_state.clone(),
         }
+    }
+
+    /// Returns all persisted privacy-safe spending receipts (newest first) for
+    /// Funds → Activity summaries and accounting exports.
+    pub fn all_receipts(&self) -> Vec<SpendReceipt> {
+        self.receipts.clone()
     }
 
     /// Explicit recovery path after a corrupt ledger has been quarantined.
@@ -1133,6 +1311,313 @@ fn quarantine_corrupt_bytes(data: &[u8], original: &Path) -> Option<PathBuf> {
     Some(backup)
 }
 
+/// Per-provider breakdown for unified multi-rail Cloud Spend Activity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSpendProviderBreakdown {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub request_count: usize,
+    pub reported_count: usize,
+    pub estimated_count: usize,
+    pub unresolved_count: usize,
+    pub diem_micro_usd: u64,
+    pub account_credit_usd_micro_usd: u64,
+    pub wallet_stablecoin_micro_usd: u64,
+    pub total_compute_micro_usd: u64,
+    pub share_of_compute: f64,
+}
+
+/// Privacy-safe multi-rail cloud spend summary strictly separating DIEM credits,
+/// account credits, wallet stablecoins, and unresolved/ambiguous events.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSpendSummary {
+    pub timeframe: String,
+    pub provider_filter: String,
+    pub generated_at: DateTime<Utc>,
+    pub total_requests: usize,
+    pub reported_count: usize,
+    pub estimated_count: usize,
+    pub unresolved_count: usize,
+    pub diem_credits_micro_usd: u64,
+    pub account_credits_usd_micro_usd: u64,
+    pub wallet_stablecoin_micro_usd: u64,
+    pub total_compute_micro_usd: u64,
+    pub provider_breakdowns: Vec<CloudSpendProviderBreakdown>,
+    pub receipts: Vec<SpendReceipt>,
+}
+
+fn normalize_provider_id(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    if lower.contains("venice") {
+        "venice".to_string()
+    } else if lower.contains("boundless") || lower.contains("tempo") {
+        "boundless".to_string()
+    } else if lower.contains("near") {
+        "near".to_string()
+    } else if lower.contains("zkapi") || lower.contains("anon") {
+        "zkapi".to_string()
+    } else {
+        lower
+    }
+}
+
+fn display_provider_name(provider_id: &str) -> String {
+    match provider_id {
+        "venice" => "Venice".to_string(),
+        "boundless" => "Boundless".to_string(),
+        "near" => "NEAR AI".to_string(),
+        "zkapi" => "Anon Inference".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Summarizes persisted `SpendReceipt` records across timeframe (`"today"`, `"7d"`,
+/// `"30d"`, `"all"`) and provider filter (`"all"`, `"venice"`, `"boundless"`, `"near"`, `"zkapi"`).
+pub fn summarize_spend_receipts(
+    receipts: &[SpendReceipt],
+    timeframe: &str,
+    provider_filter: &str,
+    now: DateTime<Utc>,
+) -> CloudSpendSummary {
+    let cutoff: Option<DateTime<Utc>> = match timeframe {
+        "today" => {
+            let local_now = now.with_timezone(&Local);
+            Local
+                .with_ymd_and_hms(local_now.year(), local_now.month(), local_now.day(), 0, 0, 0)
+                .single()
+                .map(|dt| dt.with_timezone(&Utc))
+        }
+        "7d" | "sevenDays" => Some(now - chrono::Duration::days(7)),
+        "30d" | "thirtyDays" => Some(now - chrono::Duration::days(30)),
+        _ => None,
+    };
+    let filter_norm = provider_filter.trim().to_lowercase();
+
+    let mut filtered: Vec<SpendReceipt> = receipts
+        .iter()
+        .filter(|r| {
+            if let Some(min_ts) = cutoff
+                && r.timestamp < min_ts
+            {
+                return false;
+            }
+            if filter_norm.is_empty() || filter_norm == "all" {
+                return true;
+            }
+            normalize_provider_id(&r.provider) == filter_norm
+        })
+        .cloned()
+        .collect();
+    filtered.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+
+    let mut total_requests = 0usize;
+    let mut reported_count = 0usize;
+    let mut estimated_count = 0usize;
+    let mut unresolved_count = 0usize;
+    let mut total_diem = 0u64;
+    let mut total_account_usd = 0u64;
+    let mut total_wallet_stablecoin = 0u64;
+    let mut total_compute = 0u64;
+
+    #[derive(Default)]
+    struct Acc {
+        request_count: usize,
+        reported_count: usize,
+        estimated_count: usize,
+        unresolved_count: usize,
+        diem_micro_usd: u64,
+        account_credit_usd_micro_usd: u64,
+        wallet_stablecoin_micro_usd: u64,
+        total_compute_micro_usd: u64,
+    }
+    let mut by_provider: BTreeMap<String, Acc> = BTreeMap::new();
+
+    for r in &filtered {
+        if matches!(
+            r.status,
+            SpendReceiptStatus::Released | SpendReceiptStatus::Failed
+        ) {
+            continue;
+        }
+        let pid = normalize_provider_id(&r.provider);
+        total_requests += 1;
+        let acc = by_provider.entry(pid.clone()).or_default();
+        acc.request_count += 1;
+
+        if r.status == SpendReceiptStatus::Reserved {
+            continue;
+        }
+        if r.status == SpendReceiptStatus::Ambiguous
+            || r.cost_source == Some(SpendCostSource::Unknown)
+        {
+            unresolved_count += 1;
+            acc.unresolved_count += 1;
+            continue;
+        }
+
+        if r.cost_source == Some(SpendCostSource::Estimated) {
+            estimated_count += 1;
+            acc.estimated_count += 1;
+        } else {
+            reported_count += 1;
+            acc.reported_count += 1;
+        }
+
+        let compute = r.actual_charge_micro_usd.unwrap_or(0);
+        total_compute = total_compute.saturating_add(compute);
+        acc.total_compute_micro_usd = acc.total_compute_micro_usd.saturating_add(compute);
+
+        match r.effective_funding_kind() {
+            SpendFundingKind::AccountCredit => {
+                let diem = r.diem_credits_micro_usd.unwrap_or(0);
+                let usd = r.usd_credits_micro_usd.unwrap_or(0);
+                if diem > 0 {
+                    total_diem = total_diem.saturating_add(diem);
+                    acc.diem_micro_usd = acc.diem_micro_usd.saturating_add(diem);
+                }
+                if usd > 0 {
+                    total_account_usd = total_account_usd.saturating_add(usd);
+                    acc.account_credit_usd_micro_usd =
+                        acc.account_credit_usd_micro_usd.saturating_add(usd);
+                } else if diem == 0 && compute > 0 {
+                    total_account_usd = total_account_usd.saturating_add(compute);
+                    acc.account_credit_usd_micro_usd =
+                        acc.account_credit_usd_micro_usd.saturating_add(compute);
+                }
+            }
+            SpendFundingKind::WalletPayment => {
+                if pid != "zkapi" && compute > 0 {
+                    total_wallet_stablecoin = total_wallet_stablecoin.saturating_add(compute);
+                    acc.wallet_stablecoin_micro_usd =
+                        acc.wallet_stablecoin_micro_usd.saturating_add(compute);
+                }
+            }
+        }
+    }
+
+    let mut breakdowns: Vec<CloudSpendProviderBreakdown> = by_provider
+        .into_iter()
+        .map(|(pid, acc)| {
+            let share = if total_compute > 0 {
+                acc.total_compute_micro_usd as f64 / total_compute as f64
+            } else {
+                0.0
+            };
+            CloudSpendProviderBreakdown {
+                provider_name: display_provider_name(&pid),
+                provider_id: pid,
+                request_count: acc.request_count,
+                reported_count: acc.reported_count,
+                estimated_count: acc.estimated_count,
+                unresolved_count: acc.unresolved_count,
+                diem_micro_usd: acc.diem_micro_usd,
+                account_credit_usd_micro_usd: acc.account_credit_usd_micro_usd,
+                wallet_stablecoin_micro_usd: acc.wallet_stablecoin_micro_usd,
+                total_compute_micro_usd: acc.total_compute_micro_usd,
+                share_of_compute: share,
+            }
+        })
+        .collect();
+    breakdowns.sort_by(|a, b| {
+        b.total_compute_micro_usd
+            .cmp(&a.total_compute_micro_usd)
+            .then_with(|| b.request_count.cmp(&a.request_count))
+            .then_with(|| a.provider_name.cmp(&b.provider_name))
+    });
+
+    CloudSpendSummary {
+        timeframe: timeframe.to_string(),
+        provider_filter: provider_filter.to_string(),
+        generated_at: now,
+        total_requests,
+        reported_count,
+        estimated_count,
+        unresolved_count,
+        diem_credits_micro_usd: total_diem,
+        account_credits_usd_micro_usd: total_account_usd,
+        wallet_stablecoin_micro_usd: total_wallet_stablecoin,
+        total_compute_micro_usd: total_compute,
+        provider_breakdowns: breakdowns,
+        receipts: filtered,
+    }
+}
+
+fn format_micro_decimal(micro: u64) -> String {
+    format!("{}.{:06}", micro / 1_000_000, micro % 1_000_000)
+}
+
+fn escape_csv_cell(raw: &str) -> String {
+    let mut cleaned = raw.replace("\r\n", " ").replace(['\n', '\r'], " ");
+    if matches!(
+        cleaned.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t')
+    ) {
+        cleaned.insert(0, '\'');
+    }
+    if cleaned.contains([',', '"', '\'']) {
+        let escaped = cleaned.replace('"', "\"\"");
+        format!("\"{escaped}\"")
+    } else {
+        cleaned
+    }
+}
+
+/// RFC 4180 formula-hardened metadata-only CSV accounting export.
+pub fn export_spend_receipts_csv(summary: &CloudSpendSummary) -> String {
+    let mut rows = vec![
+        "timestamp_utc,provider,service,funding_kind,cost_source,status,rail,compute_usd,diem_credits,usd_credits,note".to_string(),
+    ];
+    for r in &summary.receipts {
+        let funding = match r.effective_funding_kind() {
+            SpendFundingKind::WalletPayment => "wallet_payment",
+            SpendFundingKind::AccountCredit => "account_credit",
+        };
+        let source = match r.cost_source {
+            Some(SpendCostSource::Reported) => "reported",
+            Some(SpendCostSource::Estimated) => "estimated",
+            Some(SpendCostSource::Unknown) => "unknown",
+            None => "",
+        };
+        let status = match r.status {
+            SpendReceiptStatus::Reserved => "reserved",
+            SpendReceiptStatus::Settled => "settled",
+            SpendReceiptStatus::Ambiguous => "ambiguous",
+            SpendReceiptStatus::Released => "released",
+            SpendReceiptStatus::Failed => "failed",
+        };
+        let fields = [
+            r.timestamp.to_rfc3339_opts(SecondsFormat::Secs, true),
+            display_provider_name(&normalize_provider_id(&r.provider)),
+            r.service.clone(),
+            funding.to_string(),
+            source.to_string(),
+            status.to_string(),
+            r.rail_label(),
+            r.actual_charge_micro_usd
+                .map(format_micro_decimal)
+                .unwrap_or_default(),
+            r.diem_credits_micro_usd
+                .map(format_micro_decimal)
+                .unwrap_or_default(),
+            r.usd_credits_micro_usd
+                .map(format_micro_decimal)
+                .unwrap_or_default(),
+            r.usage_detail_summary()
+                .unwrap_or_else(|| r.leaves_this_device.clone()),
+        ];
+        let line: Vec<String> = fields.iter().map(|f| escape_csv_cell(f)).collect();
+        rows.push(line.join(","));
+    }
+    format!("{}\r\n", rows.join("\r\n"))
+}
+
+/// Pretty-printed JSON accounting report (metadata only).
+pub fn export_spend_receipts_json(summary: &CloudSpendSummary) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec_pretty(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,11 +1629,12 @@ mod tests {
             service: "Connected App".to_string(),
             provider: "boundless".to_string(),
             recipient: None,
-            network: PaymentNetworkId::Tempo,
-            expected_chain_id: PaymentNetworkId::Tempo.chain_id(),
+            network: Some(PaymentNetworkId::Tempo),
+            expected_chain_id: Some(PaymentNetworkId::Tempo.chain_id()),
             asset: "USDC.e".to_string(),
             max_micro_usd,
             leaves_this_device: "Rewritten prompt only".to_string(),
+            funding_kind: SpendFundingKind::WalletPayment,
         }
     }
 
@@ -1176,7 +1662,7 @@ mod tests {
 
         // Wrong chain rejected
         let mut bad_chain = sample_quote("q-chain", 100_000, Some(app_id));
-        bad_chain.expected_chain_id = 999;
+        bad_chain.expected_chain_id = Some(999);
         assert!(matches!(
             ledger.authorize(&bad_chain, &policy, None, None, None, now),
             SpendDecision::Rejected(SpendRejection::WrongChain { .. })
@@ -1340,5 +1826,95 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn account_credit_enforces_caps_without_evm_network_and_separates_rails_in_summary_and_exports() {
+        let now = Utc::now();
+        let mut ledger = SpendLedger::in_memory();
+        let mut policy = SpendPolicy::enabled_defaults();
+        policy.allowed_networks.clear(); // No EVM chains enabled at all!
+        policy.daily_limit_micro_usd = 1_000_000; // $1.00
+        policy.per_call_limit_micro_usd = 500_000; // $0.50
+
+        let venice_quote = SpendQuote {
+            idempotency_key: "venice-diem-1".to_string(),
+            app_id: None,
+            service: "=CMD|'/C calc'!A0 · Venice".to_string(), // Formula-injection payload test
+            provider: "venice".to_string(),
+            recipient: None,
+            network: None,
+            expected_chain_id: None,
+            funding_kind: SpendFundingKind::AccountCredit,
+            asset: "Venice credits".to_string(),
+            max_micro_usd: 300_000,
+            leaves_this_device: "Rewritten prompt only".to_string(),
+        };
+        let res_venice = match ledger.authorize(&venice_quote, &policy, None, None, None, now) {
+            SpendDecision::Approved { reservation_id } => reservation_id,
+            other => panic!("AccountCredit should not require EVM networks, got {other:?}"),
+        };
+        ledger.settle_detailed(
+            res_venice,
+            250_000,
+            None,
+            None,
+            Some(SpendCostSource::Reported),
+            Some(200_000),
+            Some(50_000),
+        );
+
+        let near_quote = SpendQuote {
+            idempotency_key: "near-credit-1".to_string(),
+            app_id: None,
+            service: "Connected App · NEAR".to_string(),
+            provider: "near".to_string(),
+            recipient: None,
+            network: None,
+            expected_chain_id: None,
+            funding_kind: SpendFundingKind::AccountCredit,
+            asset: "NEAR credits".to_string(),
+            max_micro_usd: 200_000,
+            leaves_this_device: "Rewritten prompt only".to_string(),
+        };
+        let res_near = match ledger.authorize(&near_quote, &policy, None, None, None, now) {
+            SpendDecision::Approved { reservation_id } => reservation_id,
+            other => panic!("NEAR AccountCredit should approve, got {other:?}"),
+        };
+        ledger.mark_ambiguous_with_source(res_near, SpendCostSource::Unknown);
+
+        // Exceeding remaining daily cap ($1.00 - $0.25 - $0.20 = $0.55; per-call cap is $0.50)
+        // must still reject AccountCredit quotes!
+        let mut over_cap = venice_quote.clone();
+        over_cap.idempotency_key = "venice-over-cap".to_string();
+        over_cap.max_micro_usd = 600_000;
+        assert!(matches!(
+            ledger.authorize(&over_cap, &policy, None, None, None, now),
+            SpendDecision::Rejected(SpendRejection::ExceedsPerCallLimit { .. })
+        ));
+
+        let receipts = ledger.all_receipts();
+        assert_eq!(receipts.len(), 2);
+        let summary = summarize_spend_receipts(&receipts, "all", "all", now);
+        assert_eq!(summary.diem_credits_micro_usd, 200_000);
+        assert_eq!(summary.account_credits_usd_micro_usd, 50_000);
+        assert_eq!(summary.wallet_stablecoin_micro_usd, 0);
+        assert_eq!(summary.unresolved_count, 1);
+        assert_eq!(summary.reported_count, 1);
+        assert_eq!(summary.provider_breakdowns.len(), 2);
+
+        let csv = export_spend_receipts_csv(&summary);
+        // Formula injection in service field must be neutralized with leading single quote.
+        assert!(csv.contains("'=CMD|'/C calc'!A0"));
+        assert!(csv.contains("0.200000"));
+        assert!(csv.contains("account_credit"));
+        assert!(csv.contains("unknown"));
+
+        let json_bytes = export_spend_receipts_json(&summary).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+        assert_eq!(parsed["diemCreditsMicroUsd"], 200_000);
+        assert_eq!(parsed["accountCreditsUsdMicroUsd"], 50_000);
+        assert_eq!(parsed["unresolvedCount"], 1);
+        assert_eq!(parsed["receipts"].as_array().unwrap().len(), 2);
     }
 }

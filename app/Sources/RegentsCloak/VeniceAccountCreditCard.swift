@@ -24,6 +24,8 @@ struct VeniceAccountCreditSection: View {
     /// Optional action to jump straight into the detailed Venice tab.
     var onManage: (() -> Void)? = nil
     @State private var showAllRateLimits = false
+    @State private var showOnChainHoldings = false
+    @State private var watchAddressInput = ""
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -178,6 +180,103 @@ struct VeniceAccountCreditSection: View {
                     .symbolRenderingMode(.multicolor)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !compact {
+                    DisclosureGroup(
+                        "On-chain Base holdings (VVV · sVVV · DIEM)",
+                        isExpanded: $showOnChainHoldings
+                    ) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Read-only Base Mainnet balances for any staking address — separate from Venice API daily DIEM credits and Base USDC x402 credit.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 6) {
+                                TextField("Base address (0x…)", text: $watchAddressInput)
+                                    .font(.caption.monospaced())
+                                    .textFieldStyle(.roundedBorder)
+                                    .accessibilityLabel("Base staking watch address")
+                                Button("Check") {
+                                    let trimmed = watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    venice.settings.veniceStakingWatchAddress = trimmed
+                                    Task { await venice.refreshOnChainHoldings(address: trimmed) }
+                                }
+                                .controlSize(.small)
+                                .disabled(venice.checkingHoldings || watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+
+                            if let localWallet = venice.presence.address,
+                               watchAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != localWallet.lowercased()
+                            {
+                                Button("Use Cloak Venice Base wallet") {
+                                    watchAddressInput = localWallet
+                                    venice.settings.veniceStakingWatchAddress = localWallet
+                                    Task { await venice.refreshOnChainHoldings(address: localWallet) }
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                            }
+
+                            if venice.checkingHoldings {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(venice.settings.tokenTor ? "Reading Base balances over Tor…" : "Reading Base balances…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let holdings = venice.onChainHoldings {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text("VVV (liquid)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(holdings.formattedVVV) VVV")
+                                            .font(.caption.weight(.medium))
+                                            .monospacedDigit()
+                                    }
+                                    HStack {
+                                        Text("sVVV (staked VVV)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(holdings.formattedSVVV) sVVV")
+                                            .font(.caption.weight(.medium))
+                                            .monospacedDigit()
+                                    }
+                                    HStack {
+                                        Text("DIEM (liquid token)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text("\(holdings.formattedDIEM) DIEM")
+                                            .font(.caption.weight(.medium))
+                                            .monospacedDigit()
+                                    }
+                                    Text("Base Mainnet · \(holdings.viaTor ? "Tor" : "Direct") · \(Self.freshnessText(checkedAt: holdings.checkedAt, now: now))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.top, 2)
+                            }
+
+                            if let err = venice.holdingsError {
+                                Label(err, systemImage: "exclamationmark.triangle.fill")
+                                    .symbolRenderingMode(.multicolor)
+                                    .font(.caption)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.callout)
+                    .onAppear {
+                        if watchAddressInput.isEmpty {
+                            watchAddressInput = venice.settings.veniceStakingWatchAddress
+                        }
+                    }
                 }
 
                 HStack(spacing: 14) {

@@ -52,6 +52,7 @@ final class AppSettings {
         case veniceModel
         case veniceAllTiers
         case venicePays
+        case veniceStakingWatchAddress
         case surplusModel
         case surplusPays
         case surplusPrivacyLevel
@@ -895,6 +896,20 @@ final class AppSettings {
         set {
             withMutation(keyPath: \.venicePays) {
                 defaults.set(newValue.rawValue, forKey: Key.venicePays.rawValue)
+            }
+        }
+    }
+
+    /// Optional read-only Base address watched in Funds → Venice for liquid VVV,
+    /// staked sVVV, and liquid DIEM balances (never stores a private key).
+    var veniceStakingWatchAddress: String {
+        get {
+            access(keyPath: \.veniceStakingWatchAddress)
+            return defaults.string(forKey: Key.veniceStakingWatchAddress.rawValue) ?? ""
+        }
+        set {
+            withMutation(keyPath: \.veniceStakingWatchAddress) {
+                defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Key.veniceStakingWatchAddress.rawValue)
             }
         }
     }
@@ -1911,6 +1926,7 @@ final class AppSettings {
             case .unfilteredLocal: withMutation(keyPath: \.unfilteredLocal, remove)
             case .autoWithdrawBeforeExpiry: withMutation(keyPath: \.autoWithdrawBeforeExpiry, remove)
             case .veniceAllTiers: withMutation(keyPath: \.veniceAllTiers, remove)
+            case .veniceStakingWatchAddress: withMutation(keyPath: \.veniceStakingWatchAddress, remove)
             case .surplusPrivacyLevel: withMutation(keyPath: \.surplusPrivacyLevel, remove)
             case .surplusRequireZDR: withMutation(keyPath: \.surplusRequireZDR, remove)
             case .surplusTrustedOnly: withMutation(keyPath: \.surplusTrustedOnly, remove)

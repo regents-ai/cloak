@@ -16,13 +16,14 @@ public enum PayLimit {
     public static let approve = Duration.seconds(660)
 }
 
-/// How a chat request is paid: V's through zkAPI, by the payer in the guest
-/// (`PayQueue`), with a new key for each request; Token Inference's from the
-/// one Tempo wallet, through the guest's sender (`Remote`), so the provider
-/// can link them.
+/// How a chat or built-in agent request is paid: V's through zkAPI, by the
+/// payer in the guest (`PayQueue`), with a new key for each request; Token
+/// Inference's either from the one Tempo wallet (Boundless) or through Venice
+/// (DIEM/account credits via Inference API key, or Base USDC x402 wallet).
 public enum Payment: Sendable, Equatable {
     case zkapi
     case tempo
+    case venice
 }
 
 /// What carries one frame to the payer and gives its frames back: in the

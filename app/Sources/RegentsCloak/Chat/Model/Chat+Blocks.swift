@@ -115,6 +115,11 @@ extension Chat {
     /// certain to stop, as for Send.
     func runBlock(in mode: Kind) -> String? {
         if let refusal = modeRefusal(mode) { return refusal }
+        if mode == .token, usesVeniceForAgent(in: selected) {
+            // The sandboxed agent runner executes inside the Linux VM, so Cloak must be running (or auto-startable).
+            guard runningOrCanAutoStart else { return "Start Cloak to run." }
+            return veniceMode.sendBlock(for: selected, canAutoStart: canAutoStart)
+        }
         return switch block(in: mode, forAgent: true) {
         case .notRunning?: "Start Cloak to run."
         case .noWallet?: "Create a wallet to run."
@@ -128,7 +133,7 @@ extension Chat {
     /// no funds, no Venice key, or a deposit closed.
     func walletBlocks(in mode: Kind) -> Bool {
         let agentActive = selected.map(isAgent) ?? false
-        if mode == .token, !agentActive, usesVenice(for: selected) {
+        if mode == .token, agentActive ? usesVeniceForAgent(in: selected) : usesVenice(for: selected) {
             return veniceMode.walletBlocks(for: selected)
         }
         if mode == .token, !agentActive, usesSurplus(for: selected) {

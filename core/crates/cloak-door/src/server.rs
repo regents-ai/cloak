@@ -18,8 +18,9 @@ use chrono::Utc;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
-    PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendDecision, SpendLedger, SpendPolicy,
-    SpendQuote, SpendSnapshot, constant_time_eq, generate_app_api_key, hash_api_key,
+    PrivacyShieldError, RedactionMap, SmartPrivatePreset, SpendCostSource, SpendDecision,
+    SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote, SpendReceipt, SpendSnapshot,
+    VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -256,6 +257,10 @@ impl DoorState {
 
     pub fn spend_snapshot(&self) -> SpendSnapshot {
         self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now())
+    }
+
+    pub fn all_spend_receipts(&self) -> Vec<SpendReceipt> {
+        self.inner.lock().unwrap().spend_ledger.all_receipts()
     }
 
     /// Clears settled, failed and unclear receipts from the list; today's and this month's
@@ -1488,27 +1493,51 @@ async fn process_completion_request(
     };
     let pricing = Pricing::in_list(&list, &model);
 
-    // 7. SpendGuard holds the most the request can cost on wallet-billed routes, the
-    //    answer capped to fit the limits left (`planSpendAndCapOutput`).
+    // 7. SpendGuard holds the most the request can cost on wallet-billed and
+    //    account-credit cloud routes, the answer capped to fit the limits left
+    //    (`planSpendAndCapOutput`).
     let mut reservation_id: Option<Uuid> = None;
-    let mut reserved_micro_usd = 0u64;
     let _open_hold;
     if route.uses_spend_ledger() {
-        let (network, provider, asset) = match route {
-            DoorRoute::Zkapi => (PaymentNetworkId::Ethereum, "zkapi", "ETH"),
-            DoorRoute::Venice => (PaymentNetworkId::Base, "venice", "USDC"),
-            DoorRoute::Tempo | DoorRoute::Local | DoorRoute::Near => {
-                (PaymentNetworkId::Tempo, "boundless", "USDC.e")
-            }
-        };
         let quote_id = Uuid::new_v4().to_string();
         let decision = {
             let mut guard = state.inner.lock().unwrap();
+            let (funding_kind, network, provider, asset) = match (route, guard.config.venice_pays) {
+                (DoorRoute::Zkapi, _) => (
+                    SpendFundingKind::WalletPayment,
+                    Some(PaymentNetworkId::Ethereum),
+                    "zkapi",
+                    "ETH",
+                ),
+                (DoorRoute::Venice, VenicePays::Key) => (
+                    SpendFundingKind::AccountCredit,
+                    None,
+                    "venice",
+                    "Venice credits",
+                ),
+                (DoorRoute::Venice, VenicePays::Wallet) => (
+                    SpendFundingKind::WalletPayment,
+                    Some(PaymentNetworkId::Base),
+                    "venice",
+                    "USDC",
+                ),
+                (DoorRoute::Near, _) => (
+                    SpendFundingKind::AccountCredit,
+                    None,
+                    "near",
+                    "NEAR credits",
+                ),
+                (DoorRoute::Tempo | DoorRoute::Local, _) => (
+                    SpendFundingKind::WalletPayment,
+                    Some(PaymentNetworkId::Tempo),
+                    "boundless",
+                    "USDC.e",
+                ),
+            };
             let policy = guard.config.spend_policy.clone();
             let cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
             let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
             outbound_bytes = capped;
-            reserved_micro_usd = hold;
             let quote = SpendQuote {
                 idempotency_key: quote_id,
                 app_id: admitted.app_id(),
@@ -1516,7 +1545,8 @@ async fn process_completion_request(
                 provider: provider.to_string(),
                 recipient: None,
                 network,
-                expected_chain_id: network.chain_id(),
+                expected_chain_id: network.map(|n| n.chain_id()),
+                funding_kind,
                 asset: asset.to_string(),
                 max_micro_usd: hold,
                 // Every route paid here rewords (`Door.swift:1907`).
@@ -1648,10 +1678,11 @@ async fn process_completion_request(
             return err.into_http_response(anthropic);
         }
     };
-    // What the answer cost by the provider's own count (`actualMicroUSD`).
+    // Exact provider-reported cost (`cost.diem` / `cost.usd`), token-based estimate,
+    // or explicit `Unknown` ambiguity (never silently settle hold ceilings as charges).
     let settlement = reservation_id.map(|id| {
-        let charged = hold::charge(&raw_completion, pricing, reserved_micro_usd);
-        (id, charged)
+        let outcome = hold::charge_detailed(&raw_completion, pricing, route);
+        (id, outcome)
     });
 
     // 10. A Venice reply from another model is not shown (`Venice.swift:646`). Aliases come
@@ -1686,13 +1717,41 @@ async fn process_completion_request(
 
     match answered {
         Ok((content_type, response_body, restored_count)) => {
-            if let Some((res_id, charged)) = settlement {
-                state
-                    .inner
-                    .lock()
-                    .unwrap()
-                    .spend_ledger
-                    .settle(res_id, charged, None, None);
+            if let Some((res_id, outcome)) = settlement {
+                let mut guard = state.inner.lock().unwrap();
+                match outcome {
+                    hold::ChargeOutcome::Reported {
+                        compute_micro_usd,
+                        diem_micro_usd,
+                        usd_micro_usd,
+                    } => {
+                        guard.spend_ledger.settle_detailed(
+                            res_id,
+                            compute_micro_usd,
+                            None,
+                            None,
+                            Some(SpendCostSource::Reported),
+                            diem_micro_usd,
+                            usd_micro_usd,
+                        );
+                    }
+                    hold::ChargeOutcome::Estimated { compute_micro_usd } => {
+                        guard.spend_ledger.settle_detailed(
+                            res_id,
+                            compute_micro_usd,
+                            None,
+                            None,
+                            Some(SpendCostSource::Estimated),
+                            None,
+                            None,
+                        );
+                    }
+                    hold::ChargeOutcome::Unknown => {
+                        guard
+                            .spend_ledger
+                            .mark_ambiguous_with_source(res_id, SpendCostSource::Unknown);
+                    }
+                }
             }
             state.record_outcome(route, None);
             state.record_activity(ActivityEntryDto {
