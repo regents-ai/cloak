@@ -217,7 +217,9 @@ pub struct CloakRuntime {
     managed_llama: Arc<ManagedLlamaRuntime>,
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
-    sender_client: tokio::sync::Mutex<Option<Arc<SenderSidecarClient>>>,
+    /// The payment helper, with the Tor address it was started with: it is
+    /// told its way out once, when it starts.
+    sender_client: tokio::sync::Mutex<Option<(Option<SocketAddr>, Arc<SenderSidecarClient>)>>,
     zkapi_client: Mutex<Option<Arc<ZkApiClient>>>,
     door_running: AtomicBool,
     bound_port: AtomicU16,
@@ -445,9 +447,9 @@ impl CloakRuntime {
             .or_else(|| probe_local_tor_socks(Duration::from_millis(200)))
     }
 
-    /// The chat's Tor identity for a turn to `route`, Venice or Boundless:
-    /// 32 random bytes as hex, made the first time and made anew when the
-    /// chat last went to the other one (`Chat.identity(of:)`,
+    /// The chat's Tor identity for a turn to `route`, Venice, Boundless or
+    /// zkAPI: 32 random bytes as hex, made the first time and made anew when
+    /// the chat last went to another of them (`Chat.identity(of:)`,
     /// `lastTokenProvider`, `Chat.swift:2187`).
     fn chat_identity(&self, chat: &str, route: DoorRoute) -> Result<String, AppError> {
         let mut identities = self.chat_identities.lock().map_err(|_| AppError::StateLock)?;
@@ -486,20 +488,24 @@ impl CloakRuntime {
     }
 
     async fn ensure_sender_client(&self) -> Result<Arc<SenderSidecarClient>, AppError> {
-        let mut guard = self.sender_client.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-
-        let sidecar_path = locate_sender_sidecar().ok_or_else(|| {
-            AppError::Runtime(cloak_core::control::Reason::PartMissing.to_string())
-        })?;
         let use_tor = self.door_state.config().firewall_snapshot.token_tor;
         let tor_socks = if use_tor {
             self.active_tor_socks()
         } else {
             None
         };
+        let mut guard = self.sender_client.lock().await;
+        // A helper started for another way out, before the Tor switch
+        // changed, is replaced, so what a request says about Tor stays true.
+        if let Some((started_with, existing)) = guard.as_ref()
+            && *started_with == tor_socks
+        {
+            return Ok(Arc::clone(existing));
+        }
+
+        let sidecar_path = locate_sender_sidecar().ok_or_else(|| {
+            AppError::Runtime(cloak_core::control::Reason::PartMissing.to_string())
+        })?;
         let data_dir = self.data_dir.clone();
 
         let spawned = tokio::task::spawn_blocking(move || {
@@ -511,7 +517,7 @@ impl CloakRuntime {
         let arc = Arc::new(spawned);
         self.composite_upstream
             .set_sender_client(Some(Arc::clone(&arc)));
-        *guard = Some(Arc::clone(&arc));
+        *guard = Some((tor_socks, Arc::clone(&arc)));
         Ok(arc)
     }
 
@@ -3879,13 +3885,34 @@ async fn answer_chat_turn(
             match runtime.current_zkapi_client() {
                 Some(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                 Some(zkapi) => {
+                    let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Zkapi)?;
                     announce_sending();
                     // A stop hangs up on cloak-pay, which cancels the request
                     // unspent while it waits, is held, or has not asked for its key.
-                    match zkapi
-                        .chat_completion(&body, None, stop_pressed(stopped.clone()))
-                        .await
+                    let asked = zkapi
+                        .chat_completion(&body, Some(&identity), stop_pressed(stopped.clone()))
+                        .await;
+                    // A stop that leaves the Tor path in doubt starts a new one
+                    // on the next send (`shouldRotateTorIdentity`); one that
+                    // says nothing about the path keeps it.
+                    if let Err(err) = &asked
+                        && !matches!(
+                            err.code,
+                            "zkapi_unreachable"
+                                | "pay_frame_too_large"
+                                | "funding_required"
+                                | "withdrawal_pending"
+                                | "busy"
+                                | "invalid_model"
+                                | "model_budget_unavailable"
+                                | "invalid_request_error"
+                                | "request_cancelled"
+                                | "request_stopped"
+                        )
                     {
+                        runtime.forget_chat_identity(&request.chat_id);
+                    }
+                    match asked {
                         Err(_) if *stopped.borrow() => stopped_reply("zkAPI sealed VM", g),
                         Ok(raw_reply) => {
                             let (restored_bytes, restored_count) = if restores {

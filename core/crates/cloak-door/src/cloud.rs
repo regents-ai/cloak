@@ -1353,8 +1353,15 @@ impl CompositeUpstreamAdapter {
     }
 
     pub fn sync_from_config(&self, cfg: &CloakConfig) {
+        let next = CloudRouteSettings::from_config(cfg);
         if let Ok(mut guard) = self.settings.lock() {
-            *guard = CloudRouteSettings::from_config(cfg);
+            // The payment helper is told whether to go through Tor when it
+            // starts, so one started under the other choice is let go here.
+            // The app starts another on its next Boundless or Venice request.
+            if guard.token_tor != next.token_tor {
+                self.set_sender_client(None);
+            }
+            *guard = next;
         }
     }
 
@@ -2088,6 +2095,35 @@ mod tests {
             seen.push(name);
         }
         assert_ne!(seen[0], seen[1]);
+    }
+
+    /// The payment helper is told whether to use Tor once, when it starts,
+    /// so the door must not keep one across a change of the Tor switch.
+    #[tokio::test]
+    async fn a_changed_tor_switch_lets_go_of_the_payment_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let creds = EncryptedCredentialStore::open(
+            dir.path().join("creds.sealed"),
+            SecretStore::new(dir.path()),
+        )
+        .unwrap();
+        let adapter = CompositeUpstreamAdapter::new(
+            Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
+            Arc::new(Mutex::new(creds)),
+            Arc::new(Mutex::new(CloudRouteSettings::default())),
+        );
+        let mut cfg = CloakConfig::default();
+        adapter.sync_from_config(&cfg);
+        let helper = SenderSidecarClient::connect_tcp("127.0.0.1:9".parse().unwrap()).unwrap();
+        adapter.set_sender_client(Some(Arc::new(helper)));
+
+        // Saving the same choice again keeps the helper.
+        adapter.sync_from_config(&cfg);
+        assert!(adapter.current_sender_client().is_some());
+
+        cfg.firewall_snapshot.token_tor = !cfg.firewall_snapshot.token_tor;
+        adapter.sync_from_config(&cfg);
+        assert!(adapter.current_sender_client().is_none());
     }
 
     #[tokio::test]

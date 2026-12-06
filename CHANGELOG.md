@@ -8,6 +8,8 @@ All notable changes to Cloak are documented in this file.
 - On Windows, each Venice and Boundless chat now reaches the provider over its own Tor path, so two of your chats can't be tied together by the way they arrive, as on the Mac.
 - On Windows, apps connected to Cloak now pay Venice the way **Pay with** says: with your Base USDC wallet, without ever sending your saved Venice key, or with the key.
 - On Windows, when Tor is off, a Venice message that stops no longer mentions Tor.
+- On Windows, turning **Tor for Boundless & Venice** on or off now takes effect on the very next request. Before, with Boundless already in use, requests could keep going out the old way until Cloak or Tor was restarted, even though Chat showed the new setting.
+- On Windows, each zkAPI chat now keeps its own Tor path from one message to the next, as on the Mac.
 - On Windows, every Venice chat and every Venice request from a connected app now tells Venice to add no instructions of its own and to search nothing, as on the Mac.
 - Messages in Cloak for Windows now say what happened and what to press, in plain words, without technical terms.
 - On Windows, Private Cloud's Venice card now has **Pay with**: your Base USDC wallet, as on the Mac, or a Venice API key. Each chat keeps the one it started with.
