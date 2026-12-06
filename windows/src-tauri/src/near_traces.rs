@@ -193,9 +193,9 @@ pub async fn export_near_trace(
     let bytes = encode_letta_trajectory_v1(&model, created_ms, &turns)?;
     let dir = traces_dir(&runtime.data_dir);
     make_owner_only_dir(&dir)
-        .map_err(|_| AppError::Storage("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't create the Traces folder. Check free space and try again.".to_string()))?;
     write_owner_only_atomically(&path, &bytes)
-        .map_err(|_| AppError::Storage("Couldn't save the trace. Check free space and try again.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't save the trace. Check free space and try again.".to_string()))?;
 
     // Exporting a trace turns opt-in sharing on if it was off (`NearTraces.swift:97`).
     if !runtime.door_state.config().near_share_traces {
@@ -217,7 +217,7 @@ pub async fn remove_near_trace(
     let (_, path) = trace_file_path(&runtime.data_dir, &chat_id)?;
     if path.exists() {
         fs::remove_file(&path)
-            .map_err(|_| AppError::Storage("Couldn't remove the exported trace.".to_string()))?;
+            .map_err(|_| AppError::InvalidInput("Couldn't remove the exported trace.".to_string()))?;
     }
     Ok(read_traces_snapshot(&runtime))
 }
@@ -232,18 +232,18 @@ pub async fn set_near_share_traces(
     let dir = traces_dir(&runtime.data_dir);
     if enabled {
         make_owner_only_dir(&dir).map_err(|_| {
-            AppError::Storage(
+            AppError::InvalidInput(
                 "Couldn't create the Traces folder. Check free space and try again.".to_string(),
             )
         })?;
     } else if delete_files && dir.exists() {
         let entries = fs::read_dir(&dir)
-            .map_err(|_| AppError::Storage("Couldn't remove some exported traces.".to_string()))?;
+            .map_err(|_| AppError::InvalidInput("Couldn't remove some exported traces.".to_string()))?;
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().and_then(|e| e.to_str()) == Some("json") {
                 fs::remove_file(&p).map_err(|_| {
-                    AppError::Storage("Couldn't remove some exported traces.".to_string())
+                    AppError::InvalidInput("Couldn't remove some exported traces.".to_string())
                 })?;
             }
         }
@@ -263,7 +263,7 @@ pub async fn open_near_traces_folder(
 ) -> Result<(), AppError> {
     let dir = traces_dir(&runtime.data_dir);
     make_owner_only_dir(&dir)
-        .map_err(|_| AppError::Storage("Couldn't open the Traces folder.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("Couldn't open the Traces folder.".to_string()))?;
     open_folder_in_os(&dir)
 }
 
