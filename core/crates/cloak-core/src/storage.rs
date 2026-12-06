@@ -780,7 +780,7 @@ mod linux_keyring_impl {
             let attrs = vec![
                 ("application".to_string(), APP_ID.to_string()),
                 ("purpose".to_string(), "master-key".to_string()),
-                ("store_id".to_string(), id.clone()),
+                ("store_id".to_string(), id),
             ];
             let items = keyring
                 .search_items(&attrs)
@@ -1224,7 +1224,13 @@ pub fn configure_child_death_signal(cmd: &mut Command) {
         unsafe {
             cmd.pre_exec(move || {
                 let _ = libc::setpgid(0, 0);
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) != 0
+                if libc::prctl(
+                    libc::PR_SET_PDEATHSIG,
+                    libc::SIGKILL as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                    0 as libc::c_ulong,
+                ) != 0
                 {
                     return Err(io::Error::last_os_error());
                 }

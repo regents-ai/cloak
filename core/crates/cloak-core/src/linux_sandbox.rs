@@ -293,25 +293,35 @@ pub fn probe_linux_sandbox_capabilities() -> LinuxSandboxCapabilities {
             (None, false) => Some(true),
         };
 
-        let summary = match (landlock_abi, &bwrap, apparmor_restricts) {
-            (Some(abi), Some(_), false) if unprivileged_userns_allowed != Some(false) => {
+        let summary = match (
+            landlock_abi,
+            &bwrap,
+            apparmor_restricts,
+            unprivileged_userns_allowed,
+        ) {
+            (Some(abi), Some(_), false, Some(false)) => {
+                format!(
+                    "Landlock ABI v{abi} active; kernel restricts unprivileged userns (bubblewrap --unshare-net unavailable)."
+                )
+            }
+            (Some(abi), Some(_), false, _) => {
                 format!("Landlock ABI v{abi} + bubblewrap (--unshare-net) available.")
             }
-            (Some(abi), Some(_), true) => {
+            (Some(abi), Some(_), true, _) => {
                 format!(
                     "Landlock ABI v{abi} active; Ubuntu AppArmor restricts unprivileged userns (install /etc/apparmor.d/regents-cloak for bubblewrap)."
                 )
             }
-            (Some(abi), None, _) => {
+            (Some(abi), None, _, _) => {
                 format!(
                     "Landlock ABI v{abi} active; bubblewrap (`bwrap`) not installed for --unshare-net workers."
                 )
             }
-            (None, Some(_), _) => {
+            (None, Some(_), _, _) => {
                 "bubblewrap installed, but kernel does not expose Landlock LSM (requires Linux >= 5.13)."
                     .to_string()
             }
-            (None, None, _) => {
+            (None, None, _, _) => {
                 "Neither Landlock LSM nor bubblewrap is available on this kernel/host.".to_string()
             }
         };
