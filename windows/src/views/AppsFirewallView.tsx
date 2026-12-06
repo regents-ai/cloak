@@ -59,7 +59,13 @@ interface AppsFirewallViewProps {
   onSetPaused: (paused: boolean) => Promise<void>;
   onSetDefaultRoute: (route: DoorRoute, smartAutoFailover?: boolean) => Promise<void>;
   onPreviewTripwire: () => Promise<void>;
+  onOpenFunds: () => void;
   onAnnounce: (msg: string) => void;
+}
+
+/** A refusal's own words, without the kind of error in front of them. */
+function refusalText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).replace(/^Invalid input: /, "");
 }
 
 const ALL_PAYMENT_NETWORKS: Array<{ id: string; label: string; chain: string }> = [
@@ -111,6 +117,7 @@ export function AppsFirewallView({
   onSetPaused,
   onSetDefaultRoute,
   onPreviewTripwire,
+  onOpenFunds,
   onAnnounce,
 }: AppsFirewallViewProps) {
   const [toolFilter, setToolFilter] = useState<"all" | "wired" | "wsl">("all");
@@ -155,9 +162,26 @@ export function AppsFirewallView({
   const [checkingDoor, setCheckingDoor] = useState(false);
   const [doorCheck, setDoorCheck] = useState<DoorConnectionCheck | null>(null);
 
+  // Port in Advanced (`PortRow` in SettingsView.swift)
+  const [portDraft, setPortDraft] = useState(String(state.doorPort));
+  const [portProblem, setPortProblem] = useState<string | null>(null);
+
+  const [doorModelDraft, setDoorModelDraft] = useState(state.doorModel);
+  const [confirmingLedgerReset, setConfirmingLedgerReset] = useState(false);
+  const closeLedgerReset = useCallback(() => setConfirmingLedgerReset(false), []);
+
   useEffect(() => {
     setPrivateWordsDraft(state.privateWords);
   }, [state.privateWords]);
+
+  useEffect(() => {
+    setPortDraft(String(state.doorPort));
+    setPortProblem(null);
+  }, [state.doorPort]);
+
+  useEffect(() => {
+    setDoorModelDraft(state.doorModel);
+  }, [state.doorModel]);
 
   useEffect(() => {
     setDailyDraft(formatMicroUsdInput(state.spendPolicy.dailyLimitMicroUsd));
@@ -254,6 +278,64 @@ export function AppsFirewallView({
       await cloakIpc.setAppPaused(app.id, !app.paused);
       await onRefreshAll();
       onAnnounce(app.paused ? `Resumed ${app.name}` : `Paused ${app.name}`);
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
+  const savePort = async () => {
+    const text = portDraft.trim();
+    if (text === String(state.doorPort)) return;
+    const port = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+    if (!(port >= 1024 && port <= 65535)) {
+      setPortProblem("Use a number from 1024 to 65535.");
+      return;
+    }
+    try {
+      await cloakIpc.setDoorPort(port);
+      await onRefreshAll();
+      onAnnounce(`Port ${port} saved. Connect your apps again.`);
+    } catch (err) {
+      setPortProblem(refusalText(err));
+    }
+  };
+
+  const commitDoorModel = async () => {
+    const model = doorModelDraft.trim();
+    if (model === state.doorModel) return;
+    try {
+      await cloakIpc.setDoorModel(model);
+      await onRefreshAll();
+      onAnnounce(`Default model: ${model || "Auto"}`);
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
+  const clearReceipts = async () => {
+    try {
+      await cloakIpc.clearSpendReceipts();
+      await onRefreshAll();
+      onAnnounce("Receipts cleared");
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
+  const revealLedgerBackup = async () => {
+    try {
+      await cloakIpc.revealLedgerBackup();
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
+  const resetLedger = async () => {
+    setConfirmingLedgerReset(false);
+    try {
+      await cloakIpc.resetSpendLedger();
+      await onRefreshAll();
+      onAnnounce("Spending ledger reset");
     } catch (err) {
       onAnnounce(String(err));
     }
@@ -801,11 +883,35 @@ export function AppsFirewallView({
           </div>
 
           <Disclosure
-            title="Smart failover"
-            subtitle={state.smartAutoFailover ? "On" : "Off"}
+            title="Model & failover"
+            subtitle={`${state.doorModel || "Auto"} · Failover ${state.smartAutoFailover ? "on" : "off"}`}
             open={showRouteOptions}
             onToggle={() => setShowRouteOptions((v) => !v)}
           >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <label htmlFor="door-model-input" className="text-[12.5px] font-medium block">
+                  Default model
+                </label>
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  For every app whose rules name no model.
+                </p>
+              </div>
+              <input
+                id="door-model-input"
+                type="text"
+                value={doorModelDraft}
+                onChange={(e) => setDoorModelDraft(e.target.value)}
+                onBlur={() => void commitDoorModel()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void commitDoorModel();
+                }}
+                placeholder="Auto"
+                spellCheck={false}
+                autoComplete="off"
+                className="cloak-input font-mono-cloak w-full sm:w-[220px]"
+              />
+            </div>
             <div className="flex items-center justify-between gap-3">
               <div>
                 <label htmlFor="smart-failover-switch" className="text-[12.5px] font-medium block">
@@ -880,8 +986,29 @@ export function AppsFirewallView({
               Spending blocked
             </p>
             <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Cloak could not verify your spending history. {state.spendSnapshot.corruptLedgerReason} Paid cloud requests stay blocked until it is recovered.
+              Cloak could not verify your spending history ({state.spendSnapshot.corruptLedgerReason}).
+              {state.spendSnapshot.quarantinedFile &&
+                ` The unreadable file was kept as ${state.spendSnapshot.quarantinedFile}.`}{" "}
+              Paid cloud requests stay blocked until you reset the ledger.
             </p>
+            <div className="flex flex-wrap gap-2 pt-1.5">
+              {state.spendSnapshot.quarantinedFile && (
+                <button
+                  type="button"
+                  onClick={() => void revealLedgerBackup()}
+                  className="cloak-btn-secondary"
+                >
+                  Reveal Backup
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setConfirmingLedgerReset(true)}
+                className="cloak-btn-primary"
+              >
+                Reset Ledger
+              </button>
+            </div>
           </div>
         )}
 
@@ -1066,9 +1193,27 @@ export function AppsFirewallView({
             </div>
           </div>
 
+          {state.securityProfile !== "localOnly" && (
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[12px] font-medium">Funds</span>
+              <button type="button" onClick={onOpenFunds} className="cloak-btn-secondary">
+                Manage Funds
+              </button>
+            </div>
+          )}
+
           {state.spendSnapshot.recentReceipts.length > 0 && (
             <div className="space-y-1.5 pt-1">
-              <p className="text-[12px] font-medium">Receipts</p>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[12px] font-medium">Receipts</p>
+                <button
+                  type="button"
+                  onClick={() => void clearReceipts()}
+                  className="cloak-btn-secondary"
+                >
+                  Clear Receipts
+                </button>
+              </div>
               <div
                 className="divide-y rounded-[6px]"
                 style={{
@@ -1331,6 +1476,49 @@ export function AppsFirewallView({
         onToggle={() => setShowAdvanced((v) => !v)}
       >
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <label htmlFor="door-port-input" className="text-[12px] font-medium block">
+                Port
+              </label>
+              {portProblem ? (
+                <p role="alert" className="text-[11.5px]" style={{ color: "var(--status-red)" }}>
+                  {portProblem}
+                </p>
+              ) : (
+                <p className="text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                  Only apps on this PC can connect.
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="door-port-input"
+                type="text"
+                inputMode="numeric"
+                value={portDraft}
+                onChange={(e) => {
+                  setPortDraft(e.target.value);
+                  setPortProblem(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void savePort();
+                }}
+                placeholder="8742"
+                aria-invalid={portProblem !== null}
+                className="cloak-input font-mono-cloak tabular-nums w-[82px] text-right"
+              />
+              <button
+                type="button"
+                disabled={portDraft.trim() === String(state.doorPort)}
+                onClick={() => void savePort()}
+                className="cloak-btn-secondary"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <span className="text-[12px] font-medium block">OpenAI Base URL</span>
@@ -1398,6 +1586,27 @@ export function AppsFirewallView({
           </div>
         </div>
       </Disclosure>
+
+      <Modal
+        open={confirmingLedgerReset}
+        title="Reset Ledger"
+        onClose={closeLedgerReset}
+        maxWidth="max-w-sm"
+      >
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          Receipts and spending totals start again from $0.00, and paid cloud requests resume.
+          {state.spendSnapshot.quarantinedFile &&
+            ` The unreadable file stays on this PC as ${state.spendSnapshot.quarantinedFile}.`}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={closeLedgerReset}>
+            Cancel
+          </button>
+          <button type="button" className="cloak-btn-primary" onClick={() => void resetLedger()}>
+            Reset &amp; Resume
+          </button>
+        </div>
+      </Modal>
 
       {connecting && (
         <ConnectAppDialog

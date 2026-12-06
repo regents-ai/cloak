@@ -93,6 +93,8 @@ const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
 const TRAY_ID: &str = "cloak-tray";
 /// Techtree's Skills service, opened by the tray's "Improve a Skill" (the Mac's `SkillPilotLink`).
 const SKILL_PILOT_URL: &str = "https://regents.sh/techtree/services/skills";
+/// The lowest port the door may move to; the highest is 65535 (the Mac's `AppSettings.doorPorts`).
+const MIN_DOOR_PORT: u16 = 1024;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -441,15 +443,40 @@ impl CloakRuntime {
         }
 
         let server = DoorServer::bind(self.door_state.clone(), target_port).await?;
+        Ok(self.install_door(server).await)
+    }
+
+    /// Makes `server` the running door. The door it replaces takes no new requests and
+    /// finishes the ones under way in the background.
+    async fn install_door(&self, server: DoorServer) -> u16 {
         let bound = server.port();
         self.bound_port.store(bound, Ordering::SeqCst);
         self.door_running.store(true, Ordering::SeqCst);
-
-        let mut slot = self.door_server.lock().await;
-        if let Some(previous) = slot.replace(server) {
-            previous.shutdown().await;
+        if let Some(previous) = self.door_server.lock().await.replace(server) {
+            tokio::spawn(previous.shutdown());
         }
-        Ok(bound)
+        bound
+    }
+
+    /// Moves the door to `port` (`AppSettings.choose(port:open:)` on the Mac). The new port
+    /// opens before the setting is saved, so a port another app holds is refused and the door
+    /// stays where it was.
+    pub async fn move_door(&self, port: u16) -> Result<(), AppError> {
+        if port < MIN_DOOR_PORT {
+            return Err(AppError::InvalidInput(
+                "Use a number from 1024 to 65535.".to_string(),
+            ));
+        }
+        if self.door_running() && self.door_port() == port {
+            return Ok(());
+        }
+        let server = DoorServer::bind(self.door_state.clone(), port)
+            .await
+            .map_err(|_| AppError::InvalidInput("Another app is using this port.".to_string()))?;
+        let updated_cfg = self.door_state.update_config(|cfg| cfg.door_port = port);
+        self.save_config_and_sync(&updated_cfg)?;
+        self.install_door(server).await;
+        Ok(())
     }
 
     pub async fn shutdown_door_server(&self) {
@@ -486,6 +513,7 @@ impl CloakRuntime {
             door_paused: cfg.door_paused,
             default_route: cfg.default_route.into(),
             default_model: cfg.default_model.clone(),
+            door_model: cfg.door_model.clone(),
             smart_auto_failover: cfg.smart_auto_failover,
             chat_models: cfg
                 .chat_models
@@ -1796,6 +1824,74 @@ async fn set_response_effort(
 ) -> Result<AppStateSnapshot, AppError> {
     let updated_cfg = runtime.door_state.update_config(|cfg| {
         cfg.response_effort = effort;
+    });
+    runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Moves the door for connected apps to another port on 127.0.0.1.
+#[tauri::command]
+async fn set_door_port(
+    port: u16,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    runtime.move_door(port).await?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Clears finished receipts from the list; spending totals and limits stay.
+#[tauri::command]
+async fn clear_spend_receipts(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    runtime.door_state.clear_spend_receipts();
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Shows the kept copy of an unreadable spending ledger in File Explorer.
+#[tauri::command]
+async fn reveal_ledger_backup(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let backup = runtime
+        .door_state
+        .quarantined_spend_ledger()
+        .ok_or_else(|| AppError::NotFound("No spending ledger backup.".to_string()))?;
+    app.opener()
+        .reveal_item_in_dir(&backup)
+        .map_err(|e| AppError::Window(format!("Could not show the backup: {e}")))
+}
+
+/// Starts a new, empty spending ledger after a quarantine; the backup stays on disk.
+#[tauri::command]
+async fn reset_spend_ledger(
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    runtime.door_state.recover_corrupt_spend_ledger(0);
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Saves the model every connected app is given when its own rules name none.
+#[tauri::command]
+async fn set_door_model(
+    model: String,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let updated_cfg = runtime.door_state.update_config(|cfg| {
+        cfg.door_model = model.trim().to_string();
     });
     runtime.save_config_and_sync(&updated_cfg)?;
     let snapshot = runtime.snapshot();
@@ -4988,6 +5084,11 @@ pub fn run() {
             set_door_paused,
             set_local_voice_auto_speak,
             set_response_effort,
+            set_door_port,
+            clear_spend_receipts,
+            reveal_ledger_backup,
+            reset_spend_ledger,
+            set_door_model,
             mark_welcomed,
             set_chat_model,
             set_default_route,
@@ -5317,6 +5418,57 @@ mod tests {
 
         rt.shutdown_door_server().await;
         assert!(!rt.door_running());
+    }
+
+    #[test]
+    fn resetting_a_quarantined_ledger_keeps_the_backup_and_starts_empty() {
+        let tmp = TempDirGuard::new("ledger-reset");
+        let data_dir = tmp.path().join("data");
+        let home_dir = tmp.path().join("home");
+        fs::create_dir_all(&data_dir).unwrap();
+        let unreadable = br#"{"receipts":[{"id":"half a ledger"#;
+        fs::write(data_dir.join("spend-ledger.json"), unreadable).unwrap();
+
+        let rt = CloakRuntime::open_in_dir(data_dir.clone(), home_dir.clone());
+        let quarantined = rt.snapshot().spend_snapshot;
+        assert!(quarantined.corrupt_ledger_reason.is_some());
+        let backup = rt
+            .door_state
+            .quarantined_spend_ledger()
+            .expect("the unreadable ledger is kept");
+        assert_eq!(
+            quarantined.quarantined_file.as_deref(),
+            backup.file_name().and_then(|name| name.to_str())
+        );
+        // Clearing receipts neither lifts the quarantine nor touches the backup.
+        rt.door_state.clear_spend_receipts();
+        assert!(rt.snapshot().spend_snapshot.corrupt_ledger_reason.is_some());
+
+        rt.door_state.recover_corrupt_spend_ledger(0);
+
+        assert_eq!(fs::read(&backup).unwrap(), unreadable);
+        assert_eq!(rt.door_state.quarantined_spend_ledger(), None);
+        let reset = rt.snapshot().spend_snapshot;
+        assert_eq!(reset.corrupt_ledger_reason, None);
+        assert_eq!(reset.quarantined_file, None);
+        assert!(reset.recent_receipts.is_empty());
+        assert_eq!(
+            (
+                reset.spent_today_micro_usd,
+                reset.reserved_micro_usd,
+                reset.spent_this_month_micro_usd,
+                reset.reserved_this_month_micro_usd,
+            ),
+            (0, 0, 0, 0)
+        );
+
+        drop(rt);
+        let reopened = CloakRuntime::open_in_dir(data_dir, home_dir);
+        let spend = reopened.snapshot().spend_snapshot;
+        assert_eq!(spend.corrupt_ledger_reason, None);
+        assert!(spend.recent_receipts.is_empty());
+        assert_eq!(spend.spent_today_micro_usd, 0);
+        assert_eq!(fs::read(&backup).unwrap(), unreadable);
     }
 
     const LEAKED_SECRET: &str = "sk-proj-9999888877776666555544443333";

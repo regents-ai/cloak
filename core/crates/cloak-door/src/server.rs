@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -216,6 +217,18 @@ impl DoorState {
 
     pub fn spend_snapshot(&self) -> SpendSnapshot {
         self.inner.lock().unwrap().spend_ledger.snapshot(Utc::now())
+    }
+
+    /// Clears settled, failed and unclear receipts from the list; today's and this month's
+    /// totals stay, so limits are not reset (`Door.swift` `clearSpendReceipts`).
+    pub fn clear_spend_receipts(&self) {
+        self.inner.lock().unwrap().spend_ledger.clear_history();
+    }
+
+    /// The copy of the unreadable spending ledger, while the ledger is quarantined.
+    pub fn quarantined_spend_ledger(&self) -> Option<PathBuf> {
+        let guard = self.inner.lock().unwrap();
+        guard.spend_ledger.quarantined_file_path().map(Path::to_path_buf)
     }
 
     pub fn recover_corrupt_spend_ledger(&self, carry_forward_micro_usd: u64) -> Option<String> {
@@ -802,11 +815,12 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
         name,
         primary,
         candidates,
-        model_override: policy
-            .model_override
-            .as_deref()
+        // The app's own model, else the one set for every app (`Door.swift` `forced`).
+        model_override: [policy.model_override.as_deref(), Some(guard.config.door_model.as_str())]
+            .into_iter()
+            .flatten()
             .map(str::trim)
-            .filter(|m| !m.is_empty())
+            .find(|m| !m.is_empty())
             .map(str::to_string),
         app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd,

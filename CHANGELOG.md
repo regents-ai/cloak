@@ -33,7 +33,7 @@ All notable changes to Cloak are documented in this file.
 - The Windows Quick Bar writes its answer as it arrives, with **Stop**, **Copy Answer** and **Open in Chat**, which moves your text into a new chat without sending it. Its cloud answers use the NEAR model you last picked in Chat. Closing the Quick Bar stops and clears it.
 - In Windows **Apps & Firewall**, press **Rules…** on a connected app to keep it on the local model, choose where it runs and which model it uses, allow other providers when its first choice cannot answer, and give it its own daily, monthly and per-request spending limits.
 - Pause or resume one connected app in Windows from its row. Other apps and Local Chat keep working, and the paused app is told to resume it in Cloak.
-- The fixed **Default model** list is gone from Windows **Apps & Firewall**. Each app uses the model set in its rules, or the one it asks for.
+- The fixed **Default model** list is gone from Windows **Apps & Firewall**.
 - Pin a connected app in Windows to switch its private cloud on or off from the tray menu, or to pick a provider when it has none. The tray menu also has **Improve a Skill**, which opens the Skills service in your browser.
 - Press the speaker on a Windows chat reply to hear it read aloud by the voice built into Windows, offline. Press it again to stop. Turn on **General → Read replies aloud automatically** to hear each new answer in the open chat as it arrives.
 - Windows chat stays in memory by default, and its chats show **Not saved**. Turn on **General → Save chat history** and chats you start from then on reopen after restarting. Saved messages are encrypted for your Windows account. Turning history off deletes every saved chat.
@@ -63,6 +63,13 @@ All notable changes to Cloak are documented in this file.
 - In Windows **Apps & Firewall**, press **Connect app…**, type a name or pick Claude Code, Codex, Grok Build, OpenCode or Goose, and press **Create Key**. Cloak shows the app's key and address with setup steps for Claude Code, OpenCode, Goose or any OpenAI-style app, ready to paste into PowerShell or OpenCode's settings.
 - The Windows **Cloud model** window describes each provider in plain words: what it promises about your messages and how it is paid for.
 - After you delete a Windows chat, the keyboard moves to the next chat in the list, or to the message box when no chat is left. Deleting the chat you have open now opens the next one, as on the Mac.
+- When a paid request from a Windows connected app fails, its spending hold now stays counted unless the request certainly cost nothing: the provider turned it away, or it never left the PC. This matches the Mac. Before, only a request that timed out kept its hold.
+- Windows holds and charges connected apps' Direct Venice requests at Venice's own prices, and lists for them only the private Venice models that are online now.
+- Windows **Connect 1-Click** for Goose now writes to the settings file Goose reads on Windows.
+- Change the port connected apps use in Windows **Apps & Firewall → Advanced**. A port another app is using is refused and nothing changes. After a change, connect your apps again.
+- Windows **Apps & Firewall** has **Clear Receipts**, which empties the receipts list without resetting your spending totals, and **Manage Funds**, which opens Private Cloud.
+- When Windows can't read its spending history, **Reveal Backup** shows the copy it kept, and **Reset Ledger** starts again from $0.00 so paid requests work again.
+- Set one **Default model** in Windows **Apps & Firewall → Model & failover** for every connected app whose rules name none. Leave it blank for Auto. An app's own model comes first, then this one, then the model the app asks for.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

@@ -89,6 +89,8 @@ export interface AppStateSnapshot {
   doorPaused: boolean;
   defaultRoute: DoorRoute;
   defaultModel: string;
+  /** The model every connected app is given when its own rules name none; empty is Auto. */
+  doorModel: string;
   smartAutoFailover: boolean;
   /** The model last picked in Chat for each cloud provider. */
   chatModels: Partial<Record<Exclude<DoorRoute, "local">, string>>;

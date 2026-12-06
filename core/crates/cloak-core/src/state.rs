@@ -305,6 +305,10 @@ pub struct CloakConfig {
     /// How long local models that read it think before answering.
     #[serde(default)]
     pub response_effort: ResponseEffort,
+    /// The model every connected app is given when its own rules name none; empty is Auto
+    /// (the Mac's `doorModel`).
+    #[serde(default)]
+    pub door_model: String,
 }
 
 /// Response effort for local models that read one; the Mac's Quick, Standard and Thorough.
@@ -333,6 +337,7 @@ impl Default for CloakConfig {
             welcomed: false,
             chat_models: BTreeMap::new(),
             response_effort: ResponseEffort::Medium,
+            door_model: String::new(),
         }
     }
 }

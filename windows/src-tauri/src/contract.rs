@@ -504,6 +504,8 @@ pub struct AppStateSnapshot {
     pub door_paused: bool,
     pub default_route: DoorRoute,
     pub default_model: String,
+    /// The model every connected app is given when its own rules name none; empty is Auto.
+    pub door_model: String,
     pub smart_auto_failover: bool,
     /// The model last picked in Chat for each cloud provider.
     pub chat_models: BTreeMap<DoorRoute, String>,

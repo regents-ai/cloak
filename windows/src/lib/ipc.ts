@@ -496,6 +496,7 @@ class BrowserMockBackend {
       doorPaused: false,
       defaultRoute: "local",
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
+      doorModel: "",
       smartAutoFailover: false,
       chatModels: {},
       privateWords: "",
@@ -1048,6 +1049,47 @@ class BrowserMockBackend {
 
   setResponseEffort(effort: ResponseEffort): AppStateSnapshot {
     this.state.responseEffort = effort;
+    return this.recompute();
+  }
+
+  setDoorPort(port: number): AppStateSnapshot {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      throw new Error("Invalid input: Use a number from 1024 to 65535.");
+    }
+    // 8080 stands in for a port another app holds.
+    if (port === 8080 && port !== this.state.doorPort) {
+      throw new Error("Invalid input: Another app is using this port.");
+    }
+    this.state.doorPort = port;
+    this.state.doorRunning = true;
+    return this.recompute();
+  }
+
+  clearSpendReceipts(): AppStateSnapshot {
+    const spend = this.state.spendSnapshot;
+    if (spend.corruptLedgerReason === null) {
+      spend.recentReceipts = spend.recentReceipts.filter((r) => r.status === "reserved");
+    }
+    return this.recompute();
+  }
+
+  resetSpendLedger(): AppStateSnapshot {
+    if (this.state.spendSnapshot.corruptLedgerReason !== null) {
+      this.state.spendSnapshot = {
+        spentTodayMicroUsd: 0,
+        reservedMicroUsd: 0,
+        spentThisMonthMicroUsd: 0,
+        reservedThisMonthMicroUsd: 0,
+        corruptLedgerReason: null,
+        quarantinedFile: null,
+        recentReceipts: [],
+      };
+    }
+    return this.recompute();
+  }
+
+  setDoorModel(model: string): AppStateSnapshot {
+    this.state.doorModel = model.trim();
     return this.recompute();
   }
 
@@ -2328,6 +2370,34 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_response_effort", { effort })
       : Promise.resolve(mock.setResponseEffort(effort)),
+
+  /** Moves the door for connected apps to another port on 127.0.0.1. */
+  setDoorPort: (port: number): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_door_port", { port })
+      : Promise.resolve().then(() => mock.setDoorPort(port)),
+
+  /** Clears finished receipts; spending totals and limits stay. */
+  clearSpendReceipts: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("clear_spend_receipts")
+      : Promise.resolve(mock.clearSpendReceipts()),
+
+  /** Shows the kept copy of an unreadable spending ledger in File Explorer. */
+  revealLedgerBackup: (): Promise<void> =>
+    isTauriRuntime() ? invoke("reveal_ledger_backup") : Promise.resolve(),
+
+  /** Starts a new, empty spending ledger after a quarantine; the backup stays. */
+  resetSpendLedger: (): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("reset_spend_ledger")
+      : Promise.resolve(mock.resetSpendLedger()),
+
+  /** Saves the model every connected app is given when its own rules name none. */
+  setDoorModel: (model: string): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_door_model", { model })
+      : Promise.resolve(mock.setDoorModel(model)),
 
   /** Records that the welcome tour has been shown. */
   markWelcomed: (): Promise<AppStateSnapshot> =>

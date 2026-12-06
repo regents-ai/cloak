@@ -841,13 +841,14 @@ impl SpendLedger {
     /// Explicit recovery path after a corrupt ledger has been quarantined.
     /// Clears the corruption block, optionally carries forward a conservative spend floor
     /// for today, writes a fresh valid owner-only ledger, and returns the preserved backup path.
+    /// A ledger that is not quarantined is left as it is, so its totals and limits stand.
     pub fn acknowledge_and_reset_corrupt_ledger(
         &mut self,
         carry_forward_spent_today_micro_usd: u64,
         now: DateTime<Utc>,
     ) -> Option<PathBuf> {
+        self.corrupt_state.take()?;
         let backup = self.quarantined_path.take();
-        self.corrupt_state = None;
         self.receipts.clear();
         self.daily_committed_micro_usd.clear();
         self.daily_committed_by_app_micro_usd.clear();
@@ -1271,6 +1272,37 @@ mod tests {
             ledger.authorize(&q, &policy, None, None, None, Utc::now()),
             SpendDecision::Approved { .. }
         ));
+    }
+
+    #[test]
+    fn a_ledger_that_is_not_quarantined_is_never_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger_path = dir.path().join("spend-ledger.json");
+        let now = Utc::now();
+        let policy = SpendPolicy::enabled_defaults();
+        let mut ledger = SpendLedger::open(Some(ledger_path.clone()), 200);
+        let app = Uuid::new_v4();
+        let settled = sample_quote("q-settled", 300_000, Some(app));
+        let SpendDecision::Approved { reservation_id } =
+            ledger.authorize(&settled, &policy, None, None, None, now)
+        else {
+            panic!("Expected the first request to be approved");
+        };
+        ledger.settle(reservation_id, 250_000, None, None);
+        let pending = sample_quote("q-pending", 200_000, Some(app));
+        assert!(matches!(
+            ledger.authorize(&pending, &policy, None, None, None, now),
+            SpendDecision::Approved { .. }
+        ));
+        let before = ledger.snapshot(now);
+        let on_disk = fs::read(&ledger_path).unwrap();
+
+        assert_eq!(ledger.acknowledge_and_reset_corrupt_ledger(0, now), None);
+
+        assert_eq!(ledger.snapshot(now), before);
+        assert_eq!(before.spent_today_micro_usd, 250_000);
+        assert_eq!(before.reserved_micro_usd, 200_000);
+        assert_eq!(fs::read(&ledger_path).unwrap(), on_disk);
     }
 
     #[test]

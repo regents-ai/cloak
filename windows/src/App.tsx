@@ -590,6 +590,7 @@ function MainShell() {
             onSetPaused={handleSetPaused}
             onSetDefaultRoute={handleSetDefaultRoute}
             onPreviewTripwire={handlePreviewTripwire}
+            onOpenFunds={() => setSection("cloud")}
             onAnnounce={announce}
           />
         )}
