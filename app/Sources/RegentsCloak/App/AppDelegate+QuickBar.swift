@@ -20,7 +20,7 @@ extension AppDelegate {
             guard !settings.tokenTor || supervisor.phase == .running else { return false }
             guard let vm = madeChat?.veniceMode else { return false }
             switch settings.venicePays {
-            case .key: return vm.hasKey == true
+            case .key: return vm.isKeyRouteAvailable()
             case .wallet: return vm.presence.address != nil
             }
         }()
@@ -166,6 +166,7 @@ extension AppDelegate {
                         }
                         let veniceData = try JSONSerialization.data(withJSONObject: veniceBody, options: [.withoutEscapingSlashes])
                         responseData = try await Venice(auth: auth, transport: transport).complete(body: veniceData)
+                        Task { await self.madeChat?.veniceMode.refreshBalances() }
                     }
                     guard let reply = Self.extractOpenAIReply(from: responseData), !reply.isEmpty else {
                         throw LocalServerDiscovery.DiscoveryError.unreachable("\(provider) returned an empty reply.")

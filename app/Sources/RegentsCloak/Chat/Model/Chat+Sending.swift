@@ -203,6 +203,8 @@ extension Chat {
 
     private func dispatchVeniceSend(_ turn: UUID, in id: UUID, wire: Conversation, restoreMap: RedactionMap) {
         let identity = identity(of: id)
+        let pays = wire.venice?.pays ?? settings.venicePays
+        let modelID = wire.venice?.model
         veniceMode.send(
             turn,
             in: wire,
@@ -216,9 +218,30 @@ extension Chat {
                     if let i = answer.promptTokens, let o = answer.answerTokens {
                         Tokens(input: i, output: o)
                     } else { nil }
+                let matchedModel = modelID.flatMap { target in
+                    self.veniceMode.models?.first { $0.id == target }
+                }
+                let usage = CloudUsageReceipt.forVeniceCompletion(
+                    pays: pays,
+                    usageCost: answer.usageCost,
+                    promptTokens: answer.promptTokens,
+                    answerTokens: answer.answerTokens,
+                    inputPerMillionUSD: matchedModel?.input,
+                    outputPerMillionUSD: matchedModel?.output)
+                self.sentCloudReceipts[turn]?.usage = usage
+                self.sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                    method: usage.spendingSummaryMethod,
+                    detail: usage.note)
                 let restored = self.restoreAnswer(answer.text, turn: turn, using: restoreMap)
-                self.finish(turn, in: id, .success(restored), tokens: tokens)
+                self.finish(turn, in: id, .success(restored), tokens: tokens, cloudUsage: usage)
             case .failure(let stop):
+                if stop.sent {
+                    let unresolved = CloudUsageReceipt.unresolvedVenice(pays: pays, reason: stop.kind.title)
+                    self.sentCloudReceipts[turn]?.usage = unresolved
+                    self.sentCloudReceipts[turn]?.spending = CloudSpendingSummary(
+                        method: unresolved.spendingSummaryMethod,
+                        detail: unresolved.note)
+                }
                 self.finish(turn, in: id, .failure(.venice(stop)))
             }
         }
@@ -238,7 +261,8 @@ extension Chat {
         in id: UUID,
         _ result: Result<String, SendStop.Reason>,
         tokens: Tokens? = nil,
-        nearSignature: NearResponseSignature? = nil
+        nearSignature: NearResponseSignature? = nil,
+        cloudUsage: CloudUsageReceipt? = nil
     ) {
         if case .failure(let reason) = result {
             logger.error("a send stopped: \(reason.code, privacy: .public) \(reason.detail, privacy: .private)")
@@ -252,7 +276,7 @@ extension Chat {
                 sendStops[turn] = SendStop(reason: reason)
             }
         }
-        sent(turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature)
+        sent(turn, in: id, answer: try? result.get(), tokens: tokens, nearSignature: nearSignature, cloudUsage: cloudUsage)
     }
 
     /// Rotates a conversation's Tor SOCKS identity after a Tor drop, timeout, or
@@ -290,7 +314,8 @@ extension Chat {
         in id: UUID,
         answer: String?,
         tokens: Tokens?,
-        nearSignature: NearResponseSignature? = nil
+        nearSignature: NearResponseSignature? = nil,
+        cloudUsage: CloudUsageReceipt? = nil
     ) {
         if let presses = sending[turn]?.presses, presses > 1 { sending[turn]?.presses -= 1 } else { sending[turn] = nil }
         guard let answer, var conversation = conversations.first(where: { $0.id == id }),
@@ -299,6 +324,7 @@ extension Chat {
         conversation.turns[index].answer = answer
         conversation.turns[index].tokens = tokens
         conversation.turns[index].nearSignature = nearSignature
+        conversation.turns[index].cloudUsage = cloudUsage
         update(conversation)
         answerArrived(turn, in: id)
         if settings.localVoiceAutoSpeak, selection == id, !Self.isBlank(answer) {

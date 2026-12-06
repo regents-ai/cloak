@@ -53,6 +53,26 @@ public struct SpendPolicy: Codable, Equatable, Sendable {
     }
 }
 
+/// Distinguishes actual on-chain / wallet payment activity from provider
+/// account-credit consumption (such as Venice DIEM daily credits or bundled
+/// account credits consumed via an API key).
+public enum SpendFundingKind: String, Codable, Equatable, Sendable {
+    /// Actual wallet / on-chain rail payment (Base USDC x402, Tempo USDC.e MPP, Ethereum zkAPI ETH).
+    case walletPayment = "wallet_payment"
+    /// Provider account-credit consumption via API key — NOT an on-chain USDC transfer.
+    case accountCredit = "account_credit"
+}
+
+/// How a receipt's compute usage value and credit breakdown were obtained.
+public enum SpendCostSource: String, Codable, Equatable, Sendable {
+    /// Provider explicitly reported cost components (`cost.diem` and/or `cost.usd`).
+    case reported
+    /// Estimated locally from token counts and model pricing because the provider omitted cost.
+    case estimated
+    /// Interrupted or unpriced response — usage could not be established.
+    case unknown
+}
+
 /// Pre-authorization quote evaluated deterministically before signing or paying.
 /// Never carries prompt text, prompt hashes, or local file paths.
 public struct SpendQuote: Equatable, Sendable {
@@ -62,12 +82,16 @@ public struct SpendQuote: Equatable, Sendable {
     public let service: String
     public let provider: String
     public let recipient: String?
-    public let network: PaymentNetwork.ID
-    public let expectedChainID: UInt64
+    /// On-chain payment network for `.walletPayment`; `nil` for `.accountCredit`.
+    public let network: PaymentNetwork.ID?
+    /// Expected EVM chain ID for `.walletPayment`; `nil` for `.accountCredit`.
+    public let expectedChainID: UInt64?
     public let asset: String
     public let maxMicroUSD: UInt64
     /// Clear, user-facing summary of what leaves this Mac for this purchase.
     public let leavesThisMac: String
+    /// Whether this reservation represents an on-chain wallet payment or provider account credits.
+    public let fundingKind: SpendFundingKind
 
     public init(
         idempotencyKey: String = UUID().uuidString,
@@ -75,11 +99,12 @@ public struct SpendQuote: Equatable, Sendable {
         service: String,
         provider: String,
         recipient: String? = nil,
-        network: PaymentNetwork.ID,
-        expectedChainID: UInt64,
+        network: PaymentNetwork.ID?,
+        expectedChainID: UInt64?,
         asset: String,
         maxMicroUSD: UInt64,
-        leavesThisMac: String
+        leavesThisMac: String,
+        fundingKind: SpendFundingKind = .walletPayment
     ) {
         self.idempotencyKey = idempotencyKey
         self.appID = appID
@@ -91,6 +116,7 @@ public struct SpendQuote: Equatable, Sendable {
         self.asset = asset
         self.maxMicroUSD = maxMicroUSD
         self.leavesThisMac = leavesThisMac
+        self.fundingKind = fundingKind
     }
 }
 
@@ -152,8 +178,9 @@ public enum SpendRejection: Error, Equatable, Sendable {
     }
 }
 
-/// Explicit, privacy-safe payment receipt. Stores only settlement identifiers
-/// and amounts — never prompts, prompt hashes, or repository paths.
+/// Explicit, privacy-safe payment or account-credit usage receipt. Stores only
+/// settlement identifiers and normalized amounts — never prompts, prompt hashes,
+/// or repository paths.
 public struct SpendReceipt: Codable, Equatable, Identifiable, Sendable {
     public enum Status: String, Codable, Equatable, Sendable {
         case reserved
@@ -170,15 +197,80 @@ public struct SpendReceipt: Codable, Equatable, Identifiable, Sendable {
     public let service: String
     public let provider: String
     public let recipient: String?
-    public let network: PaymentNetwork.ID
-    public let chainID: UInt64
+    /// Payment network for wallet/on-chain transfers; `nil` for account-credit consumption.
+    public let network: PaymentNetwork.ID?
+    /// EVM chain ID for wallet/on-chain transfers; `nil` for account-credit consumption.
+    public let chainID: UInt64?
     public let asset: String
     public let authorizedMaxMicroUSD: UInt64
+    /// Normalized compute usage value or settled charge in micro-USD (`nil` while reserved or unknown).
     public var actualChargeMicroUSD: UInt64?
     public var networkFeeMicroUSD: UInt64?
     public var txHash: String?
     public var status: Status
     public let leavesThisMac: String
+    /// Distinguishes on-chain wallet transfers from API-key account credits.
+    /// Optional for lossless migration of legacy persisted `spend-receipts.json` ledgers.
+    public var fundingKind: SpendFundingKind?
+    /// How `actualChargeMicroUSD` / credit components were established (`.reported`, `.estimated`, `.unknown`).
+    public var costSource: SpendCostSource?
+    /// Reported DIEM credits consumed in micro-units (`1 DIEM = 1_000_000`), when provider reported DIEM.
+    public var diemCreditsMicroUSD: UInt64?
+    /// Reported USD-denominated credits consumed in micro-units (may include bundled credits), when reported.
+    public var usdCreditsMicroUSD: UInt64?
+
+    public var effectiveFundingKind: SpendFundingKind {
+        fundingKind ?? (network == nil ? .accountCredit : .walletPayment)
+    }
+
+    public var isAccountCredit: Bool {
+        effectiveFundingKind == .accountCredit
+    }
+
+    /// Plain-English subtitle naming the rail or account-credit route without fabricating USDC transfers.
+    public var railLabel: String {
+        if isAccountCredit {
+            return "\(provider.capitalized) account · \(asset)"
+        }
+        if let network {
+            return "\(PaymentNetwork.network(for: network).name) · \(asset)"
+        }
+        return asset
+    }
+
+    /// Plain-English credit/usage summary distinguishing DIEM, USD/bundled credits, estimates, and unresolved usage.
+    public var usageDetailSummary: String? {
+        if let source = costSource {
+            switch source {
+            case .reported:
+                let diem = diemCreditsMicroUSD ?? 0
+                let usd = usdCreditsMicroUSD ?? 0
+                if diem > 0 && usd > 0 {
+                    return "\(Self.formatDIEM(microUnits: diem)) DIEM + \(ArcUSDC(microUnits: usd).formattedUSD) USD/bundled"
+                }
+                if diem > 0 {
+                    return "\(Self.formatDIEM(microUnits: diem)) DIEM credits"
+                }
+                if usd > 0 {
+                    return "\(ArcUSDC(microUnits: usd).formattedUSD) USD/bundled credits"
+                }
+                return nil
+            case .estimated:
+                if let actual = actualChargeMicroUSD {
+                    return "Est. \(ArcUSDC(microUnits: actual).formattedUSD) (cost omitted)"
+                }
+                return "Estimated usage (cost omitted)"
+            case .unknown:
+                return "Usage unknown (unresolved)"
+            }
+        }
+        return nil
+    }
+
+    public static func formatDIEM(microUnits: UInt64) -> String {
+        let decimal = Decimal(microUnits) / Decimal(1_000_000)
+        return decimal.formatted(.number.precision(.fractionLength(2...4)))
+    }
 }
 
 /// Outcome of `SpendLedger.authorize(_:policy:now:)`.
@@ -524,10 +616,15 @@ public actor SpendLedger {
         appPerCallLimitMicroUSD: UInt64? = nil,
         now: Date = .now
     ) -> SpendDecision {
-        // 1. Always verify chain ID matches the manifest before signing anything.
-        let spec = PaymentNetwork.network(for: quote.network)
-        guard quote.expectedChainID == spec.chainID else {
-            return .rejected(.wrongChain(expected: spec.chainID, actual: quote.expectedChainID, network: quote.network))
+        // 1. Always verify chain ID matches the manifest before signing any on-chain wallet payment.
+        if quote.fundingKind == .walletPayment {
+            guard let network = quote.network else {
+                return .rejected(.networkNotAllowed(.base))
+            }
+            let spec = PaymentNetwork.network(for: network)
+            guard let actualChainID = quote.expectedChainID, actualChainID == spec.chainID else {
+                return .rejected(.wrongChain(expected: spec.chainID, actual: quote.expectedChainID ?? 0, network: network))
+            }
         }
 
         // 2. Idempotency check: retries never double-charge or double-reserve.
@@ -565,8 +662,10 @@ public actor SpendLedger {
 
         // 3. Enforce global deterministic spending policy when enabled.
         if policy.enabled {
-            guard policy.allowedNetworks.contains(quote.network) else {
-                return .rejected(.networkNotAllowed(quote.network))
+            if quote.fundingKind == .walletPayment {
+                guard let network = quote.network, policy.allowedNetworks.contains(network) else {
+                    return .rejected(.networkNotAllowed(quote.network ?? .base))
+                }
             }
             if !policy.allowedProviders.isEmpty, !policy.allowedProviders.contains(quote.provider.lowercased()) {
                 return .rejected(.providerNotAllowed(quote.provider))
@@ -637,15 +736,19 @@ public actor SpendLedger {
             service: quote.service,
             provider: quote.provider,
             recipient: quote.recipient,
-            network: quote.network,
-            chainID: quote.expectedChainID,
+            network: quote.fundingKind == .accountCredit ? nil : quote.network,
+            chainID: quote.fundingKind == .accountCredit ? nil : quote.expectedChainID,
             asset: quote.asset,
             authorizedMaxMicroUSD: quote.maxMicroUSD,
             actualChargeMicroUSD: nil,
             networkFeeMicroUSD: nil,
             txHash: nil,
             status: .reserved,
-            leavesThisMac: quote.leavesThisMac
+            leavesThisMac: quote.leavesThisMac,
+            fundingKind: quote.fundingKind,
+            costSource: nil,
+            diemCreditsMicroUSD: nil,
+            usdCreditsMicroUSD: nil
         )
         if let currentHWM = highWaterTimestamp {
             if effectiveNow > currentHWM { highWaterTimestamp = effectiveNow }
@@ -665,7 +768,10 @@ public actor SpendLedger {
         reservationID: UUID,
         actualMicroUSD: UInt64,
         networkFeeMicroUSD: UInt64? = nil,
-        txHash: String? = nil
+        txHash: String? = nil,
+        costSource: SpendCostSource? = nil,
+        diemCreditsMicroUSD: UInt64? = nil,
+        usdCreditsMicroUSD: UInt64? = nil
     ) {
         guard let index = receipts.firstIndex(where: { $0.id == reservationID }),
             receipts[index].status == .reserved
@@ -673,6 +779,9 @@ public actor SpendLedger {
         receipts[index].actualChargeMicroUSD = actualMicroUSD
         receipts[index].networkFeeMicroUSD = networkFeeMicroUSD
         receipts[index].txHash = txHash
+        receipts[index].costSource = costSource
+        receipts[index].diemCreditsMicroUSD = diemCreditsMicroUSD
+        receipts[index].usdCreditsMicroUSD = usdCreditsMicroUSD
         receipts[index].status = .settled
         let committed = actualMicroUSD.saturatingAdd(networkFeeMicroUSD ?? 0)
         recordDailySpend(committed, on: receipts[index].timestamp, appID: receipts[index].appID)
@@ -689,7 +798,66 @@ public actor SpendLedger {
             receipts[index].status == .reserved
         else { return }
         receipts[index].status = .ambiguous
+        receipts[index].costSource = .unknown
         recordDailySpend(receipts[index].authorizedMaxMicroUSD, on: receipts[index].timestamp, appID: receipts[index].appID)
+        trimStoredReceipts()
+        persist()
+    }
+
+    /// Records a completed or interrupted direct usage receipt (for example from
+    /// Native Chat or Quick Bar) without fabricating an on-chain USDC payment.
+    /// Does not modify corrupted ledgers.
+    public func recordDirectUsage(
+        idempotencyKey: String = UUID().uuidString,
+        service: String,
+        provider: String,
+        fundingKind: SpendFundingKind,
+        network: PaymentNetwork.ID? = nil,
+        asset: String,
+        computeMicroUSD: UInt64?,
+        costSource: SpendCostSource,
+        diemCreditsMicroUSD: UInt64? = nil,
+        usdCreditsMicroUSD: UInt64? = nil,
+        unresolved: Bool = false,
+        leavesThisMac: String,
+        now: Date = .now
+    ) {
+        guard corruptState == nil else { return }
+        guard !receipts.contains(where: { $0.idempotencyKey == idempotencyKey }) else { return }
+        let effectiveNow = if let hwm = highWaterTimestamp, now < hwm { hwm } else { now }
+        let chainID = fundingKind == .walletPayment ? network.map { PaymentNetwork.network(for: $0).chainID } : nil
+        let status: SpendReceipt.Status = unresolved || costSource == .unknown ? .ambiguous : .settled
+        let receipt = SpendReceipt(
+            id: UUID(),
+            idempotencyKey: idempotencyKey,
+            appID: nil,
+            timestamp: effectiveNow,
+            service: service,
+            provider: provider,
+            recipient: nil,
+            network: fundingKind == .accountCredit ? nil : network,
+            chainID: chainID,
+            asset: asset,
+            authorizedMaxMicroUSD: computeMicroUSD ?? 0,
+            actualChargeMicroUSD: computeMicroUSD,
+            networkFeeMicroUSD: nil,
+            txHash: nil,
+            status: status,
+            leavesThisMac: leavesThisMac,
+            fundingKind: fundingKind,
+            costSource: costSource,
+            diemCreditsMicroUSD: diemCreditsMicroUSD,
+            usdCreditsMicroUSD: usdCreditsMicroUSD
+        )
+        if let currentHWM = highWaterTimestamp {
+            if effectiveNow > currentHWM { highWaterTimestamp = effectiveNow }
+        } else {
+            highWaterTimestamp = effectiveNow
+        }
+        receipts.insert(receipt, at: 0)
+        if let computeMicroUSD, computeMicroUSD > 0 {
+            recordDailySpend(computeMicroUSD, on: effectiveNow, appID: nil)
+        }
         trimStoredReceipts()
         persist()
     }

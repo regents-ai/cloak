@@ -140,10 +140,15 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
     /// Local files explicitly attached to this Local Mode turn (metadata only,
     /// kept so the message card shows what was attached).
     public var attachments: [AttachedFile]?
+    /// Normalized provider usage & credit consumption receipt (e.g. Venice DIEM /
+    /// USD credits, estimated token value, or explicit unknown/unresolved status).
+    /// Nil for local turns, legacy saved turns, or providers without cost reporting.
+    public var cloudUsage: CloudUsageReceipt?
 
     public init(
         id: UUID = UUID(), original: String, reworded: String?, answer: String? = nil, thinking: String? = nil,
-        steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, attachments: [AttachedFile]? = nil
+        steps: [Step]? = nil, nearSignature: NearResponseSignature? = nil, attachments: [AttachedFile]? = nil,
+        cloudUsage: CloudUsageReceipt? = nil
     ) {
         self.id = id
         self.original = original
@@ -153,6 +158,7 @@ public struct Turn: Codable, Identifiable, Sendable, Equatable {
         self.steps = steps
         self.nearSignature = nearSignature
         self.attachments = attachments
+        self.cloudUsage = cloudUsage
     }
 
     /// The text that is sent: the reworded one, or the original when the

@@ -287,6 +287,9 @@ private struct TurnCard: View {
                                 .tip(degraded)
                         }
                         VoiceSpeakButton(voice: chat.voice, turnID: turn.id, text: answer)
+                        if let usage = turn.cloudUsage ?? chat.sentCloudReceipts[turn.id]?.usage {
+                            CloudUsageMark(usage: usage)
+                        }
                         if let tokens = turn.tokens {
                             TokenMark(tokens: tokens)
                         }
@@ -559,6 +562,22 @@ private struct Progress: View {
 /// What NEAR counted for an answer: a small mark at the end of its title's
 /// line, the counts in its help and for VoiceOver, as "1,204 tokens in, 356
 /// out", the numbers as this Mac writes them.
+private struct CloudUsageMark: View {
+    let usage: CloudUsageReceipt
+
+    var body: some View {
+        Text(usage.shortBadgeText)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(usage.status == .unresolved ? .orange : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            .tip(usage.note)
+            .accessibilityLabel("Usage")
+            .accessibilityValue(usage.note)
+    }
+}
+
 private struct TokenMark: View {
     let tokens: Tokens
 

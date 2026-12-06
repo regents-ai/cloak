@@ -383,6 +383,23 @@ struct SentCloudReceiptSheet: View {
                     InspectorSectionCard(title: "Spending", symbol: "creditcard") {
                         VStack(alignment: .leading, spacing: 6) {
                             InspectorKVRow(label: "Payment", value: receipt.spending.method)
+                            if let usage = receipt.usage {
+                                InspectorKVRow(label: "Funding", value: usage.fundingLabel)
+                                InspectorKVRow(label: "Accounting", value: usage.statusLabel)
+                                InspectorKVRow(
+                                    label: "Compute value",
+                                    value: usage.computeValueMicroUSD.map { ArcUSDC(microUnits: $0).formattedUSD } ?? "Unknown")
+                                if let diem = usage.diemCreditsMicroUSD {
+                                    InspectorKVRow(
+                                        label: "DIEM credits",
+                                        value: "\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM")
+                                }
+                                if let usd = usage.usdCreditsMicroUSD {
+                                    InspectorKVRow(
+                                        label: "USD credits",
+                                        value: ArcUSDC(microUnits: usd).formattedUSD)
+                                }
+                            }
                             InspectorKVRow(label: "Details", value: receipt.spending.detail)
                         }
                     }
@@ -558,7 +575,7 @@ struct CloudContinuationSheet: View {
         case .venice:
             return (
                 "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
-                "Zero-retention · \(chat.settings.venicePays == .key ? "Venice API key" : "Base USDC wallet")",
+                "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC wallet")",
                 "bolt.shield"
             )
         case .boundless:

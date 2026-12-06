@@ -258,7 +258,7 @@ struct TitlebarModePill: View {
                                     symbol: "bolt.shield",
                                     tint: Chat.Kind.token.tint,
                                     title: "Venice · \(chat.veniceMode.effectiveChoice?.name ?? "Private Model")",
-                                    subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice API key" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : "")",
+                                    subtitle: "Zero-retention · \(chat.settings.venicePays == .key ? "Venice account (DIEM / credits)" : "Base USDC")\(chat.settings.tokenTor ? " · Tor" : "")",
                                     selected: activeProvider == "Venice"
                                 ) {
                                     chat.agentOn = false

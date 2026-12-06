@@ -52,10 +52,36 @@ struct WalletsPane: View {
 
     private var veniceStatus: OverviewStatus {
         if settings.venicePays == .key {
-            if let usd = veniceMode.keyAccount?.usd {
-                return .amount("API key · \(usd.formatted(.currency(code: "USD")))")
+            switch veniceMode.accountReadiness() {
+            case .ready(let account):
+                if let diem = account.diem, diem > 0 {
+                    if let usd = account.usd, usd > 0 {
+                        return .amount("\(VeniceAccountCreditSection.formatDIEM(diem)) DIEM · \(usd.formatted(.currency(code: "USD")))")
+                    }
+                    return .amount("\(VeniceAccountCreditSection.formatDIEM(diem)) DIEM")
+                }
+                if let usd = account.usd, usd > 0 {
+                    return .amount("\(usd.formatted(.currency(code: "USD"))) credit")
+                }
+                if let bundled = account.bundledCredits, bundled > 0 {
+                    return .amount("\(bundled.formatted(.currency(code: "USD"))) bundled")
+                }
+                return .state("Ready", .ready)
+            case .zeroCredit:
+                return .state("No credit", .attention)
+            case .expired:
+                return .state("Key expired", .blocked)
+            case .accessDenied:
+                return .state("Access denied", .blocked)
+            case .checkFailed:
+                return .state("Check failed", .attention)
+            case .uncheckedSaved:
+                return .state("Key saved", .off)
+            case .noKey:
+                return .state("Key missing", .attention)
+            case .keychainUnreadable:
+                return .state("Unavailable", .attention)
             }
-            return veniceMode.hasKey == true ? .state("Key saved", .ready) : .state("Key missing", .attention)
         }
         if let usd = veniceMode.credit?.usd, usd > 0 {
             return .amount("\(usd.formatted(.currency(code: "USD"))) credit")
@@ -134,6 +160,16 @@ struct WalletsPane: View {
                         primaryAction: showFunds
                     )
 
+                    if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
+                        VeniceAccountCreditSection(
+                            venice: veniceMode,
+                            running: tokenReady,
+                            compact: true
+                        ) {
+                            openCloudProvider(.venice)
+                        }
+                    }
+
                     Section {
                         BetaWalletNotice(includeZkAPILimit: true)
                         HStack(spacing: 8) {
@@ -200,7 +236,7 @@ struct WalletsPane: View {
                         if settings.securityProfile.allowsTokenInference {
                             walletOverviewRow(
                                 provider: .venice,
-                                rail: settings.venicePays == .key ? "Your Venice key" : "Pays in USDC on Base",
+                                rail: settings.venicePays == .key ? "Venice account — DIEM / credits" : "Pays in USDC on Base",
                                 status: veniceStatus
                             )
                         }

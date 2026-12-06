@@ -157,19 +157,223 @@ public struct VeniceChat: Codable, Sendable, Equatable {
     }
 }
 
-/// What the key, or the wallet, has to spend.
+/// What the key, or the wallet, has to spend, plus optional account metadata
+/// from `GET /api_keys/rate_limits` (epoch refresh, key expiration, bundled
+/// credits, and per-model rate limits).
 public struct VeniceAccount: Sendable, Equatable {
-    /// US dollars, when Venice says.
-    public let usd: Decimal?
-    /// Venice's own DIEM, when Venice says; for a key only.
-    public let diem: Decimal?
-    /// Venice says it may spend now.
-    public let canSpend: Bool
+    public struct ModelRateLimit: Sendable, Equatable {
+        public let model: String
+        public let requestsPerMinute: Int?
+        public let requestsPerDay: Int?
+        public let tokensPerMinute: Int?
+        public let tokensPerDay: Int?
 
-    public init(usd: Decimal?, diem: Decimal?, canSpend: Bool) {
+        public init(
+            model: String,
+            requestsPerMinute: Int? = nil,
+            requestsPerDay: Int? = nil,
+            tokensPerMinute: Int? = nil,
+            tokensPerDay: Int? = nil
+        ) {
+            self.model = model
+            self.requestsPerMinute = requestsPerMinute
+            self.requestsPerDay = requestsPerDay
+            self.tokensPerMinute = tokensPerMinute
+            self.tokensPerDay = tokensPerDay
+        }
+    }
+
+    /// US dollars, when Venice says (`balances.USD` or x402 `balanceUsd`).
+    public let usd: Decimal?
+    /// Venice's own DIEM daily credit, when Venice says (`balances.DIEM`); for a key only.
+    public let diem: Decimal?
+    /// Bundled credits (`balances.BUNDLED_CREDITS`), when Venice says; for a key only.
+    public let bundledCredits: Decimal?
+    /// Venice says it may spend now (`accessPermitted` or x402 `canConsume`).
+    public let canSpend: Bool
+    /// When the current daily DIEM epoch resets (`nextEpochBegins`), when Venice says.
+    public let nextEpochBegins: Date?
+    /// When this API key expires (`keyExpiration`), when Venice sets an expiry.
+    public let keyExpiration: Date?
+    /// Per-model rate limits reported by Venice (`rateLimits`), when present.
+    public let rateLimits: [ModelRateLimit]
+    /// Local timestamp when Cloak successfully fetched this snapshot.
+    public let checkedAt: Date?
+
+    public init(
+        usd: Decimal?,
+        diem: Decimal?,
+        canSpend: Bool,
+        bundledCredits: Decimal? = nil,
+        nextEpochBegins: Date? = nil,
+        keyExpiration: Date? = nil,
+        rateLimits: [ModelRateLimit] = [],
+        checkedAt: Date? = nil
+    ) {
         self.usd = usd
         self.diem = diem
+        self.bundledCredits = bundledCredits
         self.canSpend = canSpend
+        self.nextEpochBegins = nextEpochBegins
+        self.keyExpiration = keyExpiration
+        self.rateLimits = rateLimits
+        self.checkedAt = checkedAt
+    }
+
+    /// True when Venice reported a `keyExpiration` at or before `now`.
+    public func isExpired(at now: Date = .now) -> Bool {
+        guard let keyExpiration else { return false }
+        return keyExpiration <= now
+    }
+
+    /// True when the account has at least one reported positive credit balance
+    /// (DIEM daily credit, USD credit, or bundled credit).
+    public var hasPositiveCredit: Bool {
+        (diem ?? 0) > 0 || (usd ?? 0) > 0 || (bundledCredits ?? 0) > 0
+    }
+
+    /// True when Venice reported all known credit balances explicitly as zero (or less).
+    public var allReportedBalancesZero: Bool {
+        let reported = [diem, usd, bundledCredits].compactMap { $0 }
+        return !reported.isEmpty && reported.allSatisfy { $0 <= 0 }
+    }
+
+    /// Whether this Venice account is currently usable for inference: Venice
+    /// permits access and the key has not passed its reported expiration.
+    public func isUsable(at now: Date = .now) -> Bool {
+        canSpend && !isExpired(at: now)
+    }
+
+    /// Human-readable countdown to `nextEpochBegins`, or `nil` when Venice
+    /// did not report an epoch reset timestamp.
+    public func nextRefreshText(now: Date = .now) -> String? {
+        guard let nextEpochBegins else { return nil }
+        let seconds = nextEpochBegins.timeIntervalSince(now)
+        if seconds <= 60 { return "Refreshing now" }
+        let totalMinutes = Int((seconds / 60).rounded(.up))
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours >= 24 {
+            let days = hours / 24
+            let remHours = hours % 24
+            if remHours > 0 {
+                return "In \(days) \(days == 1 ? "day" : "days") \(remHours) \(remHours == 1 ? "hour" : "hours")"
+            }
+            return "In \(days) \(days == 1 ? "day" : "days")"
+        }
+        if hours >= 1 {
+            if minutes >= 10 {
+                return "In \(hours) \(hours == 1 ? "hour" : "hours") \(minutes) min"
+            }
+            return "In \(hours) \(hours == 1 ? "hour" : "hours")"
+        }
+        return "In \(totalMinutes) \(totalMinutes == 1 ? "minute" : "minutes")"
+    }
+}
+
+/// Request cost reported by Venice, split by billing currency (`usd` and `diem`).
+///
+/// Venice documents that `cost.usd` can include bundled credits and that `cost`
+/// may be omitted entirely (e.g. for earned credits). Missing fields therefore
+/// remain `nil` rather than turning into fabricated zeroes.
+public struct VeniceCost: Codable, Sendable, Equatable {
+    /// USD-denominated credits consumed (may include bundled credits), when reported.
+    public let usd: Decimal?
+    /// DIEM daily credits consumed (1 DIEM = $1 compute capacity), when reported.
+    public let diem: Decimal?
+
+    public init(usd: Decimal?, diem: Decimal?) {
+        self.usd = usd
+        self.diem = diem
+    }
+
+    /// True when Venice reported at least one billing component.
+    public var hasReportedComponent: Bool {
+        usd != nil || diem != nil
+    }
+
+    /// Combined compute value in USD (`usd + diem`), or `nil` if neither
+    /// component was reported.
+    public var computeValueUSD: Decimal? {
+        guard hasReportedComponent else { return nil }
+        return max(Decimal(0), usd ?? 0) + max(Decimal(0), diem ?? 0)
+    }
+
+    /// Exact integer micro-USD for the reported positive DIEM component (`1 DIEM = 1_000_000` micro-units).
+    /// Returns `nil` when DIEM was not reported or zero.
+    public var diemMicroUnits: UInt64? {
+        guard let diem, diem > 0 else { return nil }
+        return Self.microUnits(from: diem)
+    }
+
+    /// Exact integer micro-USD for the reported positive USD/bundled credit component.
+    /// Returns `nil` when USD was not reported or zero.
+    public var usdMicroUnits: UInt64? {
+        guard let usd, usd > 0 else { return nil }
+        return Self.microUnits(from: usd)
+    }
+
+    /// Combined compute usage value in micro-USD (`diem + usd`), or `nil` when absent.
+    public var totalComputeMicroUSD: UInt64? {
+        guard let computeValueUSD else { return nil }
+        return Self.microUnits(from: computeValueUSD)
+    }
+
+    /// Plain-English breakdown distinguishing DIEM credits from USD/bundled credits.
+    public var formattedSummary: String {
+        let diemVal = diem ?? 0
+        let usdVal = usd ?? 0
+        let hasDiem = diemVal > 0
+        let hasUsd = usdVal > 0
+        if hasDiem && hasUsd {
+            return "\(Self.formatDIEM(diemVal)) DIEM + \(Self.formatUSD(usdVal)) USD/bundled credits"
+        }
+        if hasDiem {
+            return "\(Self.formatDIEM(diemVal)) DIEM (\(Self.formatUSD(diemVal)) compute value)"
+        }
+        if hasUsd {
+            return "\(Self.formatUSD(usdVal)) USD/bundled credits"
+        }
+        if hasReportedComponent {
+            return "$0.00 reported"
+        }
+        return "Usage cost not reported"
+    }
+
+    /// Parses top-level `cost: { usd, diem }` from a non-streaming Venice
+    /// `/chat/completions` JSON payload. Returns `nil` when `cost` is absent or empty.
+    public static func parse(fromCompletionJSON data: Data) -> VeniceCost? {
+        struct Envelope: Decodable {
+            let cost: RawCost?
+            struct RawCost: Decodable {
+                let usd: Decimal?
+                let diem: Decimal?
+            }
+        }
+        guard let raw = try? JSONDecoder().decode(Envelope.self, from: data).cost else {
+            return nil
+        }
+        let parsed = VeniceCost(usd: raw.usd, diem: raw.diem)
+        return parsed.hasReportedComponent ? parsed : nil
+    }
+
+    private static func microUnits(from decimal: Decimal) -> UInt64 {
+        guard decimal > 0 else { return 0 }
+        let scaled = NSDecimalNumber(decimal: decimal * Decimal(1_000_000))
+        let rounded = scaled.rounding(accordingToBehavior: nil)
+        let value = rounded.int64Value
+        return value > 0 ? UInt64(value) : 0
+    }
+
+    public static func formatDIEM(_ value: Decimal) -> String {
+        value.formatted(.number.precision(.fractionLength(2...4)))
+    }
+
+    public static func formatUSD(_ value: Decimal) -> String {
+        if value > 0 && value < Decimal(string: "0.01")! {
+            return "$\(value.formatted(.number.precision(.fractionLength(2...6))))"
+        }
+        return value.formatted(.currency(code: "USD"))
     }
 }
 
@@ -180,10 +384,32 @@ public struct VeniceAnswer: Sendable, Equatable {
     public let finish: String
     public let promptTokens: Int?
     public let answerTokens: Int?
-    /// What Venice says it cost, in US dollars.
+    /// What Venice says it cost in USD credits (may include bundled credits).
+    /// Prefer `usageCost` to preserve DIEM + USD components distinctly.
     public let cost: Decimal?
+    /// Full reported cost split by billing currency (`usd` and `diem`); `nil`
+    /// when Venice omitted `cost` (never fabricated as zero).
+    public let usageCost: VeniceCost?
     /// The wallet's Venice credit left, in US dollars; for a wallet only.
     public let balance: Decimal?
+
+    public init(
+        text: String,
+        finish: String,
+        promptTokens: Int?,
+        answerTokens: Int?,
+        cost: Decimal?,
+        usageCost: VeniceCost? = nil,
+        balance: Decimal?
+    ) {
+        self.text = text
+        self.finish = finish
+        self.promptTokens = promptTokens
+        self.answerTokens = answerTokens
+        self.usageCost = usageCost ?? cost.map { VeniceCost(usd: $0, diem: nil) }
+        self.cost = cost ?? usageCost?.usd
+        self.balance = balance
+    }
 }
 
 /// Why a request stopped, and whether it may have reached Venice.
@@ -441,6 +667,7 @@ public struct Venice: Sendable {
 
     /// What the key, or the wallet, has to spend. Costs nothing.
     public func account() async throws(VeniceStop) -> VeniceAccount {
+        let checkedAt = now()
         switch auth {
         case .key:
             let response = try await Self.carry(try await request("GET", "api_keys/rate_limits"), transport)
@@ -450,17 +677,67 @@ public struct Venice: Sendable {
                 let data: Account
                 struct Account: Decodable {
                     let accessPermitted: Bool
-                    let balances: Balances
+                    let balances: Balances?
+                    let nextEpochBegins: String?
+                    let keyExpiration: String?
+                    let rateLimits: [LossyRateLimit]?
                 }
                 struct Balances: Decodable {
                     let USD: Decimal?
                     let DIEM: Decimal?
+                    let BUNDLED_CREDITS: Decimal?
+                }
+                struct LossyRateLimit: Decodable {
+                    let entry: VeniceAccount.ModelRateLimit?
+
+                    init(from decoder: any Decoder) throws {
+                        guard let raw = try? RawModelLimit(from: decoder) else {
+                            entry = nil
+                            return
+                        }
+                        var rpm: Int?
+                        var rpd: Int?
+                        var tpm: Int?
+                        var tpd: Int?
+                        for item in raw.rateLimits ?? [] {
+                            switch item.type.uppercased() {
+                            case "RPM": rpm = item.amount
+                            case "RPD": rpd = item.amount
+                            case "TPM": tpm = item.amount
+                            case "TPD": tpd = item.amount
+                            default: break
+                            }
+                        }
+                        entry = VeniceAccount.ModelRateLimit(
+                            model: raw.apiModelId,
+                            requestsPerMinute: rpm,
+                            requestsPerDay: rpd,
+                            tokensPerMinute: tpm,
+                            tokensPerDay: tpd)
+                    }
+
+                    struct RawModelLimit: Decodable {
+                        let apiModelId: String
+                        let rateLimits: [LimitValue]?
+                    }
+                    struct LimitValue: Decodable {
+                        let type: String
+                        let amount: Int?
+                    }
                 }
             }
             guard let account = try? JSONDecoder().decode(Limits.self, from: body).data else {
                 throw VeniceStop(.failed, sent: true, "the key's account did not read")
             }
-            return VeniceAccount(usd: account.balances.USD, diem: account.balances.DIEM, canSpend: account.accessPermitted)
+            return VeniceAccount(
+                usd: account.balances?.USD,
+                diem: account.balances?.DIEM,
+                canSpend: account.accessPermitted,
+                bundledCredits: account.balances?.BUNDLED_CREDITS,
+                nextEpochBegins: account.nextEpochBegins.flatMap(Self.parseISO8601),
+                keyExpiration: account.keyExpiration.flatMap(Self.parseISO8601),
+                rateLimits: (account.rateLimits ?? []).compactMap(\.entry),
+                checkedAt: checkedAt)
         case .wallet(let signer):
             let response = try await Self.carry(try await request("GET", "x402/balance/\(signer.address)"), transport)
             let body = try await Self.whole(response)
@@ -475,8 +752,19 @@ public struct Venice: Sendable {
             guard let wallet = try? JSONDecoder().decode(Balance.self, from: body).data else {
                 throw VeniceStop(.failed, sent: true, "the wallet's balance did not read")
             }
-            return VeniceAccount(usd: wallet.balanceUsd, diem: nil, canSpend: wallet.canConsume)
+            return VeniceAccount(usd: wallet.balanceUsd, diem: nil, canSpend: wallet.canConsume, checkedAt: checkedAt)
         }
+    }
+
+    static func parseISO8601(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withFractional = ISO8601DateFormatter()
+        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFractional.date(from: trimmed) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: trimmed)
     }
 
     /// Sends `turn` of `conversation`, as its messages have it, to `chat`'s
@@ -614,7 +902,8 @@ public struct Venice: Sendable {
                 let completion_tokens: Int
             }
             struct Cost: Decodable {
-                let usd: Decimal
+                let usd: Decimal?
+                let diem: Decimal?
             }
             struct Failure: Decodable {
                 let code: String?
@@ -625,7 +914,7 @@ public struct Venice: Sendable {
         var text = ""
         var finish: String?
         var usage: Chunk.Usage?
-        var cost: Decimal?
+        var usageCost: VeniceCost?
         do {
             for try await piece in response.body {
                 for event in events.add(piece) {
@@ -636,7 +925,8 @@ public struct Venice: Sendable {
                         }
                         guard !text.unicodeScalars.allSatisfy(\.properties.isWhitespace) else { throw VeniceStop(.failed, sent: true, "no text") }
                         return VeniceAnswer(
-                            text: text, finish: finish, promptTokens: usage?.prompt_tokens, answerTokens: usage?.completion_tokens, cost: cost,
+                            text: text, finish: finish, promptTokens: usage?.prompt_tokens, answerTokens: usage?.completion_tokens,
+                            cost: usageCost?.computeValueUSD, usageCost: usageCost,
                             balance: response.headers["x-balance-remaining"].flatMap { Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX")) })
                     }
                     guard let chunk = try? JSONDecoder().decode(Chunk.self, from: Data(event.utf8)) else {
@@ -652,7 +942,10 @@ public struct Venice: Sendable {
                         if let reason = choice.finish_reason { finish = reason }
                     }
                     if let used = chunk.usage { usage = used }
-                    if let spent = chunk.cost { cost = spent.usd }
+                    if let spent = chunk.cost {
+                        let parsed = VeniceCost(usd: spent.usd, diem: spent.diem)
+                        if parsed.hasReportedComponent { usageCost = parsed }
+                    }
                 }
             }
         } catch let stop as VeniceStop {

@@ -212,6 +212,15 @@ struct WalletView: View {
                                 ? { showingCrossRailBridge = true }
                                 : nil
                         )
+                        if settings.securityProfile.allowsTokenInference && settings.venicePays == .key && veniceMode.hasKey == true {
+                            VeniceAccountCreditSection(
+                                venice: veniceMode,
+                                running: tokenReady,
+                                compact: true
+                            ) {
+                                tab = .venice
+                            }
+                        }
                         Section {
                             ForEach(unified.providers) { row in
                                 HStack(spacing: 10) {
@@ -538,13 +547,13 @@ private struct WhyCryptoButton: View {
     var body: some View {
         let note: String = switch tab {
         case .overview:
-            "Cloak aggregates your spendable self-custodial USD balances across Boundless, Venice, and Arc without custodial lock-in, keeping Anon Inference ETH and NEAR AI API keys clearly separated on this Mac."
+            "Cloak aggregates your spendable self-custodial on-chain USD balances across Boundless, Venice (Base USDC x402), and Arc without custodial lock-in, keeping Venice account recurring DIEM credits, Anon Inference ETH, and NEAR AI keys clearly separated on this Mac."
         case .boundless:
             "Credit cards tie prompts to your name. A local Tempo USDC.e wallet pays Boundless per prompt over HTTP 402 MPP sessions with no account."
         case .near:
             "Runs in hardware-attested Intel TDX + NVIDIA GPU enclaves using a standard NEAR AI Cloud API key — no crypto required."
         case .venice:
-            "Zero-data-retention inference paid per prompt via a local Base USDC wallet (x402) with no account, or with your own Venice API key."
+            "Zero-data-retention inference funded either by your Venice account (daily DIEM credits from staked DIEM or account credits via an Inference API key) or by a separate local Base USDC wallet (x402 prepaid credit, no account)."
         case .zkapi:
             "Anon Inference uses zero-knowledge proofs (zkAPI) so each request is paid with a fresh one-time key — unlinkable to your ETH deposit or other threads. Within a thread, prompt content, history, and timing can still correlate turns."
         case .arcBridge:
@@ -732,9 +741,16 @@ struct VeniceFundsSections: View {
         Section {
             Picker("Pay with", selection: $settings.venicePays) {
                 Text("Base USDC Wallet").tag(VeniceChat.Pays.wallet)
-                Text("Venice API Key").tag(VeniceChat.Pays.key)
+                Text("Venice account — DIEM / credits").tag(VeniceChat.Pays.key)
             }
             .pickerStyle(.segmented)
+        } footer: {
+            Text(
+                settings.venicePays == .key
+                    ? "Uses daily DIEM credits or account credits on your Venice Inference API key. No Base USDC wallet needed."
+                    : "Separate wallet-funded x402 prepaid credit from Base USDC on this Mac (does not use Venice account DIEM credits)."
+            )
+            .foregroundStyle(.secondary)
         }
 
         if settings.venicePays == .wallet {
@@ -744,6 +760,11 @@ struct VeniceFundsSections: View {
         }
 
         modelsSection
+            .onChange(of: settings.venicePays) { _, next in
+                if next == .key, running, venice.hasKey == true, venice.keyAccount == nil {
+                    Task { await venice.refreshKeyAccount() }
+                }
+            }
             .sheet(item: $onRampTarget) { target in
                 CardOnRampSheet(target: target) {
                     Task { await venice.refreshBalances() }
@@ -932,9 +953,13 @@ struct VeniceFundsSections: View {
     }
 
     @ViewBuilder private var keySection: some View {
+        if venice.hasKey == true {
+            VeniceAccountCreditSection(venice: venice, running: running)
+        }
+
         Section {
             if venice.hasKey == true {
-                LabeledContent("Key") {
+                LabeledContent("Inference API Key") {
                     HStack(spacing: 8) {
                         StatusPill("Saved", .ready)
                         Button("Remove", role: .destructive) {
@@ -948,18 +973,6 @@ struct VeniceFundsSections: View {
                         .disabled(keyBusy)
                     }
                 }
-                if let usd = venice.keyAccount?.usd {
-                    LabeledContent("USD Balance", value: usd.formatted(.currency(code: "USD")))
-                }
-                if let diem = venice.keyAccount?.diem, diem > 0 {
-                    LabeledContent("DIEM Balance", value: "\(diem.formatted(.number.precision(.fractionLength(2...4)))) DIEM")
-                }
-                if let stop = venice.keyAccountStop {
-                    Label("\(stop.kind.title): \(stop.kind.words)", systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             } else if venice.hasKey == nil {
                 HStack(spacing: 8) {
                     Text("Couldn't check Venice API key in Keychain.")
@@ -969,10 +982,32 @@ struct VeniceFundsSections: View {
                         .controlSize(.small)
                 }
             } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Use recurring daily DIEM credits (or Venice account credits) with a standard Inference API key — no Base USDC wallet needed.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("1. Stake VVV to get sVVV, then lock sVVV to mint and stake DIEM on Venice for daily API credit.")
+                        Text("2. Create an Inference API key (not an Admin key) on venice.ai/settings/api.")
+                        Text("3. Optional: set a $0 USD spending limit on that key to keep spending on DIEM credits only.")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 14) {
+                        Link("Manage staking", destination: VeniceAccountLinks.staking)
+                        Link("Create Inference key", destination: VeniceAccountLinks.apiKeys)
+                        Link("DIEM calculator", destination: VeniceAccountLinks.diemCalculator)
+                    }
+                    .font(.caption)
+                }
+                .padding(.vertical, 2)
+
                 HStack(spacing: 8) {
-                    SecureField("Venice API key", text: $apiKeyInput, prompt: Text("Paste Venice Inference key"))
+                    SecureField("Venice Inference API key", text: $apiKeyInput, prompt: Text("Paste Venice Inference key"))
                         .labelsHidden()
-                        .accessibilityLabel("Venice API key")
+                        .accessibilityLabel("Venice Inference API key")
                     Button("Save") {
                         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
@@ -988,6 +1023,7 @@ struct VeniceFundsSections: View {
                             keyBusy = false
                         }
                     }
+                    .buttonStyle(.borderedProminent)
                     .disabled(keyBusy || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -997,10 +1033,10 @@ struct VeniceFundsSections: View {
                     .foregroundStyle(.red)
             }
         } header: {
-            Text("API Key")
+            Text(venice.hasKey == true ? "API Key" : "Connect Venice Account (DIEM / Credits)")
         } footer: {
-            if venice.hasKey != true {
-                Text("Create an Inference API key at [venice.ai/settings/api](https://venice.ai/settings/api).")
+            if venice.hasKey == true {
+                Text("Stored in this Mac's Keychain only (never synced to iCloud). Use an Inference-only key, not an Admin key.")
                     .foregroundStyle(.secondary)
             }
         }

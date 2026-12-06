@@ -77,7 +77,7 @@ extension Chat {
         let nearReady = profile.allowsNear && nearMode.hasKey == true
         let veniceFunded: Bool = switch settings.venicePays {
         case .key:
-            veniceMode.hasKey == true && (veniceMode.keyAccount?.canSpend ?? true)
+            veniceMode.isKeyRouteAvailable()
         case .wallet:
             veniceMode.credit?.canSpend == true
         }

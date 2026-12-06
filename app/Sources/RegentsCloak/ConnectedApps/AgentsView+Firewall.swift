@@ -289,15 +289,28 @@ extension AgentsView {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(receipt.service)
                                     .fontWeight(.medium)
-                                Text("\(PaymentNetwork.network(for: receipt.network).name) · \(receipt.asset) · \(receipt.leavesThisMac)")
+                                Text("\(receipt.railLabel) · \(receipt.leavesThisMac)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                if let detail = receipt.usageDetailSummary {
+                                    Text(detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
-                                Text(ArcUSDC(microUnits: micro).formattedUSD)
-                                    .font(.callout.monospacedDigit())
+                                if receipt.actualChargeMicroUSD == nil && receipt.costSource == .unknown {
+                                    Text("≤ \(ArcUSDC(microUnits: receipt.authorizedMaxMicroUSD).formattedUSD)")
+                                        .font(.callout.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .tip("Exact provider cost was not reported; conservative budget ceiling reserved.")
+                                } else {
+                                    let micro = receipt.actualChargeMicroUSD ?? receipt.authorizedMaxMicroUSD
+                                    let prefix = receipt.costSource == .estimated ? "~" : ""
+                                    Text("\(prefix)\(ArcUSDC(microUnits: micro).formattedUSD)")
+                                        .font(.callout.monospacedDigit())
+                                }
                                 Self.receiptPill(receipt.status)
                             }
                         }

@@ -504,6 +504,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     return try await Venice(auth: auth, transport: transport).complete(body: body)
                 },
+                venicePays: {
+                    UserDefaults.standard
+                        .string(forKey: AppSettings.Key.venicePays.rawValue)
+                        .flatMap(VeniceChat.Pays.init) ?? .wallet
+                },
                 preferredVeniceModel: {
                     guard let data = UserDefaults.standard.data(forKey: AppSettings.Key.veniceModel.rawValue),
                         let choice = try? JSONDecoder().decode(VeniceChoice.self, from: data)

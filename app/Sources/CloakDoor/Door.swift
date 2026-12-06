@@ -327,7 +327,7 @@ public final class Door {
             switch self {
             case .local: "Local · Free"
             case .near: "NEAR AI"
-            case .venice: "Venice · Base USDC / Key"
+            case .venice: "Venice · DIEM / Credits or Base USDC"
             case .tempo: "Boundless · Tempo USDC.e"
             case .zkapi: "Anon Inference · Unlinkable ETH"
             }
@@ -370,6 +370,8 @@ public final class Door {
         let veniceModels: @Sendable () async throws -> Data
         /// Executes an OpenAI `/v1/chat/completions` JSON request through Venice when `macRoute() == .venice`.
         let veniceComplete: @Sendable (Data, String) async throws -> Data
+        /// Which Venice billing route is active (`.key` account credits vs `.wallet` Base USDC x402).
+        let venicePays: @Sendable () -> VeniceChat.Pays
         /// Preferred Venice model ID when mapping an unknown Claude/OpenAI alias on `.venice`.
         let preferredVeniceModel: @Sendable () -> String?
         /// Preferred default model ID for a payment rail when an Anthropic
@@ -416,6 +418,7 @@ public final class Door {
             nearComplete: (@Sendable (Data) async throws -> Data)? = nil,
             veniceModels: (@Sendable () async throws -> Data)? = nil,
             veniceComplete: (@Sendable (Data, String) async throws -> Data)? = nil,
+            venicePays: @escaping @Sendable () -> VeniceChat.Pays = { .wallet },
             preferredVeniceModel: @escaping @Sendable () -> String? = { nil },
             preferredModel: @escaping @Sendable (Payment) -> String? = { _ in nil },
             forcedModel: @escaping @Sendable () -> String? = { nil },
@@ -457,6 +460,7 @@ public final class Door {
             self.veniceComplete = veniceComplete ?? { _, _ in
                 throw Failure(503, "venice_unavailable", "Venice AI is not configured for Connected Apps.")
             }
+            self.venicePays = venicePays
             self.preferredVeniceModel = preferredVeniceModel
             self.preferredModel = preferredModel
             self.forcedModel = forcedModel
@@ -1114,7 +1118,7 @@ public final class Door {
             case wallet(DepositStore)
             case local
             case near
-            case venice
+            case venice(VeniceChat.Pays)
 
             var route: MacRoute {
                 switch self {
@@ -1745,7 +1749,7 @@ public final class Door {
         case .near:
             way = .near
         case .venice:
-            way = .venice
+            way = .venice(parts.venicePays())
         case .zkapi:
             way = .payer
         case .tempo:
@@ -1874,16 +1878,23 @@ public final class Door {
             )
             outboundBody = budgetPlan.body
             estimatedMax = budgetPlan.estimatedMaxMicroUSD
-            let networkID: PaymentNetwork.ID = switch route {
+            let venicePays: VeniceChat.Pays? = if case .venice(let pays) = way { pays } else { nil }
+            let fundingKind: SpendFundingKind = (venicePays == .key) ? .accountCredit : .walletPayment
+            let networkID: PaymentNetwork.ID? = switch route {
             case .zkapi: .ethereum
-            case .venice: .base
+            case .venice: venicePays == .key ? nil : .base
             case .tempo, .local, .near: .tempo
             }
-            let spec = PaymentNetwork.network(for: networkID)
+            let spec = networkID.map(PaymentNetwork.network(for:))
             let providerName: String = switch route {
             case .zkapi: "zkapi"
             case .venice: "venice"
             case .tempo, .local, .near: "boundless"
+            }
+            let assetName: String = switch route {
+            case .zkapi: "ETH"
+            case .venice: venicePays == .key ? "Venice credits" : (spec?.stableAsset ?? "USDC")
+            case .tempo, .local, .near: spec?.stableAsset ?? "USDC.e"
             }
             let appName = appRecord?.name ?? "Connected App"
             let quote = SpendQuote(
@@ -1892,10 +1903,11 @@ public final class Door {
                 service: "Connected App · \(appName)",
                 provider: providerName,
                 network: networkID,
-                expectedChainID: spec.chainID,
-                asset: route == .zkapi ? "ETH" : spec.stableAsset,
+                expectedChainID: spec?.chainID,
+                asset: assetName,
                 maxMicroUSD: estimatedMax,
-                leavesThisMac: effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only"
+                leavesThisMac: effectivePolicy.maskEntities ? "Rewritten & alias-shielded prompt" : "Rewritten prompt only",
+                fundingKind: fundingKind
             )
             let decision = await parts.spendLedger.authorize(
                 quote,
@@ -1925,10 +1937,16 @@ public final class Door {
             }
             spendMethod = switch route {
             case .zkapi: "Ethereum ETH deposit (zkAPI)"
-            case .venice: "Venice · Base USDC / API key"
+            case .venice:
+                venicePays == .key ? "Venice account — DIEM / credits" : "Base USDC wallet (Venice x402)"
             case .tempo, .local, .near: "Tempo USDC.e wallet (Boundless)"
             }
-            spendDetail = "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
+            spendDetail =
+                if fundingKind == .accountCredit {
+                    "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) compute budget (Venice account credits)."
+                } else {
+                    "Reserved up to \(ArcUSDC(microUnits: estimatedMax).formattedUSD) (pending settlement)."
+                }
         } else if route == .near {
             estimatedMax = 0
             spendMethod = "NEAR API key"
@@ -2096,19 +2114,85 @@ public final class Door {
                 response.headers.append(("X-Cloak-Privacy-Mode", "degraded-regex-only"))
             }
             if let reservationID = ready.reservationID {
-                let charge = Self.actualMicroUSD(
-                    from: completion,
-                    pricing: ready.pricing,
-                    fallback: ready.estimatedMaxMicroUSD)
-                await parts.spendLedger.settle(reservationID: reservationID, actualMicroUSD: charge)
-                spendSnapshot = await parts.spendLedger.snapshot()
-                note(ready.listed) { entry in
-                    entry.chargedMicroUSD = charge
-                    entry.spendStatus = .settled
-                    if let existing = entry.sentReceipt?.spending {
-                        entry.sentReceipt?.spending = CloudSpendingSummary(
-                            method: existing.method,
-                            detail: "Settled: \(ArcUSDC(microUnits: charge).formattedUSD) (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                if case .venice(let pays) = ready.way {
+                    if let reported = VeniceCost.parse(fromCompletionJSON: completion) {
+                        let charge = reported.totalComputeMicroUSD ?? 0
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: charge,
+                            costSource: .reported,
+                            diemCreditsMicroUSD: reported.diemMicroUnits,
+                            usdCreditsMicroUSD: reported.usdMicroUnits)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.forVeniceCompletion(
+                            pays: pays,
+                            usageCost: reported,
+                            promptTokens: nil,
+                            answerTokens: nil)
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = charge
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "\(reported.formattedSummary) (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else if let estimated = Self.estimatedMicroUSDFromUsage(from: completion, pricing: ready.pricing) {
+                        await parts.spendLedger.settle(
+                            reservationID: reservationID,
+                            actualMicroUSD: estimated,
+                            costSource: .estimated,
+                            diemCreditsMicroUSD: nil,
+                            usdCreditsMicroUSD: nil)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt(
+                            fundingKind: pays == .key ? .accountCredit : .walletPayment,
+                            costSource: .estimated,
+                            status: .estimated,
+                            computeValueMicroUSD: estimated,
+                            note: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute value from token counts (Venice omitted cost).")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = estimated
+                            entry.spendStatus = .settled
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Estimated \(ArcUSDC(microUnits: estimated).formattedUSD) compute usage (Venice omitted cost; reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    } else {
+                        // Venice omitted both `cost` and `usage`: never fabricate zero — retain conservative budget hold as unknown/ambiguous.
+                        await parts.spendLedger.markAmbiguous(reservationID: reservationID)
+                        spendSnapshot = await parts.spendLedger.snapshot()
+                        let usageReceipt = CloudUsageReceipt.unresolvedVenice(
+                            pays: pays,
+                            reason: "provider omitted cost and token counts")
+                        note(ready.listed) { entry in
+                            entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                            entry.spendStatus = .ambiguous
+                            entry.sentReceipt?.usage = usageReceipt
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: usageReceipt.spendingSummaryMethod,
+                                detail: "Usage unknown — Venice omitted cost and token counts (conservatively counted up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
+                    }
+                } else {
+                    let charge = Self.actualMicroUSD(
+                        from: completion,
+                        pricing: ready.pricing,
+                        fallback: ready.estimatedMaxMicroUSD)
+                    await parts.spendLedger.settle(
+                        reservationID: reservationID,
+                        actualMicroUSD: charge,
+                        costSource: .estimated)
+                    spendSnapshot = await parts.spendLedger.snapshot()
+                    note(ready.listed) { entry in
+                        entry.chargedMicroUSD = charge
+                        entry.spendStatus = .settled
+                        if let existing = entry.sentReceipt?.spending {
+                            entry.sentReceipt?.spending = CloudSpendingSummary(
+                                method: existing.method,
+                                detail: "Settled: \(ArcUSDC(microUnits: charge).formattedUSD) (reserved up to \(ArcUSDC(microUnits: ready.estimatedMaxMicroUSD).formattedUSD)).")
+                        }
                     }
                 }
             }
@@ -2135,6 +2219,9 @@ public final class Door {
                     entry.spendStatus = finalStatus
                     if finalStatus == .ambiguous {
                         entry.chargedMicroUSD = ready.estimatedMaxMicroUSD
+                        if case .venice(let pays) = ready.way {
+                            entry.sentReceipt?.usage = CloudUsageReceipt.unresolvedVenice(pays: pays)
+                        }
                     }
                     if let existing = entry.sentReceipt?.spending {
                         let summary: String = switch finalStatus {
@@ -2234,19 +2321,25 @@ public final class Door {
         return (body, max(fallbackMinMicroUSD, protoCap, total))
     }
 
-    /// Computes actual spend from provider token counts and real model pricing WITHOUT
-    /// artificially clipping larger responses down to the initial reservation estimate.
-    private nonisolated static func actualMicroUSD(from completion: Data, pricing: ModelPricing?, fallback: UInt64) -> UInt64 {
+    /// Computes estimated micro-USD strictly from provider token counts + model pricing,
+    /// returning `nil` when token usage is missing (so callers can distinguish unknown vs estimated).
+    private nonisolated static func estimatedMicroUSDFromUsage(from completion: Data, pricing: ModelPricing?) -> UInt64? {
         guard let object = try? JSONSerialization.jsonObject(with: completion) as? [String: Any],
             let usage = object["usage"] as? [String: Any]
-        else { return fallback }
+        else { return nil }
         let input = (usage["prompt_tokens"] as? Int) ?? (usage["input_tokens"] as? Int) ?? 0
         let output = (usage["completion_tokens"] as? Int) ?? (usage["output_tokens"] as? Int) ?? 0
-        guard input > 0 || output > 0 else { return fallback }
+        guard input > 0 || output > 0 else { return nil }
         let inputRate = pricing?.inputPerMillionUSD ?? Self.fallbackInputPerMillionUSD
         let outputRate = pricing?.outputPerMillionUSD ?? Self.fallbackOutputPerMillionUSD
         let micro = UInt64(ceil((Double(input) * inputRate) + (Double(output) * outputRate)))
         return max(1, micro)
+    }
+
+    /// Computes actual spend from provider token counts and real model pricing WITHOUT
+    /// artificially clipping larger responses down to the initial reservation estimate.
+    private nonisolated static func actualMicroUSD(from completion: Data, pricing: ModelPricing?, fallback: UInt64) -> UInt64 {
+        Self.estimatedMicroUSDFromUsage(from: completion, pricing: pricing) ?? fallback
     }
 
     /// Extracts protocol cap (`oaRequestLimitMicroUsd`) and per-million token pricing

@@ -20,13 +20,15 @@ enum UnifiedBalanceBuilder {
         }()
         let boundlessWallet = wallet.look?.balance.units ?? 0
 
-        let veniceCredit: UInt64
-        if settings.venicePays == .key {
-            veniceCredit = UnifiedBalanceSummary.microUSD(fromDecimal: veniceMode.keyAccount?.usd)
-        } else {
-            veniceCredit = UnifiedBalanceSummary.microUSD(fromDecimal: veniceMode.credit?.usd)
-        }
+        // Keep Venice x402 wallet prepaid credit separate from Venice account recurring DIEM / API-key credits.
+        let veniceCredit: UInt64 = settings.venicePays == .wallet
+            ? UnifiedBalanceSummary.microUSD(fromDecimal: veniceMode.credit?.usd)
+            : 0
         let veniceWallet = veniceMode.funds?.units ?? 0
+        let keyAccount = veniceMode.keyAccount
+        let veniceAccountDIEM = keyAccount?.diem.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
+        let veniceAccountUSD = keyAccount?.usd.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
+        let veniceAccountBundled = keyAccount?.bundledCredits.map { UnifiedBalanceSummary.microUSD(fromDecimal: $0) }
 
         let arcTotal: UInt64 = {
             guard let st = arcMode.status else { return 0 }
@@ -47,6 +49,12 @@ enum UnifiedBalanceBuilder {
             veniceWalletMicroUSD: veniceWallet,
             veniceKeySaved: veniceMode.hasKey == true,
             veniceUsesKey: settings.venicePays == .key,
+            veniceAccountDIEMMicroUSD: veniceAccountDIEM,
+            veniceAccountUSDMicroUSD: veniceAccountUSD,
+            veniceAccountBundledMicroUSD: veniceAccountBundled,
+            veniceAccountAccessPermitted: keyAccount?.canSpend,
+            veniceAccountExpired: keyAccount?.isExpired() ?? false,
+            veniceAccountCheckFailed: keyAccount == nil && veniceMode.keyAccountStop != nil,
             arcBridgeMicroUSD: arcTotal,
             nearKeySaved: nearMode.hasKey == true,
             zkAPIPrivateGwei: zkPrivateGwei,

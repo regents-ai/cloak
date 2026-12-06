@@ -58,11 +58,12 @@ struct ModeSetupRequirement: Equatable {
             }
             // The built-in agent always pays through Boundless with Tempo USDC.e.
             if !agent && chat.usesVenice(for: conversation) {
-                switch chat.settings.venicePays {
+                let pays = conversation?.venice?.pays ?? chat.settings.venicePays
+                switch pays {
                 case .wallet:
                     if chat.veniceMode.presence == .absent {
                         return funds(
-                            "Venice wallet", "Create a Base USDC wallet on this Mac and add $5–$10, or use a Venice key instead.",
+                            "Venice wallet", "Create a Base USDC wallet on this Mac and add $5–$10, or use a Venice account key (DIEM / credits) instead.",
                             button: "Set Up Venice…")
                     }
                     if let credit = chat.veniceMode.credit, !credit.canSpend {
@@ -70,15 +71,35 @@ struct ModeSetupRequirement: Equatable {
                     }
                     return nil
                 case .key:
-                    if chat.veniceMode.hasKey == false {
-                        return key("Venice key", "Save your key from venice.ai, or use a Base USDC wallet in Funds instead.", .funds)
-                    }
-                    if let account = chat.veniceMode.keyAccount, !account.canSpend {
+                    switch chat.veniceMode.accountReadiness() {
+                    case .noKey:
+                        return key(
+                            "Venice account key",
+                            "Save a Venice Inference key to use daily DIEM credits or account credits, or switch to a Base USDC wallet in Funds.",
+                            .funds)
+                    case .expired:
+                        return ModeSetupRequirement(
+                            badge: "Key expired", tone: .blocked, headline: "Venice API key expired",
+                            detail: "Replace your expired Venice Inference key in Funds, or switch to a Base USDC wallet.",
+                            buttonTitle: "Manage Funds…", destination: .funds)
+                    case .accessDenied:
+                        return ModeSetupRequirement(
+                            badge: "Access denied", tone: .blocked, headline: "Venice key access paused",
+                            detail: "Venice reported that this API key cannot spend right now. Check key permissions on venice.ai or open Funds.",
+                            buttonTitle: "Manage Funds…", destination: .funds)
+                    case .checkFailed(let stop) where stop.kind == .key:
+                        return ModeSetupRequirement(
+                            badge: "Invalid key", tone: .blocked, headline: "Venice rejected your key",
+                            detail: "Update your Venice Inference API key in Funds to use DIEM or account credits.",
+                            buttonTitle: "Manage Funds…", destination: .funds)
+                    case .zeroCredit:
                         return funds(
-                            "Venice balance", "Your Venice key has no balance. Add credit on venice.ai, or use a Base USDC wallet.",
+                            "Venice account credits",
+                            "No DIEM or USD credits are available right now. Wait for daily DIEM refresh, add credits on venice.ai, or switch to a Base USDC wallet.",
                             button: "Manage Funds…")
+                    case .keychainUnreadable, .uncheckedSaved, .checkFailed, .ready:
+                        return nil
                     }
-                    return nil
                 }
             } else {
                 if chat.wallet.presence == .absent {

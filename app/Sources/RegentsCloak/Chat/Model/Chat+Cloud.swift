@@ -92,13 +92,15 @@ extension Chat {
                 detail: "Billed to your configured NEAR AI account.")
         case .token:
             if usesVenice(for: conversation) {
-                switch settings.venicePays {
+                switch conversation.venice?.pays ?? settings.venicePays {
                 case .key:
-                    CloudSpendingSummary(method: "Venice API key", detail: "Billed to your configured Venice key.")
+                    CloudSpendingSummary(
+                        method: "Venice account — DIEM / credits",
+                        detail: "Uses available DIEM daily credits or account credits on your Venice API key.")
                 case .wallet:
                     CloudSpendingSummary(
-                        method: "Base USDC wallet (Venice)",
-                        detail: "Paid per request from your local Base USDC balance.")
+                        method: "Base USDC wallet (Venice x402)",
+                        detail: "Paid per request from your local Base USDC prepaid credit.")
                 }
             } else {
                 CloudSpendingSummary(

@@ -38,6 +38,8 @@ final class VeniceMode {
     private(set) var keyAccount: VeniceAccount?
     /// Last API-key account-balance read stop.
     private(set) var keyAccountStop: VeniceStop?
+    /// True while checking the Venice API-key account & daily credits.
+    private(set) var checkingKeyAccount = false
     /// Credit balance on Venice for wallet billing.
     private(set) var credit: VeniceAccount?
     /// Last wallet account-balance read stop.
@@ -70,7 +72,68 @@ final class VeniceMode {
     /// never overwrite newer balances, model lists, or saved API key state.
     @ObservationIgnored private var modelsGeneration: UInt64 = 0
     @ObservationIgnored private var balancesGeneration: UInt64 = 0
+    @ObservationIgnored private var keyAccountGeneration: UInt64 = 0
     @ObservationIgnored private var keyGeneration: UInt64 = 0
+
+    /// Normalized readiness of the Venice account-credit (API key) route.
+    enum AccountReadiness: Equatable {
+        case noKey
+        case keychainUnreadable
+        case uncheckedSaved
+        case checkFailed(VeniceStop)
+        case expired(VeniceAccount)
+        case accessDenied(VeniceAccount)
+        case zeroCredit(VeniceAccount)
+        case ready(VeniceAccount)
+
+        /// Whether this key has been verified usable with non-zero (or unspecified) credit.
+        var isVerifiedReady: Bool {
+            if case .ready = self { return true }
+            return false
+        }
+    }
+
+    /// Evaluates the current Venice API-key account state without fabricating balances.
+    func accountReadiness(at now: Date = .now) -> AccountReadiness {
+        switch hasKey {
+        case false:
+            return .noKey
+        case nil:
+            return .keychainUnreadable
+        case true?:
+            break
+        }
+        if let account = keyAccount {
+            if account.isExpired(at: now) {
+                return .expired(account)
+            }
+            if !account.canSpend {
+                return .accessDenied(account)
+            }
+            if account.allReportedBalancesZero {
+                return .zeroCredit(account)
+            }
+            return .ready(account)
+        }
+        if let stop = keyAccountStop {
+            return .checkFailed(stop)
+        }
+        return .uncheckedSaved
+    }
+
+    /// Whether the Venice account-credit key is usable for routing (Quick Bar / Smart Router).
+    /// Blocks known expired, rejected, access-denied, or zero-credit keys while allowing
+    /// freshly saved unchecked keys to attempt a live request.
+    func isKeyRouteAvailable(at now: Date = .now) -> Bool {
+        switch accountReadiness(at: now) {
+        case .ready, .uncheckedSaved:
+            return true
+        case .checkFailed(let stop):
+            return stop.kind != .key
+        case .noKey, .keychainUnreadable, .expired, .accessDenied, .zeroCredit:
+            return false
+        }
+    }
     /// Live streaming partial answers, by turn.
     private(set) var partial: [UUID: Partial] = [:]
     /// Last send stop per turn (in memory only).
@@ -124,14 +187,16 @@ final class VeniceMode {
     func clearSensitiveState() {
         modelsGeneration &+= 1
         balancesGeneration &+= 1
+        keyAccountGeneration &+= 1
         models = nil
         modelsFetchedAt = nil
         keyAccount = nil
+        keyAccountStop = nil
+        checkingKeyAccount = false
         credit = nil
         funds = nil
         terms = nil
         listStop = nil
-        keyAccountStop = nil
         accountStop = nil
         topUpStop = nil
     }
@@ -212,8 +277,20 @@ final class VeniceMode {
             case .absent, .creating: return "Create a Venice wallet in Funds."
             }
         case .key:
-            if hasKey == false { return "Add your Venice key in Funds." }
-            if hasKey == nil { return "Couldn't verify Venice key. Check Funds." }
+            switch accountReadiness() {
+            case .noKey:
+                return "Add your Venice key in Funds."
+            case .keychainUnreadable:
+                return "Couldn't verify Venice key. Check Funds."
+            case .expired:
+                return "Your Venice API key expired. Replace it in Funds."
+            case .accessDenied:
+                return "Venice key access is disabled. Check venice.ai or Funds."
+            case .checkFailed(let stop) where stop.kind == .key:
+                return "Venice rejected your API key. Update it in Funds."
+            case .uncheckedSaved, .checkFailed, .zeroCredit, .ready:
+                break
+            }
         }
         if conversation?.venice == nil && effectiveChoice == nil {
             if running {
@@ -290,6 +367,9 @@ final class VeniceMode {
     func saveKey(_ key: String) async throws(Keychain.Failure) {
         try await ProviderKeychain.venice.store(key)
         keyGeneration &+= 1
+        balancesGeneration &+= 1
+        keyAccountGeneration &+= 1
+        keyIdentity = Chat.newIdentity()
         hasKey = true
         keyAccount = nil
         keyAccountStop = nil
@@ -300,9 +380,12 @@ final class VeniceMode {
         try await ProviderKeychain.venice.remove()
         keyGeneration &+= 1
         balancesGeneration &+= 1
+        keyAccountGeneration &+= 1
+        keyIdentity = Chat.newIdentity()
         hasKey = false
         keyAccount = nil
         keyAccountStop = nil
+        checkingKeyAccount = false
     }
 
     // MARK: Refresh & x402 Top-Up
@@ -345,31 +428,50 @@ final class VeniceMode {
         }
     }
 
+    /// Refreshes the Venice account-credit (`GET /api_keys/rate_limits`) snapshot
+    /// for the saved inference API key. Invalidates stale in-flight results on key swap.
+    func refreshKeyAccount() async {
+        guard running, hasKey == true else { return }
+        keyAccountGeneration &+= 1
+        let gen = keyAccountGeneration
+        checkingKeyAccount = true
+        defer {
+            if keyAccountGeneration == gen {
+                checkingKeyAccount = false
+            }
+        }
+        do {
+            let key = try await Task.detached(priority: .userInitiated) {
+                try ProviderKeychain.venice.key()
+            }.value
+            guard keyAccountGeneration == gen, !Task.isCancelled, hasKey == true, running else { return }
+            let venice = Venice(auth: .key(key), transport: transport(keyIdentity))
+            let acct = try await read { () async throws(VeniceStop) in try await venice.account() }
+            guard keyAccountGeneration == gen, !Task.isCancelled, hasKey == true else { return }
+            keyAccount = acct
+            keyAccountStop = nil
+        } catch let stop as VeniceStop {
+            guard keyAccountGeneration == gen, !Task.isCancelled, stop.kind != .cancelled, running else { return }
+            if Self.shouldRotateCircuit(for: stop.kind) {
+                keyIdentity = Chat.newIdentity()
+            }
+            if stop.kind == .key {
+                // Never preserve stale cached balances after Venice rejects the key.
+                keyAccount = nil
+            }
+            keyAccountStop = stop
+        } catch {
+            guard keyAccountGeneration == gen, !Task.isCancelled, running else { return }
+            keyAccountStop = VeniceStop(.keychain, sent: false, "could not read Venice API key")
+        }
+    }
+
     func refreshBalances() async {
         guard running else { return }
         balancesGeneration &+= 1
         let gen = balancesGeneration
         if hasKey == true {
-            do {
-                let key = try await Task.detached(priority: .userInitiated) {
-                    try ProviderKeychain.venice.key()
-                }.value
-                guard balancesGeneration == gen, !Task.isCancelled, hasKey == true else { return }
-                let venice = Venice(auth: .key(key), transport: transport(keyIdentity))
-                let acct = try await read { () async throws(VeniceStop) in try await venice.account() }
-                guard balancesGeneration == gen, !Task.isCancelled, hasKey == true else { return }
-                keyAccount = acct
-                keyAccountStop = nil
-            } catch let stop as VeniceStop {
-                guard balancesGeneration == gen, !Task.isCancelled, stop.kind != .cancelled, running else { return }
-                if Self.shouldRotateCircuit(for: stop.kind) {
-                    keyIdentity = Chat.newIdentity()
-                }
-                keyAccountStop = stop
-            } catch {
-                guard balancesGeneration == gen, !Task.isCancelled, running else { return }
-                keyAccountStop = VeniceStop(.keychain, sent: false, "could not read Venice API key")
-            }
+            await refreshKeyAccount()
         }
         guard balancesGeneration == gen, !Task.isCancelled, running, let address = presence.address else { return }
         let venice = Venice(auth: .wallet(signer(address)), transport: transport(walletIdentity))

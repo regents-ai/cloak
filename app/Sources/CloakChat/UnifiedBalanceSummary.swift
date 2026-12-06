@@ -84,7 +84,7 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             switch self {
             case .boundless: "Tempo USDC.e · MPP"
             case .near: "Hardware-attested · E2EE"
-            case .venice: "Zero-retention · Base USDC / Key"
+            case .venice: "Zero-retention · DIEM / Credits or Base USDC"
             case .zkapi: "Unlinkable ZK · ETH + Tor"
             }
         }
@@ -110,10 +110,23 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         public var profile: SecurityProfile
         public var boundlessDepositMicroUSD: UInt64
         public var boundlessWalletMicroUSD: UInt64
+        /// Prepaid Venice x402 wallet credit in micro-USD (kept distinct from Venice API-key account credits).
         public var veniceCreditMicroUSD: UInt64
         public var veniceWalletMicroUSD: UInt64
         public var veniceKeySaved: Bool
         public var veniceUsesKey: Bool
+        /// Available daily DIEM credit on a connected Venice account key (`balances.DIEM`), in micro-USD.
+        public var veniceAccountDIEMMicroUSD: UInt64?
+        /// Available USD credit on a connected Venice account key (`balances.USD`), in micro-USD.
+        public var veniceAccountUSDMicroUSD: UInt64?
+        /// Available bundled credit on a connected Venice account key (`balances.BUNDLED_CREDITS`), in micro-USD.
+        public var veniceAccountBundledMicroUSD: UInt64?
+        /// Latest `accessPermitted` from `GET /api_keys/rate_limits` (`nil` when not checked yet).
+        public var veniceAccountAccessPermitted: Bool?
+        /// True when `keyExpiration` is in the past.
+        public var veniceAccountExpired: Bool
+        /// True when the latest account check failed (prevents inventing `$0.00` or claiming ready).
+        public var veniceAccountCheckFailed: Bool
         public var arcBridgeMicroUSD: UInt64
         public var nearKeySaved: Bool
         public var zkAPIPrivateGwei: UInt64
@@ -127,6 +140,12 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             veniceWalletMicroUSD: UInt64 = 0,
             veniceKeySaved: Bool = false,
             veniceUsesKey: Bool = false,
+            veniceAccountDIEMMicroUSD: UInt64? = nil,
+            veniceAccountUSDMicroUSD: UInt64? = nil,
+            veniceAccountBundledMicroUSD: UInt64? = nil,
+            veniceAccountAccessPermitted: Bool? = nil,
+            veniceAccountExpired: Bool = false,
+            veniceAccountCheckFailed: Bool = false,
             arcBridgeMicroUSD: UInt64 = 0,
             nearKeySaved: Bool = false,
             zkAPIPrivateGwei: UInt64 = 0,
@@ -139,6 +158,12 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             self.veniceWalletMicroUSD = veniceWalletMicroUSD
             self.veniceKeySaved = veniceKeySaved
             self.veniceUsesKey = veniceUsesKey
+            self.veniceAccountDIEMMicroUSD = veniceAccountDIEMMicroUSD
+            self.veniceAccountUSDMicroUSD = veniceAccountUSDMicroUSD
+            self.veniceAccountBundledMicroUSD = veniceAccountBundledMicroUSD
+            self.veniceAccountAccessPermitted = veniceAccountAccessPermitted
+            self.veniceAccountExpired = veniceAccountExpired
+            self.veniceAccountCheckFailed = veniceAccountCheckFailed
             self.arcBridgeMicroUSD = arcBridgeMicroUSD
             self.nearKeySaved = nearKeySaved
             self.zkAPIPrivateGwei = zkAPIPrivateGwei
@@ -170,7 +195,10 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         let allowZk = inputs.profile.allowsZkAPI
 
         let boundlessTotal = allowToken ? (inputs.boundlessDepositMicroUSD &+ inputs.boundlessWalletMicroUSD) : 0
-        let veniceTotal = allowToken ? (inputs.veniceCreditMicroUSD &+ inputs.veniceWalletMicroUSD) : 0
+        // Keep Venice API-key recurring credits (DIEM/USD/bundled) strictly out of the on-chain wallet total.
+        // Only actual Base USDC wallet holdings + x402 prepaid wallet credits belong in the Base rail total.
+        let veniceWalletRailCredit = inputs.veniceUsesKey ? 0 : inputs.veniceCreditMicroUSD
+        let veniceTotal = allowToken ? (veniceWalletRailCredit &+ inputs.veniceWalletMicroUSD) : 0
         let arcTotal = (inputs.profile == .privateCloud) ? inputs.arcBridgeMicroUSD : 0
 
         let combinedUSD = boundlessTotal &+ veniceTotal &+ arcTotal
@@ -214,19 +242,57 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
             ))
         }
         if allowToken {
-            let ready = veniceTotal > 0 || (inputs.veniceUsesKey && inputs.veniceKeySaved)
+            let ready: Bool
             let status: String
             if inputs.veniceUsesKey {
-                if inputs.veniceCreditMicroUSD > 0 {
-                    status = "Key · \(Self.formatUSD(inputs.veniceCreditMicroUSD))"
+                if !inputs.veniceKeySaved {
+                    ready = false
+                    status = "No API key"
+                } else if inputs.veniceAccountExpired {
+                    ready = false
+                    status = "Key expired"
+                } else if inputs.veniceAccountCheckFailed {
+                    ready = false
+                    status = "Check failed"
+                } else if inputs.veniceAccountAccessPermitted == false {
+                    ready = false
+                    status = "Access denied"
+                } else if inputs.veniceAccountAccessPermitted == true {
+                    let diem = inputs.veniceAccountDIEMMicroUSD ?? 0
+                    let usd = inputs.veniceAccountUSDMicroUSD ?? 0
+                    let bundled = inputs.veniceAccountBundledMicroUSD ?? 0
+                    if diem > 0 {
+                        ready = true
+                        status = "DIEM · \(Self.formatUSD(diem))"
+                    } else if usd > 0 {
+                        ready = true
+                        status = "Account · \(Self.formatUSD(usd))"
+                    } else if bundled > 0 {
+                        ready = true
+                        status = "Bundled · \(Self.formatUSD(bundled))"
+                    } else if inputs.veniceAccountDIEMMicroUSD != nil
+                        || inputs.veniceAccountUSDMicroUSD != nil
+                        || inputs.veniceAccountBundledMicroUSD != nil
+                    {
+                        ready = false
+                        status = "Account · $0.00"
+                    } else {
+                        ready = true
+                        status = "Account ready"
+                    }
                 } else {
-                    status = inputs.veniceKeySaved ? "API key ready" : "No API key"
+                    // Key is saved locally, but Cloak has not verified access with Venice yet.
+                    ready = false
+                    status = "Key saved"
                 }
             } else if inputs.veniceCreditMicroUSD > 0 {
+                ready = true
                 status = "\(Self.formatUSD(inputs.veniceCreditMicroUSD)) credit"
             } else if inputs.veniceWalletMicroUSD > 0 {
+                ready = true
                 status = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) Base"
             } else {
+                ready = false
                 status = "Not funded"
             }
             rows.append(ProviderRow(
@@ -265,10 +331,8 @@ public struct UnifiedBalanceSummary: Sendable, Equatable {
         }
         if allowToken {
             let baseDetail: String?
-            if inputs.veniceWalletMicroUSD > 0 && inputs.veniceCreditMicroUSD > 0 {
-                baseDetail = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(inputs.veniceCreditMicroUSD)) credit"
-            } else if inputs.veniceUsesKey && inputs.veniceCreditMicroUSD > 0 && inputs.veniceWalletMicroUSD == 0 {
-                baseDetail = "Venice API credit"
+            if inputs.veniceWalletMicroUSD > 0 && veniceWalletRailCredit > 0 {
+                baseDetail = "\(Self.formatUSD(inputs.veniceWalletMicroUSD)) wallet · \(Self.formatUSD(veniceWalletRailCredit)) credit"
             } else {
                 baseDetail = nil
             }

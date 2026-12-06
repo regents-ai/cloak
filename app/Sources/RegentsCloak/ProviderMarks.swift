@@ -447,9 +447,9 @@ struct IntegrationCardSpec: Identifiable {
             Partner("venice", name: "Venice", mark: .venice, url: "https://venice.ai"),
             Partner("base", name: "Base", mark: .base, url: "https://base.org"),
         ],
-        note: "Base USDC · x402",
+        note: "DIEM / Credits · Base USDC",
         noteURL: URL(string: "https://venice.ai"),
-        summary: "Zero-data-retention cloud inference paid per prompt via Base USDC (x402) or your own Venice API key.",
+        summary: "Zero-data-retention cloud inference using your Venice account (daily DIEM credits / account credits) or a local Base USDC wallet (x402).",
         pills: [
             .init("Venice", "https://venice.ai"),
             .init("Base", "https://base.org"),

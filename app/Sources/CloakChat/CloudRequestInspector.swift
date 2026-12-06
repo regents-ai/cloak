@@ -80,6 +80,168 @@ public struct CloudIncludedContext: Codable, Sendable, Equatable {
     }
 }
 
+/// Normalized post-completion credit and compute usage attached to a
+/// `SentCloudReceipt`. Keeps DIEM credits, USD/bundled credits, wallet
+/// payments, estimates, and unknown/interrupted usage distinct.
+public struct CloudUsageReceipt: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
+        case settled
+        case estimated
+        case unresolved
+    }
+
+    public let fundingKind: SpendFundingKind
+    public let costSource: SpendCostSource
+    public let status: Status
+    /// Normalized compute usage value in micro-USD (`nil` when unknown).
+    public let computeValueMicroUSD: UInt64?
+    /// DIEM credits consumed in micro-units (`1 DIEM = 1_000_000`), when reported.
+    public let diemCreditsMicroUSD: UInt64?
+    /// USD-denominated credits consumed in micro-units (may include bundled credits), when reported.
+    public let usdCreditsMicroUSD: UInt64?
+    public let note: String
+
+    public init(
+        fundingKind: SpendFundingKind,
+        costSource: SpendCostSource,
+        status: Status,
+        computeValueMicroUSD: UInt64?,
+        diemCreditsMicroUSD: UInt64? = nil,
+        usdCreditsMicroUSD: UInt64? = nil,
+        note: String
+    ) {
+        self.fundingKind = fundingKind
+        self.costSource = costSource
+        self.status = status
+        self.computeValueMicroUSD = computeValueMicroUSD
+        self.diemCreditsMicroUSD = diemCreditsMicroUSD
+        self.usdCreditsMicroUSD = usdCreditsMicroUSD
+        self.note = note
+    }
+
+    /// Normalizes a completed Venice turn from provider-reported `VeniceCost` or,
+    /// when Venice omits `cost` (e.g. earned-credit completions), from token counts
+    /// and model pricing. Missing cost never turns into a fabricated zero.
+    public static func forVeniceCompletion(
+        pays: VeniceChat.Pays,
+        usageCost: VeniceCost?,
+        promptTokens: Int?,
+        answerTokens: Int?,
+        inputPerMillionUSD: Decimal? = nil,
+        outputPerMillionUSD: Decimal? = nil
+    ) -> CloudUsageReceipt {
+        let fundingKind: SpendFundingKind = pays == .key ? .accountCredit : .walletPayment
+        if let usageCost, usageCost.hasReportedComponent {
+            let computeMicro = usageCost.totalComputeMicroUSD ?? 0
+            let diemMicro = usageCost.diemMicroUnits
+            let usdMicro = usageCost.usdMicroUnits
+            let note: String = switch pays {
+            case .key:
+                "\(usageCost.formattedSummary) from your Venice account."
+            case .wallet:
+                "\(usageCost.formattedSummary) from your Venice x402 credit balance."
+            }
+            return CloudUsageReceipt(
+                fundingKind: fundingKind,
+                costSource: .reported,
+                status: .settled,
+                computeValueMicroUSD: computeMicro,
+                diemCreditsMicroUSD: diemMicro,
+                usdCreditsMicroUSD: usdMicro,
+                note: note)
+        }
+        if let promptTokens, let answerTokens, (promptTokens > 0 || answerTokens > 0),
+            let inRate = inputPerMillionUSD, let outRate = outputPerMillionUSD
+        {
+            let inputUSD = (Decimal(promptTokens) * inRate) / Decimal(1_000_000)
+            let outputUSD = (Decimal(answerTokens) * outRate) / Decimal(1_000_000)
+            let estMicro = max(UInt64(1), UnifiedBalanceSummary.microUSD(fromDecimal: inputUSD + outputUSD))
+            let routeNote = pays == .key ? "Venice account" : "Venice x402 credit"
+            return CloudUsageReceipt(
+                fundingKind: fundingKind,
+                costSource: .estimated,
+                status: .estimated,
+                computeValueMicroUSD: estMicro,
+                note: "Estimated \(ArcUSDC(microUnits: estMicro).formattedUSD) compute value from token counts (Venice omitted cost; \(routeNote)).")
+        }
+        return CloudUsageReceipt(
+            fundingKind: fundingKind,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            note: "Venice did not return request cost; exact credit consumption is unknown.")
+    }
+
+    /// Explicit unresolved usage state when a Venice request may have reached
+    /// the provider before stopping or failing mid-stream.
+    public static func unresolvedVenice(pays: VeniceChat.Pays, reason: String? = nil) -> CloudUsageReceipt {
+        let detail = reason.map { "Interrupted before completion (\($0)) — exact credit consumption is unknown." }
+            ?? "Interrupted before completion — exact credit consumption is unknown."
+        return CloudUsageReceipt(
+            fundingKind: pays == .key ? .accountCredit : .walletPayment,
+            costSource: .unknown,
+            status: .unresolved,
+            computeValueMicroUSD: nil,
+            note: detail)
+    }
+
+    public var spendingSummaryMethod: String {
+        switch fundingKind {
+        case .accountCredit:
+            "Venice account — DIEM / credits"
+        case .walletPayment:
+            "Base USDC wallet (Venice x402)"
+        }
+    }
+
+    public var fundingLabel: String {
+        switch fundingKind {
+        case .accountCredit:
+            "Venice account credits (no wallet transfer)"
+        case .walletPayment:
+            "Wallet-funded x402 credit (Base USDC)"
+        }
+    }
+
+    public var statusLabel: String {
+        switch (status, costSource) {
+        case (.settled, .reported):
+            "Provider-reported"
+        case (.estimated, _), (_, .estimated):
+            "Estimated from tokens"
+        case (.unresolved, _), (_, .unknown):
+            "Unknown / unresolved"
+        }
+    }
+
+    /// Compact turn-level label (e.g. `"0.25 DIEM"`, `"~$0.0024 est."`, `"Cost unknown"`).
+    public var shortBadgeText: String {
+        if status == .unresolved || costSource == .unknown {
+            return "Cost unknown"
+        }
+        if costSource == .estimated {
+            if let compute = computeValueMicroUSD {
+                return "~\(ArcUSDC(microUnits: compute).formattedUSD) est."
+            }
+            return "Estimated"
+        }
+        var parts: [String] = []
+        if let diem = diemCreditsMicroUSD, diem > 0 {
+            parts.append("\(SpendReceipt.formatDIEM(microUnits: diem)) DIEM")
+        }
+        if let usd = usdCreditsMicroUSD, usd > 0 {
+            parts.append("\(ArcUSDC(microUnits: usd).formattedUSD) credit")
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: " + ")
+        }
+        if let compute = computeValueMicroUSD {
+            return ArcUSDC(microUnits: compute).formattedUSD
+        }
+        return "Cost unknown"
+    }
+}
+
 /// Payment / spending information for an outgoing cloud request.
 public struct CloudSpendingSummary: Codable, Sendable, Equatable {
     public let method: String
@@ -216,12 +378,15 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
     public var restoredPlaceholderCount: Int
     /// Cryptographic NEAR response signature outcome attached once the reply is verified.
     public var nearSignature: NearResponseSignature?
+    /// Normalized credit/usage consumption attached once a reply finishes or stops mid-stream.
+    public var usage: CloudUsageReceipt?
 
     public init(
         from prepared: PreparedCloudRequest,
         sentAt: Date = .now,
         restoredPlaceholderCount: Int = 0,
-        nearSignature: NearResponseSignature? = nil
+        nearSignature: NearResponseSignature? = nil,
+        usage: CloudUsageReceipt? = nil
     ) {
         self.conversationID = prepared.conversationID
         self.turnID = prepared.turnID
@@ -240,6 +405,7 @@ public struct SentCloudReceipt: Codable, Identifiable, Sendable, Equatable {
         self.sentAt = sentAt
         self.restoredPlaceholderCount = restoredPlaceholderCount
         self.nearSignature = nearSignature
+        self.usage = usage
     }
 }
 
