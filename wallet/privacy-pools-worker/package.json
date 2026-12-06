@@ -1,0 +1,13 @@
+{
+  "name": "cloak-privacy-pools-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dev-only sandboxed Privacy Pools v2 worker (zero direct network access; all I/O brokered via Rust cloak-wallet IPC).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@0xbow/privacy-pools-v2-sdk": "1.1.0"
+  }
+}
