@@ -164,6 +164,35 @@ public enum AppleFoundationEngine {
         return (finalText.isEmpty ? "No answer returned." : finalText, cited, chosenHits)
     }
 
+    /// Streams a concise on-device answer for Quick Bar prompts using Apple's built-in
+    /// `SystemLanguageModel` without requiring any downloaded Cloak model weights.
+    public static func answerPrompt(
+        _ prompt: String,
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
+        try requireAvailable()
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AppleFoundationError(message: "Enter a prompt first.")
+        }
+        let bounded = trimmed.count > maxGroundedCharacters
+            ? String(trimmed.prefix(maxGroundedCharacters))
+            : trimmed
+        let session = LanguageModelSession(
+            model: .default,
+            instructions: "Answer concisely, accurately, and directly on this Mac. If provided local folder excerpts or AI Profile context, use them faithfully and never invent missing facts."
+        )
+        var latestText = ""
+        let stream = session.streamResponse(to: bounded)
+        for try await snapshot in stream {
+            try Task.checkCancellation()
+            latestText = snapshot.content
+            onPartial?(latestText)
+        }
+        let finalText = latestText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return finalText.isEmpty ? "No answer returned." : finalText
+    }
+
     /// Extracts candidate Portable AI Profile items using Apple's `@Generable` constrained decoding,
     /// scrubbing secrets first and running every item through strict verbatim quote verification.
     public static func extractProfileCandidates(

@@ -67,7 +67,10 @@ extension AppDelegate {
             settings: .standard,
             capabilities: { [unowned self] in
                 let chatDownloads = self.downloads.filter { !$0.rewords }
-                let hasLocal = chatDownloads.contains { $0.state == .installed }
+                let appleFMReady = AppSettings.standard.localUseAppleFoundationModels
+                    && AppleFoundationEngine.currentStatus().isAvailable
+                let hasLocal = appleFMReady
+                    || chatDownloads.contains { $0.state == .installed }
                     || AppSettings.externalLocalSelection(in: .standard) != nil
                 let isDownloading = chatDownloads.contains { $0.isUnderWay }
                 let recTitle = self.recommendedChatDownload.map {
@@ -80,7 +83,8 @@ extension AppDelegate {
                     hasLocalModel: hasLocal,
                     isDownloadingLocalModel: isDownloading,
                     recommendedLocalModelTitle: recTitle,
-                    privateCloudProvider: self.readyQuickBarCloudProvider()
+                    privateCloudProvider: self.readyQuickBarCloudProvider(),
+                    appleFoundationReady: appleFMReady
                 )
             },
             startRecommendedDownload: { [unowned self] in
@@ -92,6 +96,18 @@ extension AppDelegate {
             instantAnswer: { [unowned self] text, route, onStage, onPartial in
                 switch route {
                 case .local:
+                    if AppSettings.standard.localUseAppleFoundationModels
+                        && AppleFoundationEngine.currentStatus().isAvailable
+                    {
+                        onStage(.answering)
+                        let reply = try await AppleFoundationEngine.answerPrompt(text, onPartial: onPartial)
+                        return QuickBarAnswer(
+                            text: reply,
+                            route: .local,
+                            providerLabel: AppleFoundationEngine.displayLabel,
+                            scrubbedSecretCount: 0
+                        )
+                    }
                     let installed = self.downloads.filter { !$0.rewords && $0.state == .installed }
                     let preferredName = AppSettings.standard.answerModel
                     let chosen = installed.first { $0.model.name == preferredName }?.model ?? installed.first?.model

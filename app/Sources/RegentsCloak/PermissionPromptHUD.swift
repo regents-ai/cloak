@@ -20,6 +20,7 @@ final class PermissionPromptHUDController {
     final class State {
         var prompt: PermissionRequestPrompt?
         var selectedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases)
+        var selectedInferenceBudgetMicroUSD: UInt64? = nil
         var remainingSeconds: Double = 25
         var totalSeconds: Double = 25
     }
@@ -76,10 +77,12 @@ final class PermissionPromptHUDController {
                 appID: UUID(),
                 appName: "Claude Code",
                 purpose: "Prepare a weekly project report.",
-                endpoint: "mcp:cloak_get_profile",
-                requestedScopes: [.readLibraryFiles, .readAIProfile],
+                endpoint: "mcp:cloak_write_draft",
+                requestedScopes: [.readLibraryFiles, .readAIProfile, .writeDrafts],
                 requestedCategories: [.howIWork, .myProjects, .myInstructions],
                 folderNames: ["Regents Docs"],
+                outputDestinationLabel: "Reports",
+                requestedInferenceBudgetMicroUSD: 500_000,
                 timeoutSeconds: 20
             )
             _ = await decide(for: sample)
@@ -104,6 +107,7 @@ final class PermissionPromptHUDController {
         state.selectedCategories = next.prompt.requestedCategories.isEmpty
             ? Set(AIProfileCategory.allCases)
             : next.prompt.requestedCategories
+        state.selectedInferenceBudgetMicroUSD = next.prompt.requestedInferenceBudgetMicroUSD
         state.totalSeconds = total
         state.remainingSeconds = total
 
@@ -251,8 +255,34 @@ private struct PermissionPromptHUDView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                            } else if scope == .writeDrafts {
+                                Text(prompt.outputDestinationLabel ?? "Private Inbox")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
+                    }
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "creditcard")
+                            .font(.caption)
+                            .foregroundStyle(.tint)
+                            .frame(width: 16)
+                            .accessibilityHidden(true)
+                        Text("Inference spend cap")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Picker("Inference spend cap", selection: $state.selectedInferenceBudgetMicroUSD) {
+                            Text("Default rules").tag(UInt64?.none)
+                            Text("Up to $0.25").tag(UInt64?.some(250_000))
+                            Text("Up to $0.50").tag(UInt64?.some(500_000))
+                            Text("Up to $1.00").tag(UInt64?.some(1_000_000))
+                            Text("Up to $2.00").tag(UInt64?.some(2_000_000))
+                        }
+                        .labelsHidden()
+                        .controlSize(.mini)
+                        .frame(maxWidth: 130)
                     }
 
                     if prompt.requestedScopes.contains(.readAIProfile) {
@@ -317,12 +347,18 @@ private struct PermissionPromptHUDView: View {
                         .controlSize(.small)
                     Spacer()
                     Button("Allow once") {
-                        decide(.allowOnce(categories: state.selectedCategories))
+                        decide(.allowOnce(
+                            categories: state.selectedCategories,
+                            inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD
+                        ))
                     }
                     .controlSize(.small)
                     .disabled(missingCategories)
                     Button("Allow for 1 hour") {
-                        decide(.allowForOneHour(categories: state.selectedCategories))
+                        decide(.allowForOneHour(
+                            categories: state.selectedCategories,
+                            inferenceBudgetMicroUSD: state.selectedInferenceBudgetMicroUSD
+                        ))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)

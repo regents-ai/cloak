@@ -10,6 +10,7 @@ public enum AgentPermissionScope: String, CaseIterable, Codable, Hashable, Ident
     case readAIProfile = "read_ai_profile"
     case readMemory = "read_memory"
     case readProjects = "read_projects"
+    case writeDrafts = "write_drafts"
     case readFinancialInfo = "read_financial_info"
     case externalPublication = "external_publication"
 
@@ -21,6 +22,7 @@ public enum AgentPermissionScope: String, CaseIterable, Codable, Hashable, Ident
         case .readAIProfile: "Retrieve Portable AI Profile"
         case .readMemory: "Retrieve local Memory"
         case .readProjects: "Read project context"
+        case .writeDrafts: "Write drafts to approved output"
         case .readFinancialInfo: "Private financial information"
         case .externalPublication: "External publication"
         }
@@ -32,6 +34,7 @@ public enum AgentPermissionScope: String, CaseIterable, Codable, Hashable, Ident
         case .readAIProfile: "person.text.rectangle"
         case .readMemory: "brain"
         case .readProjects: "folder.badge.gearshape"
+        case .writeDrafts: "square.and.pencil"
         case .readFinancialInfo: "banknote"
         case .externalPublication: "globe"
         }
@@ -43,6 +46,7 @@ public enum AgentPermissionScope: String, CaseIterable, Codable, Hashable, Ident
         .readAIProfile,
         .readMemory,
         .readProjects,
+        .writeDrafts,
     ]
 
     /// High-risk scopes always denied at Cloak's Context API boundary.
@@ -83,6 +87,12 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
     /// Optional canonical folder allowlist narrowing `.readLibraryFiles`; empty means
     /// intersect with the app's currently approved project/global Library folders.
     public var allowedFolders: [String]
+    /// Optional canonical output folder narrowing `.writeDrafts`; nil restricts writes to Private Inbox.
+    public var allowedOutputFolder: String?
+    /// Optional temporary inference spend cap in micro-USD (`$0.50 = 500_000`) enforced by `Door`.
+    public var inferenceBudgetMicroUSD: UInt64?
+    /// Cumulative inference spend charged against this grant's temporary budget.
+    public var inferenceSpentMicroUSD: UInt64
     public var purpose: String?
     public let duration: PermissionDuration
     public let createdAt: Date
@@ -97,6 +107,9 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
         scopes: Set<AgentPermissionScope>,
         allowedProfileCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         allowedFolders: [String] = [],
+        allowedOutputFolder: String? = nil,
+        inferenceBudgetMicroUSD: UInt64? = nil,
+        inferenceSpentMicroUSD: UInt64 = 0,
         purpose: String? = nil,
         duration: PermissionDuration,
         createdAt: Date = .now,
@@ -110,6 +123,10 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
         self.scopes = scopes.filter { !$0.isHardBlocked }
         self.allowedProfileCategories = allowedProfileCategories
         self.allowedFolders = allowedFolders.map(LocalFolderRAGIndex.canonicalPath).filter { !$0.isEmpty }
+        let cleanOutput = allowedOutputFolder.map(LocalFolderRAGIndex.canonicalPath)
+        self.allowedOutputFolder = (cleanOutput?.isEmpty == false) ? cleanOutput : nil
+        self.inferenceBudgetMicroUSD = inferenceBudgetMicroUSD
+        self.inferenceSpentMicroUSD = inferenceSpentMicroUSD
         let cleanPurpose = purpose?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.purpose = (cleanPurpose?.isEmpty == false) ? cleanPurpose : nil
         self.duration = duration
@@ -126,6 +143,37 @@ public struct PermissionGrant: Identifiable, Codable, Equatable, Hashable, Senda
             self.remainingUses = remainingUses
         }
         self.revokedAt = revokedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, appID, appName, scopes, allowedProfileCategories, allowedFolders, allowedOutputFolder
+        case inferenceBudgetMicroUSD, inferenceSpentMicroUSD, purpose, duration, createdAt, expiresAt
+        case remainingUses, revokedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        appID = try c.decode(UUID.self, forKey: .appID)
+        appName = try c.decode(String.self, forKey: .appName)
+        scopes = try c.decode(Set<AgentPermissionScope>.self, forKey: .scopes).filter { !$0.isHardBlocked }
+        allowedProfileCategories = try c.decodeIfPresent(Set<AIProfileCategory>.self, forKey: .allowedProfileCategories) ?? Set(AIProfileCategory.allCases)
+        allowedFolders = try c.decodeIfPresent([String].self, forKey: .allowedFolders) ?? []
+        allowedOutputFolder = try c.decodeIfPresent(String.self, forKey: .allowedOutputFolder)
+        inferenceBudgetMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .inferenceBudgetMicroUSD)
+        inferenceSpentMicroUSD = try c.decodeIfPresent(UInt64.self, forKey: .inferenceSpentMicroUSD) ?? 0
+        purpose = try c.decodeIfPresent(String.self, forKey: .purpose)
+        duration = try c.decode(PermissionDuration.self, forKey: .duration)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+        remainingUses = try c.decodeIfPresent(Int.self, forKey: .remainingUses)
+        revokedAt = try c.decodeIfPresent(Date.self, forKey: .revokedAt)
+    }
+
+    /// Remaining micro-USD under this grant's temporary inference budget, or `nil` when uncapped.
+    public var remainingInferenceBudgetMicroUSD: UInt64? {
+        guard let cap = inferenceBudgetMicroUSD else { return nil }
+        return cap > inferenceSpentMicroUSD ? (cap - inferenceSpentMicroUSD) : 0
     }
 
     public func isActive(at now: Date = .now) -> Bool {
@@ -176,6 +224,8 @@ public struct PermissionRequestPrompt: Identifiable, Equatable, Sendable {
     public let requestedScopes: [AgentPermissionScope]
     public let requestedCategories: Set<AIProfileCategory>
     public let folderNames: [String]
+    public let outputDestinationLabel: String?
+    public let requestedInferenceBudgetMicroUSD: UInt64?
     public let blockedBoundaries: [AgentPermissionScope]
     public let timeoutSeconds: TimeInterval
 
@@ -188,6 +238,8 @@ public struct PermissionRequestPrompt: Identifiable, Equatable, Sendable {
         requestedScopes: [AgentPermissionScope],
         requestedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         folderNames: [String] = [],
+        outputDestinationLabel: String? = nil,
+        requestedInferenceBudgetMicroUSD: UInt64? = nil,
         blockedBoundaries: [AgentPermissionScope] = AgentPermissionScope.hardBlockedScopes,
         timeoutSeconds: TimeInterval = 25
     ) {
@@ -199,6 +251,8 @@ public struct PermissionRequestPrompt: Identifiable, Equatable, Sendable {
         self.requestedScopes = requestedScopes
         self.requestedCategories = requestedCategories
         self.folderNames = folderNames
+        self.outputDestinationLabel = outputDestinationLabel
+        self.requestedInferenceBudgetMicroUSD = requestedInferenceBudgetMicroUSD
         self.blockedBoundaries = blockedBoundaries
         self.timeoutSeconds = timeoutSeconds
     }
@@ -207,9 +261,9 @@ public struct PermissionRequestPrompt: Identifiable, Equatable, Sendable {
 /// User decision returned by the interactive Permission Prompt HUD (failing closed to `.deny`).
 public enum PermissionDecision: Equatable, Sendable {
     case deny
-    case allowOnce(categories: Set<AIProfileCategory>)
-    case allowForOneHour(categories: Set<AIProfileCategory>)
-    case allowUntilRevoked(categories: Set<AIProfileCategory>)
+    case allowOnce(categories: Set<AIProfileCategory>, inferenceBudgetMicroUSD: UInt64? = nil)
+    case allowForOneHour(categories: Set<AIProfileCategory>, inferenceBudgetMicroUSD: UInt64? = nil)
+    case allowUntilRevoked(categories: Set<AIProfileCategory>, inferenceBudgetMicroUSD: UInt64? = nil)
 }
 
 /// Structurally redacted local audit record for Context API access decisions.
@@ -318,6 +372,32 @@ public final class PermissionCenter {
         return grants.filter { $0.appID == appID && $0.isActive(at: current) }
     }
 
+    /// Returns the strictest remaining temporary inference budget (in micro-USD) across all active
+    /// budget-capped grants for `appID`, or `nil` when no grant imposes an extra budget cap.
+    public func activeInferenceBudgetRemainingMicroUSD(for appID: UUID) -> UInt64? {
+        activeGrants(for: appID)
+            .compactMap(\.remainingInferenceBudgetMicroUSD)
+            .min()
+    }
+
+    /// Deducts settled or conservatively committed cloud inference spend against active
+    /// budget-capped grants for `appID` and persists updated totals atomically.
+    public func recordInferenceSpend(for appID: UUID, microUSD: UInt64) {
+        guard microUSD > 0 else { return }
+        let current = now()
+        var changed = false
+        for idx in grants.indices where grants[idx].appID == appID && grants[idx].isActive(at: current) {
+            if grants[idx].inferenceBudgetMicroUSD != nil {
+                let (sum, overflow) = grants[idx].inferenceSpentMicroUSD.addingReportingOverflow(microUSD)
+                grants[idx].inferenceSpentMicroUSD = overflow ? .max : sum
+                changed = true
+            }
+        }
+        if changed {
+            persistGrants()
+        }
+    }
+
     /// Evaluates authorization at the execution boundary before any personal data is read.
     /// Hard-blocked scopes are always refused; active grants are enforced and single-use tokens
     /// are atomically consumed; ungranted requests prompt interactively if configured or fail closed.
@@ -328,7 +408,9 @@ public final class PermissionCenter {
         endpoint: String,
         purpose: String?,
         requestedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
-        folderNames: [String] = []
+        folderNames: [String] = [],
+        outputDestinationLabel: String? = nil,
+        allowedOutputFolder: String? = nil
     ) async -> PermissionCheckResult {
         let current = now()
         let cleanPurpose = Self.sanitizedPurpose(purpose, fallbackScope: scope)
@@ -396,7 +478,8 @@ public final class PermissionCenter {
             endpoint: endpoint,
             requestedScopes: [scope],
             requestedCategories: requestedCategories,
-            folderNames: folderNames
+            folderNames: folderNames,
+            outputDestinationLabel: outputDestinationLabel
         )
         let decision = await handler(prompt)
         let decisionTime = now()
@@ -417,7 +500,7 @@ public final class PermissionCenter {
                 message: "The user denied \(appName) access to \(scope.title)."
             )
 
-        case .allowOnce(let approvedCategories):
+        case .allowOnce(let approvedCategories, let budgetCap):
             let effectiveCategories = scope == .readAIProfile
                 ? approvedCategories.intersection(requestedCategories.isEmpty ? Set(AIProfileCategory.allCases) : requestedCategories)
                 : Set(AIProfileCategory.allCases)
@@ -435,6 +518,8 @@ public final class PermissionCenter {
                 appName: appName,
                 scopes: [scope],
                 allowedProfileCategories: effectiveCategories,
+                allowedOutputFolder: scope == .writeDrafts ? allowedOutputFolder : nil,
+                inferenceBudgetMicroUSD: budgetCap,
                 purpose: cleanPurpose,
                 duration: .once,
                 createdAt: decisionTime,
@@ -451,7 +536,7 @@ public final class PermissionCenter {
             )
             return .allowed(grant)
 
-        case .allowForOneHour(let approvedCategories):
+        case .allowForOneHour(let approvedCategories, let budgetCap):
             let effectiveCategories = scope == .readAIProfile
                 ? approvedCategories
                 : Set(AIProfileCategory.allCases)
@@ -468,6 +553,8 @@ public final class PermissionCenter {
                 appName: appName,
                 scopes: [scope],
                 allowedProfileCategories: effectiveCategories,
+                allowedOutputFolder: scope == .writeDrafts ? allowedOutputFolder : nil,
+                inferenceBudgetMicroUSD: budgetCap,
                 purpose: cleanPurpose,
                 duration: .oneHour,
                 at: decisionTime
@@ -483,7 +570,7 @@ public final class PermissionCenter {
             )
             return .allowed(grant)
 
-        case .allowUntilRevoked(let approvedCategories):
+        case .allowUntilRevoked(let approvedCategories, let budgetCap):
             let effectiveCategories = scope == .readAIProfile
                 ? approvedCategories
                 : Set(AIProfileCategory.allCases)
@@ -500,6 +587,8 @@ public final class PermissionCenter {
                 appName: appName,
                 scopes: [scope],
                 allowedProfileCategories: effectiveCategories,
+                allowedOutputFolder: scope == .writeDrafts ? allowedOutputFolder : nil,
+                inferenceBudgetMicroUSD: budgetCap,
                 purpose: cleanPurpose,
                 duration: .untilRevoked,
                 at: decisionTime
@@ -525,6 +614,8 @@ public final class PermissionCenter {
         scopes: Set<AgentPermissionScope>,
         allowedProfileCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases),
         allowedFolders: [String] = [],
+        allowedOutputFolder: String? = nil,
+        inferenceBudgetMicroUSD: UInt64? = nil,
         purpose: String? = nil,
         duration: PermissionDuration = .oneHour
     ) -> PermissionGrant {
@@ -534,6 +625,8 @@ public final class PermissionCenter {
             scopes: scopes,
             allowedProfileCategories: allowedProfileCategories,
             allowedFolders: allowedFolders,
+            allowedOutputFolder: allowedOutputFolder,
+            inferenceBudgetMicroUSD: inferenceBudgetMicroUSD,
             purpose: purpose,
             duration: duration,
             at: now()
@@ -622,6 +715,8 @@ public final class PermissionCenter {
         scopes: Set<AgentPermissionScope>,
         allowedProfileCategories: Set<AIProfileCategory>,
         allowedFolders: [String] = [],
+        allowedOutputFolder: String? = nil,
+        inferenceBudgetMicroUSD: UInt64? = nil,
         purpose: String?,
         duration: PermissionDuration,
         at timestamp: Date
@@ -632,6 +727,8 @@ public final class PermissionCenter {
             scopes: scopes,
             allowedProfileCategories: allowedProfileCategories,
             allowedFolders: allowedFolders,
+            allowedOutputFolder: allowedOutputFolder,
+            inferenceBudgetMicroUSD: inferenceBudgetMicroUSD,
             purpose: purpose,
             duration: duration,
             createdAt: timestamp

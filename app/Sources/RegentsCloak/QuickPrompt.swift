@@ -26,12 +26,29 @@ struct QuickBarCapabilities: Equatable, Sendable {
     let recommendedLocalModelTitle: String
     /// Non-nil only when the active Security Profile allows cloud inference AND a Private Cloud rail is ready.
     let privateCloudProvider: String?
+    /// True when Apple Intelligence FoundationModels is opted in and `.available` on this Mac.
+    let appleFoundationReady: Bool
+
+    init(
+        hasLocalModel: Bool,
+        isDownloadingLocalModel: Bool,
+        recommendedLocalModelTitle: String,
+        privateCloudProvider: String?,
+        appleFoundationReady: Bool = false
+    ) {
+        self.hasLocalModel = hasLocalModel
+        self.isDownloadingLocalModel = isDownloadingLocalModel
+        self.recommendedLocalModelTitle = recommendedLocalModelTitle
+        self.privateCloudProvider = privateCloudProvider
+        self.appleFoundationReady = appleFoundationReady
+    }
 
     static let localOnlyDefault = QuickBarCapabilities(
         hasLocalModel: false,
         isDownloadingLocalModel: false,
         recommendedLocalModelTitle: "Inkling 2 Mini",
-        privateCloudProvider: nil
+        privateCloudProvider: nil,
+        appleFoundationReady: false
     )
 }
 
@@ -107,6 +124,9 @@ final class QuickPrompt {
                 onSubmitChat: { [weak self] in self?.submit(openInChat: true) },
                 onToggleClipboard: { [weak self] in self?.toggleClipboardAttachment() },
                 onToggleFolderSearch: { [weak self] in self?.toggleFolderSearch() },
+                onToggleAIProfile: { [weak self] in self?.toggleAIProfile() },
+                onSaveToInbox: { [weak self] in self?.saveInputToPrivateInbox() },
+                onSaveAnswerToInbox: { [weak self] in self?.saveAnswerToPrivateInbox() },
                 onScrubClipboard: { [weak self] in self?.scrubClipboardDirectly() },
                 onSelectRoute: { [weak self] route in self?.selectRoute(route) },
                 onDownloadLocalModel: { [weak self] in self?.triggerRecommendedLocalDownload() },
@@ -217,6 +237,11 @@ final class QuickPrompt {
         if state.approvedFolderCount == 0 {
             state.searchFoldersEnabled = false
         }
+        let profile = PortableAIProfileStore.shared.load()
+        state.profileApprovedCount = profile.approvedCount
+        state.useAIProfile = profile.approvedCount > 0
+            && settings.localUseAIProfile
+            && !settings.localSharedProfileCategories.isEmpty
         // Enforce Security Profile fail-closed: never allow Private Cloud when unavailable or disallowed.
         if caps.privateCloudProvider == nil {
             state.route = .local
@@ -304,6 +329,61 @@ final class QuickPrompt {
     private func toggleFolderSearch() {
         guard state.approvedFolderCount > 0 else { return }
         state.searchFoldersEnabled.toggle()
+    }
+
+    private func toggleAIProfile() {
+        guard state.profileApprovedCount > 0 else { return }
+        state.useAIProfile.toggle()
+    }
+
+    private func saveInputToPrivateInbox() {
+        if voice.isListening {
+            voice.stopDictation()
+        }
+        let draftText = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clipText = state.attachedClipboard?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body: String
+        let source: PrivateInboxItem.Source
+        if !draftText.isEmpty, let clipText, !clipText.isEmpty {
+            body = "\(draftText)\n\n\(clipText)"
+            source = .note
+        } else if !draftText.isEmpty {
+            body = draftText
+            source = .note
+        } else if let clipText, !clipText.isEmpty {
+            body = clipText
+            source = .clipboard
+        } else {
+            state.notice = "Enter a note or attach clipboard text to save to Private Inbox."
+            return
+        }
+        do {
+            _ = try PrivateInboxStore.shared.capture(body: body, source: source)
+            NotificationCenter.default.post(name: KnowledgeSnapshotCoordinator.notification, object: nil)
+            state.draft = ""
+            state.attachedClipboard = nil
+            state.clipboardSecretKinds = []
+            state.errorText = nil
+            state.notice = "Saved to Private Inbox on this Mac."
+        } catch {
+            state.errorText = error.localizedDescription
+        }
+    }
+
+    private func saveAnswerToPrivateInbox() {
+        let answer = state.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { return }
+        let question = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = question.isEmpty ? "Quick Bar Answer" : String(question.prefix(80))
+        let body = question.isEmpty ? answer : "**Prompt:** \(question)\n\n\(answer)"
+        do {
+            _ = try PrivateInboxStore.shared.capture(title: title, body: body, source: .note)
+            NotificationCenter.default.post(name: KnowledgeSnapshotCoordinator.notification, object: nil)
+            state.errorText = nil
+            state.notice = "Answer saved to Private Inbox."
+        } catch {
+            state.errorText = error.localizedDescription
+        }
     }
 
     private func scrubClipboardDirectly() {
@@ -403,6 +483,23 @@ final class QuickPrompt {
             do {
                 var enrichedPrompt = fullPrompt
                 var ragHitCount = 0
+                var usedAIProfile = false
+                if activeRoute == .local,
+                   self.state.useAIProfile,
+                   let profileBlock = PortableAIProfileStore.shared.load().contextBlock(
+                       categories: self.settings.localSharedProfileCategories,
+                       maxChars: 1_800
+                   )
+                {
+                    usedAIProfile = true
+                    enrichedPrompt = """
+                    [Portable AI Profile (Local Only)]
+                    \(profileBlock)
+                    [/Portable AI Profile]
+
+                    \(enrichedPrompt)
+                    """
+                }
                 if !foldersForRAG.isEmpty {
                     let hits = await Task.detached(priority: .userInitiated) {
                         LocalFolderRAGIndex.shared.search(
@@ -480,7 +577,12 @@ final class QuickPrompt {
                             self.state.answerFooter = "Answered via Private Cloud (\(provider))\(ragSuffix)\(usageSuffix) · secrets scrubbed locally"
                         }
                     } else {
-                        self.state.answerFooter = "Answered 100% locally on this Mac\(ragSuffix)"
+                        let profileSuffix = usedAIProfile ? " · AI Profile" : ""
+                        if let localEngine = result.providerLabel, !localEngine.isEmpty {
+                            self.state.answerFooter = "Answered locally via \(localEngine)\(profileSuffix)\(ragSuffix)"
+                        } else {
+                            self.state.answerFooter = "Answered 100% locally on this Mac\(profileSuffix)\(ragSuffix)"
+                        }
                     }
                 } else {
                     // No local model ready on disk — open full Chat cleanly with the prompt pre-filled.
@@ -554,6 +656,8 @@ private final class QuickBarState {
     var clipboardSecretKinds: [String] = []
     var approvedFolderCount = 0
     var searchFoldersEnabled = false
+    var profileApprovedCount = 0
+    var useAIProfile = false
     var route: QuickBarRoute = .local
     var capabilities: QuickBarCapabilities = .localOnlyDefault
     var isAnswering = false
@@ -674,6 +778,9 @@ private struct QuickBarView: View {
     let onSubmitChat: () -> Void
     let onToggleClipboard: () -> Void
     let onToggleFolderSearch: () -> Void
+    let onToggleAIProfile: () -> Void
+    let onSaveToInbox: () -> Void
+    let onSaveAnswerToInbox: () -> Void
     let onScrubClipboard: () -> Void
     let onSelectRoute: (QuickBarRoute) -> Void
     let onDownloadLocalModel: () -> Void
@@ -793,6 +900,26 @@ private struct QuickBarView: View {
                         tint: .teal,
                         active: state.searchFoldersEnabled,
                         action: onToggleFolderSearch
+                    )
+                }
+
+                if state.route == .local && state.profileApprovedCount > 0 {
+                    QuickBarChip(
+                        title: state.useAIProfile ? "AI Profile ON" : "AI Profile",
+                        symbol: state.useAIProfile ? "person.text.rectangle.fill" : "person.text.rectangle",
+                        tint: .indigo,
+                        active: state.useAIProfile,
+                        action: onToggleAIProfile
+                    )
+                }
+
+                if hasInput {
+                    QuickBarChip(
+                        title: "Save to Inbox",
+                        symbol: "tray.and.arrow.down",
+                        tint: .blue,
+                        active: false,
+                        action: onSaveToInbox
                     )
                 }
 
@@ -968,6 +1095,17 @@ private struct QuickBarView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             Spacer()
+                            Button {
+                                onSaveAnswerToInbox()
+                            } label: {
+                                Label("Save to Inbox", systemImage: "tray.and.arrow.down")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.07), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                             Button {
                                 onCopyAnswer()
                             } label: {

@@ -43,9 +43,30 @@ public enum AgentAutoWirer {
         }
     }
 
+    public struct ContextMCPWireOutcome: Sendable, Equatable {
+        public let toolID: String
+        public let toolName: String
+        public let configPath: String
+        public let summary: String
+
+        public init(toolID: String, toolName: String, configPath: String, summary: String) {
+            self.toolID = toolID
+            self.toolName = toolName
+            self.configPath = configPath
+            self.summary = summary
+        }
+    }
+
+    public static let contextMCPServerName = "cloak-context"
+
     private struct JSONBackup: Codable {
         let existed: Bool
         let previousValues: [String: String?]
+    }
+
+    private struct RawJSONEntryBackup: Codable {
+        let existed: Bool
+        let previousEntryJSON: Data?
     }
 
     private struct TextBackup: Codable {
@@ -55,6 +76,8 @@ public enum AgentAutoWirer {
 
     private static let managedStart = "# >>> cloak-managed >>>"
     private static let managedEnd = "# <<< cloak-managed <<<"
+    private static let mcpManagedStart = "# >>> cloak-context-mcp >>>"
+    private static let mcpManagedEnd = "# <<< cloak-context-mcp <<<"
 
     /// Returns whether `toolID` currently has an active Cloak config or env profile on disk.
     public static func isWired(
@@ -495,7 +518,206 @@ public enum AgentAutoWirer {
                 changed = true
             }
         }
+        if (try? unwireContextMCP(toolID: toolID, home: home, backupDir: backups)) == true {
+            changed = true
+        }
         return changed
+    }
+
+    // MARK: - Reversible 1-Click Context API (MCP) Wiring
+
+    /// True when Cloak natively edits this tool's own MCP config file with reversible backup.
+    public static func supportsNativeContextMCP(toolID: String) -> Bool {
+        ["claude-code", "opencode", "codex"].contains(toolID)
+    }
+
+    /// Returns whether `toolID` currently has Cloak's `cloak-context` Streamable HTTP MCP server wired.
+    public static func isContextMCPWired(
+        toolID: String,
+        contextMCPURL: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> Bool {
+        switch toolID {
+        case "claude-code":
+            let path = home.appending(path: ".claude.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let servers = root["mcpServers"] as? [String: Any],
+                  let entry = servers[contextMCPServerName] as? [String: Any],
+                  let url = entry["url"] as? String
+            else { return false }
+            return url == contextMCPURL
+        case "opencode":
+            let path = home.appending(path: ".config/opencode/opencode.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let mcp = root["mcp"] as? [String: Any],
+                  let entry = mcp[contextMCPServerName] as? [String: Any],
+                  let url = entry["url"] as? String
+            else { return false }
+            return url == contextMCPURL
+        case "codex":
+            let path = home.appending(path: ".codex/config.toml")
+            guard let text = try? String(contentsOf: path, encoding: .utf8) else { return false }
+            return text.contains(mcpManagedStart) && text.contains(contextMCPURL)
+        default:
+            let path = home.appending(path: ".cloak/agents/\(toolID)-mcp.json")
+            guard let data = try? Data(contentsOf: path),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let servers = root["mcpServers"] as? [String: Any],
+                  let entry = servers[contextMCPServerName] as? [String: Any],
+                  let url = entry["url"] as? String
+            else { return false }
+            return url == contextMCPURL
+        }
+    }
+
+    /// Safely wires Cloak's localhost Streamable HTTP Context MCP server (`127.0.0.1:<port>/v1/context/mcp`)
+    /// into `toolID`'s config without disturbing existing MCP servers or unrelated keys.
+    public static func wireContextMCP(
+        toolID: String,
+        toolName: String,
+        contextMCPURL: String,
+        apiKey: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> ContextMCPWireOutcome {
+        let backups = backupDir ?? home.appending(path: ".cloak/agent-backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+        switch toolID {
+        case "claude-code":
+            let target = home.appending(path: ".claude.json")
+            let entry: [String: Any] = [
+                "type": "http",
+                "url": contextMCPURL,
+                "headers": ["Authorization": "Bearer \(apiKey)"],
+            ]
+            try mergeJSONDictionaryEntry(
+                at: target,
+                containerKey: "mcpServers",
+                entryKey: contextMCPServerName,
+                entryValue: entry,
+                backupFile: backups.appending(path: "claude-code-mcp.json")
+            )
+            return ContextMCPWireOutcome(
+                toolID: toolID,
+                toolName: toolName,
+                configPath: target.path,
+                summary: "Added `\(contextMCPServerName)` Streamable HTTP MCP server to ~/.claude.json (0600)."
+            )
+
+        case "opencode":
+            let target = home.appending(path: ".config/opencode/opencode.json")
+            let entry: [String: Any] = [
+                "type": "remote",
+                "url": contextMCPURL,
+                "headers": ["Authorization": "Bearer \(apiKey)"],
+                "enabled": true,
+            ]
+            try mergeJSONDictionaryEntry(
+                at: target,
+                containerKey: "mcp",
+                entryKey: contextMCPServerName,
+                entryValue: entry,
+                backupFile: backups.appending(path: "opencode-mcp.json")
+            )
+            return ContextMCPWireOutcome(
+                toolID: toolID,
+                toolName: toolName,
+                configPath: target.path,
+                summary: "Added `\(contextMCPServerName)` remote MCP server to ~/.config/opencode/opencode.json (0600)."
+            )
+
+        case "codex":
+            let target = home.appending(path: ".codex/config.toml")
+            let block = """
+            \(mcpManagedStart)
+            [mcp_servers.cloak_context]
+            url = "\(contextMCPURL)"
+            bearer_token_env_var = "CLOAK_CODEX_API_KEY"
+            \(mcpManagedEnd)
+            """
+            try mergeCustomManagedBlock(
+                at: target,
+                startMarker: mcpManagedStart,
+                endMarker: mcpManagedEnd,
+                block: block,
+                backupFile: backups.appending(path: "codex-mcp.json")
+            )
+            return ContextMCPWireOutcome(
+                toolID: toolID,
+                toolName: toolName,
+                configPath: target.path,
+                summary: "Added `[mcp_servers.cloak_context]` to ~/.codex/config.toml (uses CLOAK_CODEX_API_KEY)."
+            )
+
+        default:
+            let dir = home.appending(path: ".cloak/agents")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let target = dir.appending(path: "\(toolID)-mcp.json")
+            let root: [String: Any] = [
+                "mcpServers": [
+                    contextMCPServerName: [
+                        "type": "http",
+                        "url": contextMCPURL,
+                        "headers": ["Authorization": "Bearer \(apiKey)"],
+                    ],
+                ],
+            ]
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(data + Data("\n".utf8), to: target, permissions: 0o600)
+            return ContextMCPWireOutcome(
+                toolID: toolID,
+                toolName: toolName,
+                configPath: target.path,
+                summary: "Saved owner-only Context MCP config to ~/.cloak/agents/\(toolID)-mcp.json (0600)."
+            )
+        }
+    }
+
+    /// Reverses Cloak's Context MCP wiring for `toolID`, restoring any prior entry cleanly.
+    @discardableResult
+    public static func unwireContextMCP(
+        toolID: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        backupDir: URL? = nil
+    ) throws -> Bool {
+        let fm = FileManager.default
+        let backups = backupDir ?? home.appending(path: ".cloak/agent-backups")
+        switch toolID {
+        case "claude-code":
+            let target = home.appending(path: ".claude.json")
+            return try restoreJSONDictionaryEntry(
+                at: target,
+                containerKey: "mcpServers",
+                entryKey: contextMCPServerName,
+                backupFile: backups.appending(path: "claude-code-mcp.json")
+            )
+        case "opencode":
+            let target = home.appending(path: ".config/opencode/opencode.json")
+            return try restoreJSONDictionaryEntry(
+                at: target,
+                containerKey: "mcp",
+                entryKey: contextMCPServerName,
+                backupFile: backups.appending(path: "opencode-mcp.json")
+            )
+        case "codex":
+            let target = home.appending(path: ".codex/config.toml")
+            return try removeCustomManagedBlock(
+                at: target,
+                startMarker: mcpManagedStart,
+                endMarker: mcpManagedEnd,
+                backupFile: backups.appending(path: "codex-mcp.json")
+            )
+        default:
+            let target = home.appending(path: ".cloak/agents/\(toolID)-mcp.json")
+            if fm.fileExists(atPath: target.path) {
+                try fm.removeItem(at: target)
+                return true
+            }
+            return false
+        }
     }
 
     // MARK: - Helpers
@@ -779,6 +1001,132 @@ public enum AgentAutoWirer {
     private static func stripManagedBlock(from text: String) -> String {
         guard let startRange = text.range(of: managedStart),
               let endRange = text.range(of: managedEnd, range: startRange.upperBound..<text.endIndex)
+        else { return text }
+        var result = text
+        var removalEnd = endRange.upperBound
+        if removalEnd < result.endIndex && result[removalEnd] == "\n" {
+            removalEnd = result.index(after: removalEnd)
+        }
+        result.removeSubrange(startRange.lowerBound..<removalEnd)
+        return result.trimmingCharacters(in: .newlines)
+    }
+
+    private static func mergeJSONDictionaryEntry(
+        at target: URL,
+        containerKey: String,
+        entryKey: String,
+        entryValue: [String: Any],
+        backupFile: URL
+    ) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        var root: [String: Any] = [:]
+        if existed, let data = try? Data(contentsOf: target),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        {
+            root = parsed
+        }
+        var container = (root[containerKey] as? [String: Any]) ?? [:]
+        if !fm.fileExists(atPath: backupFile.path) {
+            let prevData: Data? = container[entryKey].flatMap {
+                try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys])
+            }
+            let backup = RawJSONEntryBackup(existed: existed, previousEntryJSON: prevData)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        container[entryKey] = entryValue
+        root[containerKey] = container
+        let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+    }
+
+    private static func restoreJSONDictionaryEntry(
+        at target: URL,
+        containerKey: String,
+        entryKey: String,
+        backupFile: URL
+    ) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path),
+              let data = try? Data(contentsOf: target),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var container = root[containerKey] as? [String: Any],
+              container[entryKey] != nil
+        else { return false }
+
+        let backup: RawJSONEntryBackup? = (try? Data(contentsOf: backupFile)).flatMap {
+            try? JSONDecoder().decode(RawJSONEntryBackup.self, from: $0)
+        }
+        if let prevData = backup?.previousEntryJSON,
+           let prevObj = try? JSONSerialization.jsonObject(with: prevData)
+        {
+            container[entryKey] = prevObj
+            root[containerKey] = container
+        } else {
+            container.removeValue(forKey: entryKey)
+            if container.isEmpty {
+                root.removeValue(forKey: containerKey)
+            } else {
+                root[containerKey] = container
+            }
+        }
+        if root.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            let jsonData = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try writeAtomic(jsonData + Data("\n".utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func mergeCustomManagedBlock(
+        at target: URL,
+        startMarker: String,
+        endMarker: String,
+        block: String,
+        backupFile: URL
+    ) throws {
+        let fm = FileManager.default
+        let existed = fm.fileExists(atPath: target.path)
+        let existing = existed ? ((try? String(contentsOf: target, encoding: .utf8)) ?? "") : ""
+        if !fm.fileExists(atPath: backupFile.path) {
+            let backup = TextBackup(existed: existed, previousContent: existed ? existing : nil)
+            try writeAtomic(try JSONEncoder().encode(backup), to: backupFile, permissions: 0o600)
+        }
+        let cleaned = stripCustomManagedBlock(from: existing, startMarker: startMarker, endMarker: endMarker)
+        let separator = cleaned.isEmpty ? "" : (cleaned.hasSuffix("\n") ? "\n" : "\n\n")
+        let updated = cleaned + separator + block + "\n"
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAtomic(Data(updated.utf8), to: target, permissions: 0o600)
+    }
+
+    private static func removeCustomManagedBlock(
+        at target: URL,
+        startMarker: String,
+        endMarker: String,
+        backupFile: URL
+    ) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: target.path) else { return false }
+        let existing = try String(contentsOf: target, encoding: .utf8)
+        guard existing.contains(startMarker) else { return false }
+        let backup: TextBackup? = (try? Data(contentsOf: backupFile)).flatMap { try? JSONDecoder().decode(TextBackup.self, from: $0) }
+        let cleaned = stripCustomManagedBlock(from: existing, startMarker: startMarker, endMarker: endMarker)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty && backup?.existed == false {
+            try? fm.removeItem(at: target)
+        } else {
+            try writeAtomic(Data((cleaned.isEmpty ? "" : cleaned + "\n").utf8), to: target, permissions: 0o600)
+        }
+        try? fm.removeItem(at: backupFile)
+        return true
+    }
+
+    private static func stripCustomManagedBlock(from text: String, startMarker: String, endMarker: String) -> String {
+        guard let startRange = text.range(of: startMarker),
+              let endRange = text.range(of: endMarker, range: startRange.upperBound..<text.endIndex)
         else { return text }
         var result = text
         var removalEnd = endRange.upperBound

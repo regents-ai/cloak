@@ -1951,6 +1951,16 @@ public final class Door {
             let appRemainingMonthly: UInt64? = appMonthlyLimit.map { limit in
                 currentSnapshot.corruption != nil ? 0 : appSummary.remainingThisMonthMicroUSD(limit: limit)
             }
+            let grantBudgetRemaining: UInt64? = side == .mac
+                ? permissionCenter.activeInferenceBudgetRemainingMicroUSD(for: app)
+                : nil
+            if let grantBudgetRemaining, grantBudgetRemaining == 0 {
+                throw Failure(
+                    403,
+                    "permission_budget_exhausted",
+                    "This app reached its temporary inference spend budget in Cloak Permissions."
+                )
+            }
 
             var caps: [UInt64] = []
             if spendPolicy.enabled {
@@ -1961,6 +1971,7 @@ public final class Door {
             if let appPerCallLimit { caps.append(appPerCallLimit) }
             if let appRemainingDaily { caps.append(appRemainingDaily) }
             if let appRemainingMonthly { caps.append(appRemainingMonthly) }
+            if let grantBudgetRemaining { caps.append(grantBudgetRemaining) }
             let enforceOutputCap = !caps.isEmpty
             let effectiveCap = caps.min() ?? UInt64.max
 
@@ -2016,12 +2027,18 @@ public final class Door {
                 leavesThisMac: leavesSummary,
                 fundingKind: fundingKind
             )
+            let effectivePerCallLimit: UInt64? = switch (appPerCallLimit, grantBudgetRemaining) {
+            case (let a?, let b?): min(a, b)
+            case (let a?, nil): a
+            case (nil, let b?): b
+            case (nil, nil): nil
+            }
             let decision = await parts.spendLedger.authorize(
                 quote,
                 policy: spendPolicy,
                 appDailyLimitMicroUSD: appDailyLimit,
                 appMonthlyLimitMicroUSD: appMonthlyLimit,
-                appPerCallLimitMicroUSD: appPerCallLimit)
+                appPerCallLimitMicroUSD: effectivePerCallLimit)
             spendSnapshot = await parts.spendLedger.snapshot()
             switch decision {
             case .approved(let id):
@@ -2449,6 +2466,9 @@ public final class Door {
                         }
                     }
                 }
+                if let charged = requests.first(where: { $0.id == ready.listed })?.chargedMicroUSD, charged > 0 {
+                    permissionCenter.recordInferenceSpend(for: ready.app, microUSD: charged)
+                }
             }
             parts.onRailOutcome(ready.way.route, true, nil)
             return .sent(ready.listed, .success(response))
@@ -2469,6 +2489,9 @@ public final class Door {
                     finalStatus = .failed
                 }
                 spendSnapshot = await parts.spendLedger.snapshot()
+                if finalStatus == .ambiguous && ready.estimatedMaxMicroUSD > 0 {
+                    permissionCenter.recordInferenceSpend(for: ready.app, microUSD: ready.estimatedMaxMicroUSD)
+                }
                 note(ready.listed) { entry in
                     entry.spendStatus = finalStatus
                     if finalStatus == .ambiguous {

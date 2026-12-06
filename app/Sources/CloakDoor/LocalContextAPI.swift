@@ -11,6 +11,7 @@ public struct LocalContextSnapshot: Sendable {
     public let memory: LocalMemoryStore.Contents
     public let scopedProject: ProjectProfile?
     public let ragIndex: LocalFolderRAGIndex
+    public let inboxStore: PrivateInboxStore
 
     public init(
         approvedFolders: [String] = [],
@@ -19,7 +20,8 @@ public struct LocalContextSnapshot: Sendable {
         memoryEnabled: Bool = false,
         memory: LocalMemoryStore.Contents = .init(),
         scopedProject: ProjectProfile? = nil,
-        ragIndex: LocalFolderRAGIndex = .shared
+        ragIndex: LocalFolderRAGIndex = .shared,
+        inboxStore: PrivateInboxStore = .shared
     ) {
         self.approvedFolders = approvedFolders.map(LocalFolderRAGIndex.canonicalPath).filter { !$0.isEmpty }
         self.profile = profile
@@ -28,6 +30,7 @@ public struct LocalContextSnapshot: Sendable {
         self.memory = memory
         self.scopedProject = scopedProject
         self.ragIndex = ragIndex
+        self.inboxStore = inboxStore
     }
 
     public static let empty = LocalContextSnapshot()
@@ -100,6 +103,15 @@ enum LocalContextAPI {
                 snapshot: snapshot
             )
 
+        case ("POST", "/v1/context/drafts"):
+            return await writeDraftResponse(
+                body: body,
+                headerPurpose: headerPurpose,
+                app: app,
+                permissionCenter: permissionCenter,
+                snapshot: snapshot
+            )
+
         case ("POST", "/v1/context/mcp"):
             return await mcpResponse(
                 body: body,
@@ -140,6 +152,7 @@ enum LocalContextAPI {
              (_, "/v1/context/memory"),
              (_, "/v1/context/projects"),
              (_, "/v1/context/search"),
+             (_, "/v1/context/drafts"),
              (_, "/v1/context/mcp"):
             return errorJSON(status: 405, code: "method_not_allowed", message: "Method not allowed.")
 
@@ -147,7 +160,7 @@ enum LocalContextAPI {
             return errorJSON(
                 status: 404,
                 code: "not_found",
-                message: "Cloak Context API serves /v1/context/capabilities, /v1/context/profile, /v1/context/memory, /v1/context/projects, /v1/context/search, and /v1/context/mcp."
+                message: "Cloak Context API serves /v1/context/capabilities, /v1/context/profile, /v1/context/memory, /v1/context/projects, /v1/context/search, /v1/context/drafts, and /v1/context/mcp."
             )
         }
     }
@@ -161,15 +174,22 @@ enum LocalContextAPI {
     ) -> HTTPResponse {
         let active = permissionCenter.activeGrants(for: app.id)
         let grantPayloads: [[String: Any]] = active.map { grant in
-            [
+            var dict: [String: Any] = [
                 "id": grant.id.uuidString,
                 "scopes": grant.scopes.map(\.rawValue).sorted(),
                 "allowed_profile_categories": AIProfileCategory.allCases.filter { grant.allowedProfileCategories.contains($0) }.map(\.rawValue),
                 "duration": grant.duration.rawValue,
                 "expiry": grant.expirySummary(),
             ]
+            if let out = grant.allowedOutputFolder {
+                dict["allowed_output_folder_name"] = URL(filePath: out).lastPathComponent
+            }
+            if let remaining = grant.remainingInferenceBudgetMicroUSD {
+                dict["remaining_inference_budget_micro_usd"] = remaining
+            }
+            return dict
         }
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "app_id": app.id.uuidString,
             "app_name": app.name,
             "endpoints": [
@@ -178,12 +198,16 @@ enum LocalContextAPI {
                 "memory": "/v1/context/memory",
                 "projects": "/v1/context/projects",
                 "search": "/v1/context/search",
+                "drafts": "/v1/context/drafts",
                 "mcp": "/v1/context/mcp",
             ],
             "active_grants": grantPayloads,
             "hard_blocked_scopes": AgentPermissionScope.hardBlockedScopes.map(\.rawValue),
             "approved_folder_names": snapshot.approvedFolders.map { URL(filePath: $0).lastPathComponent },
         ]
+        if let budgetRemaining = permissionCenter.activeInferenceBudgetRemainingMicroUSD(for: app.id) {
+            payload["remaining_inference_budget_micro_usd"] = budgetRemaining
+        }
         return okJSON(payload)
     }
 
@@ -508,6 +532,182 @@ enum LocalContextAPI {
         }
     }
 
+    private static func writeDraftData(
+        title: String,
+        content: String,
+        folderName: String?,
+        purpose: String?,
+        endpoint: String,
+        app: AgentApp,
+        permissionCenter: PermissionCenter,
+        snapshot: LocalContextSnapshot
+    ) async -> Result<[String: Any], APIError> {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty, cleanTitle.count <= 120 else {
+            return .failure(APIError(status: 400, code: "invalid_title", message: "Provide a draft title of 1–120 characters."))
+        }
+        guard !cleanContent.isEmpty, cleanContent.count <= 40_000 else {
+            return .failure(APIError(status: 400, code: "invalid_content", message: "Provide draft content of 1–40,000 characters."))
+        }
+        let secretHits = PrivacyShield.detectSecrets(in: cleanContent)
+        if !secretHits.isEmpty {
+            let kinds = Array(Set(secretHits.map(\.kind))).sorted().joined(separator: ", ")
+            return .failure(APIError(
+                status: 400,
+                code: "secret_detected",
+                message: "Refused to write draft containing credentials (\(kinds)). Remove secrets first."
+            ))
+        }
+
+        let requestedFolder = folderName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wantsFolder = (requestedFolder?.isEmpty == false)
+        if let requestedFolder, wantsFolder {
+            if requestedFolder.contains("/") || requestedFolder.contains("\\") || requestedFolder.contains("..") {
+                return .failure(APIError(status: 403, code: "folder_not_approved", message: "Specify a single approved Library folder name without path separators."))
+            }
+        }
+        let resolvedRequestedPath: String? = wantsFolder
+            ? snapshot.approvedFolders.first {
+                URL(filePath: $0).lastPathComponent.compare(requestedFolder!, options: .caseInsensitive) == .orderedSame
+            }
+            : nil
+        if wantsFolder && resolvedRequestedPath == nil {
+            return .failure(APIError(status: 403, code: "folder_not_approved", message: "That output folder is not approved in Cloak Library."))
+        }
+
+        let destinationLabel = resolvedRequestedPath.map { URL(filePath: $0).lastPathComponent } ?? "Private Inbox"
+        let check = await permissionCenter.authorize(
+            appID: app.id,
+            appName: app.name,
+            scope: .writeDrafts,
+            endpoint: endpoint,
+            purpose: purpose ?? "Save draft \"\(cleanTitle)\" to \(destinationLabel)",
+            outputDestinationLabel: destinationLabel,
+            allowedOutputFolder: resolvedRequestedPath
+        )
+        switch check {
+        case .denied(let code, let message):
+            return .failure(APIError(status: 403, code: code, message: message))
+        case .allowed(let grant):
+            // Decide final destination strictly within grant boundaries (zero overwrites).
+            let targetFolderPath: String?
+            if let grantFolder = grant.allowedOutputFolder {
+                if let resolvedRequestedPath, resolvedRequestedPath != grantFolder {
+                    return .failure(APIError(
+                        status: 403,
+                        code: "folder_not_approved",
+                        message: "This grant only allows writing drafts to \(URL(filePath: grantFolder).lastPathComponent)."
+                    ))
+                }
+                guard snapshot.approvedFolders.contains(grantFolder) else {
+                    return .failure(APIError(status: 403, code: "folder_not_approved", message: "Granted output folder is no longer approved in Cloak."))
+                }
+                targetFolderPath = grantFolder
+            } else if resolvedRequestedPath != nil {
+                // Grant without an explicit allowedOutputFolder restricts writes to Private Inbox unless matching folder was requested & approved on prompt.
+                return .failure(APIError(
+                    status: 403,
+                    code: "folder_not_approved",
+                    message: "This grant only permits saving drafts to Private Inbox. Grant a specific approved output folder in Cloak Permissions to write into Library folders."
+                ))
+            } else {
+                targetFolderPath = nil
+            }
+
+            do {
+                if let folderPath = targetFolderPath {
+                    let tempItem = PrivateInboxItem(
+                        title: cleanTitle,
+                        body: cleanContent,
+                        source: .note,
+                        sourceName: "Agent: \(app.name)"
+                    )
+                    let savedURL = try snapshot.inboxStore.saveToApprovedLibraryFolder(
+                        item: tempItem,
+                        folderPath: folderPath,
+                        approvedFolders: snapshot.approvedFolders
+                    )
+                    let rag = snapshot.ragIndex
+                    Task.detached(priority: .utility) {
+                        _ = rag.indexReport(folders: [folderPath])
+                    }
+                    let folderNameOut = URL(filePath: folderPath).lastPathComponent
+                    permissionCenter.appendOutcomeAudit(
+                        appID: app.id,
+                        appName: app.name,
+                        endpoint: endpoint,
+                        scope: .writeDrafts,
+                        purpose: purpose,
+                        detail: "Saved new draft \(savedURL.lastPathComponent) to \(folderNameOut) (\(cleanContent.count) chars)."
+                    )
+                    return .success([
+                        "destination": "approved_folder",
+                        "folder_name": folderNameOut,
+                        "file_name": savedURL.lastPathComponent,
+                        "title": cleanTitle,
+                        "characters": cleanContent.count,
+                    ])
+                } else {
+                    let saved = try snapshot.inboxStore.capture(
+                        title: cleanTitle,
+                        body: cleanContent,
+                        source: .note,
+                        sourceName: "Agent: \(app.name)"
+                    )
+                    permissionCenter.appendOutcomeAudit(
+                        appID: app.id,
+                        appName: app.name,
+                        endpoint: endpoint,
+                        scope: .writeDrafts,
+                        purpose: purpose,
+                        detail: "Saved draft \"\(saved.title)\" to Private Inbox (\(cleanContent.count) chars)."
+                    )
+                    return .success([
+                        "destination": "private_inbox",
+                        "item_id": saved.id.uuidString,
+                        "title": saved.title,
+                        "characters": cleanContent.count,
+                    ])
+                }
+            } catch {
+                return .failure(APIError(status: 500, code: "write_failed", message: error.localizedDescription))
+            }
+        }
+    }
+
+    private static func writeDraftResponse(
+        body: [UInt8],
+        headerPurpose: String?,
+        app: AgentApp,
+        permissionCenter: PermissionCenter,
+        snapshot: LocalContextSnapshot
+    ) async -> HTTPResponse {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(body)) as? [String: Any],
+              let title = obj["title"] as? String,
+              let content = obj["content"] as? String
+        else {
+            return errorJSON(status: 400, code: "invalid_request", message: "Send JSON containing \"title\" and \"content\" strings.")
+        }
+        let folderName = obj["folder_name"] as? String
+        let purpose = (obj["purpose"] as? String) ?? headerPurpose
+        switch await writeDraftData(
+            title: title,
+            content: content,
+            folderName: folderName,
+            purpose: purpose,
+            endpoint: "/v1/context/drafts",
+            app: app,
+            permissionCenter: permissionCenter,
+            snapshot: snapshot
+        ) {
+        case .success(let payload):
+            return okJSON(payload)
+        case .failure(let err):
+            return errorJSON(status: err.status, code: err.code, message: err.message)
+        }
+    }
+
     // MARK: - Streamable HTTP MCP JSON-RPC 2.0 Endpoint
 
     private static func mcpResponse(
@@ -597,6 +797,20 @@ enum LocalContextAPI {
                     permissionCenter: permissionCenter,
                     snapshot: snapshot
                 )
+            case "cloak_write_draft":
+                let title = (args["title"] as? String) ?? ""
+                let content = (args["content"] as? String) ?? ""
+                let folderName = args["folder_name"] as? String
+                outcome = await writeDraftData(
+                    title: title,
+                    content: content,
+                    folderName: folderName,
+                    purpose: purpose,
+                    endpoint: endpoint,
+                    app: app,
+                    permissionCenter: permissionCenter,
+                    snapshot: snapshot
+                )
             default:
                 return mcpError(id: id, code: -32601, message: "Unknown Cloak Context tool: \(toolName)")
             }
@@ -666,6 +880,20 @@ enum LocalContextAPI {
             "inputSchema": [
                 "type": "object",
                 "properties": [
+                    "purpose": ["type": "string", "description": "Short plain-English reason shown to the user if Cloak asks for permission."],
+                ],
+            ],
+        ],
+        [
+            "name": "cloak_write_draft",
+            "description": "Save a new Markdown draft to Cloak Private Inbox (default) or a specifically granted approved Library folder without overwriting existing files.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["title", "content"],
+                "properties": [
+                    "title": ["type": "string", "description": "Short title for the draft (1–120 characters)."],
+                    "content": ["type": "string", "description": "Markdown body text (credentials are rejected automatically)."],
+                    "folder_name": ["type": "string", "description": "Optional approved Library folder name matching a folder-scoped write grant; omit to save safely in Private Inbox."],
                     "purpose": ["type": "string", "description": "Short plain-English reason shown to the user if Cloak asks for permission."],
                 ],
             ],

@@ -32,7 +32,10 @@ struct PermissionsView: View {
             await door.load()
         }
         .sheet(isPresented: $showingGrantSheet) {
-            GrantPermissionSheet(door: door)
+            GrantPermissionSheet(
+                door: door,
+                approvedFolders: settings.localContextOptions.approvedFolders
+            )
         }
     }
 
@@ -223,6 +226,25 @@ struct PermissionsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+
+            if grant.scopes.contains(.writeDrafts) {
+                let target = grant.allowedOutputFolder.map { URL(filePath: $0).lastPathComponent } ?? "Private Inbox"
+                Text("Draft output: \(target) (new files only)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let cap = grant.inferenceBudgetMicroUSD, let remaining = grant.remainingInferenceBudgetMicroUSD {
+                HStack(spacing: 6) {
+                    StatusPill(
+                        remaining > 0
+                            ? "Budget: \(ArcUSDC(microUnits: remaining).formattedUSD) of \(ArcUSDC(microUnits: cap).formattedUSD) left"
+                            : "Inference budget reached",
+                        remaining > 0 ? .ready : .blocked,
+                        symbol: "creditcard"
+                    )
+                }
+            }
         }
         .padding(10)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
@@ -309,11 +331,14 @@ struct PermissionsView: View {
 
 private struct GrantPermissionSheet: View {
     let door: Door
+    let approvedFolders: [String]
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedAppID: UUID?
     @State private var selectedScopes: Set<AgentPermissionScope> = [.readLibraryFiles, .readAIProfile]
     @State private var selectedCategories: Set<AIProfileCategory> = Set(AIProfileCategory.allCases)
+    @State private var selectedOutputFolder: String = ""
+    @State private var selectedInferenceBudgetMicroUSD: UInt64? = nil
     @State private var duration: PermissionDuration = .oneHour
     @State private var purpose = ""
 
@@ -375,6 +400,33 @@ private struct GrantPermissionSheet: View {
                         }
                     }
                 }
+                if selectedScopes.contains(.writeDrafts) {
+                    Section("Draft Output") {
+                        Picker("Write destination", selection: $selectedOutputFolder) {
+                            Text("Private Inbox (safe default)").tag("")
+                            ForEach(approvedFolders, id: \.self) { folder in
+                                Text("Folder: \(URL(filePath: folder).lastPathComponent)").tag(folder)
+                            }
+                        }
+                        Text("Agents can create new Markdown drafts only and can never overwrite existing files or write credentials.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Inference Spend Cap") {
+                    Picker("Temporary budget", selection: $selectedInferenceBudgetMicroUSD) {
+                        Text("Use Connected Apps limits").tag(UInt64?.none)
+                        Text("Up to $0.25").tag(UInt64?.some(250_000))
+                        Text("Up to $0.50").tag(UInt64?.some(500_000))
+                        Text("Up to $1.00").tag(UInt64?.some(1_000_000))
+                        Text("Up to $2.00").tag(UInt64?.some(2_000_000))
+                        Text("Up to $5.00").tag(UInt64?.some(5_000_000))
+                    }
+                    Text("Tightens cloud inference spending for this app while this grant is active.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
 
@@ -390,6 +442,8 @@ private struct GrantPermissionSheet: View {
                         appName: app.name,
                         scopes: selectedScopes,
                         allowedProfileCategories: selectedCategories,
+                        allowedOutputFolder: selectedOutputFolder.isEmpty ? nil : selectedOutputFolder,
+                        inferenceBudgetMicroUSD: selectedInferenceBudgetMicroUSD,
                         purpose: purpose,
                         duration: duration
                     )

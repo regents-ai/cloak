@@ -44,6 +44,9 @@ struct AgentsView: View {
         let registeredID: UUID?
     }
     @State private var wiredTools: [String: WiredTool] = [:]
+    @State private var wiredContextMCP: Set<String> = []
+    @State private var wiringMCPToolID: String?
+    @State private var lastMCPOutcome: AgentAutoWirer.ContextMCPWireOutcome?
     @State private var wiringToolID: String?
     @State private var testingToolID: String?
     @State private var toolTestResults: [String: Door.ConnectionCheck] = [:]
@@ -278,6 +281,8 @@ struct AgentsView: View {
             let isTesting = testingToolID == tool.id
             let testResult = toolTestResults[tool.id]
             let state = toolState(wired: isWired, busy: isBusy)
+            let isMCPWired = wiredContextMCP.contains(tool.id)
+            let isMCPBusy = wiringMCPToolID == tool.id
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: "terminal")
@@ -292,6 +297,9 @@ struct AgentsView: View {
                             InfoButton("About \(tool.name)", note: tool.path)
                         }
                         StatusPill(state.text, state.tone)
+                        if isWired && isMCPWired {
+                            StatusPill("Context MCP", .ready)
+                        }
                     }
                     Spacer(minLength: 8)
                     if isWired {
@@ -300,6 +308,14 @@ struct AgentsView: View {
                                 door.updateAppPolicy(id) { $0.pinnedToMenuBar.toggle() }
                             }
                         }
+                        Button(isMCPBusy ? "Updating…" : (isMCPWired ? "Remove MCP" : "Wire Context MCP")) {
+                            toggleContextMCP(for: tool, currentlyWired: isMCPWired)
+                        }
+                        .controlSize(.small)
+                        .disabled(isBusy || isTesting || isMCPBusy)
+                        .tip(isMCPWired
+                            ? "Removes Cloak’s Context API MCP entry and restores the prior config."
+                            : "Wires Cloak’s localhost Context API MCP server into \(tool.name) with a reversible backup.")
                         Button(isTesting ? "Testing…" : "Test") {
                             testWiredTool(tool)
                         }
@@ -355,6 +371,19 @@ struct AgentsView: View {
             }
             .padding(.vertical, 2)
         }
+        if let mcpOutcome = lastMCPOutcome {
+            HStack(spacing: 8) {
+                Text(mcpOutcome.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button("Permissions…") {
+                    AppDelegate.current?.showLocalWorkspace()
+                }
+                .controlSize(.mini)
+            }
+            .padding(.vertical, 2)
+        }
         if let wireError {
             Text(wireError)
                 .font(.caption)
@@ -365,10 +394,12 @@ struct AgentsView: View {
     private func refreshDetectedTools() async {
         let baseURL = door.baseURL
         let openAIBaseURL = door.address
+        let contextMCPURL = door.contextMCPURL
         let registeredApps = door.apps
-        let (tools, wired) = await Task.detached(priority: .utility) {
+        let (tools, wired, mcpWired) = await Task.detached(priority: .utility) {
             let found = LocalToolDetector.detectInstalled()
             var connections: [String: WiredTool] = [:]
+            var mcpSet: Set<String> = []
             for tool in found {
                 if AgentAutoWirer.isWired(toolID: tool.id, baseURL: baseURL, openAIBaseURL: openAIBaseURL) {
                     let registeredID = AgentAutoWirer.wiredAPIKey(toolID: tool.id).flatMap { key in
@@ -376,11 +407,15 @@ struct AgentsView: View {
                     }
                     connections[tool.id] = WiredTool(registeredID: registeredID)
                 }
+                if AgentAutoWirer.isContextMCPWired(toolID: tool.id, contextMCPURL: contextMCPURL) {
+                    mcpSet.insert(tool.id)
+                }
             }
-            return (found, connections)
+            return (found, connections, mcpSet)
         }.value
         detectedTools = tools
         wiredTools = wired
+        wiredContextMCP = mcpWired
     }
 
     private func connectTool(_ tool: DetectedCodingTool) {
@@ -422,12 +457,48 @@ struct AgentsView: View {
                     door.remove(existing.id)
                 }
                 wiredTools[tool.id] = nil
+                wiredContextMCP.remove(tool.id)
                 toolTestResults.removeValue(forKey: tool.id)
                 if lastWireOutcome?.toolID == tool.id {
                     lastWireOutcome = nil
                 }
+                if lastMCPOutcome?.toolID == tool.id {
+                    lastMCPOutcome = nil
+                }
             } catch {
                 wireError = "Couldn't restore \(tool.name) config: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func toggleContextMCP(for tool: DetectedCodingTool, currentlyWired: Bool) {
+        wiringMCPToolID = tool.id
+        wireError = nil
+        Task { @MainActor in
+            defer { wiringMCPToolID = nil }
+            do {
+                if currentlyWired {
+                    _ = try AgentAutoWirer.unwireContextMCP(toolID: tool.id)
+                    wiredContextMCP.remove(tool.id)
+                    if lastMCPOutcome?.toolID == tool.id {
+                        lastMCPOutcome = nil
+                    }
+                } else {
+                    guard let apiKey = AgentAutoWirer.wiredAPIKey(toolID: tool.id) else {
+                        wireError = "Reconnect \(tool.name) first so Cloak can wire its API key for Context MCP."
+                        return
+                    }
+                    let outcome = try AgentAutoWirer.wireContextMCP(
+                        toolID: tool.id,
+                        toolName: tool.name,
+                        contextMCPURL: door.contextMCPURL,
+                        apiKey: apiKey
+                    )
+                    wiredContextMCP.insert(tool.id)
+                    lastMCPOutcome = outcome
+                }
+            } catch {
+                wireError = "Couldn't update Context MCP for \(tool.name): \(error.localizedDescription)"
             }
         }
     }

@@ -353,7 +353,7 @@ struct ContextAPIPermissionsAndFMTests {
         let mcpListJSON = try #require(try JSONSerialization.jsonObject(with: mcpList.data) as? [String: Any])
         let tools = try #require((mcpListJSON["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let toolNames = Set(tools.compactMap { $0["name"] as? String })
-        #expect(toolNames == ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects"])
+        #expect(toolNames == ["cloak_get_profile", "cloak_search_library", "cloak_get_memory", "cloak_get_projects", "cloak_write_draft"])
 
         // Authorized MCP tool call: `cloak_search_library` succeeds.
         let mcpCallOKBody = try JSONSerialization.data(withJSONObject: [
