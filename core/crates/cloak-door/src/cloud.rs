@@ -1291,6 +1291,11 @@ enum VenicePayer {
     },
 }
 
+/// Makes the NEAR helper's client for one request. The Windows app answers it only once the
+/// helper matches its pin, as the Mac checks the helper before each start (`Near.swift`).
+pub type NearClientSource =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<NearSidecarClient, DoorFailure>> + Send + Sync>;
+
 /// Live composite `UpstreamAdapter` routing every `DoorRoute` to its real local or cloud
 /// transport while honoring live firewall toggles (`near_tor`, `near_require_signature`, `token_tor`)
 /// and reading keys strictly from `EncryptedCredentialStore`.
@@ -1298,7 +1303,7 @@ pub struct CompositeUpstreamAdapter {
     local: Arc<LoopbackUpstreamAdapter>,
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     settings: Arc<Mutex<CloudRouteSettings>>,
-    near_sidecar_override: Option<PathBuf>,
+    near_client: Option<NearClientSource>,
     sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
@@ -1315,7 +1320,7 @@ impl CompositeUpstreamAdapter {
             local,
             credentials,
             settings,
-            near_sidecar_override: None,
+            near_client: None,
             sender_client: Mutex::new(None),
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
@@ -1323,8 +1328,8 @@ impl CompositeUpstreamAdapter {
         }
     }
 
-    pub fn with_near_sidecar_override(mut self, path: Option<PathBuf>) -> Self {
-        self.near_sidecar_override = path;
+    pub fn with_near_client(mut self, source: NearClientSource) -> Self {
+        self.near_client = Some(source);
         self
     }
 
@@ -1382,9 +1387,9 @@ impl CompositeUpstreamAdapter {
             .unwrap_or_default()
     }
 
-    fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
-        match &self.near_sidecar_override {
-            Some(path) => Ok(NearSidecarClient::new(path)),
+    async fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
+        match &self.near_client {
+            Some(source) => source().await,
             None => NearSidecarClient::discover(),
         }
     }
@@ -1481,7 +1486,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Local => self.local.list_models(route).await,
                 DoorRoute::Near => {
                     let s = self.current_settings();
-                    let client = self.build_near_client()?;
+                    let client = self.build_near_client().await?;
                     client.models(s.near_tor, s.near_require_pq).await
                 }
                 DoorRoute::Venice => {
@@ -1536,7 +1541,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         .and_then(|v| v.get("model")?.as_str().map(str::to_string))
                         .filter(|m| !m.trim().is_empty() && m != "cloak-local")
                         .unwrap_or_else(|| DEFAULT_NEAR_MODEL.to_string());
-                    let client = self.build_near_client()?;
+                    let client = self.build_near_client().await?;
                     let result = client
                         .ask(
                             &model,

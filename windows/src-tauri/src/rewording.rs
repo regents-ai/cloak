@@ -15,13 +15,15 @@ use cloak_core::{
     verify_rewording_model,
 };
 use cloak_door::rewrite;
-use cloak_door::{ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop};
+use cloak_door::{
+    ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, locate_llama_server,
+};
 use tauri::{AppHandle, State};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
 use crate::contract::{RewordOutcomeDto, RewordingModelDto, RewordingModelState};
-use crate::{AppError, CloakRuntime, logged, run_download, session_log, stop_pressed};
+use crate::{AppError, CloakRuntime, logged, pins, run_download, session_log, stop_pressed};
 
 /// Memory kept for Windows beyond all of Cloak's (the Mac's `Checks.keptForMacOS`).
 const KEPT_FOR_WINDOWS_GIB: u64 = 4;
@@ -141,7 +143,12 @@ impl CloakRuntime {
             .ok()?
             .inspect_err(|e| cannot_start(e))
             .ok()?;
+        let worker = pins::checked(pins::WORKER, locate_llama_server())
+            .await
+            .inspect_err(|e| cannot_start(e))
+            .ok()?;
         let mut cfg = ManagedLlamaConfig::new(&pin.name, &pin.label, weights);
+        cfg.binary_override = Some(worker);
         cfg.ctx_size = pin.context_tokens;
         cfg.startup_timeout = startup;
         cfg.sleep_idle = self.door_state.config().free_memory.after();

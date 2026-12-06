@@ -183,6 +183,7 @@ pub fn stop_drops_check(code: &str) -> bool {
         "attestation_failed"
             | "near_unreachable"
             | "near_sidecar_missing"
+            | "near_sidecar_changed"
             | "near_sidecar_spawn_failed"
             | "near_sidecar_io"
             | "near_sidecar_empty"
@@ -199,6 +200,7 @@ fn stop_reason(code: &str) -> &'static str {
         "near_unreachable" | "tor_down" => "Cloak couldn't reach NEAR to check its hardware.",
         "near_timed_out" => "NEAR didn't answer the hardware check in time.",
         "near_sidecar_missing" => "The part of Cloak that checks NEAR is missing. Reinstall Cloak.",
+        "near_sidecar_changed" => "The part of Cloak that checks NEAR has changed. Reinstall Cloak.",
         "near_sidecar_spawn_failed"
         | "near_sidecar_io"
         | "near_sidecar_empty"

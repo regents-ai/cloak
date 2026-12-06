@@ -53,6 +53,8 @@ if ($LASTEXITCODE -ne 0) { throw "Installed-app click verification failed ($LAST
     installer = $setup.Name
     installerSha256 = (Get-FileHash -LiteralPath $setup.FullName).Hash.ToLowerInvariant()
     installedExecutable = $exe.FullName
+    registration = $registration[0].PSPath
+    uninstall = $registration[0].UninstallString
     kernelSha256 = $installedKernel.ToLowerInvariant()
     initrdSha256 = $installedInitrd.ToLowerInvariant()
     windows = (Get-CimInstance Win32_OperatingSystem).Caption

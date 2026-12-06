@@ -8,6 +8,18 @@ $proof = New-Item -ItemType Directory -Force -Path $ProofDirectory
 $binaries = Join-Path (Split-Path -Parent $InstalledExecutable) 'binaries'
 $cloak = Join-Path $binaries 'cloak.exe'
 
+# The installer put this folder on the account's PATH, once, so a new terminal runs `cloak`
+# by name. This job's own PATH is from before the install; a new terminal gets the PC's
+# Path, then the account's.
+$accountPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+$onPath = @($accountPath -split ';' | Where-Object { $_ -ieq $binaries })
+if ($onPath.Count -ne 1) {
+    throw "Expected $binaries once on the account's PATH, found it $($onPath.Count) times: $accountPath"
+}
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $accountPath
+$byName = (Get-Command cloak -CommandType Application | Select-Object -First 1).Source
+if ($byName -ine $cloak) { throw "cloak runs $byName, not $cloak." }
+
 # The installer carries every helper, and the Tor it carries runs on this PC.
 $helpers = [ordered]@{}
 foreach ($name in 'tor.exe', 'cloak-sender.exe', 'cloak-near.exe', 'cloak.exe') {
@@ -19,7 +31,7 @@ if ($LASTEXITCODE -ne 0) { throw "tor.exe --version exited with $LASTEXITCODE." 
 $torVersion = [string]$torLines[0]
 
 function Invoke-Cloak([string]$command) {
-    $text = [string]::Join("`n", @(& $cloak $command --json))
+    $text = [string]::Join("`n", @(& cloak $command --json))
     $exit = $LASTEXITCODE
     Set-Content -LiteralPath (Join-Path $proof "cloak-$command.json") -Value $text -Encoding UTF8
     [pscustomobject]@{ exit = $exit; text = $text; answer = ($text | ConvertFrom-Json) }
@@ -42,6 +54,14 @@ try {
     if (($running.exit -ne 0) -or ($running.answer.status.state -ne 'running')) {
         throw "Cloak did not stay Running: $($running.text)"
     }
+    # Every part is the file this build was made with (plan row 144).
+    $doctor = Invoke-Cloak 'doctor'
+    $parts = @($doctor.answer.findings)
+    $expected = 'PC', 'tor', 'kernel', 'initrd', 'near', 'sender', 'worker'
+    if (($doctor.exit -ne 0) -or ($parts | Where-Object { -not $_.passed }) -or
+        (Compare-Object @($parts | ForEach-Object name) $expected)) {
+        throw "cloak doctor did not pass every part: $($doctor.text)"
+    }
     $stopped = Invoke-Cloak 'stop'
     if (($stopped.exit -ne 0) -or ($stopped.answer.status.state -ne 'ready')) {
         throw "cloak stop did not reach Ready: $($stopped.text)"
@@ -49,6 +69,8 @@ try {
     [ordered]@{
         helpersSha256 = $helpers
         tor = $torVersion
+        cloakByName = $byName
+        parts = $parts
         running = $running.answer.status.detail
         stopped = $stopped.answer.status.detail
     } | ConvertTo-Json | Set-Content (Join-Path $proof 'installed-run.json')

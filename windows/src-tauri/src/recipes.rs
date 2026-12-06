@@ -1,6 +1,7 @@
 use super::{
     ActivityEntryDto, CloakConfig, CloakRuntime, DEFAULT_NEAR_MODEL, DoorRoute, NearSidecarClient,
     NearSignatureDto, PrivacyShield, RedactionMap, extract_assistant_text, note_failure, noted,
+    pins, session_log,
 };
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -215,9 +216,12 @@ pub async fn recipe_send(
         .map_err(noted("recipes", NO_HELPER))?
         .join("binaries")
         .join("cloak-near.exe");
-    if !helper.is_file() {
-        return Err(NO_HELPER.into());
-    }
+    let helper = pins::checked(pins::NEAR, Some(helper))
+        .await
+        .map_err(|(reason, detail)| {
+            session_log::note("recipes", detail);
+            reason.to_string()
+        })?;
     let tor = if cfg.firewall_snapshot.near_tor {
         Some(
             runtime

@@ -23,7 +23,7 @@ try {
     Copy-Item "$($setup.FullName).sig" "$output/candidate.sig"
     $config = @{
         version = '0.0.1'
-        build = @{ beforeBundleCommand = 'node --version' }
+        build = @{ beforeBuildCommand = 'pnpm build' }
         bundle = @{ resources = @() }
         plugins = @{ updater = @{
             pubkey = (Get-Content "$key.pub" -Raw).Trim()

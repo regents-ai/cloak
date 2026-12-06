@@ -13,6 +13,7 @@ mod login_item;
 mod memory;
 mod near_traces;
 mod offline_data;
+mod pins;
 mod recipes;
 mod rewording;
 mod session_log;
@@ -46,7 +47,7 @@ use cloak_core::{
     BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy,
     ConnectedAppRecord, CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation,
     DEFAULT_DOOR_PORT, EncryptedCredentialStore,
-    HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError, PlatformKind,
+    HyperVGuestConfig, HyperVGuestSupervisor, LocalFolderRagIndex, LocalToolDetector, ModelError, PlatformKind,
     PrivacyShield,
     PrivacyShieldError, PrivacyShieldPolicy, RagWatcher, RedactionMap, RelayBridgeQuote,
     ScrubEngine, SecretStore, SpendLedger, SpendPolicyPatch as CoreSpendPatch, StreamingUnscrubber,
@@ -205,6 +206,21 @@ fn note_failure(part: &'static str, failure: &cloak_door::DoorFailure) {
     );
 }
 
+/// cloak-near once it matches its pin, as the Mac checks it before each start
+/// (`Near.swift`). A helper refused here stops as a missing or changed part.
+async fn near_client() -> Result<NearSidecarClient, cloak_door::DoorFailure> {
+    let (reason, detail) = match pins::checked(pins::NEAR, locate_near_sidecar()).await {
+        Ok(helper) => return Ok(NearSidecarClient::new(helper)),
+        Err(failure) => failure,
+    };
+    let code = match reason {
+        cloak_core::control::Reason::PartChanged => "near_sidecar_changed",
+        _ => "near_sidecar_missing",
+    };
+    let status = reqwest::StatusCode::SERVICE_UNAVAILABLE;
+    Err(cloak_door::DoorFailure::new(status, code, reason.to_string()).with_detail(detail))
+}
+
 /// Fixed words for the screen in place of a failure that has none for a person. The
 /// failure goes to this session's log.
 fn noted<E: std::fmt::Debug>(part: &'static str, words: &'static str) -> impl Fn(E) -> String {
@@ -355,6 +371,7 @@ impl CloakRuntime {
                 Arc::clone(&credentials),
                 Arc::clone(&cloud_settings),
             )
+            .with_near_client(Arc::new(|| Box::pin(near_client())))
             .with_tempo_deposit_path(Some(tempo_deposit_path)),
         );
 
@@ -559,9 +576,13 @@ impl CloakRuntime {
             return Ok(Arc::clone(existing));
         }
 
-        let sidecar_path = locate_sender_sidecar().ok_or_else(|| {
-            AppError::Runtime(cloak_core::control::Reason::PartMissing.to_string())
-        })?;
+        // As the Mac checks it before each launch (`DirectSender.swift`).
+        let sidecar_path = pins::checked(pins::SENDER, locate_sender_sidecar())
+            .await
+            .map_err(|(reason, detail)| {
+                session_log::note("payment", detail);
+                AppError::Runtime(reason.to_string())
+            })?;
         let data_dir = self.data_dir.clone();
 
         let spawned = tokio::task::spawn_blocking(move || {
@@ -1903,7 +1924,8 @@ impl CloakRuntime {
                     .to_string(),
             ));
         }
-        self.tor_manager.start().map_err(|e| {
+        let check = |binary: &Path| pins::check(pins::PINS, pins::TOR, Some(binary));
+        self.tor_manager.start(check).map_err(|e| {
             session_log::note("tor", format!("the detail: {e:?}"));
             AppError::Runtime(e.to_string())
         })?;
@@ -1924,7 +1946,11 @@ impl CloakRuntime {
             ));
         }
 
-        let vm = self.hyperv_supervisor.start().map_err(|e| {
+        let check = |guest: &HyperVGuestConfig| {
+            pins::check(pins::PINS, pins::KERNEL, Some(&guest.kernel_path))?;
+            pins::check(pins::PINS, pins::INITRD, Some(&guest.initrd_path))
+        };
+        let vm = self.hyperv_supervisor.start(check).map_err(|e| {
             session_log::note("vm", format!("the detail: {e:?}"));
             AppError::Runtime(e.to_string())
         })?;
@@ -3626,7 +3652,7 @@ async fn answer_chat_turn(
                 g.push(citations_chip(cites.len()));
             }
 
-            match (near_key, NearSidecarClient::discover()) {
+            match (near_key, near_client().await) {
                 (Some(key), Ok(client)) => {
                     let client = client.with_tor_socks_override(managed_tor_socks);
                     let asked = unless_stopped(&stopped, async {
@@ -4927,7 +4953,7 @@ async fn verify_near_tee(
         });
     }
 
-    let client = match NearSidecarClient::discover() {
+    let client = match near_client().await {
         Ok(c) => c.with_tor_socks_override(runtime.tor_manager.socks_addr()),
         Err(err) => {
             note_failure("near", &err);
@@ -5094,7 +5120,8 @@ async fn list_provider_models(
             ));
         }
         DoorRoute::Near => {
-            NearSidecarClient::discover()
+            near_client()
+                .await
                 .map_err(|err| {
                     note_failure("near", &err);
                     AppError::Runtime(err.message)
@@ -5664,7 +5691,15 @@ async fn start_managed_llama(
         })
         .and_then(|adapter| adapter)
         .map_err(logged("model", AppError::Model))?;
+    // The worker runs only as the file checked here, as the Mac places it (`placeWorker`).
+    let worker = pins::checked(pins::WORKER, locate_llama_server())
+        .await
+        .map_err(|(reason, detail)| {
+            session_log::note("model", detail);
+            AppError::Model(reason.to_string())
+        })?;
     let mut cfg = ManagedLlamaConfig::new(&spec.id, &spec.display_name, weights_path);
+    cfg.binary_override = Some(worker);
     cfg.mmproj_path = inspected.mmproj_path;
     cfg.lora_path = lora_path;
     cfg.ctx_size = spec.context_tokens.clamp(4_096, 32_768);
@@ -8043,10 +8078,16 @@ mod tests {
             Err(AppError::SecurityProfileBlocked(_))
         ));
 
-        // Even under PrivateCloud, starting Hyper-V VM fails closed when preflight is unready / non-Windows.
+        // Even under PrivateCloud, a Sealed VM whose kernel isn't there is refused before
+        // anything starts, and the stop that names why has no start again.
         rt.door_state.update_config(|cfg| {
             cfg.set_security_profile(cloak_core::SecurityProfile::PrivateCloud);
         });
         assert!(rt.start_zkapi_vm_internal().is_err());
+        let vm = rt.hyperv_supervisor.status();
+        assert_eq!(vm.vm_id, None);
+        assert_eq!(vm.stop_reason, Some(cloak_core::control::Reason::PartMissing));
+        let vm_stop = rt.phase3_runtime_status().vm_stop.expect("the refusal names why");
+        assert!(!vm_stop.start_again);
     }
 }
