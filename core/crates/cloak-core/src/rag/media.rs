@@ -1,4 +1,4 @@
-use super::{Dir, is_excluded_dir_name, open_approved_folder};
+use super::{Dir, RagError, is_excluded_dir_name, open_approved_folder};
 use cap_primitives::fs::open_dir_nofollow;
 use cap_std::fs::OpenOptions;
 use sha2::{Digest, Sha256};
@@ -11,7 +11,7 @@ pub struct MediaCollection {
     root: Dir,
 }
 impl MediaCollection {
-    pub fn open(root: &Path) -> io::Result<Self> {
+    pub fn open(root: &Path) -> Result<Self, RagError> {
         Ok(Self {
             root: open_approved_folder(root)?,
         })

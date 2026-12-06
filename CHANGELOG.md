@@ -12,6 +12,7 @@ All notable changes to Cloak are documented in this file.
 - On Windows, each zkAPI chat now keeps its own Tor path from one message to the next, as on the Mac.
 - On Windows, every Venice chat and every Venice request from a connected app now tells Venice to add no instructions of its own and to search nothing, as on the Mac.
 - Messages in Cloak for Windows now say what happened and what to press, in plain words, without technical terms.
+- On Windows, when a folder you approved for the Library has been moved or swapped for a link, Cloak again says the approved folder changed and asks you to select it again, instead of a general message about reading a file.
 - On Windows, Private Cloud's Venice card now has **Pay with**: your Base USDC wallet, as on the Mac, or a Venice API key. Each chat keeps the one it started with.
 - On Windows, Private Cloud now shows how much memory Cloak is using, with its window, Tor, the built-in model and the Sealed VM counted in, and updates it every few seconds.
 - On Windows, when the built-in model can't start because its files are missing or were changed, Cloak says so and offers **Download Model**, or **Repair Model** and **Show in File Explorer**, in Local Models, Chat and the tray. A question you sent stays with **Ask Again**.

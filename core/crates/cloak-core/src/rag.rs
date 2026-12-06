@@ -95,6 +95,10 @@ pub enum RagError {
     InvalidFolder(String),
     #[error("That folder isn't in the Library anymore.")]
     FolderNotFound(String),
+    /// The path Cloak was given no longer leads to the folder itself: a part
+    /// of it is now a link or is gone.
+    #[error("The approved folder changed. Select the folder again.")]
+    FolderChanged,
     #[error("Cloak couldn't watch that folder for changes. Try again.")]
     Watch(String),
 }
@@ -1014,8 +1018,8 @@ fn document_citation(path: &str, start: usize, end: usize) -> String {
 
 /// A registered folder stores its canonical path. Open each component relative to the
 /// previous handle so replacing an ancestor with a link cannot redirect the read.
-pub(crate) fn open_approved_folder(path: &Path) -> std::io::Result<Dir> {
-    let invalid = || std::io::Error::other("The approved folder changed. Select the folder again.");
+pub(crate) fn open_approved_folder(path: &Path) -> Result<Dir, RagError> {
+    let invalid = || RagError::FolderChanged;
     let root = path
         .ancestors()
         .last()
