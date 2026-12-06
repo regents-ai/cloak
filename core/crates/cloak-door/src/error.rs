@@ -10,6 +10,9 @@ pub struct DoorFailure {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// What went wrong underneath, for this session's log alone; never sent
+    /// to an app or shown, and never a key or a message's text.
+    pub detail: String,
 }
 
 impl DoorFailure {
@@ -18,11 +21,23 @@ impl DoorFailure {
             status,
             code,
             message: message.into(),
+            detail: String::new(),
         }
+    }
+
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
     }
 
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_request_error", message)
+    }
+
+    /// A request Cloak could not read or write out before sending it.
+    pub fn unreadable_request(detail: impl Into<String>) -> Self {
+        Self::invalid("Cloak couldn't read this request, so nothing was sent. Try again.")
+            .with_detail(detail)
     }
 
     pub fn unauthorized() -> Self {
@@ -87,7 +102,7 @@ impl DoorFailure {
         Self::new(
             StatusCode::BAD_GATEWAY,
             "invalid_upstream_response",
-            "The provider's answer did not read.",
+            "Cloak couldn't read the provider's answer. Try again.",
         )
     }
 

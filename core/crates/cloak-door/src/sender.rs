@@ -39,6 +39,16 @@ pub const SENDER_FRAME_ANSWER: u8 = b'A';
 pub const SENDER_MAX_FRAME_BYTES: usize = 16 << 20;
 
 const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180);
+/// Said when the payment helper cannot start.
+const HELPER_START_WORDS: &str =
+    "Cloak's payment helper did not start. Restart Cloak, then try again.";
+/// Said when the payment helper takes no request, so nothing was sent.
+const HELPER_UNREACHABLE_WORDS: &str =
+    "Cloak's payment helper isn't answering, so nothing was sent. Restart Cloak, then try again.";
+/// Said when the payment helper stops once it has the request, which may
+/// already have moved money.
+const HELPER_STOPPED_WORDS: &str =
+    "Cloak's payment helper stopped before it answered. Check your balances before trying again.";
 
 /// Reads a single `[kind: u8][len: u32 BE][payload]` frame, rejecting lengths `> 16 MiB`.
 pub fn read_wire_frame<R: Read>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
@@ -97,39 +107,41 @@ where
             return Err(DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "sender_no_turn",
-                format!("Expected turn frame 'Y', received 0x{other:02x}."),
-            ));
+                HELPER_UNREACHABLE_WORDS,
+            )
+            .with_detail(format!("expected turn frame 'Y', received 0x{other:02x}")));
         }
         Ok(None) | Err(_) => {
             return Err(DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "sender_no_turn",
-                "cloak-sender closed before granting a turn.",
-            ));
+                HELPER_UNREACHABLE_WORDS,
+            )
+            .with_detail("cloak-sender closed before granting a turn"));
         }
     }
 
+    let stopped = |code: &'static str, detail: String| {
+        DoorFailure::new(StatusCode::BAD_GATEWAY, code, HELPER_STOPPED_WORDS).with_detail(detail)
+    };
     write_wire_frame(stream, SENDER_FRAME_REQUEST, request_payload).map_err(|e| {
-        DoorFailure::new(
-            StatusCode::BAD_GATEWAY,
+        stopped(
             "sender_io_error",
-            format!("Failed writing request to cloak-sender: {e}"),
+            format!("writing the request to cloak-sender: {e}"),
         )
     })?;
 
     loop {
         let Some((kind, payload)) = read_wire_frame(stream).map_err(|e| {
-            DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
+            stopped(
                 "sender_io_error",
-                format!("Failed reading frame from cloak-sender: {e}"),
+                format!("reading a frame from cloak-sender: {e}"),
             )
         })?
         else {
-            return Err(DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
+            return Err(stopped(
                 "sender_closed",
-                "cloak-sender closed before answering.",
+                "cloak-sender closed before answering".to_string(),
             ));
         };
 
@@ -139,23 +151,22 @@ where
                     DoorFailure::new(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "deposit_persist_failed",
-                        format!("Refused to continue before saving deposit state: {detail}"),
+                        "Cloak couldn't save the deposit on this PC, so it stopped before going on. Restart Cloak, then try again.",
                     )
+                    .with_detail(format!("saving the deposit state: {detail}"))
                 })?;
                 write_wire_frame(stream, SENDER_FRAME_KEPT, &[]).map_err(|e| {
-                    DoorFailure::new(
-                        StatusCode::BAD_GATEWAY,
+                    stopped(
                         "sender_io_error",
-                        format!("Failed acknowledging saved deposit state: {e}"),
+                        format!("acknowledging the saved deposit state: {e}"),
                     )
                 })?;
             }
             SENDER_FRAME_ANSWER => return Ok(payload),
             other => {
-                return Err(DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
+                return Err(stopped(
                     "sender_protocol_error",
-                    format!("cloak-sender sent unexpected frame 0x{other:02x}."),
+                    format!("cloak-sender sent unexpected frame 0x{other:02x}"),
                 ));
             }
         }
@@ -972,9 +983,11 @@ impl SenderSidecarClient {
     /// Rejects non-loopback addresses fail-closed.
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> {
         if !addr.ip().is_loopback() {
-            return Err(DoorFailure::invalid(
-                "Refusing non-loopback cloak-sender TCP endpoint.",
-            ));
+            return Err(
+                DoorFailure::invalid(HELPER_START_WORDS).with_detail(format!(
+                    "refused a cloak-sender address off this device: {addr}"
+                )),
+            );
         }
         Ok(Self {
             endpoint: SenderEndpoint::Tcp(addr),
@@ -993,8 +1006,9 @@ impl SenderSidecarClient {
             && !addr.ip().is_loopback()
         {
             return Err(DoorFailure::invalid(
-                "Refusing non-loopback Tor SOCKS5 address for cloak-sender.",
-            ));
+                "Cloak sends only through Tor on this PC. Restart Tor in Private Cloud, then try again.",
+            )
+            .with_detail(format!("refused a Tor address off this device: {addr}")));
         }
 
         #[cfg(windows)]
@@ -1013,23 +1027,26 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_spawn_failed",
-                    format!("Could not start cloak-sender: {e}"),
+                    HELPER_START_WORDS,
                 )
+                .with_detail(format!("starting cloak-sender: {e}"))
             })?;
             let job = ProcessJobObject::attach_pid(child.id()).ok();
             let stdin_keepalive = child.stdin.take().ok_or_else(|| {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "sender_io_error",
-                    "cloak-sender stdin pipe unavailable.",
+                    HELPER_START_WORDS,
                 )
+                .with_detail("no stdin pipe to cloak-sender")
             })?;
             let stdout = child.stdout.take().ok_or_else(|| {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "sender_io_error",
-                    "cloak-sender stdout pipe unavailable.",
+                    HELPER_START_WORDS,
                 )
+                .with_detail("no stdout pipe from cloak-sender")
             })?;
 
             let mut reader = BufReader::new(stdout);
@@ -1039,8 +1056,9 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_boot_failed",
-                    format!("Failed waiting for cloak-sender ready signal: {e}"),
+                    HELPER_START_WORDS,
                 )
+                .with_detail(format!("waiting for cloak-sender's ready line: {e}"))
             })?;
             let trimmed = line.trim();
             let addr_str = if n > 0 {
@@ -1053,14 +1071,17 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_boot_failed",
-                    "cloak-sender did not announce a valid loopback TCP port.",
+                    HELPER_START_WORDS,
                 )
+                .with_detail("cloak-sender announced no address to connect to")
             })?;
             if !addr.ip().is_loopback() {
                 let _ = child.kill();
-                return Err(DoorFailure::invalid(
-                    "cloak-sender announced a non-loopback address.",
-                ));
+                return Err(
+                    DoorFailure::invalid(HELPER_START_WORDS).with_detail(format!(
+                        "cloak-sender announced an address off this device: {addr}"
+                    )),
+                );
             }
 
             Ok(Self {
@@ -1081,8 +1102,11 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "sender_io_error",
-                    format!("Could not create owner-only sender socket directory: {e}"),
+                    HELPER_START_WORDS,
                 )
+                .with_detail(format!(
+                    "making the owner-only cloak-sender socket folder: {e}"
+                ))
             })?;
             let sock_path = run_dir.join(format!(
                 "sender-{}-{}.sock",
@@ -1100,23 +1124,26 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_spawn_failed",
-                    format!("Could not start cloak-sender: {e}"),
+                    HELPER_START_WORDS,
                 )
+                .with_detail(format!("starting cloak-sender: {e}"))
             })?;
             let job = ProcessJobObject::attach_pid(child.id()).ok();
             let stdin_keepalive = child.stdin.take().ok_or_else(|| {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "sender_io_error",
-                    "cloak-sender stdin pipe unavailable.",
+                    HELPER_START_WORDS,
                 )
+                .with_detail("no stdin pipe to cloak-sender")
             })?;
             let stdout = child.stdout.take().ok_or_else(|| {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "sender_io_error",
-                    "cloak-sender stdout pipe unavailable.",
+                    HELPER_START_WORDS,
                 )
+                .with_detail("no stdout pipe from cloak-sender")
             })?;
 
             let mut reader = BufReader::new(stdout);
@@ -1126,16 +1153,18 @@ impl SenderSidecarClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_boot_failed",
-                    format!("Failed waiting for cloak-sender ready signal: {e}"),
+                    HELPER_START_WORDS,
                 )
+                .with_detail(format!("waiting for cloak-sender's ready line: {e}"))
             })?;
             if n == 0 || !line.trim().starts_with("ready") {
                 let _ = child.kill();
                 return Err(DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "sender_boot_failed",
-                    "cloak-sender exited before announcing ready.",
-                ));
+                    HELPER_START_WORDS,
+                )
+                .with_detail("cloak-sender exited before its ready line"));
             }
 
             Ok(Self {
@@ -1155,8 +1184,9 @@ impl SenderSidecarClient {
         F: FnMut(&[u8]) -> Result<(), String> + Send + 'static,
     {
         let endpoint = self.endpoint.clone();
-        let req_bytes = serde_json::to_vec(&request)
-            .map_err(|_| DoorFailure::invalid("Failed to serialize cloak-sender request."))?;
+        let req_bytes = serde_json::to_vec(&request).map_err(|_| {
+            DoorFailure::unreadable_request("the cloak-sender request did not serialize")
+        })?;
 
         let raw_answer = tokio::task::spawn_blocking(move || match endpoint {
             SenderEndpoint::Tcp(addr) => {
@@ -1165,8 +1195,9 @@ impl SenderSidecarClient {
                         DoorFailure::new(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "sender_unreachable",
-                            format!("Could not connect to cloak-sender on {addr}: {e}"),
+                            HELPER_UNREACHABLE_WORDS,
                         )
+                        .with_detail(format!("connecting to cloak-sender on {addr}: {e}"))
                     })?;
                 let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
@@ -1179,8 +1210,9 @@ impl SenderSidecarClient {
                     DoorFailure::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "sender_unreachable",
-                        format!("Could not connect to cloak-sender socket: {e}"),
+                        HELPER_UNREACHABLE_WORDS,
                     )
+                    .with_detail(format!("connecting to the cloak-sender socket: {e}"))
                 })?;
                 let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
@@ -1192,8 +1224,9 @@ impl SenderSidecarClient {
             DoorFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "sender_task_failed",
-                "cloak-sender worker task failed.",
+                HELPER_STOPPED_WORDS,
             )
+            .with_detail("the cloak-sender exchange task ended without a result")
         })??;
 
         unwrap_sender_answer(&raw_answer)
@@ -1327,7 +1360,7 @@ impl SenderSidecarClient {
     {
         let normalized_key = normalize_b256_hex(private_key_hex)?;
         let body_str = std::str::from_utf8(openai_body)
-            .map_err(|_| DoorFailure::invalid("Chat request body must be valid UTF-8 JSON."))?;
+            .map_err(|_| DoorFailure::unreadable_request("the Boundless chat body is not UTF-8"))?;
         let tor_identity = match identity {
             Some(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 id.to_string()
@@ -2010,24 +2043,49 @@ fn unwrap_sender_answer(raw: &[u8]) -> Result<Value, DoorFailure> {
         let detail = stop
             .get("detail")
             .and_then(Value::as_str)
-            .unwrap_or("cloak-sender request failed.")
-            .to_string();
+            .unwrap_or_default();
         return Err(map_sender_stop(code, detail));
     }
     Err(DoorFailure::invalid_upstream())
 }
 
-fn map_sender_stop(code: &str, detail: String) -> DoorFailure {
-    match code {
-        "no_funds" => DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "insufficient_funds", detail),
-        "wallet_refused" => DoorFailure::new(StatusCode::UNAUTHORIZED, "wallet_refused", detail),
-        "model_unavailable" => DoorFailure::new(StatusCode::NOT_FOUND, "model_unavailable", detail),
-        "tor_down" => DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_down", detail),
-        "tor_exit_blocked" => {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "tor_exit_blocked", detail)
-        }
-        _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "sender_failed", detail),
-    }
+/// A stop from the payment helper, in the meaning of the Mac's words for it
+/// (`Failure.init(RemoteStop)`), true with Tor on or off. The helper's own
+/// detail goes to the log.
+fn map_sender_stop(code: &str, detail: &str) -> DoorFailure {
+    let failure = match code {
+        "no_funds" => DoorFailure::new(
+            StatusCode::PAYMENT_REQUIRED,
+            "insufficient_funds",
+            "The wallet doesn't have enough for this. Add funds, then try again.",
+        ),
+        "wallet_refused" => DoorFailure::new(
+            StatusCode::UNAUTHORIZED,
+            "wallet_refused",
+            "The provider turned the wallet away. Try again.",
+        ),
+        "model_unavailable" => DoorFailure::new(
+            StatusCode::NOT_FOUND,
+            "model_unavailable",
+            "The provider can't use this model now. Pick another.",
+        ),
+        "tor_down" => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "tor_down",
+            "Cloak couldn't reach the provider (slow or dropped connection). Try again.",
+        ),
+        "tor_exit_blocked" => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "tor_exit_blocked",
+            "The provider's firewall turned the request away. Try again in a moment.",
+        ),
+        _ => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "sender_failed",
+            "No complete answer came back. Check your balances before trying again.",
+        ),
+    };
+    failure.with_detail(format!("{code}: {detail}"))
 }
 
 /// A non-zero 20-byte EVM address once trimmed: `0x` and forty hex digits

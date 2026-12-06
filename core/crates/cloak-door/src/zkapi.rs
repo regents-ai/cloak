@@ -94,61 +94,58 @@ impl PayFrameClient {
             return Err(DoorFailure::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "pay_frame_too_large",
-                "Request exceeds cloak-pay 16 MiB frame limit.",
-            ));
+                "This request is too large for zkAPI Anon Inference, so nothing was sent. Shorten it or remove attachments, then send again.",
+            )
+            .with_detail("the request is over cloak-pay's 16 MiB frame limit"));
         }
 
         write_pay_frame(stream, ask as u8, payload).map_err(|e| {
             DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "pay_stream_closed",
-                format!("cloak-pay closed before receiving the request: {e}"),
+                UNREACHABLE_WORDS,
             )
+            .with_detail(format!("cloak-pay closed before taking the request: {e}"))
         })?;
 
+        let failed = |code: &'static str, detail: String| {
+            DoorFailure::new(StatusCode::BAD_GATEWAY, code, FAILED_WORDS).with_detail(detail)
+        };
         loop {
             let Some((kind, frame_payload)) = read_pay_frame(stream).map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
-                    "pay_frame_error",
-                    format!("Invalid or oversized frame from cloak-pay: {e}"),
-                )
+                DoorFailure::new(StatusCode::BAD_GATEWAY, "pay_frame_error", ENDED_WORDS)
+                    .with_detail(format!("reading a frame from cloak-pay: {e}"))
             })?
             else {
                 return Err(DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "pay_stream_closed",
-                    "cloak-pay closed before answering.",
-                ));
+                    ENDED_WORDS,
+                )
+                .with_detail("cloak-pay closed before answering"));
             };
 
             match kind {
                 PAY_FRAME_HELD if ask == PayAsk::Request => {
                     let held: PayHeldEvent = serde_json::from_slice(&frame_payload).map_err(|_| {
-                        DoorFailure::new(
-                            StatusCode::BAD_GATEWAY,
-                            "pay_invalid_held",
-                            "cloak-pay sent a malformed hold frame.",
-                        )
+                        failed("pay_invalid_held", "cloak-pay's hold frame did not read".to_string())
                     })?;
                     on_held(held);
                 }
                 PAY_FRAME_ANSWER => {
                     let answer: PayAnswerPayload =
                         serde_json::from_slice(&frame_payload).map_err(|_| {
-                            DoorFailure::new(
-                                StatusCode::BAD_GATEWAY,
+                            failed(
                                 "pay_invalid_answer",
-                                "cloak-pay sent a malformed answer frame.",
+                                "cloak-pay's answer frame did not read".to_string(),
                             )
                         })?;
                     return Ok(answer);
                 }
                 other => {
-                    return Err(DoorFailure::new(
-                        StatusCode::BAD_GATEWAY,
+                    return Err(failed(
                         "pay_unknown_frame",
-                        format!("cloak-pay sent unexpected frame 0x{other:02x}."),
+                        format!("cloak-pay sent unexpected frame 0x{other:02x}"),
                     ));
                 }
             }
@@ -326,17 +323,18 @@ impl ZkApiClient {
     /// Connects to a loopback TCP `cloak-pay` relay (rejects non-loopback fail-closed).
     pub fn connect_tcp(addr: SocketAddr) -> Result<Self, DoorFailure> {
         if !addr.ip().is_loopback() {
-            return Err(DoorFailure::invalid(
-                "Refusing non-loopback cloak-pay TCP endpoint.",
-            ));
+            return Err(DoorFailure::invalid(UNREACHABLE_WORDS).with_detail(format!(
+                "refused a cloak-pay address off this device: {addr}"
+            )));
         }
         let opener: PayStreamOpener = Arc::new(move || {
             let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10)).map_err(|e| {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "zkapi_unreachable",
-                    format!("Could not connect to cloak-pay on {addr}: {e}"),
+                    UNREACHABLE_WORDS,
                 )
+                .with_detail(format!("connecting to cloak-pay on {addr}: {e}"))
             })?;
             let _ = stream.set_read_timeout(Some(PAY_ANSWER_TIMEOUT));
             let _ = stream.set_write_timeout(Some(PAY_ANSWER_TIMEOUT));
@@ -344,8 +342,9 @@ impl ZkApiClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "zkapi_unreachable",
-                    format!("Could not hold the cloak-pay connection on {addr}: {e}"),
+                    UNREACHABLE_WORDS,
                 )
+                .with_detail(format!("holding the cloak-pay connection on {addr}: {e}"))
             })?;
             Ok(PayConnection {
                 stream: Box::new(stream),
@@ -367,7 +366,7 @@ impl ZkApiClient {
         stop: impl Future<Output = ()>,
     ) -> Result<Vec<u8>, DoorFailure> {
         let body_str = std::str::from_utf8(openai_body)
-            .map_err(|_| DoorFailure::invalid("zkAPI chat body must be valid UTF-8 JSON."))?
+            .map_err(|_| DoorFailure::unreadable_request("the zkAPI chat body is not UTF-8"))?
             .to_string();
         let tor_identity = match identity {
             Some(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
@@ -379,7 +378,9 @@ impl ZkApiClient {
             identity: tor_identity,
             body: body_str,
         })
-        .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI request frame."))?;
+        .map_err(|_| {
+            DoorFailure::unreadable_request("the zkAPI request frame did not serialize")
+        })?;
 
         let answer = self.exchange(PayAsk::Request, payload, |_| {}, stop).await?;
         if answer.status == 200 {
@@ -394,7 +395,7 @@ impl ZkApiClient {
         let payload = serde_json::to_vec(&PayViewPayload {
             chain: include_chain,
         })
-        .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI view frame."))?;
+        .map_err(|_| DoorFailure::unreadable_request("the zkAPI view frame did not serialize"))?;
         let answer = self
             .exchange(PayAsk::View, payload, |_| {}, std::future::pending())
             .await?;
@@ -416,7 +417,7 @@ impl ZkApiClient {
             path: path.to_string(),
             body: body.to_string(),
         })
-        .map_err(|_| DoorFailure::invalid("Failed to serialize zkAPI call frame."))?;
+        .map_err(|_| DoorFailure::unreadable_request("the zkAPI call frame did not serialize"))?;
         self.exchange(PayAsk::Call, payload, |_| {}, std::future::pending())
             .await
     }
@@ -639,8 +640,9 @@ impl ZkApiClient {
                 DoorFailure::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "zkapi_task_failed",
-                    "zkAPI worker task failed.",
+                    FAILED_WORDS,
                 )
+                .with_detail("the cloak-pay exchange task ended without a result")
             })?
         };
         tokio::select! {
@@ -873,6 +875,9 @@ const FAILED_WORDS: &str =
     "zkAPI Anon Inference couldn't complete this over Tor. Wait a moment and try again.";
 const UNREACHABLE_WORDS: &str =
     "Couldn't reach the zkAPI payment service. Stop and start the Sealed VM, then try again.";
+/// The connection timed out or ended before the answer finished (`PayStop`'s
+/// `timedOut` and `ended`).
+const ENDED_WORDS: &str = "The Tor circuit timed out or dropped before the answer finished. The request may have been paid for. Try again.";
 const ADDRESS_WORDS: &str = "Enter an Ethereum address: 0x and 40 characters.";
 const AMOUNT_WORDS: &str = "Enter an amount in ETH, such as 0.005.";
 

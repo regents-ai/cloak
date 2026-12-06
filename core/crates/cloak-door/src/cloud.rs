@@ -33,6 +33,11 @@ pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud.";
 pub const VENICE_KEY_WORDS: &str = "Add your Venice key in Private Cloud.";
 /// Said when a Venice turn paid from the wallet has no wallet to pay from.
 pub const VENICE_WALLET_WORDS: &str = "Create a Venice wallet in Private Cloud.";
+/// Said when the NEAR helper quits before it answers (`NearStop.Kind.ended`).
+const NEAR_HELPER_QUIT_WORDS: &str = "Cloak's NEAR helper quit before it answered. Try again.";
+/// Said when the NEAR helper cannot start (`NearStop.Kind.helper`).
+const NEAR_HELPER_START_WORDS: &str =
+    "Cloak's NEAR helper didn't start. Install Cloak again, then try again.";
 const DEFAULT_TOR_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(120);
 const SEALED_VM_WORDS: &str =
@@ -261,6 +266,16 @@ fn may_have_sent(failure: DoorFailure) -> NearAskStop {
     }
 }
 
+/// An answer from the NEAR helper that Cloak could not read (`NearStop.Kind.helper`).
+fn near_unreadable(detail: &str) -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::BAD_GATEWAY,
+        "invalid_upstream_response",
+        "Cloak's NEAR helper may be damaged. Install Cloak again, then try again.",
+    )
+    .with_detail(detail)
+}
+
 /// Subprocess client speaking `guest/near`'s exact single-line JSON protocol
 /// (`models`, `check`, `ask` over `direct` or `tor_tcp`). Never logs API keys.
 #[derive(Debug, Clone)]
@@ -282,8 +297,9 @@ impl NearSidecarClient {
             return Err(DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "near_sidecar_missing",
-                "cloak-near attestation helper binary was not found. Build guest/near or set CLOAK_NEAR_BIN.",
-            ));
+                "Cloak's NEAR helper is missing. Install Cloak again to put it back, then try again.",
+            )
+            .with_detail("cloak-near was not found; build guest/near or set CLOAK_NEAR_BIN"));
         };
         Ok(Self::new(path))
     }
@@ -306,7 +322,7 @@ impl NearSidecarClient {
             "require_pq": require_pq,
         });
         let answer = self.exchange(&req).await?;
-        parse_near_models_answer(&answer)
+        parse_near_models_answer(&answer, use_tor)
     }
 
     /// Runs hardware TEE & GPU attestation verification via `cloak-near`'s `check` request.
@@ -326,7 +342,7 @@ impl NearSidecarClient {
             "require_pq": require_pq,
         });
         let answer = self.exchange(&req).await?;
-        parse_near_check_answer(&answer)
+        parse_near_check_answer(&answer, use_tor)
     }
 
     /// Executes an E2EE v3 attested completion via `cloak-near`'s `ask` request.
@@ -348,8 +364,11 @@ impl NearSidecarClient {
                 NEAR_KEY_WORDS,
             )));
         }
-        let body_val: Value = serde_json::from_slice(openai_body)
-            .map_err(|_| not_sent(DoorFailure::invalid("NEAR chat body must be valid JSON.")))?;
+        let body_val: Value = serde_json::from_slice(openai_body).map_err(|_| {
+            not_sent(DoorFailure::unreadable_request(
+                "the NEAR chat body is not JSON",
+            ))
+        })?;
         let route = self.build_route_json(use_tor).map_err(not_sent)?;
         let req = json!({
             "request": "ask",
@@ -366,7 +385,7 @@ impl NearSidecarClient {
             sent: broke.delivered,
             signature_block: None,
         })?;
-        parse_near_ask_answer(&answer)
+        parse_near_ask_answer(&answer, use_tor)
     }
 
     fn build_route_json(&self, use_tor: bool) -> Result<Value, DoorFailure> {
@@ -404,8 +423,8 @@ impl NearSidecarClient {
             delivered: false,
         };
         let mut line = serde_json::to_vec(request).map_err(|_| {
-            undelivered(DoorFailure::invalid(
-                "Failed to serialize NEAR sidecar request.",
+            undelivered(DoorFailure::unreadable_request(
+                "the cloak-near request did not serialize",
             ))
         })?;
         line.push(b'\n');
@@ -420,41 +439,44 @@ impl NearSidecarClient {
             None => self.start().map_err(undelivered)?,
         };
 
+        let quit = |detail: String| {
+            DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "near_sidecar_io",
+                NEAR_HELPER_QUIT_WORDS,
+            )
+            .with_detail(detail)
+        };
         let mut delivered = false;
         let io_fut = async {
-            helper.stdin.write_all(&line).await.map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
-                    "near_sidecar_io",
-                    format!("Failed writing request to cloak-near: {e}"),
-                )
-            })?;
-            helper.stdin.flush().await.map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
-                    "near_sidecar_io",
-                    format!("Failed flushing request to cloak-near: {e}"),
-                )
-            })?;
+            helper
+                .stdin
+                .write_all(&line)
+                .await
+                .map_err(|e| quit(format!("writing the request to cloak-near: {e}")))?;
+            helper
+                .stdin
+                .flush()
+                .await
+                .map_err(|e| quit(format!("flushing the request to cloak-near: {e}")))?;
             delivered = true;
 
             let mut resp_line = String::new();
-            let n = helper.stdout.read_line(&mut resp_line).await.map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::BAD_GATEWAY,
-                    "near_sidecar_io",
-                    format!("Failed reading answer from cloak-near: {e}"),
-                )
-            })?;
+            let n = helper
+                .stdout
+                .read_line(&mut resp_line)
+                .await
+                .map_err(|e| quit(format!("reading the answer from cloak-near: {e}")))?;
             if n == 0 || resp_line.trim().is_empty() {
                 return Err(DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "near_sidecar_empty",
-                    "cloak-near exited without returning an answer.",
-                ));
+                    NEAR_HELPER_QUIT_WORDS,
+                )
+                .with_detail("cloak-near exited without an answer"));
             }
             serde_json::from_str::<Value>(resp_line.trim())
-                .map_err(|_| DoorFailure::invalid_upstream())
+                .map_err(|_| near_unreadable("the cloak-near answer is not JSON"))
         };
 
         let outcome = tokio::time::timeout(SIDECAR_TIMEOUT, io_fut)
@@ -463,8 +485,12 @@ impl NearSidecarClient {
                 Err(DoorFailure::new(
                     StatusCode::GATEWAY_TIMEOUT,
                     "near_timed_out",
-                    "NEAR attestation or inference timed out.",
-                ))
+                    "NEAR took too long to check its hardware or answer. Try again.",
+                )
+                .with_detail(format!(
+                    "no answer from cloak-near in {} seconds",
+                    SIDECAR_TIMEOUT.as_secs()
+                )))
             });
         if outcome.is_ok() {
             *slot = Some(helper);
@@ -478,8 +504,9 @@ impl NearSidecarClient {
             DoorFailure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "near_sidecar_io",
-                format!("Failed to open {what} pipe to cloak-near."),
+                NEAR_HELPER_START_WORDS,
             )
+            .with_detail(format!("no {what} pipe to cloak-near"))
         };
         let mut command = Command::new(&self.sidecar_path);
         command
@@ -493,8 +520,9 @@ impl NearSidecarClient {
             DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "near_sidecar_spawn_failed",
-                format!("Could not start cloak-near helper: {err}"),
+                NEAR_HELPER_START_WORDS,
             )
+            .with_detail(format!("starting cloak-near: {err}"))
         })?;
         let stdin = child.stdin.take().ok_or_else(|| io_failure("stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| io_failure("stdout"))?;
@@ -561,58 +589,143 @@ impl From<WireProofLine> for NearAttestationProof {
     }
 }
 
-fn parse_stopped_failure(val: &Value) -> DoorFailure {
+/// A stop from `cloak-near`, in the Mac's words for its kind (`NearStop.words`),
+/// naming Tor only when the request went over it. The helper's own text is
+/// the detail.
+fn parse_stopped_failure(val: &Value, use_tor: bool) -> DoorFailure {
     let stop = val.get("stop").and_then(Value::as_str).unwrap_or("failed");
     let code_num = val.get("code").and_then(Value::as_u64);
-    let text = val
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("NEAR request failed.")
-        .to_string();
+    let text = val.get("text").and_then(Value::as_str).unwrap_or_default();
+    let detail = match code_num {
+        Some(code) => format!("{stop} {code}: {text}"),
+        None => format!("{stop}: {text}"),
+    };
+    let key_words = "NEAR didn't accept your key. Replace it in Private Cloud.";
 
-    match stop {
+    let failure = match stop {
         "status" => match code_num {
-            Some(401) => DoorFailure::new(StatusCode::UNAUTHORIZED, "near_unauthorized", text),
-            Some(402) => DoorFailure::new(StatusCode::PAYMENT_REQUIRED, "insufficient_funds", text),
-            Some(404) => DoorFailure::new(StatusCode::NOT_FOUND, "model_not_found", text),
-            Some(429) => DoorFailure::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", text),
-            _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "near_upstream_error", text),
+            Some(401) => DoorFailure::new(StatusCode::UNAUTHORIZED, "near_unauthorized", key_words),
+            Some(402) => DoorFailure::new(
+                StatusCode::PAYMENT_REQUIRED,
+                "insufficient_funds",
+                "Your NEAR account has no credit for this. Add credit with NEAR, then try again.",
+            ),
+            Some(404) => DoorFailure::new(
+                StatusCode::NOT_FOUND,
+                "model_not_found",
+                "NEAR doesn't serve this model now. Pick another model.",
+            ),
+            Some(429) => DoorFailure::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "NEAR is limiting your account. Wait, then send again.",
+            ),
+            Some(403) if use_tor => DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "near_upstream_error",
+                "NEAR or its firewall turned this Tor exit away. Try again for a fresh Tor exit, check your key in Private Cloud, or turn off Tor for NEAR AI.",
+            ),
+            Some(403) => {
+                DoorFailure::new(StatusCode::BAD_GATEWAY, "near_upstream_error", key_words)
+            }
+            _ => DoorFailure::new(
+                StatusCode::BAD_GATEWAY,
+                "near_upstream_error",
+                "NEAR couldn't answer right now. Try again in a moment.",
+            ),
         },
-        "refused" | "pin" => DoorFailure::new(StatusCode::BAD_GATEWAY, "attestation_failed", text),
-        "connect" | "fetch" => {
-            DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "near_unreachable", text)
-        }
-        "request" | "line" => DoorFailure::invalid(text),
-        _ => DoorFailure::new(StatusCode::BAD_GATEWAY, "near_failed", text),
-    }
+        "refused" => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "attestation_failed",
+            "NEAR's servers don't match what this version of Cloak accepts. Update Cloak.",
+        ),
+        "pin" => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "attestation_failed",
+            "NEAR answered from a server other than the one checked. Try again.",
+        ),
+        "fetch" if use_tor => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "near_unreachable",
+            "Tor couldn't reach NEAR or Intel's attestation servers (slow or blocked Tor exit). Try again for a fresh Tor circuit, or turn off Tor for NEAR AI in Private Cloud.",
+        ),
+        "fetch" => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "near_unreachable",
+            "Cloak couldn't reach NEAR or Intel's attestation servers. Check your internet connection, then try again.",
+        ),
+        "connect" if use_tor => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "near_unreachable",
+            "The Tor circuit to NEAR failed. Try again for a fresh Tor exit.",
+        ),
+        "connect" => DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "near_unreachable",
+            "Cloak couldn't connect to NEAR. Check your internet connection, then try again.",
+        ),
+        "request" => DoorFailure::invalid(
+            "This request can't go to NEAR as it is. Pick another model, then try again.",
+        ),
+        "line" => DoorFailure::invalid(
+            "Cloak's request to NEAR wasn't formed right. Update Cloak, then try again.",
+        ),
+        "send" if use_tor => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "near_failed",
+            "The Tor circuit dropped before NEAR's answer finished. Try again for a fresh Tor exit.",
+        ),
+        "send" => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "near_failed",
+            "The connection dropped before NEAR's answer came. Try again.",
+        ),
+        "reply" => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "near_failed",
+            "NEAR's answer didn't open, so it isn't shown. Try again.",
+        ),
+        _ => DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "near_failed",
+            "NEAR couldn't answer right now. Try again in a moment.",
+        ),
+    };
+    failure.with_detail(detail)
 }
 
-pub fn parse_near_models_answer(val: &Value) -> Result<Vec<u8>, DoorFailure> {
+pub fn parse_near_models_answer(val: &Value, use_tor: bool) -> Result<Vec<u8>, DoorFailure> {
     match val.get("answer").and_then(Value::as_str) {
         Some("models") => {
             let models = val
                 .get("models")
-                .ok_or_else(DoorFailure::invalid_upstream)?;
-            serde_json::to_vec(models).map_err(|_| DoorFailure::invalid_upstream())
+                .ok_or_else(|| near_unreadable("the models answer has no models"))?;
+            serde_json::to_vec(models)
+                .map_err(|_| near_unreadable("the models answer did not serialize"))
         }
-        Some("stopped") => Err(parse_stopped_failure(val)),
-        _ => Err(DoorFailure::invalid_upstream()),
+        Some("stopped") => Err(parse_stopped_failure(val, use_tor)),
+        _ => Err(near_unreadable(
+            "cloak-near answered a models request unexpectedly",
+        )),
     }
 }
 
-pub fn parse_near_check_answer(val: &Value) -> Result<NearAttestationProof, DoorFailure> {
+pub fn parse_near_check_answer(
+    val: &Value,
+    use_tor: bool,
+) -> Result<NearAttestationProof, DoorFailure> {
     match val.get("answer").and_then(Value::as_str) {
         Some("passed") => {
             let proof_val = val
                 .get("proof")
                 .cloned()
-                .ok_or_else(DoorFailure::invalid_upstream)?;
-            let wire: WireProofLine =
-                serde_json::from_value(proof_val).map_err(|_| DoorFailure::invalid_upstream())?;
+                .ok_or_else(|| near_unreadable("the check answer has no proof"))?;
+            let wire: WireProofLine = serde_json::from_value(proof_val)
+                .map_err(|_| near_unreadable("the check answer's proof did not read"))?;
             Ok(NearAttestationProof::from(wire))
         }
-        Some("stopped") => Err(parse_stopped_failure(val)),
-        _ => Err(DoorFailure::invalid_upstream()),
+        Some("stopped") => Err(parse_stopped_failure(val, use_tor)),
+        _ => Err(near_unreadable("cloak-near answered a check unexpectedly")),
     }
 }
 
@@ -625,13 +738,17 @@ struct WireReplied {
 
 /// Reads an `ask` answer. A reply means the request reached NEAR, so anything
 /// unreadable counts as possibly sent; a stop carries the helper's own `sent`.
-pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, NearAskStop> {
+pub fn parse_near_ask_answer(
+    val: &Value,
+    use_tor: bool,
+) -> Result<NearCompletionResult, NearAskStop> {
     match val.get("answer").and_then(Value::as_str) {
         Some("replied") => {
             let replied: WireReplied = serde_json::from_value(val.clone())
-                .map_err(|_| may_have_sent(DoorFailure::invalid_upstream()))?;
-            let reply_bytes = serde_json::to_vec(&replied.reply)
-                .map_err(|_| may_have_sent(DoorFailure::invalid_upstream()))?;
+                .map_err(|_| may_have_sent(near_unreadable("the helper's reply did not read")))?;
+            let reply_bytes = serde_json::to_vec(&replied.reply).map_err(|_| {
+                may_have_sent(near_unreadable("the helper's reply did not serialize"))
+            })?;
             Ok(NearCompletionResult {
                 proof: NearAttestationProof::from(replied.proof),
                 reply_bytes,
@@ -640,7 +757,9 @@ pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, NearAs
         }
         Some("stopped") => {
             let Some(sent) = val.get("sent").and_then(Value::as_bool) else {
-                return Err(may_have_sent(DoorFailure::invalid_upstream()));
+                return Err(may_have_sent(near_unreadable(
+                    "the helper's stop has no sent flag",
+                )));
             };
             let text = val.get("text").and_then(Value::as_str).unwrap_or_default();
             let signature_block = if text.starts_with(SIGNATURE_INVALID_STOP) {
@@ -651,12 +770,14 @@ pub fn parse_near_ask_answer(val: &Value) -> Result<NearCompletionResult, NearAs
                 None
             };
             Err(NearAskStop {
-                failure: parse_stopped_failure(val),
+                failure: parse_stopped_failure(val, use_tor),
                 sent,
                 signature_block,
             })
         }
-        _ => Err(may_have_sent(DoorFailure::invalid_upstream())),
+        _ => Err(may_have_sent(near_unreadable(
+            "cloak-near answered an ask unexpectedly",
+        ))),
     }
 }
 
@@ -740,8 +861,9 @@ impl VeniceClient {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "tor_unavailable",
-                    format!("Invalid Tor SOCKS5 proxy address: {e}"),
+                    "Cloak couldn't send to Venice over Tor. Restart Cloak, then try again.",
                 )
+                .with_detail(format!("the Tor proxy address did not read: {e}"))
             })?;
             builder = builder.proxy(proxy);
         } else {
@@ -752,8 +874,9 @@ impl VeniceClient {
             DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "venice_client_error",
-                format!("Could not construct Venice HTTP client: {e}"),
+                "Cloak couldn't open a connection to Venice. Restart Cloak, then try again.",
             )
+            .with_detail(format!("building the Venice client: {e}"))
         })?;
         Ok((client, self.use_tor))
     }
@@ -776,7 +899,7 @@ impl VeniceClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(venice_send_failure)?;
+            .map_err(|err| venice_send_failure(err, self.use_tor))?;
         let latency_ms = started.elapsed().as_millis().max(1) as u64;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
@@ -827,7 +950,7 @@ impl VeniceClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(venice_send_failure)?;
+            .map_err(|err| venice_send_failure(err, self.use_tor))?;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
         if !status.is_success() {
@@ -867,7 +990,7 @@ impl VeniceClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(venice_send_failure)?;
+            .map_err(|err| venice_send_failure(err, self.use_tor))?;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
         if !status.is_success() {
@@ -906,8 +1029,9 @@ impl VeniceClient {
                 err => DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "venice_stream_failed",
-                    format!("Venice's reply did not finish: {err}"),
-                ),
+                    VeniceStopKind::Failed.words(self.use_tor),
+                )
+                .with_detail(format!("the reply did not finish: {err}")),
             })
     }
 
@@ -1020,7 +1144,7 @@ impl VeniceClient {
             .body(openai_body.to_vec())
             .send()
             .await
-            .map_err(venice_send_failure)?;
+            .map_err(|err| venice_send_failure(err, self.use_tor))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(map_venice_http_error(status));
@@ -1115,20 +1239,23 @@ fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailu
 
 /// A request to Venice that got no answer. When no connection opened, directly
 /// or through Tor, nothing was sent; once one opened, the request may have
-/// reached Venice (`hold::nothing_charged` reads the difference).
-fn venice_send_failure(err: reqwest::Error) -> DoorFailure {
+/// reached Venice (`hold::nothing_charged` reads the difference). The words
+/// name Tor only when the request went over it.
+fn venice_send_failure(err: reqwest::Error, via_tor: bool) -> DoorFailure {
     if err.is_connect() {
         DoorFailure::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "venice_unavailable",
-            format!("Could not reach Venice: {err}"),
+            VeniceStopKind::Unreachable.words(via_tor),
         )
+        .with_detail(format!("no connection to Venice: {err}"))
     } else {
         DoorFailure::new(
             StatusCode::BAD_GATEWAY,
             "venice_failed",
-            format!("Venice did not answer: {err}"),
+            VeniceStopKind::Failed.words(via_tor),
         )
+        .with_detail(format!("no answer from Venice: {err}"))
     }
 }
 
@@ -1192,34 +1319,37 @@ pub(crate) fn venice_other_model() -> DoorFailure {
     )
 }
 
+/// A status other than success from Venice, for a request sent with the key,
+/// in the words of the wallet's stops (`VeniceStop.Kind.words`).
 fn map_venice_http_error(status: reqwest::StatusCode) -> DoorFailure {
-    match status.as_u16() {
+    let failure = match status.as_u16() {
         401 | 403 => DoorFailure::new(
             StatusCode::UNAUTHORIZED,
             "venice_unauthorized",
-            "Venice rejected the configured API key.",
+            "Venice didn't accept your key. Replace it in Private Cloud.",
         ),
         402 => DoorFailure::new(
             StatusCode::PAYMENT_REQUIRED,
             "insufficient_funds",
-            "Venice account has insufficient credits for this request.",
+            VeniceStopKind::NoBalance.words(false),
         ),
         404 => DoorFailure::new(
             StatusCode::NOT_FOUND,
             "model_not_found",
-            "Venice does not serve the requested model.",
+            "Venice doesn't offer this model now. Pick another model.",
         ),
         429 => DoorFailure::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
-            "Venice rate-limited this request. Retry shortly.",
+            VeniceStopKind::RateLimit.words(false),
         ),
-        code => DoorFailure::new(
+        _ => DoorFailure::new(
             StatusCode::BAD_GATEWAY,
             "venice_upstream_error",
-            format!("Venice returned HTTP {code}."),
+            "Venice couldn't answer right now. Try again in a moment.",
         ),
-    }
+    };
+    failure.with_detail(format!("Venice answered status {}", status.as_u16()))
 }
 
 /// Live cloud transport settings synchronized from `CloakConfig` whenever firewall toggles change.
@@ -1648,7 +1778,7 @@ mod tests {
                 "tls_key_exchange": "X25519MLKEM768"
             }
         });
-        let proof = parse_near_check_answer(&passed).unwrap();
+        let proof = parse_near_check_answer(&passed, false).unwrap();
         assert_eq!(proof.model_servers, 3);
         assert_eq!(proof.gpus, 8);
         assert!(proof.hybrid_pqc);
@@ -1672,7 +1802,7 @@ mod tests {
                 "response_hash": "22"
             }
         });
-        let completion = parse_near_ask_answer(&replied).unwrap();
+        let completion = parse_near_ask_answer(&replied, false).unwrap();
         assert!(matches!(
             completion.signature,
             NearResponseSignature::Verified {
@@ -1687,7 +1817,7 @@ mod tests {
             "stop": "reply",
             "text": "the reply was refused: response signature failed verification: wrong signer"
         });
-        let stop = parse_near_ask_answer(&tampered).unwrap_err();
+        let stop = parse_near_ask_answer(&tampered, false).unwrap_err();
         assert!(stop.sent);
         assert_eq!(stop.signature_block, Some(NearSignatureBlock::Invalid));
 
@@ -1697,7 +1827,7 @@ mod tests {
             "stop": "refused",
             "text": "Intel quote MRTD mismatch"
         });
-        let err = parse_near_check_answer(&stopped).unwrap_err();
+        let err = parse_near_check_answer(&stopped, false).unwrap_err();
         assert_eq!(err.code, "attestation_failed");
         assert_eq!(err.status, StatusCode::BAD_GATEWAY);
     }

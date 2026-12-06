@@ -1,4 +1,4 @@
-use super::{CloakRuntime, dispatch_local_loopback};
+use super::{CloakRuntime, dispatch_local_loopback, noted};
 use crate::contract::ResponseEffort;
 use cloak_core::SecretStore;
 use cloak_door::is_loopback_url;
@@ -12,6 +12,10 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 
 const NO_LOCAL_MODEL: &str = "Download a local model in Local Models to summarize offline.";
+const NOTES_UNREADABLE: &str =
+    "Cloak couldn't read your voice notes. Restart Cloak, then try again.";
+const UNSAVED: &str = "Cloak couldn't save this voice note. Try again.";
+const SUMMARY_UNSAVED: &str = "Cloak couldn't save the summary. Try again.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,11 +39,12 @@ pub enum Source {
 }
 
 fn database(root: &Path) -> Result<Connection> {
-    let db = Connection::open(root.join("voice-inbox.sqlite3")).map_err(|e| e.to_string())?;
+    let db = Connection::open(root.join("voice-inbox.sqlite3"))
+        .map_err(noted("voice", NOTES_UNREADABLE))?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS voice_notes (id TEXT PRIMARY KEY, sealed BLOB NOT NULL)",
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(noted("voice", NOTES_UNREADABLE))?;
     Ok(db)
 }
 
@@ -62,7 +67,7 @@ fn read_saved(db: &Connection, root: &Path, id: Uuid) -> Result<VoiceNote> {
 }
 
 fn seal_note(root: &Path, note: &VoiceNote) -> Result<Vec<u8>> {
-    let plain = serde_json::to_vec(note).map_err(|e| e.to_string())?;
+    let plain = serde_json::to_vec(note).map_err(noted("voice", UNSAVED))?;
     SecretStore::new(root)
         .protect(
             &plain,
@@ -77,15 +82,15 @@ pub fn list_voice_notes(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<Voi
     let db = database(root)?;
     let mut q = db
         .prepare("SELECT id, sealed FROM voice_notes ORDER BY rowid DESC")
-        .map_err(|e| e.to_string())?;
-    let mut rows = q.query([]).map_err(|e| e.to_string())?;
+        .map_err(noted("voice", NOTES_UNREADABLE))?;
+    let mut rows = q.query([]).map_err(noted("voice", NOTES_UNREADABLE))?;
     let mut notes = Vec::new();
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let id: String = row.get(0).map_err(|e| e.to_string())?;
-        let sealed: Vec<u8> = row.get(1).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(noted("voice", NOTES_UNREADABLE))? {
+        let id: String = row.get(0).map_err(noted("voice", NOTES_UNREADABLE))?;
+        let sealed: Vec<u8> = row.get(1).map_err(noted("voice", NOTES_UNREADABLE))?;
         notes.push(read_note(
             root,
-            Uuid::parse_str(&id).map_err(|e| e.to_string())?,
+            Uuid::parse_str(&id).map_err(noted("voice", NOTES_UNREADABLE))?,
             &sealed,
         )?);
     }
@@ -126,7 +131,7 @@ pub fn save_voice_transcript(
     let mut db = database(root)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
+        .map_err(noted("voice", UNSAVED))?;
     let existing: Option<Vec<u8>> = tx
         .query_row(
             "SELECT sealed FROM voice_notes WHERE id=?1",
@@ -134,7 +139,7 @@ pub fn save_voice_transcript(
             |r| r.get(0),
         )
         .optional()
-        .map_err(|e| e.to_string())?;
+        .map_err(noted("voice", UNSAVED))?;
     if let Some(bytes) = existing {
         let saved = read_note(root, id, &bytes)?;
         if saved.transcript == note.transcript {
@@ -146,8 +151,8 @@ pub fn save_voice_transcript(
         "INSERT INTO voice_notes (id,sealed) VALUES (?1,?2)",
         params![id.to_string(), seal_note(root, &note)?],
     )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+    .map_err(noted("voice", UNSAVED))?;
+    tx.commit().map_err(noted("voice", UNSAVED))?;
     Ok(note)
 }
 
@@ -180,13 +185,13 @@ async fn summarize(runtime: &CloakRuntime, id: Uuid) -> Result<VoiceNote> {
     let answer =
         dispatch_local_loopback(runtime, &cfg, &cfg.default_model, &messages, 0, |_| {}).await;
     if answer.failure.is_some() {
-        return Err(format!("Local summary failed: {}", answer.reply));
+        return Err(answer.reply);
     }
     let (summary, action_items) = parse_summary(&answer.reply);
     let mut db = database(root)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
+        .map_err(noted("voice", SUMMARY_UNSAVED))?;
     let mut note = read_saved(&tx, root, id)?;
     note.local_summary = Some(summary);
     note.action_items = action_items;
@@ -195,8 +200,8 @@ async fn summarize(runtime: &CloakRuntime, id: Uuid) -> Result<VoiceNote> {
         "UPDATE voice_notes SET sealed=?2 WHERE id=?1",
         params![id.to_string(), seal_note(root, &note)?],
     )
-    .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+    .map_err(noted("voice", SUMMARY_UNSAVED))?;
+    tx.commit().map_err(noted("voice", SUMMARY_UNSAVED))?;
     Ok(note)
 }
 
@@ -282,7 +287,10 @@ pub fn delete_voice_note(runtime: State<'_, Arc<CloakRuntime>>, id: Uuid) -> Res
     let root = &runtime.data_dir;
     let db = database(root)?;
     db.execute("DELETE FROM voice_notes WHERE id=?1", [id.to_string()])
-        .map_err(|e| e.to_string())?;
+        .map_err(noted(
+            "voice",
+            "Cloak couldn't delete this voice note. Try again.",
+        ))?;
     Ok(())
 }
 

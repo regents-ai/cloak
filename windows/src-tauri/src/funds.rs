@@ -25,7 +25,7 @@ use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 use crate::contract::AppStateSnapshot;
-use crate::{AppError, CloakRuntime, storage, sync_tray_and_emit};
+use crate::{AppError, CloakRuntime, note_failure, storage, sync_tray_and_emit};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -300,7 +300,14 @@ pub(crate) fn keep_deposit_expiry(runtime: &CloakRuntime, wallet: &ZkApiWallet) 
 }
 
 fn press_stop(press: PayPress, failure: DoorFailure) -> AppError {
+    note_failure("zkapi", &failure);
     AppError::Runtime(press_stop_words(press, &failure))
+}
+
+/// Why a read of the zkAPI wallet stopped, with what lies under it in this session's log.
+fn read_stop(failure: DoorFailure) -> String {
+    note_failure("zkapi", &failure);
+    read_stop_words(&failure)
 }
 
 #[tauri::command]
@@ -311,12 +318,12 @@ pub async fn get_zkapi_wallet_status(
     let (wallet, stop) = zkapi_client(&runtime)?
         .follow_wallet(retry)
         .await
-        .map_err(|failure| AppError::Runtime(read_stop_words(&failure)))?;
+        .map_err(|failure| AppError::Runtime(read_stop(failure)))?;
     keep_deposit_expiry(&runtime, &wallet)?;
     Ok(ZkApiWalletStatusDto {
         state: wallet.state(),
         wallet,
-        stop: stop.map(|failure| read_stop_words(&failure)),
+        stop: stop.map(read_stop),
     })
 }
 
@@ -489,6 +496,7 @@ fn wallet_key(runtime: &CloakRuntime, kind: WalletKind, missing: &str) -> Result
 /// `words`). A request that moves money and stopped without a clear answer
 /// may still land, so it says to check balances first.
 fn wallet_stop(failure: DoorFailure, asset: &str, via_tor: bool, moves_money: bool) -> AppError {
+    note_failure("payment", &failure);
     let words = match failure.code {
         // Cloak's own checks, already in plain words.
         "invalid_request_error" => return AppError::InvalidInput(failure.message),

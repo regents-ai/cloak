@@ -1,4 +1,4 @@
-use super::CloakRuntime;
+use super::{CloakRuntime, noted};
 use cloak_core::rag::media::{MediaCollection, digest, file_digest};
 #[cfg(windows)]
 use serde::Deserialize;
@@ -16,11 +16,19 @@ use tauri_plugin_dialog::DialogExt;
 
 type Result<T> = std::result::Result<T, String>;
 const PIN: &str = include_str!("../../../media-worker/pack-windows.sha256");
+const BAD_PACK: &str =
+    "The media pack is incomplete or has changed. Select the verified Windows pack.";
+const NO_PACK: &str = "Cloak couldn't open that folder. Choose the Windows offline media pack.";
+const UNCOPIED: &str =
+    "Cloak couldn't copy the media pack to this PC. Check there's free space, then try again.";
+const UNREAD: &str = "Cloak couldn't read the files in that folder. Try again.";
+const INTERRUPTED: &str = "Cloak was interrupted. Try again.";
+#[cfg(windows)]
+const UNSTAGED: &str =
+    "Cloak couldn't prepare the media search. Check there's free space, then try again.";
 
 fn verify_pack(pack: &Path) -> Result<()> {
-    let bad = || {
-        "The media pack is incomplete or has changed. Select the verified Windows pack.".to_string()
-    };
+    let bad = || BAD_PACK.to_string();
     let contents = fs::read(pack.join("files.sha256"))
         .map_err(|_| "Select the Windows offline media pack to use this feature.")?;
     if digest(&contents) != PIN.trim() {
@@ -89,9 +97,9 @@ pub async fn choose_windows_media_pack(
         };
         let path = f
             .into_path()
-            .map_err(|e| e.to_string())?
+            .map_err(noted("media", NO_PACK))?
             .canonicalize()
-            .map_err(|_| "Media pack is unavailable.")?;
+            .map_err(noted("media", NO_PACK))?;
         verify_pack(&path)?;
         let installed = root.join("qvac-media-v1");
         if installed.exists() {
@@ -101,32 +109,34 @@ pub async fn choose_windows_media_pack(
         let temporary = tempfile::Builder::new()
             .prefix("media-setup-")
             .tempdir_in(&root)
-            .map_err(|e| e.to_string())?;
-        let manifest = fs::read_to_string(path.join("files.sha256")).map_err(|e| e.to_string())?;
+            .map_err(noted("media", UNCOPIED))?;
+        let manifest =
+            fs::read_to_string(path.join("files.sha256")).map_err(noted("media", UNCOPIED))?;
         if digest(manifest.as_bytes()) != PIN.trim() {
             return Err("The selected pack changed during import.".into());
         }
         for line in manifest.lines() {
-            let (_, filename) = line.split_once("  ").ok_or("Invalid pack manifest.")?;
+            let (_, filename) = line.split_once("  ").ok_or(BAD_PACK)?;
             let to = temporary.path().join(filename);
-            fs::create_dir_all(to.parent().ok_or("Invalid pack file.")?)
-                .map_err(|e| e.to_string())?;
-            fs::copy(path.join(filename), to).map_err(|e| e.to_string())?;
+            fs::create_dir_all(to.parent().ok_or(BAD_PACK)?).map_err(noted("media", UNCOPIED))?;
+            fs::copy(path.join(filename), to).map_err(noted("media", UNCOPIED))?;
         }
-        fs::write(temporary.path().join("files.sha256"), manifest).map_err(|e| e.to_string())?;
+        fs::write(temporary.path().join("files.sha256"), manifest)
+            .map_err(noted("media", UNCOPIED))?;
         verify_pack(temporary.path())?;
         // The regular user owns this staged copy. The worker receives read/execute here only.
         if let Err(err) = fs::rename(temporary.path(), &installed) {
             if installed.is_dir() {
                 verify_pack(&installed)?;
             } else {
-                return Err(err.to_string());
+                super::session_log::note("media", format!("{err:?}"));
+                return Err(UNCOPIED.into());
             }
         }
         Ok(true)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(noted("media", INTERRUPTED))?
 }
 
 fn collection(runtime: &CloakRuntime, id: &str) -> Result<PathBuf> {
@@ -193,9 +203,9 @@ pub async fn search_windows_media(
             let scratch = tempfile::Builder::new()
                 .prefix("cloak-media-")
                 .tempdir()
-                .map_err(|e| e.to_string())?;
-            let directory = MediaCollection::open(&source_root).map_err(|e| e.to_string())?;
-            let (paths, mut skipped) = directory.paths().map_err(|e| e.to_string())?;
+                .map_err(noted("media", UNSTAGED))?;
+            let directory = MediaCollection::open(&source_root).map_err(noted("media", UNREAD))?;
+            let (paths, mut skipped) = directory.paths().map_err(noted("media", UNREAD))?;
             let mut sources = BTreeMap::new();
             for path in paths {
                 if *valid.borrow() {
@@ -206,7 +216,7 @@ pub async fn search_windows_media(
                     continue;
                 };
                 let id = sources.len().to_string();
-                fs::write(scratch.path().join(&id), &bytes).map_err(|e| e.to_string())?;
+                fs::write(scratch.path().join(&id), &bytes).map_err(noted("media", UNSTAGED))?;
                 sources.insert(
                     id,
                     Staged {
@@ -224,12 +234,13 @@ pub async fn search_windows_media(
             let bytes = serde_json::to_vec(
                 &serde_json::json!({"query":query,"ids":sources.keys().collect::<Vec<_>>()}),
             )
-            .map_err(|e| e.to_string())?;
-            fs::write(scratch.path().join("request.json"), bytes).map_err(|e| e.to_string())?;
+            .map_err(noted("media", UNSTAGED))?;
+            fs::write(scratch.path().join("request.json"), bytes)
+                .map_err(noted("media", UNSTAGED))?;
             Ok((scratch, sources, skipped))
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(noted("media", INTERRUPTED))??;
         if *revoked.borrow() || collection(&runtime, &folder_id)? != root {
             return Err("The selected collection changed.".into());
         }
@@ -324,7 +335,7 @@ pub async fn open_windows_media(
     let current = root.clone();
     let revoked = runtime.workspace_runs.subscribe()?;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let dir = MediaCollection::open(&current).map_err(|e| e.to_string())?;
+        let dir = MediaCollection::open(&current).map_err(noted("media", UNREAD))?;
         let bytes = dir
             .source(&path)
             .map_err(|_| "The selected source is unavailable.")?;
@@ -334,7 +345,7 @@ pub async fn open_windows_media(
         Ok(bytes)
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(noted("media", INTERRUPTED))??;
     if *revoked.borrow() || collection(&runtime, &folder_id)? != root {
         return Err("The selected collection changed.".into());
     }
