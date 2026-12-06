@@ -312,6 +312,13 @@ pub struct CloakConfig {
     /// How long the built-in model may go unused before it leaves memory (the Mac's `freeMemory`).
     #[serde(default)]
     pub free_memory: FreeMemory,
+    /// The Quick Bar's shortcut, as "Alt+Space", or none (the Mac's `shortcut`).
+    #[serde(default = "default_quick_bar_shortcut")]
+    pub quick_bar_shortcut: Option<String>,
+}
+
+fn default_quick_bar_shortcut() -> Option<String> {
+    Some("Alt+Space".to_string())
 }
 
 /// When the built-in model leaves memory after going unused; the Mac's Free memory choices.
@@ -365,6 +372,7 @@ impl Default for CloakConfig {
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),
             free_memory: FreeMemory::FifteenMinutes,
+            quick_bar_shortcut: default_quick_bar_shortcut(),
         }
     }
 }

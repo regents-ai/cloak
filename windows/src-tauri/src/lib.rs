@@ -46,7 +46,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use thiserror::Error;
 use tokio::sync::{oneshot, watch};
@@ -175,6 +175,9 @@ pub struct CloakRuntime {
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
     downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
+    /// Why the Quick Bar shortcut last chosen is not the one working, naming what still is
+    /// (the Mac's `QuickPrompt.refusal`).
+    quick_bar_refusal: Mutex<Option<String>>,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -326,6 +329,7 @@ impl CloakRuntime {
             workspace_runs: recipes::WorkspaceRuns::default(),
             chat_turns: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
+            quick_bar_refusal: Mutex::new(None),
         }
     }
 
@@ -538,6 +542,8 @@ impl CloakRuntime {
             response_effort: cfg.response_effort,
             welcomed: cfg.welcomed,
             free_memory: cfg.free_memory,
+            quick_bar_shortcut: cfg.quick_bar_shortcut.clone(),
+            quick_bar_refusal: self.quick_bar_refusal.lock().ok().and_then(|r| r.clone()),
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -1880,6 +1886,63 @@ async fn set_free_memory(
         cfg.free_memory = free_memory;
     });
     runtime.save_config_and_sync(&updated_cfg)?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(snapshot)
+}
+
+/// Makes `shortcut` ("Ctrl+Shift+K") the Quick Bar's shortcut, or clears it with `None`.
+/// Windows takes the new one before the old one goes, so one it refuses leaves the old one
+/// working, with words in `quickBarRefusal` that say so (the Mac's `QuickPrompt.choose`).
+#[tauri::command]
+async fn set_quick_bar_shortcut(
+    shortcut: Option<String>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<AppStateSnapshot, AppError> {
+    let keys = app.global_shortcut();
+    let saved = runtime.door_state.config().quick_bar_shortcut;
+    let held = saved
+        .as_deref()
+        .and_then(|text| text.parse::<Shortcut>().ok())
+        .filter(|old| keys.is_registered(*old));
+    let (refusal, chosen) = match shortcut {
+        None => (None, Some(None)),
+        Some(text) => {
+            let new: Shortcut = text
+                .parse()
+                .map_err(|_| AppError::InvalidInput(format!("{text} isn't a shortcut.")))?;
+            if held == Some(new) {
+                (None, None)
+            } else if keys.register(new).is_err() {
+                let words = match (&saved, held) {
+                    (Some(kept), Some(_)) => {
+                        format!("Windows didn't accept {text}. {kept} is still the shortcut.")
+                    }
+                    (Some(kept), None) if *kept != text => {
+                        format!("Windows didn't accept {text} or {kept}. Choose another.")
+                    }
+                    _ => format!("Windows didn't accept {text}. Choose another."),
+                };
+                (Some(words), None)
+            } else {
+                (None, Some(Some(text)))
+            }
+        }
+    };
+    if let Some(value) = chosen {
+        if let Some(old) = held {
+            let _ = keys.unregister(old);
+        }
+        let updated_cfg = runtime.door_state.update_config(|cfg| {
+            cfg.quick_bar_shortcut = value;
+        });
+        runtime.save_config_and_sync(&updated_cfg)?;
+    }
+    *runtime
+        .quick_bar_refusal
+        .lock()
+        .map_err(|_| AppError::StateLock)? = refusal;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
@@ -4906,6 +4969,7 @@ struct TrayContents {
     allows_cloud: bool,
     /// Tor is starting or running, so the menu offers Stop Tor.
     tor_on: bool,
+    quick_bar_shortcut: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -4938,6 +5002,7 @@ fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayCon
             snapshot.security_profile.short_title()
         ),
         door_paused: snapshot.door_paused,
+        quick_bar_shortcut: snapshot.quick_bar_shortcut.clone(),
         allows_cloud: cfg.security_profile().allows_any_cloud(),
         tor_on: matches!(
             runtime.tor_manager.status().state,
@@ -5003,9 +5068,13 @@ fn tray_menu<M: Manager<tauri::Wry>>(
     } else {
         "Pause Connected Apps"
     };
+    let quick_bar = match &contents.quick_bar_shortcut {
+        Some(keys) => format!("Quick Bar ({keys})"),
+        None => "Quick Bar".to_string(),
+    };
     menu.append_items(&[
         &item("chat", "Open Chat")?,
-        &item("quickbar", "Quick Bar (Alt+Space)")?,
+        &item("quickbar", &quick_bar)?,
         &item("apps", "Connected Apps")?,
         &item("toggle_pause", pause)?,
     ])?;
@@ -5148,7 +5217,6 @@ fn setup_tray(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
-    let alt_space = Shortcut::new(Some(Modifiers::ALT), Code::Space);
 
     tauri::Builder::default()
         // A second launch brings this copy forward instead of starting another.
@@ -5163,8 +5231,9 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    if shortcut == &alt_space && event.state() == ShortcutState::Pressed {
+                // The Quick Bar's shortcut is the only one Cloak registers.
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
                         let _ = toggle_quickbar_window(app);
                     }
                 })
@@ -5190,8 +5259,13 @@ pub fn run() {
             let initial_snapshot = runtime.snapshot();
             setup_tray(app, &runtime, &initial_snapshot)?;
 
-            if let Err(err) = app.global_shortcut().register(alt_space) {
-                eprintln!("Regents Cloak: could not register Alt+Space shortcut: {err}");
+            if let Some(text) = runtime.door_state.config().quick_bar_shortcut {
+                let taken = text
+                    .parse::<Shortcut>()
+                    .is_ok_and(|keys| app.global_shortcut().register(keys).is_ok());
+                if !taken && let Ok(mut refusal) = runtime.quick_bar_refusal.lock() {
+                    *refusal = Some(format!("Windows didn't accept {text}. Choose another."));
+                }
             }
 
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
@@ -5306,6 +5380,7 @@ pub fn run() {
             pause_gguf_download,
             cancel_gguf_download,
             set_free_memory,
+            set_quick_bar_shortcut,
             get_rag_index_size,
             clear_rag_index,
             delete_gguf_model,

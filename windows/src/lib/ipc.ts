@@ -508,6 +508,8 @@ class BrowserMockBackend {
       responseEffort: "medium",
       welcomed: false,
       freeMemory: "fifteenMinutes",
+      quickBarShortcut: "Alt+Space",
+      quickBarRefusal: null,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1079,6 +1081,20 @@ class BrowserMockBackend {
 
   setFreeMemory(freeMemory: FreeMemory): AppStateSnapshot {
     this.state.freeMemory = freeMemory;
+    return this.recompute();
+  }
+
+  /** As the back end does, with Alt+Tab, Alt+F4 and Ctrl+Esc standing for ones Windows keeps. */
+  setQuickBarShortcut(shortcut: string | null): AppStateSnapshot {
+    const kept = this.state.quickBarShortcut;
+    if (shortcut !== null && ["Alt+Tab", "Alt+F4", "Ctrl+Esc"].includes(shortcut)) {
+      this.state.quickBarRefusal = kept
+        ? `Windows didn't accept ${shortcut}. ${kept} is still the shortcut.`
+        : `Windows didn't accept ${shortcut}. Choose another.`;
+      return this.recompute();
+    }
+    this.state.quickBarShortcut = shortcut;
+    this.state.quickBarRefusal = null;
     return this.recompute();
   }
 
@@ -2440,6 +2456,12 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_response_effort", { effort })
       : Promise.resolve(mock.setResponseEffort(effort)),
+
+  /** Makes `shortcut` ("Ctrl+Shift+K") the Quick Bar's shortcut, or clears it with null. */
+  setQuickBarShortcut: (shortcut: string | null): Promise<AppStateSnapshot> =>
+    isTauriRuntime()
+      ? invoke("set_quick_bar_shortcut", { shortcut })
+      : Promise.resolve(mock.setQuickBarShortcut(shortcut)),
 
   setFreeMemory: (freeMemory: FreeMemory): Promise<AppStateSnapshot> =>
     isTauriRuntime()

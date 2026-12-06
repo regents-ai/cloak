@@ -102,6 +102,10 @@ export interface AppStateSnapshot {
   welcomed: boolean;
   /** How long the built-in model may go unused before it leaves memory. */
   freeMemory: FreeMemory;
+  /** The Quick Bar's shortcut, as "Alt+Space", or none. */
+  quickBarShortcut: string | null;
+  /** Why the shortcut last chosen is not the one working, naming what still is. */
+  quickBarRefusal: string | null;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";

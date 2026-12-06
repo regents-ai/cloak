@@ -80,6 +80,7 @@ All notable changes to Cloak are documented in this file.
 - **Use Built-in** in Windows **Local Models** now switches Local AI from an outside server to the built-in model that is running, or starts your recommended downloaded model. Before, it named one fixed model even when it wasn't downloaded.
 - Windows **Local Models** shows this PC's memory, and a model that needs more carries an orange **Needs N GB RAM** label, as on the Mac.
 - Windows **Local Folders** shows how many files and passages the folder index holds and its size, with **Clear Index** to empty it, as on the Mac. Your folders stay; **Reindex** fills each one again.
+- Choose the Windows Quick Bar's shortcut in **General**: record your own keys, pick **Alt+Space** or **Ctrl+Shift+K**, or clear it. When Windows refuses a shortcut, the old one keeps working and Cloak says so. The tray menu, the Quick Bar and the welcome tour name the shortcut you chose.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 

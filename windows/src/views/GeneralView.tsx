@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Slash,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import {
   FIREWALL_PRESET_META,
@@ -19,8 +20,150 @@ import {
   type SecurityProfile,
 } from "../types/cloak";
 import { SegmentedControl, StatusPill, Switch } from "../components/Controls";
+import { cloakIpc } from "../lib/ipc";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
+
+/** The Mac's ⌥Space and ⌘⇧K, as Windows writes them. */
+const SHORTCUT_PRESETS = ["Alt+Space", "Ctrl+Shift+K"];
+
+const NAMED_KEYS: Record<string, string> = {
+  Space: "Space",
+  Enter: "Enter",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Delete: "Delete",
+  Insert: "Insert",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Escape: "Esc",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Backquote: "`",
+};
+
+/** The shortcut a key press makes, as "Ctrl+Shift+K"; null without Ctrl or Alt, or for a key
+ * a shortcut can't end with. */
+function shortcutFromKey(e: React.KeyboardEvent): string | null {
+  if (!(e.ctrlKey || e.altKey) || e.metaKey) return null;
+  const key =
+    /^Key([A-Z])$/.exec(e.code)?.[1] ??
+    /^Digit(\d)$/.exec(e.code)?.[1] ??
+    (/^F([1-9]|1\d|2[0-4])$/.test(e.code) ? e.code : NAMED_KEYS[e.code]);
+  if (!key) return null;
+  return [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key]
+    .filter(Boolean)
+    .join("+");
+}
+
+/** The shortcut, or Record Shortcut. Pressed, it records: the next keys typed into it are the
+ * shortcut. Escape, a second press or the keyboard going elsewhere stops it with nothing changed.
+ * Keys without Ctrl or Alt are refused, with the words why (the Mac's `ShortcutRecorder`). */
+function ShortcutRecorder({
+  shortcut,
+  refusal,
+}: {
+  shortcut: string | null;
+  refusal: string | null;
+}) {
+  const [stage, setStage] = useState<"idle" | "recording" | "refused">("idle");
+  const [failure, setFailure] = useState<string | null>(null);
+  const recording = stage !== "idle";
+
+  const choose = async (next: string | null) => {
+    setFailure(null);
+    try {
+      await cloakIpc.setQuickBarShortcut(next);
+    } catch (err) {
+      setFailure(String(err));
+    }
+  };
+
+  const take = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!recording) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta", "AltGraph"].includes(e.key)) return;
+    const next = shortcutFromKey(e);
+    if (next) {
+      setStage("idle");
+      void choose(next);
+    } else if (e.code === "Escape") {
+      setStage("idle");
+    } else {
+      setStage("refused");
+    }
+  };
+
+  const words = stage === "refused" ? "Hold Ctrl or Alt with the key." : (failure ?? refusal);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+          Shortcut
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {SHORTCUT_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={preset === shortcut && !refusal}
+              onClick={() => void choose(preset)}
+              className="cloak-btn-secondary"
+            >
+              Use {preset}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label={recording ? "Stop recording" : "Record a new shortcut"}
+            onClick={() => setStage(recording ? "idle" : "recording")}
+            onKeyDown={take}
+            onBlur={() => setStage("idle")}
+            className="font-mono-cloak inline-flex min-w-[132px] items-center justify-center gap-1 rounded-[6px] px-2 py-1 text-[11.5px] font-semibold"
+            style={{
+              background: recording ? "var(--bg-hover)" : "var(--bg-card-subtle)",
+              border: `1px solid ${recording ? "var(--status-green)" : "var(--border-strong)"}`,
+            }}
+          >
+            <Command aria-hidden="true" className="h-3 w-3" />
+            {recording ? "Press Keys…" : (shortcut ?? "Record Shortcut")}
+          </button>
+          <button
+            type="button"
+            aria-label="Clear Shortcut"
+            title="Clear Shortcut"
+            disabled={shortcut === null || recording}
+            onClick={() => void choose(null)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full disabled:opacity-0"
+            style={{ color: "var(--text-muted)" }}
+          >
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+      {/* One line kept for the words, so they never move what is below. */}
+      <p role="status" className="min-h-[18px] text-right text-[12px]" style={{ color: "var(--status-red)" }}>
+        {words ?? ""}
+      </p>
+    </div>
+  );
+}
 
 interface GeneralViewProps {
   state: AppStateSnapshot;
@@ -264,42 +407,35 @@ export function GeneralView({
 
       {/* Windows Preferences & Quick Bar */}
       <section aria-labelledby="prefs-heading" className="cloak-card divide-y" style={{ borderColor: "var(--border-hairline)" }}>
-        <div className="flex items-center justify-between gap-4 p-4">
-          <div className="min-w-0">
-            <h2 id="prefs-heading" className="text-[14px] font-semibold">
-              Quick Bar
-            </h2>
-            <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-              Ask Cloak from any app, or clean secrets out of pasted text before you share it.
-            </p>
+        <div className="space-y-2.5 p-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h2 id="prefs-heading" className="text-[14px] font-semibold">
+                Quick Bar
+              </h2>
+              <p className="mt-0.5 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+                Ask Cloak from any app, or clean secrets out of pasted text before you share it.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void onOpenQuickBar()}
+                className="cloak-btn-secondary"
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                onClick={() => void onPreviewTripwire()}
+                className="cloak-btn-secondary inline-flex items-center gap-1.5"
+              >
+                <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
+                Preview Alert
+              </button>
+            </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <kbd
-              className="font-mono-cloak inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11.5px] font-semibold"
-              style={{
-                background: "var(--bg-card-subtle)",
-                border: "1px solid var(--border-strong)",
-              }}
-            >
-              <Command aria-hidden="true" className="h-3 w-3" />
-              Alt+Space
-            </kbd>
-            <button
-              type="button"
-              onClick={() => void onOpenQuickBar()}
-              className="cloak-btn-secondary"
-            >
-              Open
-            </button>
-            <button
-              type="button"
-              onClick={() => void onPreviewTripwire()}
-              className="cloak-btn-secondary inline-flex items-center gap-1.5"
-            >
-              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5" />
-              Preview Alert
-            </button>
-          </div>
+          <ShortcutRecorder shortcut={state.quickBarShortcut} refusal={state.quickBarRefusal} />
         </div>
 
         <div
