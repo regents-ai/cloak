@@ -77,9 +77,16 @@ ls guest/build/Image guest/build/initrd.gz host/.build/tor/tor host/.build/tor/l
 # The cd matters: rustup reads rust-toolchain.toml from the working folder.
 (cd guest/near && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 --bin cloak-near)
 (cd guest/sender && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 --bin cloak-sender)
+wallet_flags=""
+if [ -n "$dev" ]; then
+	# From inside wallet/, so its pinned Rust version is the one used.
+	(cd wallet && lockf /tmp/cloak-build.lock nice -n 10 cargo build --locked --release -j 2 \
+		--bin cloak-wallet --bin cloak-wallet-testchain)
+	wallet_flags="-Xswiftc -DCLOAK_SHIELDED_WALLET_DEV"
+fi
 # Unquoted: two words or none.
 # shellcheck disable=SC2086
-lockf /tmp/cloak-build.lock nice -n 10 swift build --package-path app -c release -j 2 $darkbloom
+lockf /tmp/cloak-build.lock nice -n 10 swift build --package-path app -c release -j 2 $darkbloom $wallet_flags
 bin=$(swift build --package-path app -c release --show-bin-path)
 
 if [ -n "$dev" ]; then
@@ -93,6 +100,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/PlugIns
 cp "$bin/RegentsCloak" "$bin/cloak" "$app/Contents/MacOS/"
 if [ -n "$dev" ]; then
 	mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/Nanocode-Licenses"
+	install -m 0755 wallet/target/release/cloak-wallet wallet/target/release/cloak-wallet-testchain "$app/Contents/Helpers/"
+	cp wallet/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/Shielded-Wallet-Notices.txt"
+	sign "$app/Contents/Helpers/cloak-wallet" "$app/Contents/Helpers/cloak-wallet-testchain"
 	cp "$bin/cloak-workspace-agent" "$app/Contents/Helpers/"
 	ditto "$bin/Nanocode_Nanocode.bundle" "$app/Contents/Helpers/Nanocode_Nanocode.bundle"
 	cp app/.build/checkouts/nanocode-swift/LICENSE-APACHE app/.build/checkouts/nanocode-swift/LICENSE-MIT "$app/Contents/Resources/Nanocode-Licenses/"

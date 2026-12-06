@@ -1,0 +1,435 @@
+//! The networks the wallet runs on, and the one place where they differ: Ethereum and Sepolia
+//! use Kohaku's wallet with Private Proofs of Innocence, the local test chain uses the core
+//! wallet without them.
+
+use std::{sync::Arc, time::Duration};
+
+use alloy::{
+    primitives::{Address, address},
+    providers::DynProvider,
+    transports::http::reqwest::Url,
+};
+use kohaku_railgun::{
+    RailgunCheckpoint,
+    account::{address::RailgunAddress, signer::RailgunSigner},
+    builder::RailgunBuilder,
+    caip::AssetId,
+    chain_config::ChainConfig,
+    circuit::groth16_prover::Groth16ProverError,
+    transact::{
+        AmountError, ShieldBuilder, Spend, SpendError,
+        proved_transaction::{ProvedOperation, ProvedTx},
+    },
+    wallet::{BalanceEntry, RailgunError, RailgunWallet},
+};
+use kohaku_railgun_poi::wallet::{PoiWallet, PoiWalletCheckpoint, PoiWalletError};
+use kohaku_railgun_sync::{RpcSyncer, SubsquidSyncer, default_utxo_syncer};
+use rand::CryptoRng;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    action::Destination,
+    protocol::{Code, Failure},
+};
+
+const ETHEREUM_USDC: Address = address!("0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
+const SEPOLIA_USDC: Address = address!("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238");
+/// The shield and unshield fee the test chain's RAILGUN is deployed with.
+const TEST_FEE_BPS: u16 = 25;
+
+#[derive(Deserialize)]
+pub struct NetworkRequest {
+    #[serde(rename = "chainID")]
+    chain_id: u64,
+    rpc: String,
+    #[serde(rename = "testChain")]
+    test_chain: Option<TestChain>,
+}
+
+/// The file `cloak-wallet-testchain` writes. The wallet connects to the request's own `rpc`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestChain {
+    #[serde(rename = "chainID")]
+    chain_id: u64,
+    instance: String,
+    pool: Address,
+    relay_adapt: Address,
+    weth: Address,
+    usdc: Address,
+    deployment_block: u64,
+}
+
+pub enum Network {
+    Ethereum,
+    Sepolia,
+    Test(TestChain),
+}
+
+impl Network {
+    /// The network and its RPC endpoint. Uses no network.
+    pub fn from_request(request: NetworkRequest) -> Result<(Self, Url), Failure> {
+        let unsupported = || Failure::invalid_request("That network is not supported.", "network");
+        let rpc: Url = request.rpc.parse().map_err(|_| {
+            Failure::invalid_request("The network address is not valid.", "network rpc")
+        })?;
+        if !matches!(rpc.scheme(), "http" | "https") {
+            return Err(Failure::invalid_request(
+                "The network address is not valid.",
+                "network rpc",
+            ));
+        }
+        let network = match (request.chain_id, request.test_chain) {
+            (1, None) => Network::Ethereum,
+            (11_155_111, None) => Network::Sepolia,
+            (31_337, Some(test))
+                if test.chain_id == 31_337
+                    && test.instance.len() == 16
+                    && test.instance.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+            {
+                Network::Test(test)
+            }
+            _ => return Err(unsupported()),
+        };
+        Ok((network, rpc))
+    }
+
+    pub fn chain_id(&self) -> u64 {
+        match self {
+            Network::Ethereum => 1,
+            Network::Sepolia => 11_155_111,
+            Network::Test(_) => 31_337,
+        }
+    }
+
+    pub fn is_test(&self) -> bool {
+        matches!(self, Network::Test(_))
+    }
+
+    pub fn config(&self) -> ChainConfig {
+        match self {
+            Network::Ethereum => ChainConfig::mainnet(),
+            Network::Sepolia => ChainConfig::sepolia(),
+            Network::Test(test) => ChainConfig::new(
+                31_337,
+                test.pool,
+                TEST_FEE_BPS,
+                test.relay_adapt,
+                test.weth,
+                test.deployment_block,
+                test.deployment_block,
+                "",
+                "",
+                std::iter::empty::<&str>(),
+                None,
+                None,
+            ),
+        }
+    }
+
+    pub fn usdc(&self) -> Address {
+        match self {
+            Network::Ethereum => ETHEREUM_USDC,
+            Network::Sepolia => SEPOLIA_USDC,
+            Network::Test(test) => test.usdc,
+        }
+    }
+
+    /// The state file's name, and for the test chain the prefix shared by every instance.
+    pub fn state_file(&self, wallet_id: &str) -> (String, Option<String>) {
+        match self {
+            Network::Test(test) => {
+                let prefix = format!("{wallet_id}-31337-");
+                (format!("{prefix}{}.state", test.instance), Some(prefix))
+            }
+            _ => (format!("{wallet_id}-{}.state", self.chain_id()), None),
+        }
+    }
+}
+
+/// Kohaku's resumable state for the network's kind of wallet.
+#[derive(Serialize, Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one at a time, never in a collection"
+)]
+pub enum Checkpoint {
+    Poi(PoiWalletCheckpoint),
+    Core(RailgunCheckpoint),
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per process, never in a collection"
+)]
+pub enum Railgun {
+    Poi(PoiWallet),
+    Core(RailgunWallet),
+}
+
+impl Railgun {
+    /// Builds the wallet from saved state and registers its keys. Uses no network.
+    pub async fn open(
+        network: &Network,
+        provider: DynProvider,
+        checkpoint: Option<Checkpoint>,
+        signer: Arc<dyn RailgunSigner>,
+    ) -> Result<Self, Failure> {
+        let config = network.config();
+        let unreadable = |_| Failure::state_unreadable("wallet state");
+        let wrong_kind = || Failure::state_unreadable("checkpoint kind");
+        match network {
+            Network::Test(_) => {
+                let state = match checkpoint {
+                    None => RailgunCheckpoint::default(),
+                    Some(Checkpoint::Core(state)) => state,
+                    Some(Checkpoint::Poi(_)) => return Err(wrong_kind()),
+                };
+                let syncer = RpcSyncer::new(config.clone(), provider.clone())
+                    .with_batch_size(1_000)
+                    .with_batch_delay(Duration::ZERO);
+                let mut wallet = RailgunBuilder::new(config, provider)
+                    .with_state(state)
+                    .with_utxo_syncer(Arc::new(syncer))
+                    .build()
+                    .await
+                    .map_err(unreadable)?;
+                wallet
+                    .register(signer)
+                    .await
+                    .map_err(|_| Failure::internal("register"))?;
+                Ok(Railgun::Core(wallet))
+            }
+            Network::Ethereum | Network::Sepolia => {
+                let state = match checkpoint {
+                    None => PoiWalletCheckpoint::default(),
+                    Some(Checkpoint::Poi(state)) => state,
+                    Some(Checkpoint::Core(_)) => return Err(wrong_kind()),
+                };
+                let txids = SubsquidSyncer::new(&config.subsquid_endpoint);
+                let syncer = default_utxo_syncer(&config, provider.clone());
+                let core = RailgunBuilder::new(config, provider)
+                    .with_state(state.railgun)
+                    .with_utxo_syncer(Arc::new(syncer))
+                    .build()
+                    .await
+                    .map_err(unreadable)?;
+                let mut wallet = PoiWallet::new(core, state.poi, Arc::new(txids))
+                    .map_err(|_| Failure::state_unreadable("proof state"))?;
+                wallet
+                    .register(signer)
+                    .await
+                    .map_err(|_| Failure::internal("register"))?;
+                Ok(Railgun::Poi(wallet))
+            }
+        }
+    }
+
+    pub fn checkpoint(&self) -> Checkpoint {
+        match self {
+            Railgun::Poi(wallet) => Checkpoint::Poi(wallet.state()),
+            Railgun::Core(wallet) => Checkpoint::Core(wallet.state()),
+        }
+    }
+
+    pub fn synced_block(&self) -> u64 {
+        match self {
+            Railgun::Poi(wallet) => wallet.synced_block(),
+            Railgun::Core(wallet) => wallet.synced_block(),
+        }
+    }
+
+    pub async fn sync_history_to(&mut self, block: u64) -> Result<(), Failure> {
+        match self {
+            Railgun::Poi(wallet) => wallet.sync_history_to(block).await.map_err(poi_failure),
+            Railgun::Core(wallet) => wallet.sync_to(block).await.map_err(railgun_failure),
+        }
+    }
+
+    /// Catches up the innocence-proof lists to the synced block and submits the proofs that
+    /// are due. Nothing to do on the test chain.
+    pub async fn refresh_proofs(&mut self) -> Result<(), Failure> {
+        match self {
+            Railgun::Poi(wallet) => {
+                wallet.refresh_poi().await.map_err(poi_failure)?;
+                wallet.process_pending_poi().await.map_err(poi_failure)
+            }
+            Railgun::Core(_) => Ok(()),
+        }
+    }
+
+    /// Unspent private balances. The status is `None` where there are no innocence proofs.
+    pub async fn balances(&mut self, address: RailgunAddress) -> Vec<BalanceEntry> {
+        match self {
+            Railgun::Poi(wallet) => wallet.balance(address).await,
+            Railgun::Core(wallet) => wallet.balance(address).await,
+        }
+    }
+
+    pub fn shield(&self) -> ShieldBuilder {
+        match self {
+            Railgun::Poi(wallet) => wallet.shield(),
+            Railgun::Core(wallet) => wallet.shield(),
+        }
+    }
+
+    /// Selects the notes for a send or withdraw of `value` of `token`.
+    pub async fn spends(
+        &mut self,
+        signer: Arc<dyn RailgunSigner>,
+        token: Address,
+        value: u128,
+        destination: &Destination,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Vec<Spend>, Failure> {
+        let asset = AssetId::Erc20(token);
+        match (self, destination) {
+            (Railgun::Poi(wallet), Destination::Private(to)) => wallet
+                .transactions()
+                .transfer_amount(signer, *to, asset, value, "", rng)
+                .await
+                .map_err(poi_failure),
+            (Railgun::Poi(wallet), Destination::Public(to)) => wallet
+                .transactions()
+                .unshield_amount(signer, *to, asset, value, rng)
+                .await
+                .map_err(poi_failure),
+            (Railgun::Core(wallet), Destination::Private(to)) => wallet
+                .transactions()
+                .transfer_amount(signer, *to, asset, value, "", rng)
+                .await
+                .map_err(railgun_failure),
+            (Railgun::Core(wallet), Destination::Public(to)) => wallet
+                .transactions()
+                .unshield_amount(signer, *to, asset, value, rng)
+                .await
+                .map_err(railgun_failure),
+        }
+    }
+
+    /// The transaction with an all-zero proof, for gas estimation only.
+    pub async fn prove_dummy(
+        &mut self,
+        spends: &[Spend],
+        rng: &mut impl CryptoRng,
+    ) -> Result<ProvedTx, Failure> {
+        match self {
+            Railgun::Poi(wallet) => wallet
+                .transactions()
+                .prove_dummy(spends, rng)
+                .await
+                .map_err(poi_failure),
+            Railgun::Core(wallet) => wallet
+                .transactions()
+                .prove_dummy(spends, rng)
+                .await
+                .map_err(railgun_failure),
+        }
+    }
+
+    /// Proves the spends; Kohaku checks each proof locally before returning it.
+    pub async fn prove(
+        &mut self,
+        spends: &[Spend],
+        rng: &mut impl CryptoRng,
+    ) -> Result<ProvedTx, Failure> {
+        match self {
+            Railgun::Poi(wallet) => wallet
+                .transactions()
+                .prove(spends, rng)
+                .await
+                .map_err(poi_failure),
+            Railgun::Core(wallet) => wallet
+                .transactions()
+                .prove(spends, rng)
+                .await
+                .map_err(railgun_failure),
+        }
+    }
+
+    /// Drops the innocence-proof work registered for a transaction that was not completed.
+    pub async fn discard(&mut self, operations: &[ProvedOperation]) {
+        if let Railgun::Poi(wallet) = self
+            && wallet.discard_pending_poi(operations).await.is_err()
+        {
+            eprintln!("cloak-wallet: pending proof work could not be discarded");
+        }
+    }
+}
+
+fn railgun_failure(error: RailgunError) -> Failure {
+    use kohaku_railgun::indexer::UtxoIndexerError;
+    match error {
+        RailgunError::UtxoIndexer(UtxoIndexerError::SyncerError(_)) => {
+            Failure::network("utxo sync")
+        }
+        RailgunError::UtxoIndexer(UtxoIndexerError::VerificationError(_)) => Failure::new(
+            Code::Network,
+            "The network could not confirm the wallet's records.",
+            "tree root check",
+        ),
+        RailgunError::UtxoIndexer(UtxoIndexerError::MerkleTree(_)) => Failure::new(
+            Code::Network,
+            "A wallet service answered with records that do not fit together.",
+            "tree insert",
+        ),
+        RailgunError::UtxoIndexer(_) => Failure::internal("utxo indexer"),
+        RailgunError::Spend(error) => spend_failure(error),
+        RailgunError::Amount(error) => amount_failure(error),
+        RailgunError::MissingUtxoSyncer | RailgunError::Signer(_) => Failure::internal("railgun"),
+    }
+}
+
+fn poi_failure(error: PoiWalletError) -> Failure {
+    match error {
+        PoiWalletError::Railgun(error) => railgun_failure(error),
+        PoiWalletError::Poi(_) => Failure::new(
+            Code::Network,
+            "The innocence-proof service could not be reached.",
+            "poi",
+        ),
+        PoiWalletError::Spend(error) => spend_failure(error),
+        PoiWalletError::Amount(error) => amount_failure(error),
+        PoiWalletError::PoiStatusUnavailable => Failure::new(
+            Code::InsufficientFunds,
+            "Part of the private balance is not spendable yet.",
+            "poi status",
+        ),
+    }
+}
+
+fn spend_failure(error: SpendError) -> Failure {
+    match error {
+        SpendError::Prover(error) => match error.downcast_ref::<Groth16ProverError>() {
+            Some(Groth16ProverError::ArtifactLoaderError(_)) => Failure::new(
+                Code::Network,
+                "The proving files could not be downloaded.",
+                "proving files",
+            ),
+            Some(Groth16ProverError::InvalidProof) => Failure::new(
+                Code::Rejected,
+                "The proof did not check out, so nothing was sent.",
+                "proof check",
+            ),
+            _ => Failure::internal("prover"),
+        },
+        SpendError::NoteNotValid { .. } => Failure::new(
+            Code::InsufficientFunds,
+            "Part of the private balance is not spendable yet.",
+            "poi status",
+        ),
+        _ => Failure::internal("spend"),
+    }
+}
+
+fn amount_failure(error: AmountError) -> Failure {
+    match error {
+        AmountError::InsufficientBalance { .. } => Failure::new(
+            Code::InsufficientFunds,
+            "Not enough in the private wallet.",
+            "note selection",
+        ),
+        AmountError::Spend(error) => spend_failure(error),
+        AmountError::MultipleUnshields { .. } => Failure::internal("note selection"),
+    }
+}

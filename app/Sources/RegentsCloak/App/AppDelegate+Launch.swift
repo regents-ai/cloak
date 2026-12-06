@@ -31,7 +31,7 @@ extension AppDelegate {
             supervisor: supervisor, download: download, settings: .standard,
             door: door,
             indicator: menuBarIndicator,
-            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
+            showChat: showChat, showConnectedApps: showAgents, showLocalWorkspace: showLocalWorkspace, showShieldedWallet: showShieldedWallet, inspectDoorRequest: inspectDoorRequest, showFunds: showFunds, showTour: showTour,
             showDetails: showDetails, showSettings: showSettings, checkForUpdates: updates.check,
             submitPrompt: { [unowned self] text in
                 conversations.compose(text)
@@ -144,6 +144,7 @@ extension AppDelegate {
                     AppSettings.standard.tokenTor,
                     AppSettings.standard.securityProfile,
                     AppSettings.standard.doorPort,
+                    Places.isWalletPreview && AppSettings.standard.doorPaused,
                     self.door.apps
                 )
             }) {
@@ -306,6 +307,9 @@ extension AppDelegate {
     /// and ends once every app with a request under way has been answered.
     /// NEAR mode's helper ends at once, a message under way or not.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if CLOAK_SHIELDED_WALLET_DEV
+        ShieldedWallet.shared.stopForQuit()
+        #endif
         madeChat?.keepDraft()
         #if DARKBLOOM
         darkbloomQoSMonitor.stop(mode: madeDarkbloomMode)

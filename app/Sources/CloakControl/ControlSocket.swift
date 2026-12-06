@@ -11,6 +11,17 @@ public enum Places {
         return bundleIdentifier == "sh.regents.cloak.dev" || bundleIdentifier.hasPrefix("sh.regents.cloak.dev.")
     }
 
+    /// The dot-prefixed suffix on a wallet-preview bundle identifier
+    /// (`""` for `sh.regents.cloak.dev.wallet-preview`, `".kohaku"` for
+    /// `sh.regents.cloak.dev.wallet-preview.kohaku`), or `nil` otherwise.
+    /// Gives each preview its own Application Support folder, settings, and Keychain service.
+    public static let walletPreviewSuffix: String? = {
+        let preview = "sh.regents.cloak.dev.wallet-preview"
+        guard let bundle = Bundle.main.bundleIdentifier else { return nil }
+        if bundle == preview { return "" }
+        return bundle.hasPrefix(preview + ".") ? String(bundle.dropFirst(preview.count)) : nil
+    }()
+    public static let isWalletPreview = walletPreviewSuffix != nil
     /// True when running as the isolated local test flavor (`Cloak Dev.app`,
     /// `sh.regents.cloak.dev`), built via `app/build.sh dev`. Production
     /// (`Cloak.app`, `sh.regents.cloak`) is always false.
@@ -20,7 +31,13 @@ public enum Places {
         return Bundle.main.bundleURL.path.contains("/Cloak Dev.app")
     }()
 
-    public static let support = URL.applicationSupportDirectory.appending(path: isDev ? "Regents Cloak Dev" : "Regents Cloak")
+    public static let support: URL = {
+        if let suffix = walletPreviewSuffix {
+            let tag = suffix.isEmpty ? "" : " " + suffix.dropFirst()
+            return URL.applicationSupportDirectory.appending(path: "Regents Cloak Wallet Preview" + tag)
+        }
+        return URL.applicationSupportDirectory.appending(path: isDev ? "Regents Cloak Dev" : "Regents Cloak")
+    }()
     public static let control = support.appending(path: "control")
     public static let socket = control.appending(path: "cloak.sock")
     public static let lock = control.appending(path: "app.lock")

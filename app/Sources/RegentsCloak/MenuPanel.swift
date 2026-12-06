@@ -19,6 +19,7 @@ final class MenuPanelController: NSObject {
         let showChat: () -> Void
         let showConnectedApps: () -> Void
         let showLocalWorkspace: () -> Void
+        let showShieldedWallet: () -> Void
         let inspectDoorRequest: (UUID) -> Void
         let showFunds: () -> Void
         let showTour: () -> Void
@@ -748,6 +749,12 @@ private struct MenuPanelView: View {
                 ) {
                     dismiss()
                     actions.showLocalWorkspace()
+                }
+                if ShieldedWalletView.isAvailable {
+                    PanelTileButton(title: "Shielded Wallet", symbol: "lock.shield", fill: surfaceFill, stroke: surfaceStroke) {
+                        dismiss()
+                        actions.showShieldedWallet()
+                    }
                 }
             }
             HStack(spacing: 6) {

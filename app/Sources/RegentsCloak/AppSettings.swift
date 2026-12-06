@@ -214,6 +214,9 @@ final class AppSettings {
             withMutation(keyPath: \.securityProfile) {
                 defaults.set(newValue.rawValue, forKey: Key.securityProfile.rawValue)
             }
+            #if CLOAK_SHIELDED_WALLET_DEV
+            ShieldedWallet.shared.endSession()
+            #endif
             switch newValue {
             case .localOnly:
                 doorPayment = .local
@@ -232,7 +235,8 @@ final class AppSettings {
     }
 
     nonisolated static func securityProfile(in defaults: UserDefaults) -> SecurityProfile {
-        defaults.string(forKey: Key.securityProfile.rawValue).flatMap(SecurityProfile.init(rawValue:)) ?? .privateCloud
+        defaults.string(forKey: Key.securityProfile.rawValue).flatMap(SecurityProfile.init(rawValue:))
+            ?? (Places.isWalletPreview ? .localOnly : .privateCloud)
     }
 
     /// Persistent Connected Apps pause switch. Stops new requests through Cloak and
@@ -250,7 +254,8 @@ final class AppSettings {
     }
 
     nonisolated static func doorPaused(in defaults: UserDefaults) -> Bool {
-        defaults.bool(forKey: Key.doorPaused.rawValue)
+        if defaults.object(forKey: Key.doorPaused.rawValue) == nil { return Places.isWalletPreview }
+        return defaults.bool(forKey: Key.doorPaused.rawValue)
     }
 
     nonisolated static func doorRouteRefusal(for route: Door.MacRoute, in defaults: UserDefaults) -> String? {

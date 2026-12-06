@@ -194,6 +194,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.contentViewController = NSHostingController(rootView: view)
         return window
     }
+    lazy var shieldedWallet: AppWindow = {
+        let controller = AppWindow {
+            let window = ClosingWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 630, height: 510),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered, defer: false
+            )
+            window.title = "Shielded Wallet"
+            window.setFrameAutosaveName("Shielded Wallet")
+            window.contentViewController = NSHostingController(rootView: ShieldedWalletView())
+            return window
+        }
+        #if CLOAK_SHIELDED_WALLET_DEV
+        controller.onWillClose = { ShieldedWallet.shared.close() }
+        #endif
+        return controller
+    }()
 
     lazy var prompt: QuickPrompt = makeQuickPrompt()
     lazy var servicesProvider = CloakServicesProvider { [unowned self] attachedText, autoPrompt in

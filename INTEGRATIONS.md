@@ -25,6 +25,7 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 ### Quick Navigation
 - [Inference services and local serving](#inference-services-and-local-serving)
 - [Networks, wallets, bridges, and payments](#networks-and-payments)
+- [Private wallet research](#private-wallet-research)
 - [Regents products](#regents-products)
 - [Client compatibility, privacy detectors, offline data & local utilities](#client-compatibility--local-utilities)
 - [Market space & competitive landscape map](#market-space--competitive-landscape-map)
@@ -204,6 +205,20 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Primary sources:** [Coinbase Developer Platform Onramp docs](https://docs.cdp.coinbase.com/onramp/docs/welcome), [Stripe Crypto Onramp docs](https://docs.stripe.com/crypto/onramp).
 - **Watch for:** Apple Pay / Stripe Link availability on macOS Safari/WKWebView, Base USDC and Tempo USDC.e direct settlement support, fee changes, and regional KYC requirements.
 - **Boundary:** Card on-ramps are KYC/identity-linked at the fiat processor — clearly disclose that card funding links the fiat purchase to the destination wallet address (unlike **Local only**, and distinct from zkAPI's per-turn unlinkable spend credentials). Hard-blocked under **Local only**.
+
+### Private wallet research
+
+These candidates serve the shielded balance in the Mac dev app. The [research plan](docs/private-wallet-plan.md) records the Cloak baseline, upstream revisions, Mac manifest check and evidence needed to move from a synthetic wallet to read-only use.
+
+**Mac dev prototype.** Open Shielded Wallet from the menu bar to create or import a RAILGUN wallet (12-word phrase or viewing key) on Ethereum, Sepolia, or the local test chain, sync private balances, and rehearse deposits, private sends, and withdrawals with test funds inside the sandboxed `cloak-wallet` engine on Kohaku-rs. [Wallet engine](wallet/README.md) · [Shielded Wallet](app/Sources/RegentsCloak/ShieldedWalletView.swift)
+
+| ID | Status | First question |
+| --- | --- | --- |
+| `railoxide` | Watch | Can its desktop wallet guide a native Funds integration while Cloak retains control of networking and recovery? [Wallet dependencies](https://github.com/triamazikamno/railoxide/blob/ef96f15b6d288c17643dc541179f44bf2cf6bb47/crates/wallet-ops/Cargo.toml) |
+| `railgun-rust` | Planned (research only) | Can the pinned scanner reproduce owned and spent notes offline on Apple Silicon with only viewing keys? A mandatory proving runtime that prevents a hardened scanner build would change this choice. [Scanner](https://github.com/triamazikamno/railgun-rust/blob/f5b18218b59f040b611ff6fe7bc14fd34423c412/crates/railgun-wallet/src/scan.rs) |
+| `kohaku-rs` | Watch | Does an individual crate solve a specific scanner or transport gap under Cloak’s connection profiles? [Rust workspace](https://github.com/ethereum/kohaku-rs/tree/a1936eb6dfe7ec505f9c939a2a789da79883ac12) |
+| `helios` | Watch | Which wallet read can Cloak authenticate to a finalized Ethereum block? Scope a verification claim to that read. [Light client](https://github.com/a16z/helios/tree/77a88ee29cae45c9fdc7d9c776b58cb2fd78f8b5) |
+| `stealth-addresses` | Watch | Can a user receive at a fresh address and restore the payment from a backup? [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564) · [ERC-6538](https://eips.ethereum.org/EIPS/eip-6538) |
 
 ---
 

@@ -19,6 +19,7 @@ app/RegentsCloak.provisionprofile
 # Guest and host build output
 guest/build/
 guest/sender/target/
+wallet/target/
 host/.build/
 # Local integration review runner state (never committed)
 var/integration-review/

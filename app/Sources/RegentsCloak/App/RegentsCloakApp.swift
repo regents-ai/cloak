@@ -44,6 +44,9 @@ struct RegentsCloakApp: App {
                 }
                 CommandMenu("Cloak") {
                     Button("Local AI & Data…") { app.showLocalWorkspace() }
+                    if ShieldedWalletView.isAvailable {
+                        Button("Shielded Wallet…") { app.showShieldedWallet() }
+                    }
                     Button(app.supervisor.phase == .running ? "Pause Cloak" : "Start Cloak") {
                         app.handleWidgetCommand(app.supervisor.phase == .running ? .pause : .start)
                     }

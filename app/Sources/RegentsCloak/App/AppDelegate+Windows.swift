@@ -78,6 +78,13 @@ extension AppDelegate {
         credits.show()
     }
 
+    func showShieldedWallet() {
+        #if CLOAK_SHIELDED_WALLET_DEV
+        ShieldedWallet.shared.open()
+        #endif
+        shieldedWallet.show()
+    }
+
     /// Settings, on `pane`.
     func showSettings(on pane: SettingsView.Pane) {
         if pane == .general {

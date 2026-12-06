@@ -25,7 +25,8 @@ public enum KeychainStore {
     /// Returns the isolated Keychain service identifier for the active app
     /// flavor so `Cloak Dev.app` (`*.dev`) never touches production secrets.
     public static func service(_ base: String, isDev: Bool = Places.isDev) -> String {
-        isDev ? "\(base).dev" : base
+        if let suffix = Places.walletPreviewSuffix { return "\(base).dev.wallet-preview\(suffix)" }
+        return isDev ? "\(base).dev" : base
     }
 
     /// True when the running `.app` bundle carries an embedded provisioning

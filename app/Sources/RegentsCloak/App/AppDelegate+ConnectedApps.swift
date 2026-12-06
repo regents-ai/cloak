@@ -1,5 +1,6 @@
 import AppKit
 import CloakChat
+import CloakControl
 import CloakDoor
 import CloakSupervisor
 
@@ -27,6 +28,7 @@ extension AppDelegate {
             return isNoVMRoute(primary) || app.policy.allowedAlternatives.contains(where: isNoVMRoute)
         }
         let shouldOpen = supervisor.phase.state != .stopping
+            && (!Places.isWalletPreview || !settings.doorPaused)
             && (supervisor.phase == .running || defaultNoVMReady || appNoVMReady || !profile.allowsAnyCloud)
         doorTurn = Task { [door, last = doorTurn] in
             await last?.value
