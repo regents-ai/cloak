@@ -21,6 +21,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import {
@@ -68,11 +69,13 @@ type NavSection =
   | "websites"
   | "workspaceTools"
   | "library"
+  | "homebase"
   | "cloud"
   | "shieldedWallet"
   | "general";
 
 const LibraryView = lazy(() => import("./views/LibraryView"));
+const HomebaseView = lazy(() => import("./views/HomebaseView"));
 const WindowsWorkspaceTools = lazy(() => import("./views/WindowsWorkspaceTools"));
 const WebsitesView = lazy(() => import("./views/WebsitesView"));
 const ShieldedWalletView = lazy(() => import("./views/ShieldedWalletView"));
@@ -86,6 +89,7 @@ const NAV_ITEMS: Array<{
   { id: "apps", label: "Apps & Firewall", icon: Shield },
   { id: "local", label: "Local Models", icon: Cpu },
   { id: "library", label: "Library", icon: BookOpen },
+  { id: "homebase", label: "AI Homebase", icon: Sparkles },
   { id: "workspaceTools", label: "Voice & media", icon: AudioLines },
   { id: "websites", label: "Websites", icon: BookOpen },
   { id: "cloud", label: "Private Cloud", icon: Cloud },
@@ -684,11 +688,11 @@ function MainShell() {
           {/* Primary Sections (+ dev-gated Shielded Wallet when enabled) */}
           <nav aria-label="Cloak sections" className="space-y-0.5">
             {[
-              ...NAV_ITEMS.slice(0, 7),
+              ...NAV_ITEMS.slice(0, 8),
               ...(shieldedDev?.enabled
                 ? [{ id: "shieldedWallet" as const, label: "Shielded Wallet", icon: Lock }]
                 : []),
-              ...NAV_ITEMS.slice(7),
+              ...NAV_ITEMS.slice(8),
             ].map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -851,7 +855,25 @@ function MainShell() {
 
         {section === "library" && (
           <Suspense fallback={<p role="status">Opening Library…</p>}>
-            <LibraryView folders={ragFolders} refresh={refreshRagFolders} />
+            <LibraryView
+              folders={ragFolders}
+              refresh={refreshRagFolders}
+              onOpenHomebase={() => setSection("homebase")}
+            />
+          </Suspense>
+        )}
+
+        {section === "homebase" && (
+          <Suspense fallback={<p role="status">Opening AI Homebase…</p>}>
+            <HomebaseView
+              state={state}
+              apps={apps}
+              folders={ragFolders}
+              onRefreshAll={refreshAll}
+              onRefreshFolders={refreshRagFolders}
+              onOpenApps={() => setSection("apps")}
+              onAnnounce={announce}
+            />
           </Suspense>
         )}
 

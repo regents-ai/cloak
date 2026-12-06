@@ -7,6 +7,7 @@ mod diagnostics;
 mod expiry_care;
 mod funds;
 mod guest_tor;
+mod homebase;
 mod library;
 mod local_memory;
 mod login_item;
@@ -458,6 +459,7 @@ impl CloakRuntime {
         });
         let existing_folders = rag_index_inner.list_folders().unwrap_or_default();
         let rag_index = Arc::new(Mutex::new(rag_index_inner));
+        homebase::wire_door_homebase(data_dir.clone(), &door_state, Arc::clone(&rag_index));
 
         // Background channel + debounced reindex worker so OS file-watcher events never block.
         let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -3766,7 +3768,15 @@ async fn answer_chat_turn(
     // Local project notes, USER.md/MEMORY.md, basic PC info, and images are strictly Local AI only.
     if request.route == DoorRoute::Local {
         let scrub = turn.scrub;
-        let local_context = local_memory::build_local_context_prefix(&runtime.data_dir, &cfg);
+        let local_context = match (
+            local_memory::build_local_context_prefix(&runtime.data_dir, &cfg),
+            homebase::build_local_profile_prefix(&runtime.data_dir),
+        ) {
+            (Some(mem), Some(prof)) => Some(format!("{mem}\n\n{prof}")),
+            (Some(mem), None) => Some(mem),
+            (None, Some(prof)) => Some(prof),
+            (None, None) => None,
+        };
         let messages = local_chat_messages(
             local_context.as_deref(),
             turn.rag_context.as_deref(),
@@ -7302,6 +7312,26 @@ pub fn run() {
             library::library_open_passage,
             library::library_export,
             library::library_restore,
+            homebase::homebase_get_profile,
+            homebase::homebase_add_profile_item,
+            homebase::homebase_set_profile_item_state,
+            homebase::homebase_delete_profile_item,
+            homebase::homebase_update_profile_settings,
+            homebase::homebase_import_conversations_dialog,
+            homebase::homebase_export_profile_markdown,
+            homebase::homebase_list_inbox,
+            homebase::homebase_capture_inbox_note,
+            homebase::homebase_capture_inbox_file_dialog,
+            homebase::homebase_triage_inbox_to_profile,
+            homebase::homebase_triage_inbox_to_memory,
+            homebase::homebase_triage_inbox_to_library,
+            homebase::homebase_delete_inbox_item,
+            homebase::homebase_get_permissions,
+            homebase::homebase_grant_permission,
+            homebase::homebase_revoke_permission,
+            homebase::homebase_export_intelligence_backup,
+            homebase::homebase_restore_intelligence_backup,
+            homebase::homebase_run_firewall_demo,
             list_rag_folders,
             add_rag_folder,
             remove_rag_folder,

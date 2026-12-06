@@ -11,9 +11,10 @@ type Source = {relativePath: string; passages: Passage[]};
 type LibraryAnswer = {method: "textSearch" | "modelSelection"; passages: RagHitDto[]};
 type ReportRow = {document: Source; hadText: boolean};
 
-export default function LibraryView({folders, refresh}: {
+export default function LibraryView({folders, refresh, onOpenHomebase}: {
   folders: RagFolderDto[];
   refresh: () => Promise<RagFolderDto[]>;
+  onOpenHomebase?: () => void;
 }) {
   const [selected, select] = useState("");
   const [question, setQuestion] = useState("");
@@ -145,6 +146,11 @@ export default function LibraryView({folders, refresh}: {
           const restored = await invoke<RagFolderDto|null>("library_restore",{password:passphrase});
           if (restored) {await refresh(); select(restored.id); setPassphrase(""); setStatus(`Restored ${restored.name}.`);}
         })}>Restore collection…</button>
+        {onOpenHomebase && (
+          <button type="button" className="cloak-btn-secondary" onClick={onOpenHomebase}>
+            Full v2 Intelligence Backup →
+          </button>
+        )}
       </div>
     </section>
     <section className="cloak-card space-y-3 p-5">

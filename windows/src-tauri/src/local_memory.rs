@@ -280,7 +280,7 @@ pub fn build_local_context_prefix(data_dir: &Path, cfg: &CloakConfig) -> Option<
     ))
 }
 
-fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshotDto {
+pub(crate) fn snapshot_from_disk(data_dir: &Path, cfg: &CloakConfig) -> LocalMemorySnapshotDto {
     let local_dir = memories_dir(data_dir);
     let hermes = hermes_memories_dir();
     LocalMemorySnapshotDto {
