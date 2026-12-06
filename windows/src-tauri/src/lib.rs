@@ -85,6 +85,7 @@ use crate::contract::{
     VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
     parse_network_id, takes_response_effort,
 };
+use crate::control::{Control, Part};
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
 const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
@@ -96,9 +97,12 @@ const EVENT_MODEL_DOWNLOAD_PROGRESS: &str = "cloak://model-download-progress";
 const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
 /// Event emitted to the main window with text the Quick Bar opens in Chat (`open_chat_with_draft`).
 const EVENT_CHAT_COMPOSE: &str = "cloak://chat-compose";
+/// Event emitted to the main window with the provider a new chat opens on (`open_new_chat`).
+const EVENT_CHAT_NEW: &str = "cloak://chat-new";
 /// Event emitted to the main window with the screen a tray item opens (`open_screen`).
 const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
-/// Event emitted after Tor starts or stops, from Private Cloud or the tray.
+/// Event emitted after Tor or the Sealed VM starts or stops, from Private Cloud, the tray or
+/// `cloak`; Private Cloud reads both again.
 const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
 /// Event emitted to the Quick Bar after Alt+Space or the tray hides it; it stops and clears.
 const EVENT_QUICKBAR_HIDDEN: &str = "cloak://quickbar-hidden";
@@ -112,6 +116,9 @@ const MAX_CHAT_HISTORY_CHARS: usize = 24_000;
 const TRAY_ID: &str = "cloak-tray";
 /// Techtree's Skills service, opened by the tray's "Improve a Skill" (the Mac's `SkillPilotLink`).
 const SKILL_PILOT_URL: &str = "https://regents.sh/techtree/services/skills";
+/// A tray click this soon after the tray panel hid on losing focus leaves it hidden: pressing
+/// the tray icon takes the focus first, so the press that closes the panel must not reopen it.
+const TRAY_PANEL_REOPEN_DELAY: Duration = Duration::from_millis(300);
 /// The lowest port the door may move to; the highest is 65535 (the Mac's `AppSettings.doorPorts`).
 const MIN_DOOR_PORT: u16 = 1024;
 
@@ -5221,18 +5228,16 @@ async fn get_phase3_runtime_status(
 
 #[tauri::command]
 async fn start_tor_daemon(
-    app: AppHandle,
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    run_tor(&app, runtime.inner(), true).await
+    control.press(Part::Tor, true).await
 }
 
 #[tauri::command]
 async fn stop_tor_daemon(
-    app: AppHandle,
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    run_tor(&app, runtime.inner(), false).await
+    control.press(Part::Tor, false).await
 }
 
 /// Starts or stops Tor for Private Cloud or the tray, then shows the change in both.
@@ -5265,33 +5270,50 @@ async fn run_tor(
 
 #[tauri::command]
 async fn start_zkapi_vm(
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.start_zkapi_vm_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM start worker failed: {e}")))?;
-    match &status {
-        Ok(_) => session_log::note("vm", "started the Sealed VM"),
-        Err(err) => session_log::note("vm", format!("could not start the Sealed VM: {err}")),
-    }
-    status
+    control.press(Part::SealedVm, true).await
 }
 
 #[tauri::command]
 async fn stop_zkapi_vm(
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.stop_zkapi_vm_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))?;
-    if status.vm_state != "stopped" {
-        session_log::note("vm", "could not stop the Sealed VM");
-        return Err(AppError::Runtime(status.vm_summary));
+    control.press(Part::SealedVm, false).await
+}
+
+/// Starts or stops the Sealed VM for Private Cloud or `cloak`, then shows the change in
+/// Private Cloud.
+async fn run_vm(
+    app: &AppHandle,
+    runtime: &Arc<CloakRuntime>,
+    start: bool,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(runtime);
+    let status = tokio::task::spawn_blocking(move || {
+        if start {
+            return rt.start_zkapi_vm_internal();
+        }
+        let status = rt.stop_zkapi_vm_internal();
+        // A Sealed VM that stopped by itself is left as it stopped, keeping why.
+        if status.vm_state == "stopped" || status.vm_stop.is_some() {
+            Ok(status)
+        } else {
+            Err(AppError::Runtime(status.vm_summary))
+        }
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Hyper-V VM worker failed: {e}")))?;
+    match (&status, start) {
+        (Ok(_), true) => session_log::note("vm", "started the Sealed VM"),
+        (Ok(_), false) => session_log::note("vm", "stopped the Sealed VM"),
+        (Err(err), true) => {
+            session_log::note("vm", format!("could not start the Sealed VM: {err}"))
+        }
+        (Err(_), false) => session_log::note("vm", "could not stop the Sealed VM"),
     }
-    session_log::note("vm", "stopped the Sealed VM");
-    Ok(status)
+    let _ = app.emit(EVENT_TOR_CHANGED, ());
+    status
 }
 
 // ---------------------------------------------------------------------------
@@ -5336,6 +5358,28 @@ async fn toggle_quick_bar(app: AppHandle) -> Result<(), AppError> {
 async fn open_chat_with_draft(app: AppHandle, text: String) -> Result<(), AppError> {
     show_main_window(&app);
     app.emit_to("main", EVENT_CHAT_COMPOSE, text)
+        .map_err(|e| AppError::Window(e.to_string()))
+}
+
+/// The tray panel's ways into the main window, each on one of the tray's screens (the Mac
+/// panel's tiles, Inspect and footer links, `MenuPanel.swift:685`, `:883`, `:978`).
+#[tauri::command]
+async fn open_main_window(app: AppHandle, screen: String) -> Result<(), AppError> {
+    match screen.as_str() {
+        "chat" | "apps" | "cloud" | "general" | "tour" | "updates" => {
+            open_screen(&app, &screen);
+            Ok(())
+        }
+        other => Err(AppError::InvalidInput(format!("No screen named {other}."))),
+    }
+}
+
+/// The tray panel's "Try a cloud model…": opens a new chat on `route` in the main window
+/// (the Mac's `tryCloudModel`, `RegentsCloakApp.swift:856`).
+#[tauri::command]
+async fn open_new_chat(app: AppHandle, route: DoorRoute) -> Result<(), AppError> {
+    show_main_window(&app);
+    app.emit_to("main", EVENT_CHAT_NEW, route)
         .map_err(|e| AppError::Window(e.to_string()))
 }
 
@@ -5470,6 +5514,44 @@ fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
+/// When the tray panel last hid on losing focus.
+#[derive(Default)]
+struct TrayPanelHidden(Mutex<Option<Instant>>);
+
+/// A left click on the tray icon: opens the tray panel beside the pointer, inside the free
+/// part of the screen the pointer is on, or closes it (the Mac's `MenuPanelController`).
+fn toggle_tray_panel(app: &AppHandle, pointer: PhysicalPosition<f64>) {
+    let Some(panel) = app.get_webview_window("traypanel") else {
+        return;
+    };
+    let just_hid = app.state::<TrayPanelHidden>().0.lock().is_ok_and(
+        |hid| matches!(*hid, Some(at) if at.elapsed() < TRAY_PANEL_REOPEN_DELAY),
+    );
+    if just_hid || panel.is_visible().unwrap_or(false) {
+        let _ = panel.hide();
+        return;
+    }
+    if let (Ok(Some(monitor)), Ok(size), Ok(scale)) = (
+        panel.monitor_from_point(pointer.x, pointer.y),
+        panel.outer_size(),
+        panel.scale_factor(),
+    ) {
+        let size = size
+            .to_logical::<f64>(scale)
+            .to_physical::<i32>(monitor.scale_factor());
+        let work = monitor.work_area();
+        let margin = (12.0 * monitor.scale_factor()) as i32;
+        let (left, top) = (work.position.x + margin, work.position.y + margin);
+        let right = work.position.x + work.size.width as i32 - size.width - margin;
+        let bottom = work.position.y + work.size.height as i32 - size.height - margin;
+        let x = (pointer.x as i32 - size.width / 2).clamp(left, right.max(left));
+        let y = (pointer.y as i32 - size.height - margin).clamp(top, bottom.max(top));
+        let _ = panel.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = panel.show();
+    let _ = panel.set_focus();
+}
+
 fn position_tripwire_window(window: &WebviewWindow) {
     if let Ok(Some(monitor)) = window.current_monitor() {
         let work = monitor.work_area();
@@ -5522,10 +5604,11 @@ fn configure_tripwire_non_activating(_window: &WebviewWindow) {}
 /// (`CloakDoor/Door.swift:578`, `:1417`): the first cloud provider the security profile
 /// allows of the app's own route or the default, its allowed alternatives, and, while Smart
 /// Private Cloud failover is on and that route is a cloud provider, the door's failover order.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum PinnedAppCloud {
     /// No allowed cloud route yet: the cloud providers the security profile allows.
-    ChooseProvider(Vec<cloak_core::DoorRoute>),
+    ChooseProvider { providers: Vec<cloak_core::DoorRoute> },
     /// The switch, ticked while the app's requests go to the cloud.
     Switch {
         enabled: bool,
@@ -5595,12 +5678,12 @@ fn pinned_app_cloud(
         }
     } else {
         // No route the profile allows: the Mac asks for a provider (`needsProvider`).
-        PinnedAppCloud::ChooseProvider(
-            cloak_core::DoorRoute::ALL
+        PinnedAppCloud::ChooseProvider {
+            providers: cloak_core::DoorRoute::ALL
                 .into_iter()
                 .filter(|r| r.is_cloud() && profile.allows_route(*r))
                 .collect(),
-        )
+        }
     }
 }
 
@@ -5619,7 +5702,7 @@ struct TrayContents {
     update_available: bool,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 struct PinnedApp {
     id: Uuid,
     name: String,
@@ -5629,23 +5712,29 @@ struct PinnedApp {
 /// The contents of the tray menu as it was last set.
 struct TrayShown(Mutex<TrayContents>);
 
-fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayContents {
+/// The apps pinned to the tray, as the tray menu and the tray panel show them.
+fn pinned_apps(runtime: &CloakRuntime) -> Vec<PinnedApp> {
     let cfg = runtime.door_state.config();
     let smart_plan = runtime
         .door_state
         .smart_private_plan(cfg.smart_private_preset, |_| true);
+    runtime
+        .door_state
+        .list_apps()
+        .into_iter()
+        .filter(|app| app.policy.pinned_to_menu_bar)
+        .map(|app| PinnedApp {
+            cloud: pinned_app_cloud(&app.policy, &cfg, &smart_plan),
+            id: app.id,
+            name: app.name,
+        })
+        .collect()
+}
+
+fn tray_contents(runtime: &CloakRuntime, snapshot: &AppStateSnapshot) -> TrayContents {
+    let cfg = runtime.door_state.config();
     TrayContents {
-        pinned: runtime
-            .door_state
-            .list_apps()
-            .into_iter()
-            .filter(|app| app.policy.pinned_to_menu_bar)
-            .map(|app| PinnedApp {
-                cloud: pinned_app_cloud(&app.policy, &cfg, &smart_plan),
-                id: app.id,
-                name: app.name,
-            })
-            .collect(),
+        pinned: pinned_apps(runtime),
         status: format!(
             "Firewall: {} · {}",
             snapshot.firewall_level.title(),
@@ -5684,7 +5773,7 @@ fn tray_menu<M: Manager<tauri::Wry>>(
         )?)?;
         for app in &contents.pinned {
             match &app.cloud {
-                PinnedAppCloud::ChooseProvider(routes) => {
+                PinnedAppCloud::ChooseProvider { providers: routes } => {
                     let providers =
                         Submenu::new(manager, format!("{} · Choose provider…", app.name), true)?;
                     for route in routes {
@@ -5798,6 +5887,37 @@ fn save_pinned_app_choice(app: &AppHandle, item_id: &str) {
     sync_tray_and_emit(app, &snapshot);
 }
 
+/// The tray panel's "Private cloud through Cloak" rows (`MenuPanel.swift:809`).
+#[tauri::command]
+async fn get_pinned_apps(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<PinnedApp>, AppError> {
+    Ok(pinned_apps(&runtime))
+}
+
+/// A pinned app's private cloud switch in the tray panel; a provider picked under
+/// "Choose provider…" also becomes the app's route (`MenuPanel.swift:832`, `:843`).
+#[tauri::command]
+async fn set_pinned_app_cloud(
+    app_id: String,
+    cloud: bool,
+    provider: Option<DoorRoute>,
+    app: AppHandle,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let uuid = Uuid::parse_str(app_id.trim())
+        .map_err(|_| AppError::InvalidInput(APP_GONE.to_string()))?;
+    runtime.update_app_policy(uuid, |policy| {
+        policy.local_only = !cloud;
+        if let Some(route) = provider {
+            policy.route = Some(route.into());
+        }
+    })?;
+    let snapshot = runtime.snapshot();
+    sync_tray_and_emit(&app, &snapshot);
+    Ok(())
+}
+
 fn setup_tray(
     app: &tauri::App,
     runtime: &CloakRuntime,
@@ -5820,8 +5940,8 @@ fn setup_tray(
             id @ ("start_tor" | "stop_tor") => {
                 let (app, start) = (app.clone(), id == "start_tor");
                 tauri::async_runtime::spawn(async move {
-                    if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>()
-                        && run_tor(&app, runtime.inner(), start).await.is_err()
+                    if let Some(control) = app.try_state::<Arc<Control>>()
+                        && control.press(Part::Tor, start).await.is_err()
                     {
                         // Private Cloud shows why Tor did not start.
                         open_screen(&app, "cloud");
@@ -5856,10 +5976,11 @@ fn setup_tray(
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                position,
                 ..
             } = event
             {
-                show_main_window(tray.app_handle());
+                toggle_tray_panel(tray.app_handle(), position);
             }
         });
 
@@ -5884,6 +6005,7 @@ pub fn run() {
         .manage(clipboard_guard.clone())
         .manage(websites::ActiveImport::default())
         .manage(offline_data::OfflineData::default())
+        .manage(TrayPanelHidden::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -5898,14 +6020,20 @@ pub fn run() {
                 })
                 .build(),
         )
-        // Closing the main window hides it; Cloak keeps running in the tray until Quit.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == "main"
-            {
+        .on_window_event(|window, event| match event {
+            // Closing the main window hides it; Cloak keeps running in the tray until Quit.
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            // The tray panel hides once another window takes the keyboard, as the Mac's does.
+            WindowEvent::Focused(false) if window.label() == "traypanel" => {
+                let _ = window.hide();
+                if let Ok(mut hid) = window.state::<TrayPanelHidden>().0.lock() {
+                    *hid = Some(Instant::now());
+                }
+            }
+            _ => {}
         })
         .setup(move |app| {
             if let Some(main_window) = app.get_webview_window("main") {
@@ -6143,6 +6271,10 @@ pub fn run() {
             stop_zkapi_vm,
             toggle_quick_bar,
             open_chat_with_draft,
+            get_pinned_apps,
+            set_pinned_app_cloud,
+            open_main_window,
+            open_new_chat,
             preview_tripwire_hud,
             resolve_tripwire_decision,
             trust_proofs::get_trust_proofs_snapshot,
@@ -6639,9 +6771,9 @@ mod tests {
         // Primary NEAR blocked under AnonCloud with no allowed fallback: choose a provider.
         assert!(matches!(
             pinned_app_cloud(&policy, &cfg, &[]),
-            PinnedAppCloud::ChooseProvider(routes)
-                if routes.contains(&cloak_core::DoorRoute::Zkapi)
-                    && !routes.contains(&cloak_core::DoorRoute::Near)
+            PinnedAppCloud::ChooseProvider { providers }
+                if providers.contains(&cloak_core::DoorRoute::Zkapi)
+                    && !providers.contains(&cloak_core::DoorRoute::Near)
         ));
 
         // Enabling zkAPI as allowed alternative resolves to "zkAPI fallback".

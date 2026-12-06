@@ -39,6 +39,18 @@
         "skipTaskbar": true
       },
       {
+        "label": "traypanel",
+        "title": "Cloak",
+        "url": "index.html?window=traypanel",
+        "width": 360,
+        "height": 560,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "visible": false,
+        "skipTaskbar": true
+      },
+      {
         "label": "tripwire",
         "title": "Cloak Secret Tripwire",
         "url": "index.html?window=tripwire",

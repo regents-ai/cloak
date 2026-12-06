@@ -52,6 +52,8 @@ import type {
   OfflineDatasetDto,
   OfflineProgressDto,
   Phase3RuntimeStatusDto,
+  PinnedAppCloud,
+  PinnedAppDto,
   ProofFreshness,
   ProjectProfileDto,
   ProjectProfileInputDto,
@@ -100,6 +102,7 @@ export const EVENT_TRIPWIRE_PROMPT = "cloak://tripwire-prompt";
 export const EVENT_MODEL_DOWNLOAD_PROGRESS = "cloak://model-download-progress";
 export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
 export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
+export const EVENT_CHAT_NEW = "cloak://chat-new";
 export const EVENT_OPEN_SCREEN = "cloak://open-screen";
 export const EVENT_TOR_CHANGED = "cloak://tor-changed";
 export const EVENT_QUICKBAR_HIDDEN = "cloak://quickbar-hidden";
@@ -1625,6 +1628,42 @@ class BrowserMockBackend {
     const app = this.apps.find((a) => a.id === appId);
     if (!app) throw new Error(`Not found: connected app '${appId}'`);
     app.paused = paused;
+  }
+
+  /** The tray panel's pinned apps: the back end's rules for them, without Smart Private Cloud failover. */
+  getPinnedApps(): PinnedAppDto[] {
+    const profile = this.state.securityProfile;
+    const cloudRoutes = (Object.keys(DOOR_ROUTE_META) as DoorRoute[]).filter(
+      (route) => route !== "local" && routeAllowedInProfile(route, profile)
+    );
+    return this.apps
+      .filter((app) => app.pinned)
+      .map((app) => {
+        const primary = app.route ?? this.state.defaultRoute;
+        const resolved = [primary, ...app.allowedAlternatives].find((route) => cloudRoutes.includes(route));
+        let cloud: PinnedAppCloud;
+        if (this.state.doorPaused || app.paused) {
+          cloud = { kind: "switch", enabled: false, canSwitch: false, detail: "Paused" };
+        } else if (cloudRoutes.length === 0) {
+          cloud = { kind: "switch", enabled: false, canSwitch: false, detail: "Cloud blocked in Settings" };
+        } else if (!resolved) {
+          cloud = { kind: "chooseProvider", providers: cloudRoutes };
+        } else if (app.localOnly) {
+          cloud = { kind: "switch", enabled: false, canSwitch: true, detail: "On this PC only" };
+        } else {
+          const name = DOOR_ROUTE_META[resolved].shortLabel;
+          cloud = { kind: "switch", enabled: true, canSwitch: true, detail: resolved === primary ? name : `${name} fallback` };
+        }
+        return { id: app.id, name: app.name, cloud };
+      });
+  }
+
+  setPinnedAppCloud(appId: string, cloud: boolean, provider: DoorRoute | null): void {
+    const app = this.apps.find((a) => a.id === appId);
+    if (!app) throw new Error(`Not found: connected app '${appId}'`);
+    app.localOnly = !cloud;
+    if (provider) app.route = provider;
+    this.recompute();
   }
 
   setAppRules(appId: string, rules: AppRulesDto): void {
@@ -3535,6 +3574,16 @@ export const cloakIpc = {
       ? invoke("set_app_paused", { appId, paused })
       : Promise.resolve(mock.setAppPaused(appId, paused)),
 
+  /** The apps pinned to the tray, each with its private cloud as the tray menu shows it. */
+  getPinnedApps: (): Promise<PinnedAppDto[]> =>
+    isTauriRuntime() ? invoke("get_pinned_apps") : Promise.resolve(mock.getPinnedApps()),
+
+  /** Turns a pinned app's private cloud on or off; a provider also becomes its route. */
+  setPinnedAppCloud: (appId: string, cloud: boolean, provider: DoorRoute | null): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("set_pinned_app_cloud", { appId, cloud, provider })
+      : Promise.resolve(mock.setPinnedAppCloud(appId, cloud, provider)),
+
   setAppRules: (appId: string, rules: AppRulesDto): Promise<void> =>
     isTauriRuntime()
       ? invoke("set_app_rules", { appId, rules })
@@ -3619,6 +3668,14 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("open_chat_with_draft", { text })
       : Promise.resolve(mock.openChatWithDraft(text)),
+
+  /** Shows the main window on one of the tray's screens. The stand-in has no other window. */
+  openMainWindow: (screen: TrayScreen): Promise<void> =>
+    isTauriRuntime() ? invoke("open_main_window", { screen }) : Promise.resolve(),
+
+  /** Opens a new chat on `route` in the main window. The stand-in has no other window. */
+  openNewChat: (route: DoorRoute): Promise<void> =>
+    isTauriRuntime() ? invoke("open_new_chat", { route }) : Promise.resolve(),
 
   previewTripwireHud: (): Promise<void> => {
     if (isTauriRuntime()) return invoke("preview_tripwire_hud");
@@ -3901,6 +3958,10 @@ export const cloakIpc = {
     }
     return mock.subscribeChatCompose(handler);
   },
+
+  /** The provider the tray panel's "Try a cloud model…" opens a new chat on. The browser stand-in has no tray. */
+  onChatNew: async (handler: (route: DoorRoute) => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen<DoorRoute>(EVENT_CHAT_NEW, (event) => handler(event.payload)) : () => {},
 
   /** A tray item's screen. The browser stand-in has no tray. */
   onOpenScreen: async (handler: (screen: TrayScreen) => void): Promise<UnlistenFn> =>

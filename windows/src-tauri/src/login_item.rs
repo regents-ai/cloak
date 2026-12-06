@@ -7,7 +7,7 @@ use crate::AppError;
 
 /// The word after Cloak's path in its startup entry. Started with it, Cloak opens in the
 /// tray without its window.
-pub const BACKGROUND_FLAG: &str = "--background";
+pub use cloak_core::control::BACKGROUND_FLAG;
 
 #[cfg(windows)]
 mod entry {

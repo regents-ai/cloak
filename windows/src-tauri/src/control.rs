@@ -1,24 +1,25 @@
 //! The running app's side of `cloak` (plan row 120), as the Mac's `Phase` and
 //! `Supervisor.handle` are: one phase for Tor and the Sealed VM together, moved
-//! by `cloak`'s commands and by the work itself, and each command answered once
-//! the phase has settled. The channel itself is `cloak_core::control`.
+//! by `cloak`'s commands, by the window's own buttons and by the work itself,
+//! and each command answered once the phase has settled. The channel itself is
+//! `cloak_core::control`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use chrono::{SubsecRound, Utc};
+use chrono::SubsecRound;
 use cloak_core::control::{
     Check, Command, Finding, NextAction, Reason, Refusal, Response, State, Status, StatusDocument,
 };
-use cloak_core::{HyperVGuestConfig, TorState, VmState, locate_tor_binary};
+use cloak_core::{HyperVGuestConfig, locate_tor_binary};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-use tokio::sync::watch;
+use tokio::sync::{RwLock, watch};
 
-use crate::{
-    CloakRuntime, run_tor, session_log, start_zkapi_vm, stop_managed_llama, stop_zkapi_vm,
-};
+use crate::contract::Phase3RuntimeStatusDto;
+use crate::{AppError, CloakRuntime, run_tor, run_vm, session_log, stop_managed_llama};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -55,6 +56,9 @@ enum Event {
     Prepared,
     Failed(Reason),
     Stopped,
+    // From the window's own buttons, which start and stop one part at a time.
+    BothUp,
+    NotBothUp,
 }
 
 impl Phase {
@@ -90,6 +94,11 @@ impl Phase {
             (Self::Stopping(Destination::Ready), Event::Stopped) => Self::Ready,
             (Self::Stopping(Destination::NeedsAttention(reason)), Event::Stopped) => {
                 Self::NeedsAttention(reason)
+            }
+            // The window's own buttons: both parts up is a run, and anything less is paused.
+            (Self::Paused | Self::Ready | Self::NeedsAttention(_), Event::BothUp) => Self::Running,
+            (Self::Ready | Self::Running | Self::NeedsAttention(_), Event::NotBothUp) => {
+                Self::Paused
             }
             _ => return None,
         })
@@ -156,23 +165,34 @@ impl Phase {
     }
 }
 
-/// Tor and the Sealed VM as one, for `cloak`. Only `apply` moves the phase,
-/// under the `work` lock.
-struct Control {
+/// Tor and the Sealed VM as one, for `cloak` and the window's own buttons.
+/// Only `apply` moves the phase, under the `work` lock. A start and a shutdown
+/// each hold `parts` alone, and the window's presses share it.
+pub struct Control {
     app: AppHandle,
     runtime: Arc<CloakRuntime>,
     phase: watch::Sender<Phase>,
     work: Mutex<Work>,
+    parts: RwLock<()>,
 }
 
 #[derive(Default)]
 struct Work {
     /// Why the last start or run failed, until the next start.
     problem: Option<String>,
-    /// The last startup check since the app opened.
-    check: Option<Check>,
     /// The start under way, which the shutdown waits for.
     preparation: Option<JoinHandle<()>>,
+    /// The watch on the run of Tor under way, which ends with it.
+    tor_watch: Option<JoinHandle<()>>,
+    /// The watch on the Sealed VM while it runs with Tor as one.
+    vm_watch: Option<JoinHandle<()>>,
+}
+
+/// A part the window starts and stops by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Tor,
+    SealedVm,
 }
 
 /// A check that failed: why, and the technical detail.
@@ -186,7 +206,9 @@ pub fn start(app: &AppHandle, runtime: Arc<CloakRuntime>) {
         runtime,
         phase: watch::Sender::new(Phase::Paused),
         work: Mutex::default(),
+        parts: RwLock::default(),
     });
+    app.manage(Arc::clone(&control));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let error =
@@ -206,7 +228,6 @@ pub fn start(app: &AppHandle, runtime: Arc<CloakRuntime>) {
 impl Control {
     /// Answers one command from `cloak`; a change is answered once it has settled.
     async fn answer(self: Arc<Self>, command: Command) -> Response {
-        self.observe().await;
         let event = match command {
             Command::Status => return Response::new(None, self.status(), None),
             Command::Doctor => {
@@ -231,34 +252,6 @@ impl Control {
     async fn settled(&self) {
         let mut phase = self.phase.subscribe();
         let _ = phase.wait_for(|phase| phase.is_settled()).await;
-    }
-
-    /// Brings the phase in line with Tor and the Sealed VM, which can stop, or
-    /// be started in the window, without `cloak`. When a part has stopped,
-    /// everything else stops before the command is applied, so it meets
-    /// Needs attention, as on the Mac, whose watch would have seen it already.
-    async fn observe(self: &Arc<Self>) {
-        let tor = self.runtime.tor_manager.status();
-        let vm = self.runtime.hyperv_supervisor.status();
-        let phase = *self.phase.borrow();
-        if phase == Phase::Running && tor.state != TorState::Bootstrapped {
-            let detail = format!("Tor is no longer up: {}", tor.summary);
-            self.fail(Reason::TorStopped, detail);
-            self.settled().await;
-        } else if phase == Phase::Running && vm.state != VmState::Running {
-            let detail = format!("the Sealed VM is no longer up: {}", vm.summary);
-            self.fail(Reason::GuestFailed, detail);
-            self.settled().await;
-        } else if tor.state == TorState::Bootstrapped && vm.state == VmState::Running {
-            let mut work = self.work();
-            let previous = *self.phase.borrow();
-            if previous.is_settled() && previous != Phase::Running {
-                work.problem = None;
-                self.phase.send_replace(Phase::Running);
-                let line = format!("{previous:?} --> Running: Tor and the Sealed VM are up");
-                session_log::note("control", line);
-            }
-        }
     }
 
     /// Applies a command, unless the security profile keeps Tor and the Sealed
@@ -307,6 +300,8 @@ impl Control {
             (_, Phase::Stopping(_)) => {
                 tauri::async_runtime::spawn(Arc::clone(self).shut_down(work.preparation.take()));
             }
+            // A run the window's buttons made is a start too.
+            (_, Phase::Running) => work.problem = None,
             _ => {}
         }
         if problem.is_some() {
@@ -320,10 +315,12 @@ impl Control {
     }
 
     /// Ends the local model, checks the parts, then starts Tor and the Sealed
-    /// VM, each once the one before it is up. The Sealed VM is up once its
-    /// sender answers, which is the startup check. Ends in `prepared` or the
-    /// first failure; once the phase has moved on, it starts nothing more.
+    /// VM, each once the one before it is up, watching each from then on. The
+    /// Sealed VM is up once its sender answers, which is the startup check.
+    /// Ends in `prepared` or the first failure; once the phase has moved on,
+    /// it starts nothing more.
     async fn prepare(self: Arc<Self>) {
+        let _parts = self.parts.write().await;
         let _ = stop_managed_llama(self.app.state()).await;
         if !self.preparing() {
             return;
@@ -340,45 +337,143 @@ impl Control {
         if let Err(error) = run_tor(&self.app, &self.runtime, true).await {
             return self.fail(Reason::TorUnavailable, format!("cannot start Tor: {error}"));
         }
+        self.watch_tor();
         if !self.preparing() {
             return;
         }
-        let check = match start_zkapi_vm(self.app.state()).await {
-            Ok(status) => Check {
-                at: Utc::now().trunc_subsecs(0),
-                detail: status.vm_summary,
-                passed: true,
-            },
-            Err(error) => Check {
-                at: Utc::now().trunc_subsecs(0),
-                detail: format!("cannot start the Sealed VM: {error}"),
-                passed: false,
-            },
-        };
-        self.work().check = Some(check.clone());
-        if !check.passed {
-            return self.fail(Reason::GuestFailed, check.detail);
+        if let Err(error) = run_vm(&self.app, &self.runtime, true).await {
+            // A start Windows refused for want of permission gives no reason of its own.
+            let reason = self.runtime.hyperv_supervisor.status().stop_reason;
+            let detail = format!("cannot start the Sealed VM: {error}");
+            return self.fail(reason.unwrap_or(Reason::GuestFailed), detail);
         }
+        self.watch_vm();
         self.apply(Event::Prepared, None);
     }
 
-    /// The one shutdown: waits for the start under way, then stops the local
-    /// model, the Sealed VM and Tor, in that order.
+    /// The one shutdown: waits for the start under way, ends the watches, then
+    /// stops the local model, the Sealed VM and Tor, in that order. A part that
+    /// stopped by itself keeps why, which Private Cloud shows.
     async fn shut_down(self: Arc<Self>, preparation: Option<JoinHandle<()>>) {
         if let Some(preparation) = preparation {
             let _ = preparation.await;
         }
+        let _parts = self.parts.write().await;
+        let watches = {
+            let mut work = self.work();
+            [work.tor_watch.take(), work.vm_watch.take()]
+        };
+        for watch in watches.into_iter().flatten() {
+            watch.abort();
+        }
         let _ = stop_managed_llama(self.app.state()).await;
-        let _ = stop_zkapi_vm(self.app.state()).await;
+        let _ = run_vm(&self.app, &self.runtime, false).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.apply(Event::Stopped, None);
     }
 
+    /// Starts or stops one part for the window's own buttons, refused while a
+    /// start or a shutdown is under way. Both parts up is a run, watched as
+    /// `cloak start`'s is; anything less is paused, so a part stopped during a
+    /// run leaves the other running alone.
+    pub async fn press(
+        self: &Arc<Self>,
+        part: Part,
+        start: bool,
+    ) -> Result<Phase3RuntimeStatusDto, AppError> {
+        let busy = || AppError::InvalidInput(Refusal::Busy.title().to_string());
+        let Ok(_parts) = self.parts.try_read() else {
+            return Err(busy());
+        };
+        if !self.phase.borrow().is_settled() {
+            return Err(busy());
+        }
+        let status = match part {
+            Part::Tor => run_tor(&self.app, &self.runtime, start).await,
+            Part::SealedVm => run_vm(&self.app, &self.runtime, start).await,
+        }?;
+        // `apply` answers none once the phase has moved.
+        if status.tor_state == "running" && status.vm_state == "running" {
+            if self.apply(Event::BothUp, None).is_none() {
+                self.watch_tor();
+                self.watch_vm();
+            }
+        } else if self.apply(Event::NotBothUp, None).is_none()
+            && let Some(watch) = self.work().vm_watch.take()
+        {
+            watch.abort();
+        }
+        Ok(status)
+    }
+
+    /// Fails the run with why Tor stopped, once it ends by itself. Cloak's own
+    /// stop gives no reason, so it passes quietly. Each run of Tor has one
+    /// watch, which waits on a thread of its own until that run ends.
+    fn watch_tor(self: &Arc<Self>) {
+        let mut work = self.work();
+        if work
+            .tor_watch
+            .as_ref()
+            .is_some_and(|watch| !watch.inner().is_finished())
+        {
+            return;
+        }
+        let control = Arc::clone(self);
+        work.tor_watch = Some(tauri::async_runtime::spawn(async move {
+            let runtime = Arc::clone(&control.runtime);
+            let Ok(tor) =
+                tokio::task::spawn_blocking(move || runtime.tor_manager.wait_for_exit()).await
+            else {
+                return;
+            };
+            if let Some(reason) = tor.stop_reason {
+                let detail = format!("tor ended: {}", tor.last_error.unwrap_or_default());
+                control.fail(reason, detail);
+            }
+        }));
+    }
+
+    /// Fails the run with why the Sealed VM stopped, once it ends by itself.
+    /// Windows tells of that only in the Sealed VM's status, read every two
+    /// seconds: the wait Windows offers is missing from older Windows 10
+    /// builds and needs the handle a stop closes.
+    fn watch_vm(self: &Arc<Self>) {
+        let control = Arc::clone(self);
+        let watch = tauri::async_runtime::spawn(async move {
+            let mut reads = tokio::time::interval(Duration::from_secs(2));
+            loop {
+                reads.tick().await;
+                let runtime = Arc::clone(&control.runtime);
+                let Ok(vm) =
+                    tokio::task::spawn_blocking(move || runtime.hyperv_supervisor.status()).await
+                else {
+                    return;
+                };
+                if let Some(reason) = vm.stop_reason {
+                    let detail = format!("the Sealed VM ended: {}", vm.summary);
+                    return control.fail(reason, detail);
+                }
+            }
+        });
+        self.work().vm_watch = Some(watch);
+    }
+
     fn status(&self) -> StatusDocument {
         let tor = self.runtime.tor_manager.status().summary;
-        let vm = self.runtime.hyperv_supervisor.status().summary;
+        let vm = self.runtime.hyperv_supervisor.status();
         let model = self.runtime.managed_llama.status().summary;
         let release = self.app.package_info().version.to_string();
+        // The Sealed VM keeps its last startup check, however it was started.
+        let check = vm.last_check.map(|check| Check {
+            at: check.at.trunc_subsecs(0),
+            detail: if check.passed {
+                "the Sealed VM's sender gave its greeting on port 8020".to_string()
+            } else {
+                "the Sealed VM's sender didn't give its greeting on port 8020 within two minutes"
+                    .to_string()
+            },
+            passed: check.passed,
+        });
         let work = self.work();
         let phase = *self.phase.borrow();
         let mut lines = vec![match phase {
@@ -401,12 +496,12 @@ impl Control {
             ),
         }];
         lines.extend(work.problem.clone());
-        if let Some(check) = &work.check {
+        if let Some(check) = &check {
             let result = if check.passed { "passed" } else { "failed" };
             lines.push(format!("Last check {result}: {}", check.detail));
         }
         lines.push(format!("tor: {tor}"));
-        lines.push(format!("Sealed VM: {vm}"));
+        lines.push(format!("Sealed VM: {}", vm.summary));
         lines.push(format!("local model: {model}"));
         lines.push(if self.runtime.door_running() {
             format!("door: listening on 127.0.0.1:{}", self.runtime.door_port())
@@ -415,7 +510,7 @@ impl Control {
         });
         lines.push(format!("release {release}"));
         StatusDocument {
-            check: work.check.clone(),
+            check,
             detail: lines.join("\n"),
             next_action: phase.next_action(),
             reason: phase.reason(),
@@ -486,4 +581,50 @@ fn part(name: &str, found: Result<PathBuf, String>) -> (Finding, Option<Failure>
         passed,
     };
     (finding, failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The phase table, as the Mac's `phaseTransitionsAndRefusals` checks it,
+    /// with the window's own buttons.
+    #[test]
+    fn phase_transitions_and_refusals() {
+        let attention = Phase::NeedsAttention(Reason::TorStopped);
+        let preparing = Some(Phase::Preparing(Goal::Run));
+        assert_eq!(Phase::Paused.after(Event::Start), preparing);
+        assert_eq!(Phase::Paused.after(Event::Resume), preparing);
+        let checking = Some(Phase::Preparing(Goal::Verify));
+        assert_eq!(Phase::Paused.after(Event::Verify), checking);
+        // Stopping refuses a start; verify while running and resume while ready are refused.
+        let stopping = Phase::Stopping(Destination::Paused);
+        assert_eq!(stopping.after(Event::Start), None);
+        assert_eq!(stopping.refusal(Event::Start), Refusal::Busy);
+        assert_eq!(Phase::Running.after(Event::Verify), None);
+        assert_eq!(Phase::Ready.after(Event::Resume), None);
+        assert_eq!(Phase::Ready.refusal(Event::Resume), Refusal::NotPaused);
+        // A part that stops during a run stops everything; once stopping, or with no run, the
+        // failure is dropped.
+        let failing = Phase::Stopping(Destination::NeedsAttention(Reason::TorStopped));
+        let tor_stopped = Event::Failed(Reason::TorStopped);
+        assert_eq!(Phase::Running.after(tor_stopped), Some(failing));
+        assert_eq!(failing.after(Event::Stopped), Some(attention));
+        let guest_failed = Event::Failed(Reason::GuestFailed);
+        let checked = Phase::Stopping(Destination::Ready);
+        assert_eq!(checked.after(guest_failed), None);
+        assert_eq!(Phase::Paused.after(guest_failed), None);
+        // The window's buttons: both parts up is a run, and anything less is paused.
+        for phase in [Phase::Paused, Phase::Ready, attention] {
+            assert_eq!(phase.after(Event::BothUp), Some(Phase::Running));
+        }
+        for phase in [Phase::Ready, Phase::Running, attention] {
+            assert_eq!(phase.after(Event::NotBothUp), Some(Phase::Paused));
+        }
+        // Nothing the window does moves a start or a shutdown under way.
+        for phase in [Phase::Preparing(Goal::Run), checked] {
+            assert_eq!(phase.after(Event::BothUp), None);
+            assert_eq!(phase.after(Event::NotBothUp), None);
+        }
+    }
 }
