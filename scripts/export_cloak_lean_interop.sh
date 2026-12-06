@@ -25,10 +25,55 @@ mkdir -p "$DEST"
 cp -R "$SRC/src" "$DEST/src"
 cp -R "$SRC/tests" "$DEST/tests"
 cp -R "$SRC/fixtures" "$DEST/fixtures"
+if [ -d "$SRC/benchmarks" ]; then
+  cp -R "$SRC/benchmarks" "$DEST/benchmarks"
+fi
 cp "$SRC/README.md" "$DEST/README.md"
 cp "$SRC/LICENSE-MIT" "$DEST/LICENSE-MIT"
 cp "$SRC/LICENSE-APACHE" "$DEST/LICENSE-APACHE"
 cp "$ROOT/wallet/rust-toolchain.toml" "$DEST/rust-toolchain.toml"
+
+mkdir -p "$DEST/.github/workflows"
+cat > "$DEST/.github/workflows/ci.yml" <<'EOF'
+name: CI & Cross-Platform Benchmarks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-bench:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            rustflags: ""
+          - label: windows-x86_64-avx2
+            os: windows-latest
+            rustflags: "-C target-feature=+avx2"
+          - label: macos-apple-silicon
+            os: macos-latest
+            rustflags: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+      - name: Test (--release --all-features)
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo test --release --all-features -- --nocapture
+      - name: Benchmark (csp-benchmarks + leanBench JSON)
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo run --release --features bench-harness --bin cloak-lean-bench -- --runs 5 --out bench-${{ matrix.label }}.json
+EOF
 
 # Rewrite workspace-inherited dependency specs into explicit standalone pins.
 sed \

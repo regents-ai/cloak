@@ -19,8 +19,40 @@
    - `PrototypeKeccakMerkleProver` executes real depth-32 Keccak-256 Merkle membership proving over synthetic test data and **fails closed** if given a real wallet note under `NonZkPrototypeGf192`.
 5. **5-Stage EIP-8288 Aggregation Lifecycle & Untrusted Aggregator Client (`aggregator.rs`, `verifier.rs`):**
    - `LocalAuthAndProofVerified` → `SubmittedToAggregator` → `ReturnedAggregateVerified` → `IncludedInBlock` → `FinalizedUnderChainPolicy`.
-6. **Reproducible Upstream Benchmark CLI (`cloak-lean-bench`):**
+6. **Reproducible Upstream Benchmark CLI (`cloak-lean-bench`) & Byte-Exact Daisugi RLP (`daisugi_rlp.rs`):**
    - Exports both `ethereum/csp-benchmarks` (Ethproofs) and `leanEthereum/leanBench` JSON schemas with cold/warm runs, peak RSS, CPU ISA metadata, and explicit `hiding_mode`.
+   - Implements Nethermind `af50ed19` (`daisugi-devnet-0`) EIP-8141 (`0x06`) FrameTx + EIP-8250 `nonce_keys` + EIP-8288 `MempoolWrapper` RLP encoding, verified live against `https://rpc.daisugi-devnet-0.ethpandaops.io`.
+
+## Cross-Platform Benchmarks (`--release`, Rust `1.97.1`, 2026-12-06)
+
+Raw `csp-benchmarks` + `leanBench` JSON outputs are committed under [`benchmarks/`](./benchmarks/).
+
+### Real Upstream `leanPCS` WHIR `pcs_claim` (`db77697f`, `n = 15`, `NonZkPrototypeGf192`, synthetic only)
+
+| Hardware / OS | `commit` | `open` | `verify` | Wire `PCS_claim` | Peak RSS |
+| --- | --- | --- | --- | --- | --- |
+| Apple Silicon 16c (`aarch64` `neon`) | `1.219 ms` | `3.334 ms` | `1.014 ms` | `442 B` | `9.93 MB` |
+| macOS CI 3c (`aarch64` `neon`) | `6.047 ms` | `20.296 ms` | `3.113 ms` | `442 B` | `9.27 MB` |
+| Windows CI 4c (`x86_64` `avx2`) | `31.778 ms` | `96.044 ms` | `2.560 ms` | `442 B` | n/a |
+| Linux CI 4c (`x86_64`) | `31.772 ms` | `99.754 ms` | `2.231 ms` | `442 B` | `5.10 MB` |
+
+### Real Upstream `leanVM` `lean_sphincs` (`5e77be1c`, 32 B PK, 7,740 B sig) + ERC-8499 `HBKD/v1`
+
+| Hardware / OS | Restore | `key_gen` | Cold `sign` | Warm `sign` (med) | `verify` (med) |
+| --- | --- | --- | --- | --- | --- |
+| Apple Silicon 16c (`aarch64` `neon`) | `0.871 ms` | `54.966 ms` | `100.113 ms` | `93.960 ms` | `0.091 ms` |
+| Linux CI 4c (`x86_64`) | `1.039 ms` | `103.314 ms` | `192.540 ms` | `198.193 ms` | `0.195 ms` |
+| macOS CI 3c (`aarch64` `neon`) | `2.196 ms` | `117.211 ms` | `258.754 ms` | `246.014 ms` | `0.185 ms` |
+| Windows CI 4c (`x86_64` `avx2`) | `1.288 ms` | `136.957 ms` | `253.617 ms` | `273.287 ms` | `0.231 ms` |
+
+## Quick Start
+
+```sh
+cargo test --release --all-features
+cargo run --release --features bench-harness --bin cloak-lean-bench -- --runs 5 --out bench.json
+# Live Daisugi devnet-0 RLP & spec pin check:
+cargo test --release --test daisugi_live -- --ignored --nocapture
+```
 
 ## License
 
