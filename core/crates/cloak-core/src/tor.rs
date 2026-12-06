@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -300,7 +300,7 @@ impl TorManager {
             return Ok(current);
         }
         // Clean up any previous stopped/failed handle first.
-        let _ = self.stop();
+        let _ = self.reset();
 
         let binary = self.resolve_binary().ok_or(TorError::BinaryNotFound)?;
         // Every start that ends short of 100% is the Mac's `torUnavailable`.
@@ -441,8 +441,18 @@ impl TorManager {
         })
     }
 
-    /// Stops the managed Tor daemon cleanly if running.
+    /// Stops the managed Tor daemon cleanly if running. Tor that stopped by itself keeps why
+    /// until it starts again.
     pub fn stop(&self) -> TorStatus {
+        let status = self.status();
+        if status.state == TorState::Failed {
+            return status;
+        }
+        self.reset()
+    }
+
+    /// Ends Tor if it runs and clears what its last run left.
+    fn reset(&self) -> TorStatus {
         self.terminate_child_locked();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let resolved = self.resolve_binary();
@@ -483,23 +493,58 @@ impl TorManager {
         }
     }
 
+    /// Waits, blocking, until the Tor that runs now ends, then returns its status, which says
+    /// why when it ended by itself. Its output closes as it exits; one whose output can no longer
+    /// be read is ended here. Returns at once when none runs, and quietly once Cloak stops it.
+    pub fn wait_for_exit(&self) -> TorStatus {
+        let bootstrap = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.child.is_none() {
+                drop(guard);
+                return self.status();
+            }
+            Arc::clone(&guard.bootstrap)
+        };
+        {
+            let (lock, cv) = &*bootstrap;
+            let st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ended = cv.wait_while(st, |st| !st.eof);
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::ptr_eq(&guard.bootstrap, &bootstrap)
+            && let Some(child) = guard.child.as_mut()
+        {
+            let _ = child.kill();
+            if let Ok(exit) = child.wait() {
+                Self::ended(&mut guard, exit);
+            }
+        }
+        drop(guard);
+        self.status()
+    }
+
+    /// Records that Tor ended by itself.
+    fn ended(guard: &mut ManagedTorInner, exit: ExitStatus) {
+        guard.child = None;
+        guard.job = None;
+        guard.socks_addr = None;
+        // Quitting after it connected is the Mac's `torStopped`; before, `start` says why.
+        guard.failure = if guard.state == TorState::Bootstrapped {
+            Reason::TorStopped
+        } else {
+            Reason::TorUnavailable
+        };
+        guard.state = TorState::Failed;
+        guard.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
+    }
+
     /// Inspects live Tor process liveness and returns the current status snapshot.
     pub fn status(&self) -> TorStatus {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = guard.child.as_mut()
             && let Ok(Some(exit)) = child.try_wait()
         {
-            guard.child = None;
-            guard.job = None;
-            guard.socks_addr = None;
-            // Quitting after it connected is the Mac's `torStopped`; before, `start` says why.
-            guard.failure = if guard.state == TorState::Bootstrapped {
-                Reason::TorStopped
-            } else {
-                Reason::TorUnavailable
-            };
-            guard.state = TorState::Failed;
-            guard.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
+            Self::ended(&mut guard, exit);
         }
 
         let percent = {

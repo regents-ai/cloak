@@ -84,6 +84,7 @@ use crate::contract::{
     VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
     parse_network_id, takes_response_effort,
 };
+use crate::control::{Control, Part};
 
 /// Event emitted whenever runtime state changes (e.g., from System Tray, Door startup, or HUD).
 const EVENT_STATE_CHANGED: &str = "cloak://state-changed";
@@ -97,7 +98,8 @@ const EVENT_CHAT_OUTGOING: &str = "cloak://chat-outgoing";
 const EVENT_CHAT_COMPOSE: &str = "cloak://chat-compose";
 /// Event emitted to the main window with the screen a tray item opens (`open_screen`).
 const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
-/// Event emitted after Tor starts or stops, from Private Cloud or the tray.
+/// Event emitted after Tor or the Sealed VM starts or stops, from Private Cloud, the tray or
+/// `cloak`; Private Cloud reads both again.
 const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
 /// Event emitted to the Quick Bar after Alt+Space or the tray hides it; it stops and clears.
 const EVENT_QUICKBAR_HIDDEN: &str = "cloak://quickbar-hidden";
@@ -5234,18 +5236,16 @@ async fn get_phase3_runtime_status(
 
 #[tauri::command]
 async fn start_tor_daemon(
-    app: AppHandle,
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    run_tor(&app, runtime.inner(), true).await
+    control.press(Part::Tor, true).await
 }
 
 #[tauri::command]
 async fn stop_tor_daemon(
-    app: AppHandle,
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    run_tor(&app, runtime.inner(), false).await
+    control.press(Part::Tor, false).await
 }
 
 /// Starts or stops Tor for Private Cloud or the tray, then shows the change in both.
@@ -5278,33 +5278,50 @@ async fn run_tor(
 
 #[tauri::command]
 async fn start_zkapi_vm(
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.start_zkapi_vm_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM start worker failed: {e}")))?;
-    match &status {
-        Ok(_) => session_log::note("vm", "started the Sealed VM"),
-        Err(err) => session_log::note("vm", format!("could not start the Sealed VM: {err}")),
-    }
-    status
+    control.press(Part::SealedVm, true).await
 }
 
 #[tauri::command]
 async fn stop_zkapi_vm(
-    runtime: State<'_, Arc<CloakRuntime>>,
+    control: State<'_, Arc<Control>>,
 ) -> Result<Phase3RuntimeStatusDto, AppError> {
-    let rt = Arc::clone(&runtime);
-    let status = tokio::task::spawn_blocking(move || rt.stop_zkapi_vm_internal())
-        .await
-        .map_err(|e| AppError::Runtime(format!("Hyper-V VM stop worker failed: {e}")))?;
-    if status.vm_state != "stopped" {
-        session_log::note("vm", "could not stop the Sealed VM");
-        return Err(AppError::Runtime(status.vm_summary));
+    control.press(Part::SealedVm, false).await
+}
+
+/// Starts or stops the Sealed VM for Private Cloud or `cloak`, then shows the change in
+/// Private Cloud.
+async fn run_vm(
+    app: &AppHandle,
+    runtime: &Arc<CloakRuntime>,
+    start: bool,
+) -> Result<Phase3RuntimeStatusDto, AppError> {
+    let rt = Arc::clone(runtime);
+    let status = tokio::task::spawn_blocking(move || {
+        if start {
+            return rt.start_zkapi_vm_internal();
+        }
+        let status = rt.stop_zkapi_vm_internal();
+        // A Sealed VM that stopped by itself is left as it stopped, keeping why.
+        if status.vm_state == "stopped" || status.vm_stop.is_some() {
+            Ok(status)
+        } else {
+            Err(AppError::Runtime(status.vm_summary))
+        }
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Hyper-V VM worker failed: {e}")))?;
+    match (&status, start) {
+        (Ok(_), true) => session_log::note("vm", "started the Sealed VM"),
+        (Ok(_), false) => session_log::note("vm", "stopped the Sealed VM"),
+        (Err(err), true) => {
+            session_log::note("vm", format!("could not start the Sealed VM: {err}"))
+        }
+        (Err(_), false) => session_log::note("vm", "could not stop the Sealed VM"),
     }
-    session_log::note("vm", "stopped the Sealed VM");
-    Ok(status)
+    let _ = app.emit(EVENT_TOR_CHANGED, ());
+    status
 }
 
 // ---------------------------------------------------------------------------
@@ -5833,8 +5850,8 @@ fn setup_tray(
             id @ ("start_tor" | "stop_tor") => {
                 let (app, start) = (app.clone(), id == "start_tor");
                 tauri::async_runtime::spawn(async move {
-                    if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>()
-                        && run_tor(&app, runtime.inner(), start).await.is_err()
+                    if let Some(control) = app.try_state::<Arc<Control>>()
+                        && control.press(Part::Tor, start).await.is_err()
                     {
                         // Private Cloud shows why Tor did not start.
                         open_screen(&app, "cloud");

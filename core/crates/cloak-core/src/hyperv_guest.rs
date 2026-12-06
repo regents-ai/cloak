@@ -408,7 +408,7 @@ pub struct VmStatus {
     pub summary: String,
     pub zkapi_ready: bool,
     pub last_error: Option<String>,
-    /// Why the guest stopped, until it starts or is stopped again.
+    /// Why the guest stopped, until it starts again.
     pub stop_reason: Option<Reason>,
     /// The last startup check, since Cloak opened.
     pub last_check: Option<StartupCheck>,
@@ -546,6 +546,11 @@ impl HyperVGuestSupervisor {
                 return Err(HyperVError::Hcs(status.summary));
             }
         }
+        // Starting again clears why the guest last stopped.
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop_reason = None;
         let preflight = self.preflight();
         #[cfg(not(windows))]
         {
@@ -573,7 +578,6 @@ impl HyperVGuestSupervisor {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.state = VmState::Starting;
                 guard.last_error = None;
-                guard.stop_reason = None;
             }
 
             let config = HyperVGuestConfig::for_data_dir(&self.data_dir);
@@ -618,12 +622,16 @@ impl HyperVGuestSupervisor {
         }
     }
 
-    /// Terminates the running Hyper-V MicroVM cleanly (if active) and resets state.
+    /// Terminates the running Hyper-V MicroVM cleanly (if active) and resets state. A guest
+    /// that stopped by itself keeps why until it starts again.
     pub fn stop(&self) -> VmStatus {
         #[cfg(windows)]
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.stop_reason.is_some() {
+                return self.describe(&guard);
+            }
             #[cfg(windows)]
             if let Some(vm) = guard.hcs_handle.as_ref() {
                 if let Err(err) = vm.stop() {
