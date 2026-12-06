@@ -1406,8 +1406,9 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
 
-  /** The request for `resend`, with the transcript `before` the model may see again, in a chat `continued` from a local one or not. */
+  /** The request for `resend` in `chatId`, with the transcript `before` the model may see again, in a chat `continued` from a local one or not. */
   const turnRequest = (
+    chatId: string,
     resend: ChatResend,
     before: ChatMessage[],
     turnId: string,
@@ -1416,6 +1417,7 @@ export function ChatView({
   ): ChatTurnRequest => ({
     ...resend,
     turnId,
+    chatId,
     history: earlierMessages(before, activeSupportsVision),
     useRag: ragFolders.length > 0 ? useRag : false,
     continued,
@@ -1485,7 +1487,7 @@ export function ChatView({
         return;
       }
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
-        turnRequest(resend, before, turnId, continued, reviewed),
+        turnRequest(chatId, resend, before, turnId, continued, reviewed),
         turn.write,
       );
 
@@ -1641,7 +1643,7 @@ export function ChatView({
   /** What `draft` would send, worked out on this PC with nothing sent; a blocked one shows why. */
   const reviewOf = async (draft: DraftTurn): Promise<ReadyReview | null> => {
     const result = await cloakIpc.reviewChatTurn(
-      turnRequest(draft.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
+      turnRequest(chat.id, draft.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
     );
     if (result.state === "ready") return result;
     setError({ chat: chat.id, text: result.reason });

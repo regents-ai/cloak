@@ -210,6 +210,7 @@ pub async fn create_chat(
 
 #[tauri::command]
 pub async fn delete_chat(runtime: State<'_, Arc<CloakRuntime>>, id: String) -> Result<()> {
+    runtime.forget_chat_identity(&id);
     let db = open(&runtime.data_dir).map_err(|e| e.to_string())?;
     delete(&db, &id).map_err(|e| e.to_string())
 }

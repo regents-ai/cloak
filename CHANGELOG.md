@@ -5,6 +5,10 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - On Windows, the words you dictate in Chat and the Quick Bar now appear in the message box every couple of seconds while you speak, and anything you type in the box meanwhile stays, with later words after it.
+- On Windows, each Venice and Boundless chat now reaches the provider over its own Tor path, so two of your chats can't be tied together by the way they arrive, as on the Mac.
+- On Windows, apps connected to Cloak now pay Venice the way **Pay with** says: with your Base USDC wallet, without ever sending your saved Venice key, or with the key.
+- On Windows, when Tor is off, a Venice message that stops no longer mentions Tor.
+- On Windows, every Venice chat and every Venice request from a connected app now tells Venice to add no instructions of its own and to search nothing, as on the Mac.
 - Messages in Cloak for Windows now say what happened and what to press, in plain words, without technical terms.
 - On Windows, Private Cloud's Venice card now has **Pay with**: your Base USDC wallet, as on the Mac, or a Venice API key. Each chat keeps the one it started with.
 - On Windows, Private Cloud now shows how much memory Cloak is using, with its window, Tor, the built-in model and the Sealed VM counted in, and updates it every few seconds.

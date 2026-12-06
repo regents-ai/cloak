@@ -53,9 +53,10 @@ use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
     LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
     NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens,
-    VENICE_KEY_WORDS, ValidatedBridgeExecution, VeniceClient, ZkApiClient,
-    discover_loopback_servers, is_loopback_url, locate_llama_server, locate_near_sidecar,
-    locate_sender_sidecar, probe_local_tor_socks, verify_door_connection,
+    VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient,
+    VeniceStopKind, ZkApiClient, discover_loopback_servers, fresh_64_hex_identity,
+    is_loopback_url, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
+    probe_local_tor_socks, verify_door_connection,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -228,6 +229,9 @@ pub struct CloakRuntime {
     workspace_runs: recipes::WorkspaceRuns,
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
+    /// Each chat's Tor identity, by chat id, with the provider of Venice and
+    /// Boundless it last went to (the Mac's `Chat.identities`, in memory only).
+    chat_identities: Mutex<HashMap<String, (DoorRoute, String)>>,
     /// Model downloads under way, by model id, each with the way Pause or Cancel ends it.
     downloads: Mutex<HashMap<String, oneshot::Sender<DownloadStop>>>,
     /// Why the last start of a downloaded model stopped before it ran, with its fix.
@@ -393,6 +397,7 @@ impl CloakRuntime {
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
             chat_turns: Mutex::new(HashMap::new()),
+            chat_identities: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
             model_stop: Mutex::new(None),
             quick_bar_refusal: Mutex::new(None),
@@ -438,6 +443,29 @@ impl CloakRuntime {
         self.tor_manager
             .socks_addr()
             .or_else(|| probe_local_tor_socks(Duration::from_millis(200)))
+    }
+
+    /// The chat's Tor identity for a turn to `route`, Venice or Boundless:
+    /// 32 random bytes as hex, made the first time and made anew when the
+    /// chat last went to the other one (`Chat.identity(of:)`,
+    /// `lastTokenProvider`, `Chat.swift:2187`).
+    fn chat_identity(&self, chat: &str, route: DoorRoute) -> Result<String, AppError> {
+        let mut identities = self.chat_identities.lock().map_err(|_| AppError::StateLock)?;
+        let kept = identities
+            .entry(chat.to_string())
+            .or_insert_with(|| (route, fresh_64_hex_identity()));
+        if kept.0 != route {
+            *kept = (route, fresh_64_hex_identity());
+        }
+        Ok(kept.1.clone())
+    }
+
+    /// Forgets the chat's Tor identity: the chat is gone, or a stop calls for
+    /// a fresh circuit on the next send (`shouldRotateTorIdentity`).
+    fn forget_chat_identity(&self, chat: &str) {
+        if let Ok(mut identities) = self.chat_identities.lock() {
+            identities.remove(chat);
+        }
     }
 
     fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
@@ -3095,12 +3123,23 @@ fn prepare_cloud_request(
 
     // Venice's reply streams in as it is written. NEAR's helper and the zkAPI
     // VM answer whole, and so does Boundless Tempo's payment exchange.
-    let raw_openai_body = serde_json::to_vec(&json!({
+    let mut asked = json!({
         "model": request.model,
         "messages": messages,
         "stream": request.route == DoorRoute::Venice
-    }))
-    .map_err(|_| AppError::InvalidInput("Couldn't send this message. Try again.".to_string()))?;
+    });
+    // The Mac's Venice chat body (`Venice.body`, `Venice.swift:533`): Venice
+    // adds no instruction of its own, keeps any thinking out of the answer
+    // and searches nothing.
+    if request.route == DoorRoute::Venice {
+        asked["venice_parameters"] = json!({
+            "include_venice_system_prompt": false,
+            "strip_thinking_response": true,
+            "enable_web_search": "off"
+        });
+    }
+    let raw_openai_body = serde_json::to_vec(&asked)
+        .map_err(|_| AppError::InvalidInput("Couldn't send this message. Try again.".to_string()))?;
 
     let mut shield_policy = cfg.privacy_shield_policy();
     if request.allow_scrub_and_send {
@@ -3533,8 +3572,9 @@ async fn answer_chat_turn(
                 g.push(citations_chip(cites.len()));
             }
 
-            let client =
-                VeniceClient::new(fw.token_tor).with_tor_socks_override(managed_tor_socks);
+            let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Venice)?;
+            let client = VeniceClient::new(fw.token_tor, identity)
+                .with_tor_socks_override(managed_tor_socks);
             // Pieces are shown restored; one that ends inside a masked
             // name waits until the name is whole.
             let mut shown = StreamingUnscrubber::new(redaction_map.clone());
@@ -3592,19 +3632,35 @@ async fn answer_chat_turn(
                             match asked.await {
                                 None => stopped_reply("Direct Venice", g),
                                 Some(Ok(raw)) => answered(raw, g),
-                                Some(Err(err)) => CloudReply::failed(
-                                    ChatTurnFailure::MayHaveSent,
-                                    if err.code == "venice_other_model" {
-                                        err.message
-                                    } else {
-                                        format!(
-                                            "Venice stopped before it answered. {}\n\nCheck your Venice key or the Tor setting in Private Cloud.",
+                                Some(Err(err)) => {
+                                    // The key's stops that Venice did not
+                                    // answer with a refusal (`.unreachable`,
+                                    // `.failed`, `.torExitBlocked`).
+                                    if matches!(
+                                        err.code,
+                                        "tor_unavailable"
+                                            | "venice_unavailable"
+                                            | "venice_failed"
+                                            | "venice_stream_failed"
+                                            | "venice_upstream_error"
+                                    ) {
+                                        runtime.forget_chat_identity(&request.chat_id);
+                                    }
+                                    CloudReply::failed(
+                                        ChatTurnFailure::MayHaveSent,
+                                        if err.code == "venice_other_model" {
                                             err.message
-                                        )
-                                    },
-                                    g,
-                                    "Venice didn't answer".to_string(),
-                                ),
+                                        } else {
+                                            format!(
+                                                "Venice stopped before it answered. {}\n\nCheck your Venice key{} in Private Cloud.",
+                                                err.message,
+                                                if fw.token_tor { " or the Tor setting" } else { "" }
+                                            )
+                                        },
+                                        g,
+                                        "Venice didn't answer".to_string(),
+                                    )
+                                }
                             }
                         }
                         None => CloudReply::failed(
@@ -3631,7 +3687,7 @@ async fn answer_chat_turn(
                     match wallet {
                         None => CloudReply::failed(
                             ChatTurnFailure::NotSent,
-                            "Create a Venice wallet in Private Cloud.".to_string(),
+                            VENICE_WALLET_WORDS.to_string(),
                             g,
                             "No Venice wallet".to_string(),
                         ),
@@ -3657,15 +3713,23 @@ async fn answer_chat_turn(
                                         Some(Ok(raw)) => answered(raw, g),
                                         Some(Err(stop)) => {
                                             session_log::note("venice", stop.detail);
+                                            if matches!(
+                                                stop.kind,
+                                                VeniceStopKind::Unreachable
+                                                    | VeniceStopKind::Failed
+                                                    | VeniceStopKind::TorExitBlocked
+                                            ) {
+                                                runtime.forget_chat_identity(&request.chat_id);
+                                            }
                                             CloudReply::failed(
                                                 if stop.sent {
                                                     ChatTurnFailure::MayHaveSent
                                                 } else {
                                                     ChatTurnFailure::NotSent
                                                 },
-                                                stop.kind.words().to_string(),
+                                                stop.kind.words(fw.token_tor).to_string(),
                                                 g,
-                                                stop.kind.title().to_string(),
+                                                stop.kind.title(fw.token_tor).to_string(),
                                             )
                                         }
                                     }
@@ -3725,13 +3789,14 @@ async fn answer_chat_turn(
                         let deposit_path = runtime.tempo_deposit_path();
                         let attribute = fw.boundless_attribution
                             && profile.allows_boundless_attribution();
+                        let identity = runtime.chat_identity(&request.chat_id, DoorRoute::Tempo)?;
                         announce_sending();
                         match sender
                             .boundless_chat_completion(
                                 key,
                                 deposit,
                                 &body,
-                                None,
+                                Some(&identity),
                                 attribute,
                                 move |new_state| {
                                     storage::write_owner_only_atomically(&deposit_path, new_state)
@@ -3764,15 +3829,24 @@ async fn answer_chat_turn(
                                     )
                                 }
                             }
-                            Err(err) => CloudReply::failed(
-                                ChatTurnFailure::MayHaveSent,
-                                format!(
-                                    "Boundless stopped before it answered. {}\n\nCheck your Tempo wallet balance or the Tor setting in Private Cloud.",
-                                    err.message
-                                ),
-                                g,
-                                "Boundless didn't answer".to_string(),
-                            ),
+                            Err(err) => {
+                                // `.torDown`, `.torExitBlocked` and `.failed`.
+                                if matches!(
+                                    err.code,
+                                    "tor_down" | "tor_exit_blocked" | "sender_failed"
+                                ) {
+                                    runtime.forget_chat_identity(&request.chat_id);
+                                }
+                                CloudReply::failed(
+                                    ChatTurnFailure::MayHaveSent,
+                                    format!(
+                                        "Boundless stopped before it answered. {}\n\nCheck your Tempo wallet balance or the Tor setting in Private Cloud.",
+                                        err.message
+                                    ),
+                                    g,
+                                    "Boundless didn't answer".to_string(),
+                                )
+                            }
                         }
                     }
                     Err(_) => CloudReply::failed(
@@ -4742,7 +4816,8 @@ async fn test_venice_connection(
         });
     };
 
-    let client = VeniceClient::new(use_tor).with_tor_socks_override(runtime.tor_manager.socks_addr());
+    let client = VeniceClient::new(use_tor, fresh_64_hex_identity())
+        .with_tor_socks_override(runtime.tor_manager.socks_addr());
     match client.fetch_models(&api_key).await {
         Ok(res) => {
             let count = res.model_ids.len();
@@ -4798,7 +4873,7 @@ async fn list_provider_models(
                 .await
         }
         DoorRoute::Venice => {
-            VeniceClient::new(fw.token_tor)
+            VeniceClient::new(fw.token_tor, fresh_64_hex_identity())
                 .with_tor_socks_override(tor)
                 .fetch_text_models()
                 .await
@@ -6667,6 +6742,25 @@ mod tests {
         assert_eq!(CloakConfig::load_or_default(&rt.config_path()), restored);
     }
 
+    #[test]
+    fn a_chat_keeps_its_tor_identity_until_it_changes_provider_or_is_forgotten() {
+        let tmp = TempDirGuard::new("identity");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let first = rt.chat_identity("a", DoorRoute::Venice).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(rt.chat_identity("a", DoorRoute::Venice).unwrap(), first);
+        assert_ne!(rt.chat_identity("b", DoorRoute::Venice).unwrap(), first);
+
+        let boundless = rt.chat_identity("a", DoorRoute::Tempo).unwrap();
+        assert_ne!(boundless, first);
+        assert_eq!(rt.chat_identity("a", DoorRoute::Tempo).unwrap(), boundless);
+        assert_ne!(rt.chat_identity("a", DoorRoute::Venice).unwrap(), boundless);
+
+        let kept = rt.chat_identity("a", DoorRoute::Venice).unwrap();
+        rt.forget_chat_identity("a");
+        assert_ne!(rt.chat_identity("a", DoorRoute::Venice).unwrap(), kept);
+    }
+
     #[tokio::test]
     async fn live_cloak_door_server_enforces_auth_secret_shield_and_pause() {
         let tmp = TempDirGuard::new("door");
@@ -6774,6 +6868,7 @@ mod tests {
     fn cloud_turn_with_secret_in_history(allow_scrub_and_send: bool) -> ChatTurnRequest {
         ChatTurnRequest {
             turn_id: Uuid::new_v4(),
+            chat_id: Uuid::new_v4().to_string(),
             route: DoorRoute::Near,
             model: "Qwen/Qwen3.8-27B".to_string(),
             prompt: "Which key did I mention earlier?".to_string(),

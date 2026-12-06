@@ -383,7 +383,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await fs.rmdir(attachDir);
 
     const chatTurn = (route, attachments, history) => ({
-      turnId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
+      turnId: randomUUID(), chatId: randomUUID(), route, model: route === "local" ? gateway.defaultModel : "",
       prompt: "Reply with the single word OK.", history, attachments, allowScrubAndSend: false, useRag: false,
     });
     const sendChat = request => getPage().evaluate(async request => {

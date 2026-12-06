@@ -60,7 +60,8 @@ pub use bridge::{
 };
 pub use credentials::{
     CredentialError, EncryptedCredentialStore, StoredWallet, VaultExportSummary,
-    VaultImportSummary, VaultInspectSummary, VaultWalletSummary, derive_eip55_address,
+    VaultImportSummary, VaultInspectSummary, VaultWalletSummary, WalletSigningKey,
+    derive_eip55_address,
     generate_secp256k1_evm_keypair, to_eip55_checksum,
 };
 pub use diagnostics::{redact_and_truncate_line, redact_diagnostic_text};

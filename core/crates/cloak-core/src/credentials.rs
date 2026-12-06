@@ -62,6 +62,10 @@ impl Drop for StoredWallet {
     }
 }
 
+/// A wallet's private key hex copied out for one signing, wiped from memory
+/// when dropped.
+pub type WalletSigningKey = zeroize::Zeroizing<String>;
+
 /// Safe public wallet summary DTO — structurally NEVER contains private key material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -288,6 +292,13 @@ impl EncryptedCredentialStore {
             .iter()
             .find(|w| w.kind == kind)
             .map(|w| w.private_key_hex.as_str())
+    }
+
+    /// A copy of the first stored wallet's private key hex for `kind`, for one
+    /// signing away from the store's lock. The copy is wiped when dropped.
+    pub fn wallet_signing_key_for_kind(&self, kind: WalletKind) -> Option<WalletSigningKey> {
+        self.wallet_private_key_for_kind(kind)
+            .map(|key| WalletSigningKey::new(key.to_string()))
     }
 
     /// Returns one wallet's `(address, private_key_hex)` by `id` solely for explicit user-confirmed

@@ -81,8 +81,10 @@ pub enum VeniceTopUpOutcome {
     Stopped { message: String, uncertain: bool },
 }
 
-impl From<Result<VeniceTopUp, VeniceStop>> for VeniceTopUpOutcome {
-    fn from(result: Result<VeniceTopUp, VeniceStop>) -> Self {
+impl VeniceTopUpOutcome {
+    /// A top-up's result, its stop's words naming Tor only when the top-up
+    /// went over it.
+    fn new(result: Result<VeniceTopUp, VeniceStop>, via_tor: bool) -> Self {
         match result {
             Ok(VeniceTopUp { credited, balance }) => Self::Added { credited, balance },
             Err(stop) if stop.sent && stop.kind != VeniceStopKind::PaymentRefused => Self::Stopped {
@@ -91,7 +93,7 @@ impl From<Result<VeniceTopUp, VeniceStop>> for VeniceTopUpOutcome {
                 uncertain: true,
             },
             Err(stop) => Self::Stopped {
-                message: format!("{}: {}", stop.kind.title(), stop.kind.words()),
+                message: format!("{}: {}", stop.kind.title(via_tor), stop.kind.words(via_tor)),
                 uncertain: false,
             },
         }
@@ -411,7 +413,8 @@ pub async fn get_venice_credit_balance(
     // A key that does not read leaves the wallet's figures to read
     // (`VeniceMode.refreshBalances`).
     if let Some(key) = api_key {
-        let client = VeniceClient::new(use_tor).with_tor_socks_override(runtime.active_tor_socks());
+        let client = VeniceClient::new(use_tor, fresh_64_hex_identity())
+            .with_tor_socks_override(runtime.active_tor_socks());
         if let Ok(bal) = client.fetch_api_key_balance(&key).await {
             out.api_key_usd = bal.usd;
             out.api_key_diem = bal.diem;
@@ -431,7 +434,7 @@ pub async fn get_venice_credit_balance(
                 out.wallet_credit_usd = Some(wb.balance_usd);
                 out.wallet_can_consume = Some(wb.can_consume);
             }
-            Err(stop) => out.wallet_credit_stop = Some(stop.kind.title().to_string()),
+            Err(stop) => out.wallet_credit_stop = Some(stop.kind.title(use_tor).to_string()),
         }
         if let Ok(terms) = sender.venice_top_up_terms(&identity).await {
             out.top_up_least_micro_usd = Some(terms.least);
@@ -459,7 +462,7 @@ pub async fn top_up_venice_credit(
     let result = sender
         .add_venice_credit(&key, &addr, amount_micro_usd, &fresh_64_hex_identity())
         .await;
-    Ok(result.into())
+    Ok(VeniceTopUpOutcome::new(result, cfg.firewall_snapshot.token_tor))
 }
 
 /// Cloak's payment helper, which holds no keys and signs only what it is
@@ -717,11 +720,14 @@ mod tests {
     #[test]
     fn a_top_up_is_uncertain_only_when_it_may_have_reached_venice() {
         let stop = |kind, sent| {
-            VeniceTopUpOutcome::from(Err::<VeniceTopUp, _>(VeniceStop {
-                kind,
-                sent,
-                detail: String::new(),
-            }))
+            VeniceTopUpOutcome::new(
+                Err(VeniceStop {
+                    kind,
+                    sent,
+                    detail: String::new(),
+                }),
+                true,
+            )
         };
         let uncertain = |outcome| matches!(outcome, VeniceTopUpOutcome::Stopped { uncertain, .. } if uncertain);
         assert!(uncertain(stop(VeniceStopKind::Failed, true)));
@@ -730,7 +736,7 @@ mod tests {
         assert!(!uncertain(stop(VeniceStopKind::Unreachable, false)));
         assert!(!uncertain(stop(VeniceStopKind::BelowLeast, false)));
         assert_eq!(
-            VeniceTopUpOutcome::from(Ok(VeniceTopUp { credited: 5.0, balance: 7.5 })),
+            VeniceTopUpOutcome::new(Ok(VeniceTopUp { credited: 5.0, balance: 7.5 }), true),
             VeniceTopUpOutcome::Added { credited: 5.0, balance: 7.5 }
         );
     }
