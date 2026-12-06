@@ -994,10 +994,12 @@ async fn process_completion_request(
     }
 
     // 2. Read the request as the Mac's `Asked.read` does; `/v1/messages` is
-    //    translated to OpenAI JSON, which checks the same.
+    //    translated to OpenAI JSON first, then read the same way.
     let read = if anthropic {
-        AnthropicBridge::translate_request(&raw_bytes)
-            .map(|t| (t.openai_bytes, t.requested_model, t.streaming))
+        AnthropicBridge::translate_request(&raw_bytes).and_then(|t| {
+            Asked::read(&t.openai_bytes)?;
+            Ok((t.openai_bytes, t.requested_model, t.streaming))
+        })
     } else {
         Asked::read(&raw_bytes).map(|asked| (raw_bytes.to_vec(), asked.model, asked.streaming))
     };
@@ -1743,6 +1745,41 @@ mod tests {
         state.set_app_policy(created.app.id, policy);
         let (status, _) = ask_door(&server, &key, "cloak-local").await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn user_content_the_mac_refuses_is_never_sent() {
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(CloakConfig::default(), SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state, 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ask = async |path: &str, body: Value| {
+            client
+                .post(format!("{}{path}", server.base_url()))
+                .header("Authorization", format!("Bearer {key}"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&body).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+
+        let link = json!([{"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}]);
+        let openai = json!({"model": "cloak-local", "messages": [{"role": "user", "content": link}]});
+        assert_eq!(ask("/v1/chat/completions", openai).await, 400);
+        let long = "a".repeat(10_001);
+        let anthropic = json!({"model": "cloak-local", "max_tokens": 64, "messages": [{"role": "user", "content": long}]});
+        assert_eq!(ask("/v1/messages", anthropic).await, 413);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        let short = json!({"model": "cloak-local", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}]});
+        assert_eq!(ask("/v1/messages", short).await, 200);
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
 
         server.shutdown().await;

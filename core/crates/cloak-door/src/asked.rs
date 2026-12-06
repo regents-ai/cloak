@@ -3,6 +3,7 @@
 //! provider (`Asked.body`, `:163`), and the answer as the app asked for it
 //! (`Asked.answer`, `:281`).
 
+use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 
 use crate::error::DoorFailure;
@@ -18,6 +19,8 @@ const ROLES: [&str; 6] = [
 ];
 /// The most messages in one request (`Asked.maxMessages`).
 const MAX_MESSAGES: usize = 4096;
+/// The most characters of text in one user message (decision 6, `Rewrite.maxCharacters`).
+const MAX_CHARACTERS: usize = 10_000;
 
 /// What the door reads from a chat request.
 pub(crate) struct Asked {
@@ -76,9 +79,103 @@ impl Asked {
                     "The role {role} is not one the provider takes."
                 )));
             }
+            if role == "user" {
+                select(message)?;
+            }
         }
         Ok(Self { model, streaming })
     }
+}
+
+/// The Mac's `Asked.select` (`CloakDoor/Asked.swift:113`) on one user
+/// message: its content is text or a list of parts; each part is text, an
+/// image or a file carried in the request itself, or audio; and its texts
+/// hold at most 10,000 characters, counted as Unicode scalars.
+fn select(message: &Value) -> Result<(), DoorFailure> {
+    let texts = match message.get("content") {
+        Some(Value::String(text)) => vec![text],
+        Some(Value::Null) => return Ok(()),
+        Some(Value::Array(parts)) => {
+            let mut texts = Vec::new();
+            for part in parts {
+                let Value::Object(part) = part else {
+                    return Err(DoorFailure::invalid(
+                        "Each part of a message must be an object.",
+                    ));
+                };
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => match part.get("text") {
+                        Some(Value::String(text)) => texts.push(text),
+                        _ => return Err(DoorFailure::invalid("Each text part needs its text.")),
+                    },
+                    Some("image_url") => {
+                        let url = part.get("image_url").and_then(|image| image.get("url"));
+                        if !url
+                            .and_then(Value::as_str)
+                            .is_some_and(|url| url.starts_with("data:"))
+                        {
+                            return Err(DoorFailure::invalid(
+                                "Send each image in the request, as a data: URL. Cloak sends no links.",
+                            ));
+                        }
+                    }
+                    Some("file") => {
+                        let carried = part.get("file").and_then(Value::as_object).is_some_and(
+                            |file| {
+                                file.get("file_data").is_some_and(Value::is_string)
+                                    && !file.contains_key("file_id")
+                            },
+                        );
+                        if !carried {
+                            return Err(DoorFailure::invalid(
+                                "Send each file in the request, as file_data. Cloak sends no stored files.",
+                            ));
+                        }
+                    }
+                    Some("input_audio") => {}
+                    _ => {
+                        return Err(DoorFailure::invalid(
+                            "Each part must be text, an image, audio or a file. Others can't be reworded, so nothing was sent.",
+                        ));
+                    }
+                }
+            }
+            texts
+        }
+        _ => {
+            return Err(DoorFailure::invalid(
+                "Each user message needs its content: text, or a list of parts.",
+            ));
+        }
+    };
+    let characters: usize = texts
+        .iter()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.chars().count())
+        .sum();
+    if characters > MAX_CHARACTERS {
+        return Err(too_long(characters));
+    }
+    Ok(())
+}
+
+/// The daemon's words for a message over decision 6's cap (`Failure.tooLong`).
+fn too_long(characters: usize) -> DoorFailure {
+    let digits = characters.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    DoorFailure::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "input_too_long",
+        format!(
+            "This message is {grouped} characters long, over the limit of 10,000 characters. Shorten it and try again."
+        ),
+    )
 }
 
 /// The body that goes to the provider: the request with the model Cloak
@@ -144,4 +241,68 @@ fn delta_choice(mut choice: Map<String, Value>) -> Value {
     }
     choice.insert("delta".to_string(), Value::Object(delta));
     Value::Object(choice)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_user(message: Value) -> Result<Asked, DoorFailure> {
+        let body = json!({"model": "cloak-local", "messages": [message]});
+        Asked::read(&serde_json::to_vec(&body).unwrap())
+    }
+
+    fn refusal(message: Value) -> (StatusCode, &'static str) {
+        let failure = read_user(message).err().expect("the door refuses it");
+        (failure.status, failure.code)
+    }
+
+    #[test]
+    fn user_content_the_mac_would_not_send_is_refused() {
+        let invalid = (StatusCode::BAD_REQUEST, "invalid_request_error");
+        let too_long = (StatusCode::PAYLOAD_TOO_LARGE, "input_too_long");
+        for content in [
+            json!(42),
+            json!({"text": "hello"}),
+            json!(["hello"]),
+            json!([{"type": "text"}]),
+            json!([{"type": "text", "text": 7}]),
+            json!([{"text": "a part with no type"}]),
+            json!([{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}]),
+            json!([{"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}]),
+            json!([{"type": "image_url", "image_url": "data:image/png;base64,AAAA"}]),
+            json!([{"type": "file", "file": {"file_id": "file-abc"}}]),
+            json!([{"type": "file", "file": {"file_data": "data:application/pdf;base64,AAAA", "file_id": "file-abc"}}]),
+        ] {
+            assert_eq!(refusal(json!({"role": "user", "content": content})), invalid, "{content}");
+        }
+        assert_eq!(refusal(json!({"role": "user"})), invalid);
+
+        // Counted as characters, not bytes, across every text part.
+        assert_eq!(refusal(json!({"role": "user", "content": "\u{e9}".repeat(10_001)})), too_long);
+        let split = json!([
+            {"type": "text", "text": "a".repeat(6_000)},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "text", "text": "b".repeat(4_001)},
+        ]);
+        assert_eq!(refusal(json!({"role": "user", "content": split})), too_long);
+    }
+
+    #[test]
+    fn user_content_the_mac_sends_is_read() {
+        let parts = json!([
+            {"type": "text", "text": "Describe these."},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "file", "file": {"file_data": "data:application/pdf;base64,AAAA", "filename": "a.pdf"}},
+            {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+        ]);
+        for content in [
+            json!(null),
+            json!("\u{e9}".repeat(10_000)),
+            json!(" ".repeat(20_000)),
+            parts,
+        ] {
+            assert!(read_user(json!({"role": "user", "content": content})).is_ok());
+        }
+    }
 }
