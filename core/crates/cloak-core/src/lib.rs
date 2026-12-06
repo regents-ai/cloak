@@ -17,6 +17,7 @@
 //! - [`bridge`]: Cross-rail Relay.link bridge policy, journal, and per-chain `ChainBalanceSummary`
 //! - [`models`]: Shared `reference/models.json` catalog, GPU detection, and SHA-256 verified GGUF downloader
 //! - [`tor`]: Managed Tor Expert Bundle supervisor and locked-on `CoverTrafficPolicy`
+//! - [`tor_relay`]: The host end of the Sealed VM's Tor port: SOCKS5 greetings only, carried to tor on this PC
 //! - [`hyperv_guest`]: Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less Linux MicroVM preflight & supervisor
 //! - [`control`]: `cloak`'s one-line JSON control channel to the running Windows app, over an owner-only named pipe
 //! - [`agent_task`]: The owner's agent tasks in the Sealed VM: the runner's frames, Pi's event lines, and how a task ends
@@ -44,6 +45,7 @@ pub mod spend_guard;
 pub mod state;
 pub mod storage;
 pub mod tor;
+pub mod tor_relay;
 pub mod vault;
 
 pub use agent_task::{
@@ -128,6 +130,7 @@ pub use tor::{
     CoverConfig, CoverTrafficPolicy, DEFAULT_BOOTSTRAP_TIMEOUT, TorBootstrapProgress, TorError,
     TorManager, TorState, TorStatus, build_tor_args, locate_tor_binary, parse_tor_bootstrap_line,
 };
+pub use tor_relay::{GuestSocket, TorRelay};
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,
     additional_authenticated_data, is_valid_evm_address,

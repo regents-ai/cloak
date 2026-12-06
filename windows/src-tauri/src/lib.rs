@@ -6,6 +6,7 @@ mod cover_traffic;
 mod diagnostics;
 mod expiry_care;
 mod funds;
+mod guest_tor;
 mod library;
 mod local_memory;
 mod login_item;
@@ -263,6 +264,8 @@ pub struct CloakRuntime {
     workspace_runs: recipes::WorkspaceRuns,
     /// The owner's agent tasks in Chat, and the guest door their model requests use.
     agent_tasks: agent_tasks::AgentTasks,
+    /// The Sealed VM's Tor port, its one way out.
+    guest_tor: guest_tor::GuestTor,
     /// Chat turns being answered, by turn id, each with the switch `stop_chat_turn` sets.
     chat_turns: Mutex<HashMap<Uuid, watch::Sender<bool>>>,
     /// Each chat's Tor identity, by chat id, with the provider of Venice and
@@ -436,6 +439,7 @@ impl CloakRuntime {
             active_tripwire: Mutex::new(None),
             workspace_runs: recipes::WorkspaceRuns::default(),
             agent_tasks: agent_tasks::AgentTasks::default(),
+            guest_tor: guest_tor::GuestTor::default(),
             chat_turns: Mutex::new(HashMap::new()),
             chat_identities: Mutex::new(HashMap::new()),
             downloads: Mutex::new(HashMap::new()),
@@ -566,6 +570,7 @@ impl CloakRuntime {
         let _ = self.managed_llama.stop();
         self.set_zkapi_client(None);
         self.agent_tasks.vm_stopped();
+        self.guest_tor.vm_stopped();
         let _ = self.hyperv_supervisor.stop();
         let _ = self.tor_manager.stop();
     }
@@ -1903,6 +1908,7 @@ impl CloakRuntime {
         })?;
         if let Some(id) = vm.vm_id.as_deref() {
             self.agent_tasks.vm_started(self, id);
+            self.guest_tor.vm_started(self, id);
         }
 
         #[cfg(windows)]
@@ -1944,6 +1950,7 @@ impl CloakRuntime {
     pub fn stop_zkapi_vm_internal(&self) -> Phase3RuntimeStatusDto {
         self.set_zkapi_client(None);
         self.agent_tasks.vm_stopped();
+        self.guest_tor.vm_stopped();
         self.phase3_status_for_vm(self.hyperv_supervisor.stop())
     }
 }

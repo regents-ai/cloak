@@ -203,8 +203,8 @@ pub fn build_hcs_compute_system_json(config: &HyperVGuestConfig) -> Value {
         }
         let guid = vsock_port_to_hv_guid(*port);
         // The launching account listens on the door port, where the agent's model requests
-        // come in from the guest.
-        let bind_access = if *port == VSOCK_PORT_DOOR {
+        // come in from the guest, and on the Tor port, the guest's one way out.
+        let bind_access = if matches!(*port, VSOCK_PORT_DOOR | VSOCK_PORT_TOR) {
             json!(connect_access)
         } else {
             json!(ADMIN_ACCESS)
