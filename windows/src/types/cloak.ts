@@ -219,7 +219,8 @@ export interface ChatTurnRequest {
   /** Files attached to this message. */
   attachments: ChatAttachment[];
   allowScrubAndSend?: boolean;
-  useRag?: boolean;
+  /** Search the approved folders for notes to send with this turn. */
+  useRag: boolean;
   /** The chat was continued from a local chat; local notes stay on this PC. */
   continued?: boolean;
   /** The fingerprint `reviewChatTurn` gave; a cloud request that no longer matches it is not sent. */

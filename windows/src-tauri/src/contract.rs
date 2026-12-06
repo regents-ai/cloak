@@ -814,8 +814,8 @@ pub struct ChatTurnRequest {
     pub attachments: Vec<ChatAttachment>,
     #[serde(default)]
     pub allow_scrub_and_send: bool,
-    #[serde(default)]
-    pub use_rag: Option<bool>,
+    /// Search the approved folders for notes to send with this turn.
+    pub use_rag: bool,
     /// The chat was continued from a local chat; local notes stay on this PC.
     #[serde(default)]
     pub continued: bool,

@@ -190,8 +190,7 @@ pub struct ChatTurnRequest {
     pub prompt: String,
     #[serde(default)]
     pub system_prompt: Option<String>,
-    #[serde(default)]
-    pub use_rag: Option<bool>,
+    pub use_rag: bool,
 }
 
 /// Response DTO for `send_chat_turn`.

@@ -1544,7 +1544,7 @@ class BrowserMockBackend {
     }
 
     const citations: RagCitationDto[] | undefined =
-      isLocal && !request.continued && request.useRag !== false && this.ragFolders.length > 0
+      isLocal && !request.continued && request.useRag && this.ragFolders.length > 0
         ? [
             {
               relativePath: "Architecture/Windows-Security.md",

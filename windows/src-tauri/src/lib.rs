@@ -2343,7 +2343,7 @@ async fn prepare_turn<'r>(
 
     // 3. Optional local SQLite FTS5 RAG retrieval (strictly on-device). A chat
     //    continued from a local chat never carries local notes.
-    let rag_hits = if !request.continued && request.use_rag.unwrap_or(true) {
+    let rag_hits = if !request.continued && request.use_rag {
         let rt_rag = Arc::clone(runtime);
         let q = prompt.to_string();
         tokio::task::spawn_blocking(move || rt_rag.search_rag_internal(&q, 4))
@@ -5493,7 +5493,7 @@ mod tests {
             ],
             attachments: Vec::new(),
             allow_scrub_and_send,
-            use_rag: Some(false),
+            use_rag: false,
             continued: false,
             reviewed: None,
         }
@@ -5667,7 +5667,7 @@ mod tests {
         let request = ChatTurnRequest {
             prompt: "What is the launch codename?".to_string(),
             history: Vec::new(),
-            use_rag: Some(true),
+            use_rag: true,
             ..cloud_turn_with_secret_in_history(false)
         };
 
