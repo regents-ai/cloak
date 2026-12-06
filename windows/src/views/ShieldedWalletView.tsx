@@ -23,12 +23,15 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Vault,
 } from "lucide-react";
 import { Modal, SegmentedControl, StatusPill } from "../components/Controls";
 import { ShieldedWalletActionModal } from "../components/ShieldedWalletActionModal";
 import { ShieldedNotesDrawer } from "../components/ShieldedNotesDrawer";
 import { ShieldedPrivateSwapPanel } from "../components/ShieldedPrivateSwapPanel";
 import { ShieldedFundAiPanel } from "../components/ShieldedFundAiPanel";
+import { ShieldedHardwareCustodyCard } from "../components/ShieldedHardwareCustodyCard";
+import { ShieldedVaultAuditPanel } from "../components/ShieldedVaultAuditPanel";
 import type {
   ActivityHistoryResponseDto,
   NotesAndUtxosResponseDto,
@@ -49,12 +52,13 @@ import {
 } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 
-type SubTab = "overview" | "swaps" | "fundAi" | "pool" | "activity";
+type SubTab = "overview" | "swaps" | "fundAi" | "vaultsAudit" | "pool" | "activity";
 
 const SUB_TABS: Array<{ id: SubTab; label: string; icon: typeof ShieldCheck }> = [
   { id: "overview", label: "Overview", icon: ShieldCheck },
   { id: "swaps", label: "Private Swaps", icon: ArrowLeftRight },
   { id: "fundAi", label: "Fund Private AI", icon: Sparkles },
+  { id: "vaultsAudit", label: "Vaults & Audit", icon: Vault },
   { id: "pool", label: "Pool", icon: BarChart3 },
   { id: "activity", label: "Activity", icon: History },
 ];
@@ -857,6 +861,7 @@ export function ShieldedWalletView({
             )}
           </section>
         ) : (
+          <div className="space-y-4">
           <section className="cloak-card p-8 text-center space-y-4">
             <div
               className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-[12px]"
@@ -898,6 +903,16 @@ export function ShieldedWalletView({
               </button>
             </div>
           </section>
+          <ShieldedHardwareCustodyCard
+            hasWallet={false}
+            sidecarVerified={status.sidecarVerified}
+            onCopyText={(val, label, sensitive) =>
+              void handleCopyWithAutoClear(val, label, sensitive)
+            }
+            onDerived={() => void refreshStatus()}
+            onAnnounce={onAnnounce}
+          />
+          </div>
         )
       ) : (
         <>
@@ -1218,6 +1233,17 @@ export function ShieldedWalletView({
                   </div>
                 )}
               </section>
+
+              {/* Phase 4C: Hardware-Derived Custody Status & USB Policy */}
+              <ShieldedHardwareCustodyCard
+                hasWallet={true}
+                sidecarVerified={status.sidecarVerified}
+                onCopyText={(val, label, sensitive) =>
+                  void handleCopyWithAutoClear(val, label, sensitive)
+                }
+                onDerived={() => void refreshStatus()}
+                onAnnounce={onAnnounce}
+              />
             </div>
           )}
 
@@ -1603,6 +1629,25 @@ export function ShieldedWalletView({
               />
             </div>
           )}
+
+          {/* Tab Panel: Ephemeral Vaults (0zk-only sweep) & Live Privacy Self-Audit (Phase 4C) */}
+          {subTab === "vaultsAudit" && (
+            <div
+              role="tabpanel"
+              id="shielded-panel-vaultsAudit"
+              aria-labelledby="shielded-tab-vaultsAudit"
+            >
+              <ShieldedVaultAuditPanel
+                ownPrivateAddress={status.opened?.privateAddress ?? null}
+                onlineAllowed={onlineAllowed}
+                canSend={Boolean(status.opened?.canSend)}
+                onCopyAddress={(addr, label) =>
+                  void handleCopyWithAutoClear(addr, label, false)
+                }
+                onAnnounce={onAnnounce}
+              />
+            </div>
+          )}
         </>
       )}
 
@@ -1879,6 +1924,7 @@ function AddressRow({
       </div>
       <button
         type="button"
+        aria-label={`Copy ${label} address`}
         className="cloak-btn-secondary inline-flex items-center gap-1.5 shrink-0"
         onClick={onCopy}
       >

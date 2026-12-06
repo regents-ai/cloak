@@ -7,6 +7,7 @@
 
 import type {
   PoolBucketDto,
+  PrivacyAuditReportDto,
   ShieldedActionKind,
   ShieldedActivityEntryDto,
   ShieldedBridgeRail,
@@ -535,4 +536,160 @@ export function evaluatePhase3SwapHints(params: {
 
 export function isQuoteExpired(expiresAtUnix: number, nowUnix = Math.floor(Date.now() / 1000)): boolean {
   return nowUnix >= expiresAtUnix;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4C Pure Domain Helpers (Hardware Custody, 0zk-Only Sweep, Privacy Audit)
+// ---------------------------------------------------------------------------
+
+export function formatHardwareModelName(model: string): string {
+  switch (model.trim().toLowerCase()) {
+    case "nano_s":
+      return "Ledger Nano S (EOL)";
+    case "nano_s_plus":
+      return "Ledger Nano S Plus";
+    case "nano_x":
+      return "Ledger Nano X";
+    case "stax":
+      return "Ledger Stax";
+    case "flex":
+      return "Ledger Flex";
+    case "trezor_one":
+      return "Trezor Model One";
+    case "trezor_model_t":
+      return "Trezor Model T";
+    case "trezor_safe_3":
+      return "Trezor Safe 3";
+    case "trezor_safe_5":
+      return "Trezor Safe 5";
+    default:
+      return model;
+  }
+}
+
+export function formatHardwareTransport(transport: string): string {
+  switch (transport.trim().toLowerCase()) {
+    case "usb_hid":
+      return "USB HID";
+    case "bluetooth":
+      return "Bluetooth (blocked)";
+    case "network":
+      return "Network (blocked)";
+    case "nfc":
+      return "NFC (blocked)";
+    default:
+      return transport;
+  }
+}
+
+export function formatAiTargetLabel(target: string): string {
+  switch (target) {
+    case "zkapiEth":
+    case "zkapi_eth":
+      return "zkAPI (Ethereum ETH)";
+    case "veniceBaseUsdc":
+    case "venice_base_usdc":
+      return "Venice (Base USDC)";
+    case "boundlessTempoUsdce":
+    case "boundless_tempo_usdce":
+      return "Boundless (Tempo USDC.e)";
+    default:
+      return target;
+  }
+}
+
+/**
+ * Frontend mirror of Rust's fail-closed 0zk-only sweep guard:
+ * rejects any public `0x` EOA and requires exact match with the wallet's own `0zk` address.
+ */
+export function isSweepDestinationAllowed0zk(
+  destination: string,
+  ownPrivateAddress: string
+): { allowed: boolean; reason: string | null } {
+  const dest = destination.trim();
+  const own = ownPrivateAddress.trim();
+  if (!dest) {
+    return {
+      allowed: false,
+      reason: "Sweep destination is missing; only your own 0zk shielded address is permitted.",
+    };
+  }
+  if (/^0x/i.test(dest)) {
+    return {
+      allowed: false,
+      reason:
+        "Refused: ephemeral vaults may never be swept to a public 0x EOA. Only your own 0zk shielded pool is allowed.",
+    };
+  }
+  if (!dest.startsWith("0zk") || dest.length < 32 || dest !== own) {
+    return {
+      allowed: false,
+      reason:
+        "Refused: sweep destination must exactly match your currently opened 0zk shielded address.",
+    };
+  }
+  return { allowed: true, reason: null };
+}
+
+export interface PrivacyAuditCheckItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export function evaluatePrivacyAuditChecks(
+  report: PrivacyAuditReportDto
+): PrivacyAuditCheckItem[] {
+  const artifactsClean =
+    report.artifactsTotalPinned > 0 &&
+    report.artifactsVerifiedCount === report.artifactsTotalPinned &&
+    report.tamperedArtifactPaths.length === 0;
+  const stateProtected =
+    report.stateFileEncryptedV2 &&
+    report.opaqueStateFilename &&
+    (report.statePermissionsOctal === "0600" || report.statePermissionsOctal === "0400");
+  const isolationClean =
+    report.ephemeralReuseCount === 0 && report.mainEoaCollisionCount === 0;
+
+  return [
+    {
+      id: "state-encryption",
+      label: "Encrypted local state & opaque filename",
+      passed: stateProtected,
+      detail: `v2 encryption: ${report.stateFileEncryptedV2 ? "yes" : "no"} · permissions: ${report.statePermissionsOctal} · opaque filename: ${report.opaqueStateFilename ? "yes" : "no"}`,
+    },
+    {
+      id: "pinned-artifacts",
+      label: "Pinned ZK prover artifacts",
+      passed: artifactsClean,
+      detail: `${report.artifactsVerifiedCount}/${report.artifactsTotalPinned} verified · ${report.tamperedArtifactPaths.length} tampered`,
+    },
+    {
+      id: "rpc-quorum",
+      label: "Multi-provider RPC quorum",
+      passed: report.rpcQuorumAgreed && report.rpcQuorumCount > 0,
+      detail: `${report.rpcQuorumCount} providers · ${report.rpcQuorumAgreed ? "consensus agreed" : "consensus mismatch"}`,
+    },
+    {
+      id: "chainlink-oracle",
+      label: "Chainlink reference oracle",
+      passed: report.chainlinkLive,
+      detail: report.chainlinkLive
+        ? `Live${report.ethUsdPrice ? ` · ETH \$${report.ethUsdPrice}` : ""}${report.usdcUsdPrice ? ` · USDC \$${report.usdcUsdPrice}` : ""}${report.oracleAgeSeconds !== null ? ` · ${report.oracleAgeSeconds}s old` : ""}`
+        : "Oracle unavailable or stale",
+    },
+    {
+      id: "poi-tls",
+      label: "PoI posture & TLS session isolation",
+      passed: report.tlsResumptionDisabled && report.poiPosture.trim().length > 0,
+      detail: `PoI: ${report.poiPosture} · TLS resumption disabled: ${report.tlsResumptionDisabled ? "yes" : "no"}`,
+    },
+    {
+      id: "ephemeral-isolation",
+      label: "Ephemeral vault & main EOA separation",
+      passed: isolationClean,
+      detail: `${report.ephemeralVaultCount} vaults · ${report.ephemeralReuseCount} reused · ${report.mainEoaCollisionCount} EOA collisions · ${report.consumedQuoteCount} single-use quotes`,
+    },
+  ];
 }

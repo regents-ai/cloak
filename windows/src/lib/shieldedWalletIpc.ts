@@ -9,8 +9,15 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { isTauriRuntime } from "./ipc";
 import type {
   ActivityHistoryResponseDto,
+  EphemeralVaultStatusDto,
+  EphemeralVaultsResponseDto,
+  HardwareCustodyMetadataDto,
+  HardwareDeriveRequestDto,
+  HardwareDeriveResultDto,
+  HardwareDevicesResponseDto,
   NotesAndUtxosResponseDto,
   PoolStatsResponseDto,
+  PrivacyAuditResponseDto,
   PrivateAiFundExecuteRequestDto,
   PrivateAiFundExecuteResponseDto,
   PrivateAiFundQuoteRequestDto,
@@ -28,6 +35,8 @@ import type {
   ShieldedWalletStatusDto,
   ShieldedActivityEntryDto,
   SupportedChainsResponseDto,
+  SweepEphemeralRequestDto,
+  SweepEphemeralResponseDto,
   TransportMode,
 } from "../types/shieldedWallet";
 import { buildActivityCsv, buildActivityReceiptJson, chainDisplayName } from "./shieldedWallet";
@@ -47,6 +56,43 @@ class BrowserMockShieldedWallet {
   private pendingQuotes = new Map<string, ShieldedAction>();
   private ephemeralCounter = 1;
   private consumedPhase3Hashes = new Set<string>();
+  private activeCustody: HardwareCustodyMetadataDto | null = null;
+  private ephemeralVaultsList: EphemeralVaultStatusDto[] = [
+    {
+      addressIndex: 1,
+      ephemeralAddress: "0x742d35Cc6634C0532925a3b844Bc454e44380001",
+      target: "veniceBaseUsdc",
+      destinationChainId: 8453,
+      tokenSymbol: "USDC",
+      fundedAmountDecimal: "25.00",
+      liveUsdcDecimal: "12.40",
+      liveEthDecimal: "0.0004",
+      fundingTxHash: "0x91af4c28e501b9247dc9f813ab6074e29100a21c845d0122",
+      destinationDepositAddress: null,
+      activationTxHash: null,
+      activationStatus: "funded_ephemeral_only",
+      createdAtUnix: Math.floor(Date.now() / 1000) - 5400,
+      status: "funded",
+      sweepTxHash: null,
+    },
+    {
+      addressIndex: 2,
+      ephemeralAddress: "0x742d35Cc6634C0532925a3b844Bc454e44380002",
+      target: "zkapiEth",
+      destinationChainId: 1,
+      tokenSymbol: "ETH",
+      fundedAmountDecimal: "0.025",
+      liveUsdcDecimal: "0",
+      liveEthDecimal: "0.0021",
+      fundingTxHash: "0x3c1089be7a440d2f11a9e772441bc055ef8931a7cc901122",
+      destinationDepositAddress: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41",
+      activationTxHash: "0x7b98f03e2a11c488f500192b49cc8810aa76351290ff4411",
+      activationStatus: "activated",
+      createdAtUnix: Math.floor(Date.now() / 1000) - 86400,
+      status: "activated",
+      sweepTxHash: null,
+    },
+  ];
   private progressListeners = new Set<(evt: ShieldedProgressEventDto) => void>();
   private clipboardTimer: number | null = null;
   private activity: ShieldedActivityEntryDto[] = [
@@ -314,7 +360,221 @@ class BrowserMockShieldedWallet {
   forget(): ShieldedWalletStatusDto {
     this.hasWallet = false;
     this.isOpen = false;
+    this.activeCustody = null;
     return this.status();
+  }
+
+  hardwareDevices(accountIndex = 0): HardwareDevicesResponseDto {
+    return {
+      status: "available",
+      reason: null,
+      engineSupported: true,
+      usbOnly: true,
+      bluetoothBlocked: true,
+      custodyModel: "hardware_derived_software",
+      challengeMessage: `Cloak Shielded Wallet Key Derivation v1\nAccount: ${accountIndex}\nChain: RAILGUN 0zk\nOnly sign this message in Cloak to derive your shielded wallet viewing and spending keys.`,
+      derivationPath: `m/44'/60'/${accountIndex}'/0/0`,
+      minimumVersions: {
+        ledgerEthereumApp: "1.11.0",
+        ledgerNanoSPlus: "1.1.0",
+        ledgerNanoX: "2.2.3",
+        ledgerStax: "1.3.0",
+        ledgerFlex: "1.1.0",
+        trezorOne: "1.12.1",
+        trezorModelT: "2.6.4",
+        trezorSafe3: "2.7.0",
+        trezorSafe5: "2.7.0",
+      },
+      devices: [
+        {
+          deviceId: "usb-ledger-nano-x-01",
+          vendor: "ledger",
+          model: "nano_x",
+          transport: "usb_hid",
+          firmwareVersion: "2.2.4",
+          appVersion: "1.12.0",
+          versionAllowed: true,
+          blockReason: null,
+        },
+        {
+          deviceId: "usb-trezor-safe-5-01",
+          vendor: "trezor",
+          model: "trezor_safe_5",
+          transport: "usb_hid",
+          firmwareVersion: "2.8.0",
+          appVersion: null,
+          versionAllowed: true,
+          blockReason: null,
+        },
+        {
+          deviceId: "ble-ledger-nano-x-02",
+          vendor: "ledger",
+          model: "nano_x",
+          transport: "bluetooth",
+          firmwareVersion: "2.2.4",
+          appVersion: "1.12.0",
+          versionAllowed: false,
+          blockReason:
+            "Refused bluetooth transport: Shielded Wallet hardware custody is USB-only (`usb_hid`). Bluetooth/BLE, wireless, NFC, and network bridges are disabled fail-closed.",
+        },
+        {
+          deviceId: "usb-ledger-nano-s-eol",
+          vendor: "ledger",
+          model: "nano_s",
+          transport: "usb_hid",
+          firmwareVersion: "2.1.0",
+          appVersion: "1.12.0",
+          versionAllowed: false,
+          blockReason:
+            "Ledger Nano S is end-of-life and blocked fail-closed. Upgrade to Nano S Plus, Nano X (USB-only), Stax, or Flex.",
+        },
+        {
+          deviceId: "usb-ledger-old-eth-app",
+          vendor: "ledger",
+          model: "nano_s_plus",
+          transport: "usb_hid",
+          firmwareVersion: "1.1.2",
+          appVersion: "1.10.4",
+          versionAllowed: false,
+          blockReason:
+            "Blocked unsafe Ledger Ethereum app v1.10.4. Minimum allowed Ethereum app version is v1.11.0; update in Ledger Live over USB.",
+        },
+      ],
+      disclosureSummary:
+        "Hardware-derived software custody: your Ledger or Trezor signs a one-time USB message to deterministically derive your RAILGUN 0zk wallet. Derived 0zk spending keys are stored encrypted on this device; this is NOT on-device 0zk signing.",
+      activeCustody: this.activeCustody,
+    };
+  }
+
+  hardwareDerive(request: HardwareDeriveRequestDto): HardwareDeriveResultDto {
+    if (!request.disclosureAcknowledged) {
+      throw new Error(
+        "You must acknowledge the hardware-derived software custody disclosure before deriving keys."
+      );
+    }
+    if (request.transport !== "usb_hid") {
+      throw new Error(
+        `Refused ${request.transport} transport: Shielded Wallet hardware custody is USB-only.`
+      );
+    }
+    if (request.model === "nano_s") {
+      throw new Error("Ledger Nano S is end-of-life and blocked fail-closed.");
+    }
+    const sigClean = request.signatureHex.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]{130}$/.test(sigClean)) {
+      throw new Error(
+        "Hardware challenge signature must be a 65-byte hex string (130 hex characters)."
+      );
+    }
+    const custody: HardwareCustodyMetadataDto = {
+      custodyModel: "hardware_derived_software",
+      vendor: request.vendor,
+      model: request.model,
+      transport: "usb_hid",
+      firmwareVersion: request.firmwareVersion,
+      appVersion: request.appVersion,
+      accountIndex: request.accountIndex,
+      derivationPath: `m/44'/60'/${request.accountIndex}'/0/0`,
+      deviceAddress: request.deviceAddress,
+      derivedAtUnix: Math.floor(Date.now() / 1000),
+      disclosureSummary:
+        "Hardware-derived software custody: your Ledger or Trezor signs a one-time USB message to deterministically derive your RAILGUN 0zk wallet. Derived 0zk spending keys are stored encrypted on this device; this is NOT on-device 0zk signing.",
+    };
+    this.hasWallet = true;
+    this.isOpen = true;
+    this.canSend = true;
+    this.activeCustody = custody;
+    return {
+      walletId: "wlt-hw-preview-01",
+      privateAddress:
+        "0zk1qy9f8c2a4d71e5082a9b1407c3e6812d9a44f7c108e29b31654a90cd",
+      publicAddress: request.deviceAddress,
+      custody,
+    };
+  }
+
+  ephemeralVaults(): EphemeralVaultsResponseDto {
+    return {
+      status: this.ephemeralVaultsList.length === 0 ? "empty" : "available",
+      reason: null,
+      vaults: [...this.ephemeralVaultsList],
+    };
+  }
+
+  sweepEphemeral(request: SweepEphemeralRequestDto): SweepEphemeralResponseDto {
+    const own0zk =
+      "0zk1qy9f8c2a4d71e5082a9b1407c3e6812d9a44f7c108e29b31654a90cd";
+    if (request.destinationPrivateAddress) {
+      const dest = request.destinationPrivateAddress.trim();
+      if (/^0x/i.test(dest)) {
+        throw new Error(
+          "Refusing to sweep ephemeral funds to a public 0x EOA address. Ephemeral vaults may only be swept back into your own 0zk shielded pool."
+        );
+      }
+      if (dest !== own0zk) {
+        throw new Error(
+          "Refusing sweep destination that does not match your currently opened 0zk shielded address."
+        );
+      }
+    }
+    const idx = this.ephemeralVaultsList.findIndex(
+      (v) => v.addressIndex === request.addressIndex
+    );
+    if (idx === -1) {
+      throw new Error(`No ephemeral vault found for index #${request.addressIndex}.`);
+    }
+    const vault = this.ephemeralVaultsList[idx];
+    if (vault.status === "swept") {
+      throw new Error(`Ephemeral vault #${request.addressIndex} was already swept.`);
+    }
+    const txHash = `0x${"e9".repeat(32)}`;
+    const sweptAmount =
+      vault.tokenSymbol === "ETH" ? vault.liveEthDecimal : vault.liveUsdcDecimal;
+    this.ephemeralVaultsList[idx] = {
+      ...vault,
+      liveUsdcDecimal: "0",
+      liveEthDecimal: "0",
+      status: "swept",
+      sweepTxHash: txHash,
+    };
+    return {
+      addressIndex: vault.addressIndex,
+      ephemeralAddress: vault.ephemeralAddress,
+      sweptTokenSymbol: vault.tokenSymbol,
+      sweptAmountDecimal: sweptAmount,
+      destinationPrivateAddress: own0zk,
+      txHash,
+      status: "swept",
+    };
+  }
+
+  privacyAudit(): PrivacyAuditResponseDto {
+    return {
+      status: "available",
+      reason: null,
+      report: {
+        chainId: this.network === "arbitrum" ? 42161 : this.network === "polygon" ? 137 : 1,
+        auditedAtUnix: Math.floor(Date.now() / 1000),
+        stateFileEncryptedV2: true,
+        statePermissionsOctal: "0600",
+        opaqueStateFilename: true,
+        artifactsVerifiedCount: 6,
+        artifactsTotalPinned: 6,
+        tamperedArtifactPaths: [],
+        rpcQuorumCount: 3,
+        rpcQuorumAgreed: true,
+        chainlinkLive: true,
+        ethUsdPrice: "2504.25",
+        usdcUsdPrice: "1.0001",
+        oracleAgeSeconds: 38,
+        poiPosture: "enforced",
+        tlsResumptionDisabled: true,
+        ephemeralVaultCount: this.ephemeralVaultsList.length,
+        ephemeralReuseCount: 0,
+        mainEoaCollisionCount: 0,
+        consumedQuoteCount: this.consumedPhase3Hashes.size + 2,
+      },
+    };
   }
 
   poolStats(): PoolStatsResponseDto {
@@ -894,6 +1154,37 @@ export const shieldedWalletIpc = {
     return invoke<PrivateAiFundExecuteResponseDto>("shielded_wallet_fund_ai_execute", {
       request,
     });
+  },
+
+  async hardwareDevices(accountIndex = 0): Promise<HardwareDevicesResponseDto> {
+    if (!isTauriRuntime()) return mock.hardwareDevices(accountIndex);
+    return invoke<HardwareDevicesResponseDto>("shielded_wallet_hardware_devices", {
+      accountIndex,
+    });
+  },
+
+  async hardwareDerive(request: HardwareDeriveRequestDto): Promise<HardwareDeriveResultDto> {
+    if (!isTauriRuntime()) return mock.hardwareDerive(request);
+    return invoke<HardwareDeriveResultDto>("shielded_wallet_hardware_derive", {
+      request,
+    });
+  },
+
+  async ephemeralVaults(): Promise<EphemeralVaultsResponseDto> {
+    if (!isTauriRuntime()) return mock.ephemeralVaults();
+    return invoke<EphemeralVaultsResponseDto>("shielded_wallet_ephemeral_vaults");
+  },
+
+  async sweepEphemeral(request: SweepEphemeralRequestDto): Promise<SweepEphemeralResponseDto> {
+    if (!isTauriRuntime()) return mock.sweepEphemeral(request);
+    return invoke<SweepEphemeralResponseDto>("shielded_wallet_sweep_ephemeral", {
+      request,
+    });
+  },
+
+  async privacyAudit(): Promise<PrivacyAuditResponseDto> {
+    if (!isTauriRuntime()) return mock.privacyAudit();
+    return invoke<PrivacyAuditResponseDto>("shielded_wallet_privacy_audit");
   },
 
   async copySecret(text: string, sensitive = true): Promise<number> {

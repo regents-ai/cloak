@@ -27,6 +27,7 @@ mod attachments;
 pub mod contract;
 mod media_transcript;
 mod picture_text;
+mod shielded_hw;
 mod shielded_phase3;
 mod shielded_wallet;
 mod trust_proofs;
@@ -7277,6 +7278,11 @@ pub fn run() {
             shielded_wallet::shielded_wallet_private_swap_execute,
             shielded_wallet::shielded_wallet_fund_ai_quote,
             shielded_wallet::shielded_wallet_fund_ai_execute,
+            shielded_wallet::shielded_wallet_hardware_devices,
+            shielded_wallet::shielded_wallet_hardware_derive,
+            shielded_wallet::shielded_wallet_ephemeral_vaults,
+            shielded_wallet::shielded_wallet_sweep_ephemeral,
+            shielded_wallet::shielded_wallet_privacy_audit,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,

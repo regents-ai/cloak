@@ -36,6 +36,17 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
+use crate::shielded_hw::{
+    EngineHardwareDeriveReply, EphemeralVaultStatusDto, EphemeralVaultsResponseDto,
+    HW_CUSTODY_MODEL, HW_DISCLOSURE_SUMMARY, HardwareCustodyError, HardwareCustodyMetadataDto,
+    HardwareDeriveRequestDto, HardwareDeriveResultDto, HardwareDeviceDto,
+    HardwareDevicesResponseDto, HardwareMinimumVersionsDto, HardwareTransport, HardwareVendor,
+    PrivacyAuditReportDto, PrivacyAuditResponseDto, SweepEphemeralRequestDto,
+    SweepEphemeralResponseDto, WindowsUsbHidEnumerator, clear_custody_metadata,
+    evaluate_hardware_policy, hardware_challenge_message, hardware_derivation_path,
+    load_custody_metadata, scan_local_hardware_devices, validate_hardware_derive_request,
+    validate_sweep_destination_is_0zk, wrap_hardware_derived_seed_in_vault,
+};
 use crate::shielded_phase3::{
     AiFundVerificationPolicy, Phase3ExecutionLedger, PrivateAiFundExecuteRequestDto,
     PrivateAiFundExecuteResponseDto, PrivateAiFundQuoteDto, PrivateAiFundQuoteRequestDto,
@@ -2031,6 +2042,227 @@ impl ShieldedEngineClient {
             }),
         }
     }
+
+    /// Phase 4B/4C RPC: `hardwareDevices` / `hardware_devices`.
+    /// Returns `Ok(None)` gracefully when running against an older engine binary.
+    pub fn hardware_devices(
+        &mut self,
+        account_index: u32,
+    ) -> Result<Option<HardwareDevicesResponseDto>, AppError> {
+        let params = json!({ "accountIndex": account_index });
+        match self.request_phase3_payload_op(&["hardwareDevices", "hardware_devices"], &params)? {
+            None => Ok(None),
+            Some(val) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct EngineHardwareDevicesPayload {
+                    #[serde(default = "default_hw_true", alias = "usb_only")]
+                    usb_only: bool,
+                    #[serde(default = "default_hw_true", alias = "bluetooth_blocked")]
+                    bluetooth_blocked: bool,
+                    #[serde(default, alias = "custody_model")]
+                    custody_model: Option<String>,
+                    #[serde(default, alias = "challenge_message")]
+                    challenge_message: Option<String>,
+                    #[serde(default, alias = "derivation_path")]
+                    derivation_path: Option<String>,
+                    #[serde(default, alias = "minimum_versions")]
+                    minimum_versions: Option<HardwareMinimumVersionsDto>,
+                    #[serde(default)]
+                    devices: Vec<HardwareDeviceDto>,
+                    #[serde(default, alias = "disclosure_summary")]
+                    disclosure_summary: Option<String>,
+                }
+                fn default_hw_true() -> bool {
+                    true
+                }
+
+                let parsed: EngineHardwareDevicesPayload =
+                    serde_json::from_value(val).map_err(|_| {
+                        AppError::Runtime(
+                            "The wallet returned an unreadable hardwareDevices payload.".into(),
+                        )
+                    })?;
+                let status = if parsed.devices.is_empty() {
+                    "empty"
+                } else {
+                    "available"
+                };
+                Ok(Some(HardwareDevicesResponseDto {
+                    status: status.to_string(),
+                    reason: None,
+                    engine_supported: true,
+                    usb_only: parsed.usb_only,
+                    bluetooth_blocked: parsed.bluetooth_blocked,
+                    custody_model: parsed
+                        .custody_model
+                        .unwrap_or_else(|| HW_CUSTODY_MODEL.to_string()),
+                    challenge_message: parsed
+                        .challenge_message
+                        .unwrap_or_else(|| hardware_challenge_message(account_index)),
+                    derivation_path: parsed
+                        .derivation_path
+                        .unwrap_or_else(|| hardware_derivation_path(account_index)),
+                    minimum_versions: parsed.minimum_versions.unwrap_or_default(),
+                    devices: parsed.devices,
+                    disclosure_summary: parsed
+                        .disclosure_summary
+                        .unwrap_or_else(|| HW_DISCLOSURE_SUMMARY.to_string()),
+                    active_custody: None,
+                }))
+            }
+        }
+    }
+
+    /// Phase 4B/4C RPC: `hardwareDeriveWallet` / `hardware_derive_wallet` (+ `hardwareDeriveSeed` aliases).
+    /// Serializes signature material inside a `Zeroizing<Vec<u8>>` buffer over stdin only.
+    pub fn hardware_derive_wallet(
+        &mut self,
+        request: &HardwareDeriveRequestDto,
+    ) -> Result<Option<EngineHardwareDeriveReply>, AppError> {
+        let ops = [
+            "hardwareDeriveWallet",
+            "hardware_derive_wallet",
+            "hardwareDeriveSeed",
+            "hardware_derive_seed",
+        ];
+        for op in ops {
+            let mut body = serde_json::Map::new();
+            body.insert("op".to_string(), Value::String(op.to_string()));
+            body.insert("vendor".to_string(), Value::String(request.vendor.clone()));
+            body.insert("model".to_string(), Value::String(request.model.clone()));
+            body.insert(
+                "transport".to_string(),
+                Value::String(request.transport.clone()),
+            );
+            body.insert(
+                "firmwareVersion".to_string(),
+                Value::String(request.firmware_version.clone()),
+            );
+            if let Some(ref app_ver) = request.app_version {
+                body.insert("appVersion".to_string(), Value::String(app_ver.clone()));
+            }
+            body.insert(
+                "accountIndex".to_string(),
+                Value::Number(serde_json::Number::from(request.account_index)),
+            );
+            body.insert(
+                "deviceAddress".to_string(),
+                Value::String(request.device_address.clone()),
+            );
+            body.insert(
+                "signatureHex".to_string(),
+                Value::String(request.signature_hex.clone()),
+            );
+            body.insert(
+                "disclosureAcknowledged".to_string(),
+                Value::Bool(request.disclosure_acknowledged),
+            );
+            let raw = Zeroizing::new(
+                serde_json::to_vec(&Value::Object(body))
+                    .map_err(|e| AppError::Runtime(e.to_string()))?,
+            );
+            match self.transport.request(raw, None) {
+                Ok(val) => {
+                    let reply: EngineHardwareDeriveReply =
+                        serde_json::from_value(val).map_err(|_| {
+                            AppError::Runtime(
+                                "The wallet returned an unreadable hardwareDeriveWallet reply."
+                                    .into(),
+                            )
+                        })?;
+                    return Ok(Some(reply));
+                }
+                Err(EngineCallError::Failure(f))
+                    if f.code == "invalid-request" || f.code == "unknown-op" =>
+                {
+                    continue;
+                }
+                Err(other) => return Err(other.into()),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Phase 4B/4C RPC: `ephemeralVaults` / `ephemeral_vaults` (graceful unavailable fallback).
+    pub fn ephemeral_vaults(&mut self) -> Result<EphemeralVaultsResponseDto, AppError> {
+        match self.request_phase2_op("ephemeralVaults", "ephemeral_vaults")? {
+            None => Ok(EphemeralVaultsResponseDto {
+                status: "unavailable".to_string(),
+                reason: Some(
+                    "This cloak-wallet build does not expose ephemeralVaults yet. Ephemeral funding vault inspection and 0zk-only sweeping will appear once the Phase 4B engine binary is staged."
+                        .to_string(),
+                ),
+                vaults: Vec::new(),
+            }),
+            Some(val) => {
+                let vaults_val = val.get("vaults").cloned().unwrap_or(val);
+                let vaults: Vec<EphemeralVaultStatusDto> = serde_json::from_value(vaults_val)
+                    .map_err(|_| {
+                        AppError::Runtime(
+                            "The wallet returned an unreadable ephemeralVaults payload.".into(),
+                        )
+                    })?;
+                let status = if vaults.is_empty() {
+                    "empty"
+                } else {
+                    "available"
+                };
+                Ok(EphemeralVaultsResponseDto {
+                    status: status.to_string(),
+                    reason: None,
+                    vaults,
+                })
+            }
+        }
+    }
+
+    /// Phase 4B/4C RPC: `sweepEphemeral` / `sweep_ephemeral`.
+    pub fn sweep_ephemeral(
+        &mut self,
+        address_index: u32,
+    ) -> Result<Option<SweepEphemeralResponseDto>, AppError> {
+        let params = json!({ "addressIndex": address_index });
+        match self.request_phase3_payload_op(&["sweepEphemeral", "sweep_ephemeral"], &params)? {
+            None => Ok(None),
+            Some(val) => {
+                let reply: SweepEphemeralResponseDto =
+                    serde_json::from_value(val).map_err(|_| {
+                        AppError::Runtime(
+                            "The wallet returned an unreadable sweepEphemeral receipt.".into(),
+                        )
+                    })?;
+                Ok(Some(reply))
+            }
+        }
+    }
+
+    /// Phase 4B/4C RPC: `privacyAudit` / `privacy_audit` (graceful unavailable fallback).
+    pub fn privacy_audit(&mut self) -> Result<PrivacyAuditResponseDto, AppError> {
+        match self.request_phase2_op("privacyAudit", "privacy_audit")? {
+            None => Ok(PrivacyAuditResponseDto {
+                status: "unavailable".to_string(),
+                reason: Some(
+                    "This cloak-wallet build does not expose privacyAudit yet. Live cryptographic self-audit diagnostics will appear once the Phase 4B engine binary is staged."
+                        .to_string(),
+                ),
+                report: None,
+            }),
+            Some(val) => {
+                let inner = val.get("report").cloned().unwrap_or(val);
+                let report: PrivacyAuditReportDto = serde_json::from_value(inner).map_err(|_| {
+                    AppError::Runtime(
+                        "The wallet returned an unreadable privacyAudit report.".into(),
+                    )
+                })?;
+                Ok(PrivacyAuditResponseDto {
+                    status: "available".to_string(),
+                    reason: None,
+                    report: Some(report),
+                })
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2876,6 +3108,7 @@ pub async fn shielded_wallet_forget(
     wallet.ensure_dev_enabled()?;
     wallet.stop_session().await;
     wallet.vault.forget_all().map_err(vault_err_to_app)?;
+    clear_custody_metadata(&wallet.data_dir);
     wallet.status(&runtime).await
 }
 
@@ -3448,6 +3681,312 @@ pub async fn shielded_wallet_fund_ai_execute(
 }
 
 // ---------------------------------------------------------------------------
+// Phase 4C Tauri v2 Commands: USB-Only Hardware Custody, Ephemeral Sweep & Audit
+// ---------------------------------------------------------------------------
+
+fn hw_err_to_app(err: HardwareCustodyError) -> AppError {
+    match err {
+        HardwareCustodyError::TransportBlocked(_)
+        | HardwareCustodyError::ModelBlocked(_)
+        | HardwareCustodyError::VersionBlocked(_)
+        | HardwareCustodyError::SweepDestinationRefused(_) => {
+            AppError::SecurityProfileBlocked(err.to_string())
+        }
+        HardwareCustodyError::DisclosureRequired(_) | HardwareCustodyError::InvalidInput(_) => {
+            AppError::InvalidInput(err.to_string())
+        }
+        HardwareCustodyError::Vault(_) => AppError::Storage(err.to_string()),
+    }
+}
+
+/// Re-applies local fail-closed USB-only & minimum-version policy over engine-reported devices.
+fn enforce_device_policy(mut device: HardwareDeviceDto) -> HardwareDeviceDto {
+    let transport = HardwareTransport::parse_loose(&device.transport);
+    let local_err = match HardwareVendor::from_str_strict(&device.vendor) {
+        Some(vendor) => evaluate_hardware_policy(
+            vendor,
+            &device.model,
+            transport,
+            device.firmware_version.as_deref(),
+            device.app_version.as_deref(),
+        )
+        .err()
+        .map(|e| e.to_string()),
+        None => Some(format!(
+            "Unsupported hardware vendor '{}'. Only Ledger and Trezor over USB are supported.",
+            device.vendor
+        )),
+    };
+    if let Some(reason) = local_err {
+        device.version_allowed = false;
+        if device.block_reason.is_none() {
+            device.block_reason = Some(reason);
+        }
+    }
+    device
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_hardware_devices(
+    account_index: Option<u32>,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<HardwareDevicesResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    let idx = account_index.unwrap_or(0);
+    let active_custody = load_custody_metadata(&wallet.data_dir);
+    let local_scan = scan_local_hardware_devices(
+        &WindowsUsbHidEnumerator,
+        idx,
+        false,
+        None,
+        active_custody.clone(),
+    );
+
+    // Query offline sidecar `hardwareDevices` (works even before any wallet is created).
+    let engine_reply = match wallet.spawn_engine_for_network(&runtime, None, false).await {
+        Ok((mut client, _)) => tokio::task::spawn_blocking(move || {
+            let res = client.hardware_devices(idx);
+            client.stop();
+            res
+        })
+        .await
+        .map_err(|e| AppError::Runtime(format!("Hardware device scan worker failed: {e}")))?,
+        Err(err) => {
+            return Ok(HardwareDevicesResponseDto {
+                status: "unavailable".to_string(),
+                reason: Some(err.to_string()),
+                engine_supported: false,
+                ..local_scan
+            });
+        }
+    };
+
+    match engine_reply? {
+        None => Ok(HardwareDevicesResponseDto {
+            status: "unavailable".to_string(),
+            reason: Some(
+                "This cloak-wallet build does not expose hardwareDevices yet. Hardware-derived USB custody will activate automatically once the Phase 4B engine binary is staged."
+                    .to_string(),
+            ),
+            engine_supported: false,
+            ..local_scan
+        }),
+        Some(mut resp) => {
+            let mut merged: Vec<HardwareDeviceDto> = resp
+                .devices
+                .into_iter()
+                .map(enforce_device_policy)
+                .collect();
+            let seen_ids: HashSet<String> = merged.iter().map(|d| d.device_id.clone()).collect();
+            for dev in local_scan.devices {
+                if !seen_ids.contains(&dev.device_id) {
+                    merged.push(dev);
+                }
+            }
+            resp.devices = merged;
+            resp.status = if resp.devices.is_empty() {
+                "empty".to_string()
+            } else {
+                "available".to_string()
+            };
+            resp.usb_only = true;
+            resp.bluetooth_blocked = true;
+            resp.engine_supported = true;
+            resp.active_custody = active_custody;
+            Ok(resp)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_hardware_derive(
+    request: HardwareDeriveRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<HardwareDeriveResultDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    // Fail-closed local guard FIRST: blocks Bluetooth/network/NFC, EOL Nano S,
+    // unsafe Ledger Ethereum app < 1.11.0, outdated firmware, missing disclosure ack,
+    // bad EIP-55 address, or malformed signature before touching the sidecar.
+    validate_hardware_derive_request(&request).map_err(hw_err_to_app)?;
+
+    if wallet.vault.exists().map_err(vault_err_to_app)? {
+        return Err(AppError::InvalidInput(
+            "A Shielded Wallet is already saved on this PC. Forget it first before deriving a hardware-backed wallet."
+                .to_string(),
+        ));
+    }
+
+    let (mut client, _) = wallet
+        .spawn_engine_for_network(&runtime, None, false)
+        .await?;
+    let req_clone = request.clone();
+    let reply_opt = tokio::task::spawn_blocking(move || {
+        let res = client.hardware_derive_wallet(&req_clone);
+        client.stop();
+        res
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Hardware derive worker failed: {e}")))??;
+
+    let reply = reply_opt.ok_or_else(|| {
+        AppError::Runtime(
+            "This cloak-wallet build does not expose hardwareDeriveWallet yet. Stage the Phase 4B engine binary first."
+                .to_string(),
+        )
+    })?;
+
+    let metadata = HardwareCustodyMetadataDto {
+        custody_model: reply
+            .custody_model
+            .clone()
+            .unwrap_or_else(|| HW_CUSTODY_MODEL.to_string()),
+        vendor: request.vendor.trim().to_ascii_lowercase(),
+        model: request.model.trim().to_ascii_lowercase(),
+        transport: HardwareTransport::UsbHid.as_str().to_string(),
+        firmware_version: request.firmware_version.trim().to_string(),
+        app_version: request.app_version.clone(),
+        account_index: request.account_index,
+        derivation_path: reply
+            .derivation_path
+            .clone()
+            .unwrap_or_else(|| hardware_derivation_path(request.account_index)),
+        device_address: request.device_address.trim().to_string(),
+        derived_at_unix: chrono::Utc::now().timestamp(),
+        disclosure_summary: reply
+            .disclosure_summary
+            .clone()
+            .unwrap_or_else(|| HW_DISCLOSURE_SUMMARY.to_string()),
+    };
+
+    let derived_phrase = Zeroizing::new(reply.phrase.clone());
+    wrap_hardware_derived_seed_in_vault(&wallet.vault, &wallet.data_dir, derived_phrase, &metadata)
+        .map_err(hw_err_to_app)?;
+
+    wallet.stop_session().await;
+    let _ = wallet.ensure_open_session(&runtime, false).await;
+
+    Ok(HardwareDeriveResultDto {
+        wallet_id: reply.wallet_id.clone(),
+        private_address: reply.private_address.clone(),
+        public_address: reply.public_address.clone(),
+        custody: metadata,
+    })
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_ephemeral_vaults(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<EphemeralVaultsResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    if let Err(err) = wallet.ensure_open_session(&runtime, false).await {
+        return Ok(EphemeralVaultsResponseDto {
+            status: "unavailable".to_string(),
+            reason: Some(err.to_string()),
+            vaults: Vec::new(),
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.ephemeral_vaults();
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Ephemeral vaults worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_sweep_ephemeral(
+    request: SweepEphemeralRequestDto,
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<SweepEphemeralResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    wallet.ensure_open_session(&runtime, true).await?;
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let own_0zk = live.opened.private_address.clone();
+
+    // Fail-closed BEFORE calling engine if caller passed any destination (refuses 0x EOA).
+    if let Some(ref dest) = request.destination_private_address
+        && let Err(err) = validate_sweep_destination_is_0zk(dest, &own_0zk)
+    {
+        *guard = Some(live);
+        return Err(hw_err_to_app(err));
+    }
+
+    let addr_idx = request.address_index;
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.sweep_ephemeral(addr_idx);
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Sweep ephemeral worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    drop(guard);
+
+    let receipt = res?.ok_or_else(|| {
+        AppError::Runtime(
+            "This cloak-wallet build does not expose sweepEphemeral yet. Stage the Phase 4B engine binary first."
+                .to_string(),
+        )
+    })?;
+
+    // Fail-closed post-check: refuse any receipt whose destination is not our own 0zk address.
+    validate_sweep_destination_is_0zk(&receipt.destination_private_address, &own_0zk)
+        .map_err(hw_err_to_app)?;
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub async fn shielded_wallet_privacy_audit(
+    runtime: State<'_, Arc<CloakRuntime>>,
+    wallet: State<'_, Arc<ShieldedWalletManager>>,
+) -> Result<PrivacyAuditResponseDto, AppError> {
+    wallet.ensure_dev_enabled()?;
+    if let Err(err) = wallet.ensure_open_session(&runtime, false).await {
+        return Ok(PrivacyAuditResponseDto {
+            status: "unavailable".to_string(),
+            reason: Some(err.to_string()),
+            report: None,
+        });
+    }
+
+    let mut guard = wallet.session.lock().await;
+    let Some(mut live) = guard.take() else {
+        return Err(AppError::Runtime("Wallet session is not open.".to_string()));
+    };
+    let (mut live, res) = tokio::task::spawn_blocking(move || {
+        let r = live.client.privacy_audit();
+        (live, r)
+    })
+    .await
+    .map_err(|e| AppError::Runtime(format!("Privacy audit worker failed: {e}")))?;
+
+    if live.client.is_alive() {
+        *guard = Some(live);
+    }
+    res
+}
+
+// ---------------------------------------------------------------------------
 // Cross-Platform Unit Tests (macOS + Windows CI)
 // ---------------------------------------------------------------------------
 
@@ -3939,6 +4478,7 @@ mod tests {
             source_amount_decimal: "0.025".to_string(),
             max_slippage_bps: 50,
             require_isolated_tor_circuit: true,
+            destination_deposit_address: None,
         };
         let quote = client
             .private_ai_fund_quote(&ai_req)
@@ -3946,5 +4486,168 @@ mod tests {
             .expect("alias quote parsed");
         assert_eq!(quote.quote_id, "ai-alias-1");
         assert_eq!(quote.target, PrivateAiFundingTarget::ZkapiEth);
+    }
+
+    // --- 8. Phase 4C Hardware Custody, Ephemeral Vault Sweep & Privacy Audit RPC Parity ---
+
+    #[test]
+    fn phase4_rpc_client_handles_hardware_ephemeral_audit_and_graceful_fallbacks() {
+        let invalid_req = r#"{"error":{"code":"invalid-request","message":"unknown op"}}"#;
+        let hw_devices_ok = json!({
+            "ok": {
+                "usbOnly": true,
+                "bluetoothBlocked": true,
+                "custodyModel": "hardware_derived_software",
+                "challengeMessage": hardware_challenge_message(0),
+                "derivationPath": "m/44'/60'/0'/0/0",
+                "minimumVersions": HardwareMinimumVersionsDto::default(),
+                "devices": [{
+                    "deviceId": "usb-ledger-1",
+                    "vendor": "ledger",
+                    "model": "nano_x",
+                    "transport": "usb_hid",
+                    "firmwareVersion": "2.2.4",
+                    "appVersion": "1.12.0",
+                    "versionAllowed": true,
+                    "blockReason": null
+                }],
+                "disclosureSummary": HW_DISCLOSURE_SUMMARY
+            }
+        })
+        .to_string();
+        let hw_derive_ok = json!({
+            "ok": {
+                "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                "walletID": "hw-wlt-01",
+                "privateAddress": "0zk1qy9f8c2a4d71e5082a9b1407c3e6812d9a44f7c108e29b31654a90cd",
+                "publicAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+                "custodyModel": "hardware_derived_software"
+            }
+        })
+        .to_string();
+        let vaults_ok = json!({
+            "ok": {
+                "vaults": [{
+                    "addressIndex": 1,
+                    "ephemeralAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+                    "target": "veniceBaseUsdc",
+                    "destinationChainId": 8453,
+                    "tokenSymbol": "USDC",
+                    "fundedAmountDecimal": "25.00",
+                    "liveUsdcDecimal": "12.40",
+                    "liveEthDecimal": "0.0005",
+                    "fundingTxHash": "0xaa11",
+                    "createdAtUnix": 1780000100,
+                    "status": "funded"
+                }]
+            }
+        })
+        .to_string();
+        let sweep_ok = json!({
+            "ok": {
+                "addressIndex": 1,
+                "ephemeralAddress": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+                "sweptTokenSymbol": "USDC",
+                "sweptAmountDecimal": "12.40",
+                "destinationPrivateAddress": "0zk1qy9f8c2a4d71e5082a9b1407c3e6812d9a44f7c108e29b31654a90cd",
+                "txHash": "0xbb22",
+                "status": "swept"
+            }
+        })
+        .to_string();
+        let audit_ok = json!({
+            "ok": {
+                "chainId": 1,
+                "auditedAtUnix": 1780000200,
+                "stateFileEncryptedV2": true,
+                "statePermissionsOctal": "0600",
+                "opaqueStateFilename": true,
+                "artifactsVerifiedCount": 6,
+                "artifactsTotalPinned": 6,
+                "tamperedArtifactPaths": [],
+                "rpcQuorumCount": 3,
+                "rpcQuorumAgreed": true,
+                "chainlinkLive": true,
+                "ethUsdPrice": "2500.10",
+                "usdcUsdPrice": "1.0001",
+                "oracleAgeSeconds": 42,
+                "poiPosture": "enforced",
+                "tlsResumptionDisabled": true,
+                "ephemeralVaultCount": 1,
+                "ephemeralReuseCount": 0,
+                "mainEoaCollisionCount": 0,
+                "consumedQuoteCount": 1
+            }
+        })
+        .to_string();
+
+        let transport = MockEngineTransport::new(vec![
+            // hardwareDevices falls back from camelCase -> snake_case
+            vec![invalid_req],
+            vec![hw_devices_ok.as_str()],
+            // hardwareDeriveWallet succeeds on camelCase
+            vec![hw_derive_ok.as_str()],
+            // ephemeralVaults succeeds
+            vec![vaults_ok.as_str()],
+            // sweepEphemeral succeeds
+            vec![sweep_ok.as_str()],
+            // privacyAudit succeeds
+            vec![audit_ok.as_str()],
+            // Graceful unavailable when engine lacks op
+            vec![invalid_req],
+            vec![invalid_req],
+        ]);
+        let mut client = ShieldedEngineClient::new(Box::new(transport));
+
+        let hw = client.hardware_devices(0).unwrap().expect("hw devices");
+        assert!(hw.usb_only);
+        assert!(hw.bluetooth_blocked);
+        assert_eq!(hw.devices.len(), 1);
+        assert_eq!(hw.devices[0].model, "nano_x");
+
+        let derive_req = HardwareDeriveRequestDto {
+            vendor: "ledger".into(),
+            model: "nano_x".into(),
+            transport: "usb_hid".into(),
+            firmware_version: "2.2.4".into(),
+            app_version: Some("1.12.0".into()),
+            account_index: 0,
+            device_address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e".into(),
+            signature_hex: format!("0x{}", "cd".repeat(65)),
+            disclosure_acknowledged: true,
+        };
+        let derived = client
+            .hardware_derive_wallet(&derive_req)
+            .unwrap()
+            .expect("derived wallet");
+        assert_eq!(derived.wallet_id, "hw-wlt-01");
+        assert!(derived.private_address.starts_with("0zk"));
+
+        let vaults = client.ephemeral_vaults().unwrap();
+        assert_eq!(vaults.status, "available");
+        assert_eq!(vaults.vaults.len(), 1);
+        assert_eq!(vaults.vaults[0].address_index, 1);
+
+        let swept = client.sweep_ephemeral(1).unwrap().expect("swept");
+        assert_eq!(swept.status, "swept");
+        assert!(
+            validate_sweep_destination_is_0zk(
+                &swept.destination_private_address,
+                &derived.private_address
+            )
+            .is_ok()
+        );
+
+        let audit = client.privacy_audit().unwrap();
+        assert_eq!(audit.status, "available");
+        let rep = audit.report.expect("audit report");
+        assert!(rep.state_file_encrypted_v2);
+        assert!(rep.tls_resumption_disabled);
+        assert_eq!(rep.ephemeral_reuse_count, 0);
+        assert_eq!(rep.main_eoa_collision_count, 0);
+
+        let unavailable = client.privacy_audit().unwrap();
+        assert_eq!(unavailable.status, "unavailable");
+        assert!(unavailable.report.is_none());
     }
 }

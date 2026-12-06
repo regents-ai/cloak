@@ -6,12 +6,17 @@ import {
   chainDisplayName,
   chainIdToNetworkKey,
   evaluatePhase3SwapHints,
+  evaluatePrivacyAuditChecks,
   evaluatePrivacyHints,
+  formatAiTargetLabel,
   formatBpsPercent,
+  formatHardwareModelName,
+  formatHardwareTransport,
   formatShieldedCeiling,
   formatShieldedEntry,
   formatShieldedUnits,
   isQuoteExpired,
+  isSweepDestinationAllowed0zk,
   networkKeyToChainId,
   neutralizeCsvCell,
   parseShieldedAmount,
@@ -253,4 +258,84 @@ test("Phase 3B multi-chain helpers, swap privacy hints, and quote expiration beh
     priceImpactBps: 18,
   });
   assert.equal(clean.length, 0);
+});
+
+test("Phase 4C hardware formatting, 0zk-only sweep guard, and privacy audit checks behave fail-closed", () => {
+  assert.equal(formatHardwareModelName("nano_s"), "Ledger Nano S (EOL)");
+  assert.equal(formatHardwareModelName("nano_x"), "Ledger Nano X");
+  assert.equal(formatHardwareModelName("trezor_safe_5"), "Trezor Safe 5");
+  assert.equal(formatHardwareTransport("usb_hid"), "USB HID");
+  assert.equal(formatHardwareTransport("bluetooth"), "Bluetooth (blocked)");
+  assert.equal(formatAiTargetLabel("veniceBaseUsdc"), "Venice (Base USDC)");
+
+  const own0zk = "0zk1qy9f8c2a4d71e5082a9b1407c3e6812d9a44f7c108e29b31654a90cd";
+  const publicEoa = "0x742d35Cc6634C0532925a3b844Bc454e4438f44e";
+
+  // Public 0x EOA strictly refused
+  const eoaRes = isSweepDestinationAllowed0zk(publicEoa, own0zk);
+  assert.equal(eoaRes.allowed, false);
+  assert.ok(eoaRes.reason?.includes("0x EOA"));
+
+  // Foreign 0zk refused
+  const foreignRes = isSweepDestinationAllowed0zk(
+    "0zk1qzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    own0zk
+  );
+  assert.equal(foreignRes.allowed, false);
+
+  // Own 0zk allowed
+  assert.deepEqual(isSweepDestinationAllowed0zk(own0zk, own0zk), {
+    allowed: true,
+    reason: null,
+  });
+
+  // Privacy self-audit checks detect both healthy and degraded invariants
+  const healthy = evaluatePrivacyAuditChecks({
+    chainId: 1,
+    auditedAtUnix: 1780000000,
+    stateFileEncryptedV2: true,
+    statePermissionsOctal: "0600",
+    opaqueStateFilename: true,
+    artifactsVerifiedCount: 6,
+    artifactsTotalPinned: 6,
+    tamperedArtifactPaths: [],
+    rpcQuorumCount: 3,
+    rpcQuorumAgreed: true,
+    chainlinkLive: true,
+    ethUsdPrice: "2500.00",
+    usdcUsdPrice: "1.00",
+    oracleAgeSeconds: 30,
+    poiPosture: "enforced",
+    tlsResumptionDisabled: true,
+    ephemeralVaultCount: 2,
+    ephemeralReuseCount: 0,
+    mainEoaCollisionCount: 0,
+    consumedQuoteCount: 2,
+  });
+  assert.equal(healthy.every((c) => c.passed), true);
+
+  const degraded = evaluatePrivacyAuditChecks({
+    chainId: 1,
+    auditedAtUnix: 1780000000,
+    stateFileEncryptedV2: true,
+    statePermissionsOctal: "0600",
+    opaqueStateFilename: true,
+    artifactsVerifiedCount: 5,
+    artifactsTotalPinned: 6,
+    tamperedArtifactPaths: ["circuit.zkey"],
+    rpcQuorumCount: 3,
+    rpcQuorumAgreed: true,
+    chainlinkLive: true,
+    ethUsdPrice: "2500.00",
+    usdcUsdPrice: "1.00",
+    oracleAgeSeconds: 30,
+    poiPosture: "enforced",
+    tlsResumptionDisabled: true,
+    ephemeralVaultCount: 2,
+    ephemeralReuseCount: 1,
+    mainEoaCollisionCount: 0,
+    consumedQuoteCount: 2,
+  });
+  assert.equal(degraded.find((c) => c.id === "pinned-artifacts")?.passed, false);
+  assert.equal(degraded.find((c) => c.id === "ephemeral-isolation")?.passed, false);
 });
