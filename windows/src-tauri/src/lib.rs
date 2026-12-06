@@ -83,6 +83,8 @@ const EVENT_CHAT_COMPOSE: &str = "cloak://chat-compose";
 const EVENT_OPEN_SCREEN: &str = "cloak://open-screen";
 /// Event emitted after Tor starts or stops, from Private Cloud or the tray.
 const EVENT_TOR_CHANGED: &str = "cloak://tor-changed";
+/// Event emitted to the Quick Bar after Alt+Space or the tray hides it; it stops and clears.
+const EVENT_QUICKBAR_HIDDEN: &str = "cloak://quickbar-hidden";
 /// Cap on in-app Chat / Tripwire activity entries merged with `DoorState` receipts.
 const MAX_UI_ACTIVITY_ENTRIES: usize = 100;
 /// Maximum RAG context characters injected into a Chat turn.
@@ -4638,7 +4640,10 @@ fn toggle_quickbar_window(app: &AppHandle) -> Result<(), AppError> {
         .ok_or_else(|| AppError::Window("quickbar window not configured".to_string()))?;
 
     if win.is_visible().unwrap_or(false) {
+        // Hiding stops and clears the Quick Bar, as the Mac's `dismiss` does (`QuickPrompt.swift:219`).
         win.hide().map_err(|e| AppError::Window(e.to_string()))?;
+        app.emit_to("quickbar", EVENT_QUICKBAR_HIDDEN, ())
+            .map_err(|e| AppError::Window(e.to_string()))?;
     } else {
         let _ = win.center();
         win.show().map_err(|e| AppError::Window(e.to_string()))?;

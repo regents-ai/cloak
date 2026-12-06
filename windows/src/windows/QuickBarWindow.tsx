@@ -136,8 +136,8 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   // Pieces and results of a turn that was stopped by closing are dropped.
   const currentTurn = useRef<string | null>(null);
 
-  /** Hides the Quick Bar, stopping its answer and clearing it, as on the Mac (`QuickPrompt.swift:219`). */
-  const dismiss = async () => {
+  /** Stops the answer and clears the Quick Bar, as the Mac's hiding does (`QuickPrompt.swift:219`). */
+  const clear = () => {
     const running = currentTurn.current;
     currentTurn.current = null;
     if (running !== null) cloakIpc.stopChatTurn(running).catch((err) => setError(String(err)));
@@ -148,6 +148,11 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     setAnswer("");
     setError(null);
     setNotice(null);
+  };
+
+  /** Hides the Quick Bar and clears it; Alt+Space and the tray hide it from the back end. */
+  const dismiss = async () => {
+    clear();
     if (isTauriRuntime()) {
       await getCurrentWindow().hide();
     } else {
@@ -162,17 +167,24 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     }
   });
 
+  const onHidden = useEffectEvent(clear);
+
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenHidden: (() => void) | undefined;
     void cloakIpc.getAppState().then(setState);
     void cloakIpc.onStateChanged(setState).then((fn) => {
       unlisten = fn;
+    });
+    void cloakIpc.onQuickBarHidden(() => onHidden()).then((fn) => {
+      unlistenHidden = fn;
     });
 
     const onKey = (e: KeyboardEvent) => onKeyDown(e);
     window.addEventListener("keydown", onKey);
     return () => {
       unlisten?.();
+      unlistenHidden?.();
       window.removeEventListener("keydown", onKey);
     };
   }, []);

@@ -62,6 +62,7 @@ export const EVENT_CHAT_OUTGOING = "cloak://chat-outgoing";
 export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
 export const EVENT_OPEN_SCREEN = "cloak://open-screen";
 export const EVENT_TOR_CHANGED = "cloak://tor-changed";
+export const EVENT_QUICKBAR_HIDDEN = "cloak://quickbar-hidden";
 
 /** Where a tray item takes the main window. */
 export type TrayScreen = "chat" | "apps" | "cloud" | "general" | "tour" | "updates";
@@ -2809,6 +2810,10 @@ export const cloakIpc = {
   /** Tor started or stopped, from Private Cloud or the tray. */
   onTorChanged: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_TOR_CHANGED, handler) : () => {},
+
+  /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
+  onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen(EVENT_QUICKBAR_HIDDEN, handler) : () => {},
 
   onTripwirePrompt: async (
     handler: (prompt: TripwirePromptEvent) => void
