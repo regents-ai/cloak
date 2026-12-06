@@ -284,6 +284,31 @@ final class ShieldedWalletEngine {
         return try decodePhase2Or3(from: data, using: HardwareDeriveWalletResponse.decodeRPC)
     }
 
+    // MARK: - Phase 5 Experimental PQ / Daisugi / leanPCS Interop
+
+    func leanPcsStatus(profile: String? = nil) async throws -> LeanPcsStatusResponse {
+        let fields: [(key: String, value: Data)] = if let profile {
+            [("profile", try ShieldedWalletJSON.value(profile))]
+        } else {
+            []
+        }
+        return try decodePhase2Or3(
+            from: await request("leanPcsStatus", fields),
+            using: LeanPcsStatusResponse.decodeRPC
+        )
+    }
+
+    func leanPcsProvePrototypeMembership(syntheticSeedTag: UInt64 = 42) async throws -> LeanPcsProveResponse {
+        let fields: [(key: String, value: Data)] = [
+            ("syntheticSeedTag", try ShieldedWalletJSON.value(syntheticSeedTag)),
+            ("witnessClassification", try ShieldedWalletJSON.value("synthetic_test_fixture")),
+        ]
+        return try decodePhase2Or3(
+            from: await request("leanPcsProvePrototypeMembership", fields),
+            using: LeanPcsProveResponse.decodeRPC
+        )
+    }
+
     /// Writes one request and waits for its final answer, passing each
     /// progress line on as it comes.
     private func request(

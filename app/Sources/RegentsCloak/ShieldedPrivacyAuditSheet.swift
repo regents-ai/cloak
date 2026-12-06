@@ -110,6 +110,31 @@ struct ShieldedPrivacyAuditSheet: View {
                             passed: report.ephemeralReuseCount == 0 && report.mainEoaCollisionCount == 0
                         )
                     }
+
+                    if let posture = report.cryptoPosture {
+                        Section("Cryptographic Posture (5-Layer Boundary)") {
+                            AuditCheckRow(
+                                title: "Account Authorization & Proof System",
+                                detail: "Auth: \(posture.accountAuthorization) · Proof: \(posture.applicationProofAndWrapper)",
+                                passed: true
+                            )
+                            AuditCheckRow(
+                                title: "Privacy Rail & Recovery Authority",
+                                detail: "Spend: \(posture.privacyRailSpendAuth) · Notes: \(posture.noteEncryption) · Recovery: \(posture.recoveryAndUpgradeAuthority)",
+                                passed: true
+                            )
+                        }
+                    }
+
+                    if let inv = report.networkPrivacyInventory {
+                        Section("Complete Network-Privacy Request Inventory") {
+                            AuditCheckRow(
+                                title: "Isolated Tor Request Classes (\(inv.isolatedTorRequestClasses.count))",
+                                detail: "\(inv.isolatedTorRequestClasses.joined(separator: ", ")) · Zero witness egress guard \(inv.zeroWitnessEgressGuard ? "ON" : "OFF")",
+                                passed: inv.tlsResumptionDisabled && inv.zeroWitnessEgressGuard && inv.isolatedTorRequestClasses.count >= 11
+                            )
+                        }
+                    }
                 } else if isRunning {
                     Section {
                         HStack(spacing: 10) {

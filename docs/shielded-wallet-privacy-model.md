@@ -129,6 +129,26 @@ The `cloak-wallet` Rust helper runs inside a macOS `sandbox-exec` profile that d
 
 ---
 
+## 7C. Phase 5 Experimental PQ, Daisugi `devnet-0` & `leanPCS` Interoperability (`wallet/lean-interop`, `lean-pcs-experimental`)
+
+> **Honest Experimental Status (Not Production / Not Zero-Knowledge in Milestone A):**
+> All Phase 5 code lives behind `--features lean-pcs-experimental` and `CLOAK_SHIELDED_WALLET_DEV` (100% stripped from production `Cloak.app` `-DDARKBLOOM` builds). The standalone dual-licensed (`MIT OR Apache-2.0`) `wallet/lean-interop` (`cloak-lean-interop`) crate carries zero dependency on proprietary Cloak or GPL/BUSL code.
+> - **Milestone A (`NonZkPrototypeGf192`):** The `leanEthereum/leanPCS` PR #15 prototype (`db77697f`) over `GF(2^192)` is **explicitly NOT zero-knowledge**. Local proving keeps witnesses on-device, but does not make the proof hiding; `cloak-lean-interop` and `ShieldedWalletLeanPcs.tla` **hard-block** `RealWalletNote` inputs under `NonZkPrototypeGf192`.
+> - **Milestone B (`ZkWhirGf128V1`):** Gated until upstream ZK-WHIR over `GF(2^128)` and composed public outputs are finalized and reviewed.
+
+- **Separately Pinned Protocol Bundles (`SpecFingerprint`):**
+  - `daisugi-devnet-0` (`ethpandaops/daisugi-devnets @ abc42c65`, chain ID `701563864`, `eth_sendProofWrapper`, schemes `0x10`/`0x11`, Nethermind `af50ed19` — explicitly labeled `interoperatingExecutionClients = 1`).
+  - `leanpcs-draft-pr15` (`leanEthereum/leanPCS @ db77697f`, `leanVM @ 5e77be1c`, `EELS @ 95094cfe`, `leanpcs_verifier` `keccak256(piop || piop_key)`, unified 31-zero-byte `get_deps_hash`).
+  - `ethrex-eip8288-candidate` (`lambdaclass/ethrex @ efe722b2`, builder-first aggregation profile).
+- **ERC-8499 Hash-Based Key Derivation (`derivation.rs`):** Implements `R = HKDF-Extract("HBKD/v1", BIP39-Seed)` + `HKDF-Expand(R, purpose || be32(account) || be16(L) || len8(name) || name || tail, L)` with HMAC-SHA512 (zero BIP-32/elliptic-curve steps). Enforces atomic pre-sign reservation for any stateful/few-time test scheme (Leafguard/JARDÍN) and fail-closed refusal on incomplete recovery (0xbow Privacy Pools).
+- **Five-Layer Decomposed `CryptoPosture`:** Independently reports `accountAuthorization`, `applicationProofAndWrapper`, `privacyRailSpendAuth`, `noteEncryption`, and `recoveryAndUpgradeAuthority` so classical RAILGUN BabyJubjub/Groth16/X25519 layers are never mislabeled post-quantum.
+- **Canonical Signing Hash vs. Clear-Signing Audit Digest & Zero Witness Egress:** Separates byte-exact upstream protocol signing hashes from `localClearSigningDigest` (ZKNOX + Ambire review-to-sign mutation guard) and blocks raw witnesses or unsalted witness hashes from crossing the wire.
+- **Five-Stage EIP-8288 Aggregation Lifecycle:** `LocalAuthAndProofVerified` → `SubmittedToAggregator` (ack-only, never trusted as proof/inclusion) → `ReturnedAggregateVerified` (optional, requires `LocalVerifier`) → `IncludedInBlock` → `FinalizedUnderChainPolicy`.
+- **Complete 11-Class Tor Request Inventory (`network_privacy_inventory.rs`):** Audits `rpc`, `quote`, `artifacts`, `poi`, `broadcast`, `aggregate`, `receipt_poll`, `recovery_scan`, `token_metadata`, `chainlink_oracle`, and `diagnostics` for distinct per-op `IsolateSOCKSAuth` credentials, zero `Referer`, zero TLS resumption, and fail-closed `502` on Tor outage (noting Tor vs. OHTTP trust models differ explicitly).
+- **Formal Evidence Manifest (`formal/STATUS.md`, `formal/TRUST.md`, `formal/CLAIMS.json`):** Modeled on `Plonky3/Plonky3-lean`, separating bounded TLA+ wallet lifecycle verification (`ShieldedWalletLeanPcs.tla` + 5 planted-bug configs) from upstream cryptographic proofs and binary verification.
+
+---
+
 ## 8. Formal Verification (`formal/`)
 
 Four bounded Everystate TLA+ specifications verify critical Shielded Wallet state transitions (with planted-bug counterexample configs and JSONL conformance traces, part of Cloak's 66 TLA+ configs across 15 state machines):

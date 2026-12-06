@@ -99,6 +99,20 @@ export interface ShieldedGasDto {
   maxPriorityFeePerGas: string;
 }
 
+export interface ShieldedCryptoPostureDto {
+  accountAuthorization: string;
+  applicationProofAndWrapper: string;
+  privacyRailSpendAuth: string;
+  noteEncryption: string;
+  recoveryAndUpgradeAuthority: string;
+}
+
+export interface NetworkPrivacyInventoryDto {
+  tlsResumptionDisabled: boolean;
+  zeroWitnessEgressGuard: boolean;
+  isolatedTorRequestClasses: string[];
+}
+
 export interface ShieldedQuoteDto {
   action: ShieldedAction;
   protocolFee: string;
@@ -434,6 +448,8 @@ export interface PrivacyAuditReportDto {
   ephemeralReuseCount: number;
   mainEoaCollisionCount: number;
   consumedQuoteCount: number;
+  cryptoPosture?: ShieldedCryptoPostureDto | null;
+  networkPrivacyInventory?: NetworkPrivacyInventoryDto | null;
 }
 
 export interface PrivacyAuditResponseDto {
@@ -651,6 +667,8 @@ export interface PrivacyAuditReportDto {
   ephemeralReuseCount: number;
   mainEoaCollisionCount: number;
   consumedQuoteCount: number;
+  cryptoPosture?: ShieldedCryptoPostureDto | null;
+  networkPrivacyInventory?: NetworkPrivacyInventoryDto | null;
 }
 
 export interface PrivacyAuditResponseDto {

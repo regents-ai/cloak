@@ -407,6 +407,32 @@ export function ShieldedVaultAuditPanel({
             ))}
           </ul>
         )}
+
+        {auditReport?.cryptoPosture && (
+          <div
+            className="rounded-[8px] p-3.5 space-y-1.5 text-[11.5px]"
+            style={{
+              background: "var(--bg-card-subtle)",
+              border: "1px solid var(--border-hairline)",
+              color: "var(--text-secondary)",
+            }}
+          >
+            <div className="text-[12.5px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Cryptographic Posture (5-Layer Boundary)
+            </div>
+            <div>Account Auth: {auditReport.cryptoPosture.accountAuthorization}</div>
+            <div>Proof / Wrapper: {auditReport.cryptoPosture.applicationProofAndWrapper}</div>
+            <div>Privacy Rail Spend: {auditReport.cryptoPosture.privacyRailSpendAuth}</div>
+            <div>Note Encryption: {auditReport.cryptoPosture.noteEncryption}</div>
+            <div>Recovery Authority: {auditReport.cryptoPosture.recoveryAndUpgradeAuthority}</div>
+            {auditReport.networkPrivacyInventory && (
+              <div className="pt-1">
+                Tor Request Inventory ({auditReport.networkPrivacyInventory.isolatedTorRequestClasses.length} classes):{" "}
+                {auditReport.networkPrivacyInventory.isolatedTorRequestClasses.join(", ")}
+              </div>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );
