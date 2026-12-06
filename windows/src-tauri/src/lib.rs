@@ -1478,7 +1478,7 @@ impl CloakRuntime {
                 let vsock_error = |e: String| {
                     cloak_door::DoorFailure::new(
                         cloak_door::DoorFailure::connected_apps_paused().status,
-                        "zkapi_vsock_error",
+                        "zkapi_unreachable",
                         format!("AF_HYPERV connect(port 8021) failed: {e}"),
                     )
                 };

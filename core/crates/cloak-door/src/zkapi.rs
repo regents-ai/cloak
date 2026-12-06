@@ -213,8 +213,9 @@ impl PayFrameClient {
                 "request_cancelled",
                 "The zkAPI request was cancelled before settlement.",
             ),
+            // As the Mac's `.failed`, whatever cloak-pay's own status.
             _ => DoorFailure::new(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                StatusCode::BAD_GATEWAY,
                 "zkapi_failed",
                 format!(
                     "zkAPI returned HTTP {status} (code {}).",

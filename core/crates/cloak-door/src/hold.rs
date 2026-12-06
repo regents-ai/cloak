@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+use crate::error::DoorFailure;
+
 /// US dollars per million tokens when the provider lists no price.
 const FALLBACK_INPUT_PER_MILLION_USD: f64 = 5.0;
 const FALLBACK_OUTPUT_PER_MILLION_USD: f64 = 15.0;
@@ -158,6 +160,31 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
     (cost.ceil() as u64).max(1)
 }
 
+/// Whether a paid request that failed certainly cost nothing, so its hold is
+/// released: the provider turned it away (400, 401, 402, 403, 404 or 429,
+/// which carry the Mac's no-funds, no-wallet and no-model codes here), or it
+/// stopped on this PC before anything was sent. Any other failure may follow
+/// a charge, so its hold stays counted (`isDefinitePreChargeFailure`,
+/// `Door.swift:2169`).
+pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
+    matches!(failure.status.as_u16(), 400 | 401 | 402 | 403 | 404 | 429)
+        || matches!(
+            failure.code,
+            // Venice: no Tor on this PC, no client, or no connection opened.
+            "tor_unavailable"
+                | "venice_client_error"
+                | "venice_unavailable"
+                // Boundless: cloak-sender not running, not reached, or no turn given.
+                | "sender_sidecar_unavailable"
+                | "sender_unreachable"
+                | "sender_no_turn"
+                // zkAPI: the sealed VM not running, cloak-pay not reached, or too large to send.
+                | "zkapi_requires_sealed_vm"
+                | "zkapi_unreachable"
+                | "pay_frame_too_large"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +263,70 @@ mod tests {
         assert_eq!(charge(br#"{"choices":[]}"#, m, 50_000), 50_000);
         // zkAPI's own ceiling raises the hold.
         assert_eq!(plan(CHAT.to_vec(), z, None).1, 70_000);
+    }
+
+    /// Every failure a paid request can end in, and whether its hold is
+    /// released (`true`) or stays counted (`false`).
+    #[test]
+    fn a_failed_paid_request_releases_its_hold_only_when_nothing_was_charged() {
+        let kinds: &[(u16, &str, bool)] = &[
+            // Any route: the request did not read, on this PC or at the provider.
+            (400, "invalid_request_error", true),
+            // Venice.
+            (401, "venice_api_key_missing", true),
+            (503, "tor_unavailable", true),
+            (503, "venice_client_error", true),
+            (503, "venice_unavailable", true),
+            (502, "venice_failed", false),
+            (401, "venice_unauthorized", true),
+            (402, "insufficient_funds", true),
+            (404, "model_not_found", true),
+            (429, "rate_limited", true),
+            (502, "venice_upstream_error", false),
+            (502, "invalid_upstream_response", false),
+            // Boundless, through cloak-sender.
+            (402, "tempo_wallet_required", true),
+            (503, "sender_sidecar_unavailable", true),
+            (503, "sender_unreachable", true),
+            (503, "sender_no_turn", true),
+            (502, "sender_io_error", false),
+            (502, "sender_closed", false),
+            (502, "sender_protocol_error", false),
+            (500, "deposit_persist_failed", false),
+            (500, "sender_task_failed", false),
+            (401, "wallet_refused", true),
+            (404, "model_unavailable", true),
+            (503, "tor_down", false),
+            (503, "tor_exit_blocked", false),
+            (502, "sender_failed", false),
+            // zkAPI, through cloak-pay.
+            (503, "zkapi_requires_sealed_vm", true),
+            (503, "zkapi_unreachable", true),
+            (413, "pay_frame_too_large", true),
+            (503, "pay_stream_closed", false),
+            (502, "pay_stream_closed", false),
+            (502, "pay_frame_error", false),
+            (502, "pay_invalid_held", false),
+            (502, "pay_invalid_answer", false),
+            (502, "pay_unknown_frame", false),
+            (500, "zkapi_task_failed", false),
+            (408, "request_stopped", false),
+            (402, "funding_required", true),
+            (409, "withdrawal_pending", false),
+            (429, "busy", true),
+            (404, "invalid_model", true),
+            (402, "model_budget_unavailable", true),
+            (502, "provider_failed", false),
+            (408, "request_cancelled", false),
+            (502, "zkapi_failed", false),
+        ];
+        for &(status, code, released) in kinds {
+            let failure = DoorFailure::new(
+                axum::http::StatusCode::from_u16(status).unwrap(),
+                code,
+                "",
+            );
+            assert_eq!(nothing_charged(&failure), released, "{status} {code}");
+        }
     }
 }

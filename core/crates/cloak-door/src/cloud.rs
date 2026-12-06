@@ -662,7 +662,7 @@ impl VeniceClient {
             let Some(addr) = socks else {
                 return Err(DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "tor_down",
+                    "tor_unavailable",
                     "Tor routing is required for Venice, but no local Tor SOCKS5 proxy is listening on 127.0.0.1.",
                 ));
             };
@@ -670,7 +670,7 @@ impl VeniceClient {
             let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| {
                 DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "tor_down",
+                    "tor_unavailable",
                     format!("Invalid Tor SOCKS5 proxy address: {e}"),
                 )
             })?;
@@ -707,13 +707,7 @@ impl VeniceClient {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    if via_tor { "tor_down" } else { "venice_unreachable" },
-                    format!("Could not reach Venice API: {e}"),
-                )
-            })?;
+            .map_err(venice_send_failure)?;
         let latency_ms = started.elapsed().as_millis().max(1) as u64;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
@@ -746,19 +740,13 @@ impl VeniceClient {
     /// Venice's text models now (`GET /models?type=text`). The list is public, so it
     /// goes without the key.
     pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
-        let (http, via_tor) = self.build_http_client()?;
+        let (http, _) = self.build_http_client()?;
         let resp = http
             .get(format!("{}/models?type=text", self.base_url))
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    if via_tor { "tor_down" } else { "venice_unreachable" },
-                    format!("Could not reach Venice API: {e}"),
-                )
-            })?;
+            .map_err(venice_send_failure)?;
         let status = resp.status();
         let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
         if !status.is_success() {
@@ -815,7 +803,7 @@ impl VeniceClient {
                 "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
             ));
         }
-        let (http, via_tor) = self.build_http_client()?;
+        let (http, _) = self.build_http_client()?;
         let endpoint = format!("{}/chat/completions", self.base_url);
         let resp = http
             .post(&endpoint)
@@ -824,18 +812,114 @@ impl VeniceClient {
             .body(openai_body.to_vec())
             .send()
             .await
-            .map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    if via_tor { "tor_down" } else { "venice_unreachable" },
-                    format!("Could not reach Venice API: {e}"),
-                )
-            })?;
+            .map_err(venice_send_failure)?;
         let status = resp.status();
         if !status.is_success() {
             return Err(map_venice_http_error(status));
         }
         Ok(resp)
+    }
+}
+
+/// The door's Venice list, from Venice's own (`GET /models?type=text`): the
+/// text models it serves now, in a private tier and not answered by another
+/// model, each with its price in US dollars per million tokens, as the Mac's
+/// door lists them (`veniceModels`, `RegentsCloakApp.swift:679`; `Listed`,
+/// `Venice.swift:699`). An entry that does not read is left out.
+fn venice_door_list(listed: &[u8]) -> Result<Vec<u8>, DoorFailure> {
+    #[derive(Deserialize)]
+    struct Listed {
+        data: Vec<Value>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        #[serde(rename = "type")]
+        kind: String,
+        model_spec: Spec,
+    }
+    #[derive(Deserialize)]
+    struct Spec {
+        #[serde(rename = "name")]
+        _name: String,
+        privacy: Privacy,
+        offline: bool,
+        #[serde(rename = "availableContextTokens")]
+        _context: i64,
+        capabilities: Capabilities,
+        pricing: Prices,
+        deprecation: Option<Deprecation>,
+    }
+    #[derive(Deserialize, PartialEq)]
+    #[serde(rename_all = "lowercase")]
+    enum Privacy {
+        Private,
+        Anonymized,
+    }
+    #[derive(Deserialize)]
+    struct Capabilities {
+        #[serde(rename = "supportsTeeAttestation")]
+        tee: bool,
+    }
+    #[derive(Deserialize)]
+    struct Prices {
+        input: Price,
+        output: Price,
+    }
+    #[derive(Deserialize)]
+    struct Price {
+        usd: f64,
+    }
+    #[derive(Deserialize)]
+    struct Deprecation {
+        #[serde(rename = "autoRemap")]
+        auto_remap: bool,
+    }
+
+    let listed: Listed =
+        serde_json::from_slice(listed).map_err(|_| DoorFailure::invalid_upstream())?;
+    let data: Vec<Value> = listed
+        .data
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value::<Entry>(entry).ok())
+        .filter(|entry| {
+            let spec = &entry.model_spec;
+            entry.kind == "text"
+                && !spec.deprecation.as_ref().is_some_and(|d| d.auto_remap)
+                && !spec.offline
+                && (spec.capabilities.tee || spec.privacy == Privacy::Private)
+        })
+        .map(|entry| {
+            json!({
+                "id": entry.id,
+                "object": "model",
+                "owned_by": "venice-ai",
+                "pricing": {
+                    "input": entry.model_spec.pricing.input.usd,
+                    "output": entry.model_spec.pricing.output.usd,
+                },
+            })
+        })
+        .collect();
+    Ok(json!({"object": "list", "data": data}).to_string().into_bytes())
+}
+
+/// A request to Venice that got no answer. When no connection opened, directly
+/// or through Tor, nothing was sent; once one opened, the request may have
+/// reached Venice (`hold::nothing_charged` reads the difference).
+fn venice_send_failure(err: reqwest::Error) -> DoorFailure {
+    if err.is_connect() {
+        DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "venice_unavailable",
+            format!("Could not reach Venice: {err}"),
+        )
+    } else {
+        DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "venice_failed",
+            format!("Venice did not answer: {err}"),
+        )
     }
 }
 
@@ -1070,16 +1154,17 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     client.models(s.near_tor, s.near_require_pq).await
                 }
                 DoorRoute::Venice => {
-                    let s = self.current_settings();
-                    let key = self.venice_api_key().ok_or_else(|| {
-                        DoorFailure::new(
+                    // Venice lists its models to anyone; the door lists them only
+                    // with a key to send with.
+                    if self.venice_api_key().is_none() {
+                        return Err(DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "venice_api_key_missing",
                             "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
-                        )
-                    })?;
-                    let client = self.build_venice_client(s.token_tor);
-                    Ok(client.fetch_models(&key).await?.models_json)
+                        ));
+                    }
+                    let client = self.build_venice_client(self.current_settings().token_tor);
+                    venice_door_list(&client.fetch_text_models().await?)
                 }
                 DoorRoute::Tempo => {
                     if let Some(sender) = self.current_sender_client() {
@@ -1363,7 +1448,7 @@ mod tests {
         let tor_client = VeniceClient::with_base_url(&base_url, true)
             .with_tor_socks_override(Some(SocketAddr::from(([192, 168, 1, 1], 9050))));
         let tor_err = tor_client.fetch_models("venice-test-key").await.unwrap_err();
-        assert_eq!(tor_err.code, "tor_down");
+        assert_eq!(tor_err.code, "tor_unavailable");
         assert_eq!(tor_err.status, StatusCode::SERVICE_UNAVAILABLE);
 
         // CompositeUpstreamAdapter routing Venice + honest Tempo/zkAPI responses
@@ -1409,6 +1494,101 @@ mod tests {
         assert_eq!(zkapi_err.code, "zkapi_requires_sealed_vm");
 
         server_task.abort();
+    }
+
+    #[test]
+    fn the_door_lists_venices_private_models_with_their_prices() {
+        let spec = |privacy: &str, tee: bool, offline: bool, input: f64, output: f64| {
+            json!({
+                "name": "Model",
+                "privacy": privacy,
+                "offline": offline,
+                "availableContextTokens": 131_072,
+                "capabilities": {"supportsTeeAttestation": tee},
+                "pricing": {"input": {"usd": input}, "output": {"usd": output}},
+            })
+        };
+        let mut remapped = spec("private", false, false, 0.7, 2.8);
+        remapped["deprecation"] = json!({"autoRemap": true});
+        let mut retiring = spec("private", false, false, 0.2, 0.9);
+        retiring["deprecation"] = json!({"autoRemap": false});
+        let venice = json!({
+            "object": "list",
+            "type": "text",
+            "data": [
+                {"id": "private-model", "type": "text", "model_spec": spec("private", false, false, 0.5, 2.0)},
+                {"id": "tee-model", "type": "text", "model_spec": spec("anonymized", true, false, 0.45, 3.6)},
+                {"id": "retiring-model", "type": "text", "model_spec": retiring},
+                {"id": "anonymous-model", "type": "text", "model_spec": spec("anonymized", false, false, 3.6, 18.0)},
+                {"id": "offline-model", "type": "text", "model_spec": spec("private", false, true, 0.4, 1.6)},
+                {"id": "remapped-model", "type": "text", "model_spec": remapped},
+                {"id": "image-model", "type": "image", "model_spec": spec("private", false, false, 0.1, 0.1)},
+                {"id": "unpriced-model", "type": "text", "model_spec": {"name": "Model", "privacy": "private"}},
+                {"id": "unknown-tier", "type": "text", "model_spec": spec("e2ee", false, false, 0.1, 0.1)},
+            ],
+        });
+
+        let list = venice_door_list(venice.to_string().as_bytes()).unwrap();
+        let door: Value = serde_json::from_slice(&list).unwrap();
+        let ids: Vec<&str> = door["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["private-model", "tee-model", "retiring-model"]);
+        assert_eq!(
+            door["data"][0],
+            json!({
+                "id": "private-model",
+                "object": "model",
+                "owned_by": "venice-ai",
+                "pricing": {"input": 0.5, "output": 2.0},
+            })
+        );
+
+        // The hold and the charge use Venice's prices, not the fallback ones.
+        let pricing = crate::hold::Pricing::in_list(&list, "private-model");
+        assert!(pricing.is_some());
+        let completion = br#"{"usage":{"prompt_tokens":1000,"completion_tokens":500}}"#;
+        assert_eq!(crate::hold::charge(completion, pricing, 50_000), 500 + 1_000);
+        assert_eq!(crate::hold::charge(completion, None, 50_000), 5_000 + 7_500);
+
+        assert_eq!(
+            venice_door_list(b"<html>").unwrap_err().code,
+            "invalid_upstream_response"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_venice_failure_says_whether_the_request_left_this_pc() {
+        // Nothing listens, directly or as Tor's proxy: no connection opened.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let direct = VeniceClient::with_base_url(format!("http://{closed_addr}"), false);
+        let err = direct.chat_completions("k", b"{}").await.unwrap_err();
+        assert_eq!(err.code, "venice_unavailable");
+        assert!(crate::hold::nothing_charged(&err));
+        let via_tor = VeniceClient::with_base_url("http://venice.invalid", true)
+            .with_tor_socks_override(Some(closed_addr));
+        let err = via_tor.chat_completions("k", b"{}").await.unwrap_err();
+        assert_eq!(err.code, "venice_unavailable");
+        assert!(crate::hold::nothing_charged(&err));
+
+        // The connection opened and closed after the request: it may have reached Venice.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = stream.read(&mut request).await;
+        });
+        let cut = VeniceClient::with_base_url(format!("http://{open_addr}"), false);
+        let err = cut.chat_completions("k", b"{}").await.unwrap_err();
+        assert_eq!(err.code, "venice_failed");
+        assert!(!crate::hold::nothing_charged(&err));
     }
 
     #[cfg(unix)]

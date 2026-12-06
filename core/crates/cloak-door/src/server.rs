@@ -1206,12 +1206,13 @@ async fn process_completion_request(
     let raw_completion = match state.upstream.complete(route, outbound_bytes).await {
         Ok(bytes) => bytes,
         Err(err) => {
+            // The hold is released only when the request certainly cost nothing.
             if let Some(res_id) = reservation_id {
                 let mut guard = state.inner.lock().unwrap();
-                if err.status == StatusCode::GATEWAY_TIMEOUT {
-                    guard.spend_ledger.mark_ambiguous(res_id);
-                } else {
+                if hold::nothing_charged(&err) {
                     guard.spend_ledger.release(res_id, true);
+                } else {
+                    guard.spend_ledger.mark_ambiguous(res_id);
                 }
             }
             state.record_outcome(route, Some(err.code));
@@ -1352,6 +1353,8 @@ mod tests {
         /// Every route lists these models, except the routes in `down`.
         models: Vec<&'static str>,
         down: Vec<DoorRoute>,
+        /// When set, every request fails with this after it is sent.
+        failure: Mutex<Option<DoorFailure>>,
     }
 
     impl MockUpstream {
@@ -1366,6 +1369,7 @@ mod tests {
                 last_route: Mutex::new(None),
                 models: models.to_vec(),
                 down: down.to_vec(),
+                failure: Mutex::new(None),
             }
         }
 
@@ -1406,6 +1410,9 @@ mod tests {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 *self.last_route.lock().unwrap() = Some(route);
+                if let Some(failure) = self.failure.lock().unwrap().clone() {
+                    return Err(failure);
+                }
                 let parsed: Value = serde_json::from_slice(&openai_body).unwrap();
                 let user_text = parsed["messages"]
                     .as_array()
@@ -1844,6 +1851,51 @@ mod tests {
         // 10 input tokens at $5 and 5 output tokens at $15 per million.
         assert_eq!(after.spent_today_micro_usd, held.spent_today_micro_usd + 125);
         assert_eq!(after.reserved_micro_usd, 0);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_paid_request_keeps_its_hold_unless_nothing_was_sent() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        // Venice could not be reached, so nothing was sent and nothing is counted.
+        *mock.failure.lock().unwrap() = Some(DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "venice_unavailable",
+            "Could not reach Venice.",
+        ));
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let released = state.spend_snapshot();
+        assert_eq!(released.spent_today_micro_usd, 0);
+        assert_eq!(released.reserved_micro_usd, 0);
+        assert_eq!(released.recent_receipts[0].status, SpendReceiptStatus::Failed);
+
+        // Venice broke off after the request went out, so its hold stays counted.
+        *mock.failure.lock().unwrap() = Some(DoorFailure::new(
+            StatusCode::BAD_GATEWAY,
+            "venice_failed",
+            "Venice did not answer.",
+        ));
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let kept = state.spend_snapshot();
+        let receipt = kept
+            .recent_receipts
+            .iter()
+            .find(|r| r.status == SpendReceiptStatus::Ambiguous)
+            .unwrap();
+        assert!(receipt.authorized_max_micro_usd > 0);
+        assert_eq!(kept.spent_today_micro_usd, receipt.authorized_max_micro_usd);
+        assert_eq!(kept.reserved_micro_usd, 0);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
 
         server.shutdown().await;
     }

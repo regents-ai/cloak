@@ -86,19 +86,20 @@ where
     S: Read + Write,
     F: FnMut(&[u8]) -> Result<(), String>,
 {
+    // Nothing is written before cloak-sender gives the turn, so a failure here sent nothing.
     match read_wire_frame(stream) {
         Ok(Some((SENDER_FRAME_TURN, _))) => {}
         Ok(Some((other, _))) => {
             return Err(DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
-                "sender_protocol_error",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "sender_no_turn",
                 format!("Expected turn frame 'Y', received 0x{other:02x}."),
             ));
         }
         Ok(None) | Err(_) => {
             return Err(DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "sender_closed",
+                "sender_no_turn",
                 "cloak-sender closed before granting a turn.",
             ));
         }
@@ -917,6 +918,46 @@ mod tests {
             }
         });
         addr
+    }
+
+    /// A stream that reads `input` and keeps what is written to it.
+    struct Scripted {
+        input: io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for Scripted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Scripted {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_request_without_a_turn_is_never_written_and_costs_nothing() {
+        let mut wrong_frame = Vec::new();
+        write_wire_frame(&mut wrong_frame, SENDER_FRAME_ANSWER, b"{}").unwrap();
+        for input in [Vec::new(), wrong_frame] {
+            let mut stream = Scripted {
+                input: io::Cursor::new(input),
+                written: Vec::new(),
+            };
+            let err = exchange_sender_frames(&mut stream, br#"{"op":"send"}"#, |_| Ok(()))
+                .unwrap_err();
+            assert_eq!(err.code, "sender_no_turn");
+            assert!(stream.written.is_empty());
+            assert!(crate::hold::nothing_charged(&err));
+        }
     }
 
     #[tokio::test]
