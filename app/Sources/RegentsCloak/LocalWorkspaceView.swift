@@ -45,7 +45,7 @@ struct LocalWorkspaceView: View {
     @State private var profileSummary = PortableAIProfile()
     @State private var snapshotCount = 0
     @State private var inboxPendingCount = 0
-    @State private var appleFMStatus: AppleFoundationModelStatus = .unavailable
+    @State private var appleFMStatus: AppleFoundationStatus = .unavailable("Checking availability…")
 
     var body: some View {
         NavigationSplitView {
