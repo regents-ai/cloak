@@ -1,36 +1,43 @@
-use super::CloakRuntime;
+use super::{CloakRuntime, dispatch_local_loopback};
+use crate::contract::ResponseEffort;
 use cloak_core::SecretStore;
+use cloak_door::is_loopback_url;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{path::Path, sync::Arc};
 use tauri::State;
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
 
+const NO_LOCAL_MODEL: &str =
+    "Download or start a local model in Local Models to summarize offline.";
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceNote {
     id: Uuid,
-    transcript: String,
+    #[serde(default)]
+    title: String,
     created: String,
-    summary: String,
-    suggestions: Vec<Suggestion>,
+    #[serde(default)]
+    duration_seconds: f64,
+    #[serde(default)]
+    source: Source,
+    transcript: String,
+    local_summary: Option<String>,
+    #[serde(default)]
+    action_items: Vec<String>,
+    model_used: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Suggestion {
-    quote: String,
-    text: String,
-    state: Review,
-}
-
-#[derive(Deserialize, Serialize, PartialEq, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-pub enum Review {
-    Pending,
-    Saved,
-    Dismissed,
+#[derive(Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    #[default]
+    LiveMic,
+    ImportedAudio,
 }
 
 fn database(root: &Path) -> Result<Connection> {
@@ -47,6 +54,17 @@ fn read_note(root: &Path, id: Uuid, sealed: &[u8]) -> Result<VoiceNote> {
         .unprotect(sealed, format!("regents-cloak/voice/v1/{id}").as_bytes())
         .map_err(|_| "Windows could not unlock this voice note.")?;
     serde_json::from_slice(&bytes).map_err(|_| "The saved voice note is unreadable.".into())
+}
+
+fn read_saved(db: &Connection, root: &Path, id: Uuid) -> Result<VoiceNote> {
+    let sealed: Vec<u8> = db
+        .query_row(
+            "SELECT sealed FROM voice_notes WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(|_| "This voice note is unavailable.")?;
+    read_note(root, id, &sealed)
 }
 
 fn seal_note(root: &Path, note: &VoiceNote) -> Result<Vec<u8>> {
@@ -84,55 +102,32 @@ pub fn list_voice_notes(runtime: State<'_, Arc<CloakRuntime>>) -> Result<Vec<Voi
 pub fn save_voice_transcript(
     runtime: State<'_, Arc<CloakRuntime>>,
     id: Uuid,
+    title: String,
+    duration_seconds: f64,
+    source: Source,
     transcript: String,
 ) -> Result<VoiceNote> {
-    if transcript.trim().is_empty() || transcript.len() > 128_000 {
-        return Err("Enter a transcript under 128 KB.".into());
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > 256 {
+        return Err("Give the voice note a title under 256 characters.".into());
     }
-    let sentences: Vec<&str> = transcript
-        .split_inclusive(['.', '!', '?', '\n'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let summary = sentences
-        .iter()
-        .take(2)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut suggestions = Vec::new();
-    for sentence in sentences {
-        let lowercase = sentence.to_lowercase();
-        if [
-            "i will ",
-            "we will ",
-            "i'll ",
-            "we'll ",
-            "please ",
-            "need to ",
-            "remember to ",
-            "action item",
-            "follow up ",
-            "todo:",
-            "to-do:",
-        ]
-        .iter()
-        .any(|marker| lowercase.contains(marker))
-        {
-            suggestions.push(Suggestion {
-                quote: sentence.to_owned(),
-                text: sentence.to_owned(),
-                state: Review::Pending,
-            });
-        }
+    if !duration_seconds.is_finite() || duration_seconds < 0.0 {
+        return Err("The recording length is unreadable.".into());
+    }
+    if transcript.trim().is_empty() || transcript.len() > 128_000 {
+        return Err("The transcript is empty or over 128 KB.".into());
     }
     let root = &runtime.data_dir;
     let note = VoiceNote {
         id,
+        title: title.to_owned(),
         created: chrono::Utc::now().to_rfc3339(),
+        duration_seconds,
+        source,
         transcript,
-        summary,
-        suggestions,
+        local_summary: None,
+        action_items: Vec::new(),
+        model_used: None,
     };
     let mut db = database(root)?;
     let tx = db
@@ -163,48 +158,127 @@ pub fn save_voice_transcript(
 }
 
 #[tauri::command]
-pub fn review_voice_suggestion(
+pub async fn summarize_voice_note(
     runtime: State<'_, Arc<CloakRuntime>>,
     id: Uuid,
-    index: usize,
-    text: String,
-    state: Review,
 ) -> Result<VoiceNote> {
-    if state == Review::Pending
-        || (state == Review::Saved && (text.trim().is_empty() || text.len() > 128_000))
-    {
-        return Err("Enter the task you want to save.".into());
-    }
+    summarize(&runtime, id).await
+}
+
+/// Summarizes a note the way the Mac does, through Chat's Local AI alone: the built-in
+/// model while it runs, or the server on this PC chosen in Local Models.
+async fn summarize(runtime: &CloakRuntime, id: Uuid) -> Result<VoiceNote> {
     let root = &runtime.data_dir;
+    let note = read_saved(&database(root)?, root, id)?;
+    let mut cfg = runtime.door_state.config();
+    if runtime.managed_llama.base_url().is_none()
+        && !cfg.local_server_url.as_deref().is_some_and(is_loopback_url)
+    {
+        return Err(NO_LOCAL_MODEL.into());
+    }
+    cfg.response_effort = ResponseEffort::Low;
+    let messages = [json!({
+        "role": "user",
+        "content": summary_prompt(&note.transcript, &note.title),
+    })];
+    let answer =
+        dispatch_local_loopback(runtime, &cfg, &cfg.default_model, &messages, 0, |_| {}).await;
+    if answer.failure.is_some() {
+        return Err(format!("Local summary failed: {}", answer.reply));
+    }
+    let (summary, action_items) = parse_summary(&answer.reply);
     let mut db = database(root)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    let bytes: Vec<u8> = tx
-        .query_row(
-            "SELECT sealed FROM voice_notes WHERE id=?1",
-            [id.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(|_| "This voice note is unavailable.")?;
-    let mut note = read_note(root, id, &bytes)?;
-    let item = note
-        .suggestions
-        .get_mut(index)
-        .ok_or("This suggestion is unavailable.")?;
-    if item.state == Review::Pending {
-        item.state = state;
-        if state == Review::Saved {
-            item.text = text.trim().to_owned();
-        }
-        tx.execute(
-            "UPDATE voice_notes SET sealed=?2 WHERE id=?1",
-            params![id.to_string(), seal_note(root, &note)?],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-    }
+    let mut note = read_saved(&tx, root, id)?;
+    note.local_summary = Some(summary);
+    note.action_items = action_items;
+    note.model_used = Some(answer.model);
+    tx.execute(
+        "UPDATE voice_notes SET sealed=?2 WHERE id=?1",
+        params![id.to_string(), seal_note(root, &note)?],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(note)
+}
+
+/// The Mac's `VoiceNoteSummarizer.prompt`.
+fn summary_prompt(transcript: &str, title: &str) -> String {
+    let capped: String = transcript.trim().chars().take(32_000).collect();
+    format!(
+        "Summarize the following offline voice note / meeting transcript (\"{title}\") strictly from the text provided.\n\
+         Respond in exactly this format:\n\
+         \n\
+         Summary:\n\
+         <2-4 concise sentences capturing key decisions and points>\n\
+         \n\
+         Action Items:\n\
+         - <action item 1>\n\
+         - <action item 2>\n\
+         (If there are no action items, write \"- None\".)\n\
+         \n\
+         Transcript:\n\
+         {capped}"
+    )
+}
+
+/// The Mac's `VoiceNoteSummarizer.parse`: the summary and the action items.
+fn parse_summary(response: &str) -> (String, Vec<String>) {
+    let trimmed = response.trim();
+    if trimmed.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut summary = Vec::new();
+    let mut items = Vec::new();
+    let mut in_actions = false;
+    for line in trimmed.lines().map(str::trim) {
+        let lower = line.to_lowercase();
+        let trailing = line.split_once(':').map_or("", |(_, rest)| rest.trim());
+        if lower.starts_with("action items:")
+            || matches!(
+                lower.as_str(),
+                "## action items" | "**action items:**" | "**action items**"
+            )
+        {
+            in_actions = true;
+            if !trailing.is_empty() && !trailing.eq_ignore_ascii_case("none") && trailing != "-" {
+                items.push(clean_bullet(trailing));
+            }
+        } else if lower.starts_with("summary:")
+            || matches!(
+                lower.as_str(),
+                "## summary" | "**summary:**" | "**summary**"
+            )
+        {
+            in_actions = false;
+            if !trailing.is_empty() {
+                summary.push(trailing);
+            }
+        } else if in_actions {
+            let item = clean_bullet(line);
+            if !item.is_empty() && !matches!(item.to_lowercase().as_str(), "none" | "none.") {
+                items.push(item);
+            }
+        } else if !line.is_empty() {
+            summary.push(line);
+        }
+    }
+    let joined = summary.join(" ");
+    let summary = joined.trim();
+    let summary = if summary.is_empty() { trimmed } else { summary };
+    (summary.to_owned(), items)
+}
+
+fn clean_bullet(line: &str) -> String {
+    let line = line.trim();
+    ["- [ ] ", "- [x] ", "- ", "* ", "• "]
+        .iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+        .unwrap_or(line)
+        .trim()
+        .to_owned()
 }
 
 #[tauri::command]
@@ -293,7 +367,7 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
                 .await
                 .map_err(|_| "Windows Speech stopped.")?;
             if !output.status.success() {
-                return Err("Offline recognition could not process this WAV. Install English speech recognition in Windows language settings or paste a transcript.".into());
+                return Err("Offline recognition could not process this WAV. Install English speech recognition in Windows language settings.".into());
             }
             let s = String::from_utf8(output.stdout)
                 .map_err(|_| "Windows Speech returned unreadable text.")?;
@@ -309,4 +383,132 @@ pub async fn transcribe_voice_wav(request: tauri::ipc::Request<'_>) -> Result<St
     }
     #[cfg(not(windows))]
     Err("Windows Speech is available on Windows.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TempDirGuard;
+    use cloak_core::DoorRoute;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
+
+    const LOCAL_ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+        data: {\"choices\":[{\"delta\":{\"content\":\"Summary:\\nThe west office review is done.\\n\\nAction Items:\\n- Send the Thursday agenda\"},\"finish_reason\":\"stop\"}]}\n\n\
+        data: [DONE]\n\n";
+
+    async fn read_body(stream: &mut TcpStream) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).await.expect("read request");
+            assert!(n > 0, "the request ended early");
+            buf.extend_from_slice(&chunk[..n]);
+            let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map(|value| value.trim().parse().expect("content length"))
+                .expect("a sized request");
+            while buf.len() < end + 4 + length {
+                let n = stream.read(&mut chunk).await.expect("read body");
+                assert!(n > 0, "the body ended early");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            return buf[end + 4..end + 4 + length].to_vec();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_voice_note_is_summarized_by_the_local_model_alone() {
+        let tmp = TempDirGuard::new("voice-summary");
+        let rt = CloakRuntime::open_in_dir(tmp.path().join("data"), tmp.path().join("home"));
+        let root = &rt.data_dir;
+        let (title, transcript) = (
+            "Site visit",
+            "We reviewed the west office. Please send the Thursday agenda.",
+        );
+        let id = Uuid::new_v4();
+        let note = VoiceNote {
+            id,
+            title: title.into(),
+            created: chrono::Utc::now().to_rfc3339(),
+            duration_seconds: 42.0,
+            source: Source::LiveMic,
+            transcript: transcript.into(),
+            local_summary: None,
+            action_items: Vec::new(),
+            model_used: None,
+        };
+        database(root)
+            .unwrap()
+            .execute(
+                "INSERT INTO voice_notes (id,sealed) VALUES (?1,?2)",
+                params![id.to_string(), seal_note(root, &note).unwrap()],
+            )
+            .unwrap();
+        // A cloud provider stands ready: chosen as the default, with its key saved.
+        rt.credentials
+            .lock()
+            .unwrap()
+            .set_near_api_key(Some("near-secret-test-key-0001".into()))
+            .unwrap();
+
+        // A server that is not plain HTTP on this PC is never contacted, and nothing is kept.
+        let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let elsewhere_url = format!(
+            "https://127.0.0.1:{}",
+            elsewhere.local_addr().unwrap().port()
+        );
+        rt.door_state.update_config(|cfg| {
+            cfg.default_route = DoorRoute::Near;
+            cfg.local_server_url = Some(elsewhere_url);
+        });
+        assert!(summarize(&rt, id).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(200), elsewhere.accept())
+                .await
+                .is_err()
+        );
+        let kept = read_saved(&database(root).unwrap(), root, id).unwrap();
+        assert!(kept.local_summary.is_none() && kept.model_used.is_none());
+
+        // The local model receives the note exactly once, as the summary prompt.
+        let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = local.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            while let Ok(Ok((mut stream, _))) =
+                timeout(Duration::from_millis(500), local.accept()).await
+            {
+                bodies.push(read_body(&mut stream).await);
+                stream.write_all(LOCAL_ANSWER.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        rt.door_state
+            .update_config(|cfg| cfg.local_server_url = Some(format!("http://127.0.0.1:{port}")));
+        let summarized = summarize(&rt, id).await.expect("summarized locally");
+        let bodies = server.await.unwrap();
+        assert_eq!(bodies.len(), 1);
+        let sent: serde_json::Value = serde_json::from_slice(&bodies[0]).unwrap();
+        assert_eq!(
+            sent["messages"],
+            json!([{ "role": "user", "content": summary_prompt(transcript, title) }])
+        );
+        let saved = read_saved(&database(root).unwrap(), root, id).unwrap();
+        for note in [&summarized, &saved] {
+            assert_eq!(
+                note.local_summary.as_deref(),
+                Some("The west office review is done.")
+            );
+            assert_eq!(note.action_items, ["Send the Thursday agenda"]);
+            assert_eq!(note.model_used, Some(rt.door_state.config().default_model));
+        }
+    }
 }

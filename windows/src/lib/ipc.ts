@@ -79,6 +79,8 @@ import type {
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
   VeniceTopUpReceipt,
+  VoiceNoteDto,
+  VoiceNoteInputDto,
   WireOutcome,
   ZkApiWalletStatusDto,
 } from "../types/cloak";
@@ -648,6 +650,33 @@ class BrowserMockBackend {
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
+  private voiceNotes: VoiceNoteDto[] = [
+    {
+      id: "5b0f3c1e-6a3d-4c52-9a51-1f7d0c2e8a41",
+      title: "Voice Note · Dec 4, 09:30",
+      created: new Date(2026, 11, 4, 9, 30).toISOString(),
+      durationSeconds: 94,
+      source: "liveMic",
+      transcript:
+        "Notes for launch week. We agreed to put the pricing page live on Tuesday. Send the press list to Dana by Friday. Book the room for the retro.",
+      localSummary: null,
+      actionItems: [],
+      modelUsed: null,
+    },
+    {
+      id: "c2a7e9d4-1b8f-4e0a-8d33-6f5b2a9c7e10",
+      title: "Northwind call",
+      created: new Date(2026, 11, 3, 16, 5).toISOString(),
+      durationSeconds: 1846,
+      source: "importedAudio",
+      transcript:
+        "Northwind wants to start with two offices in January. They asked for a revised quote with the yearly discount. We will follow up next Thursday.",
+      localSummary:
+        "Northwind plans to start with two offices in January and asked for a revised quote that includes the yearly discount.",
+      actionItems: ["Send the revised quote", "Follow up next Thursday"],
+      modelUsed: "Inkling 2 Mini (2.6 bpw GGUF)",
+    },
+  ];
 
   constructor() {
     const now = Date.now();
@@ -3141,6 +3170,58 @@ class BrowserMockBackend {
     await new Promise((r) => setTimeout(r, 350));
     return "Dictated on this PC.";
   }
+
+  listVoiceNotes(): VoiceNoteDto[] {
+    return structuredClone(this.voiceNotes);
+  }
+
+  saveVoiceTranscript(input: VoiceNoteInputDto): VoiceNoteDto {
+    const title = input.title.trim();
+    if (!title || [...title].length > 256) {
+      throw new Error("Give the voice note a title under 256 characters.");
+    }
+    if (!Number.isFinite(input.durationSeconds) || input.durationSeconds < 0) {
+      throw new Error("The recording length is unreadable.");
+    }
+    if (!input.transcript.trim() || new TextEncoder().encode(input.transcript).length > 128_000) {
+      throw new Error("The transcript is empty or over 128 KB.");
+    }
+    const note: VoiceNoteDto = {
+      ...input,
+      title,
+      created: new Date().toISOString(),
+      localSummary: null,
+      actionItems: [],
+      modelUsed: null,
+    };
+    this.voiceNotes.unshift(note);
+    return structuredClone(note);
+  }
+
+  /** Answers from the model Chat's Local AI would use, as the Windows app does. */
+  async summarizeVoiceNote(id: string): Promise<VoiceNoteDto> {
+    const model = this.managedLlama.running
+      ? this.managedLlama.modelName
+      : this.credentialsStatus.activeLocalServerUrl !== null
+        ? this.state.defaultModel
+        : null;
+    if (!model) {
+      throw new Error("Download or start a local model in Local Models to summarize offline.");
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    const note = this.voiceNotes.find((n) => n.id === id);
+    if (!note) throw new Error("This voice note is unavailable.");
+    // A stand-in answer: the opening sentences as the summary, the rest as action items.
+    const sentences = note.transcript.split(/(?<=[.!?])\s+/).filter(Boolean);
+    note.localSummary = sentences.slice(0, 2).join(" ");
+    note.actionItems = sentences.slice(2, 5);
+    note.modelUsed = model;
+    return structuredClone(note);
+  }
+
+  deleteVoiceNote(id: string): void {
+    this.voiceNotes = this.voiceNotes.filter((n) => n.id !== id);
+  }
 }
 
 const mock = new BrowserMockBackend();
@@ -3809,8 +3890,22 @@ export const cloakIpc = {
   transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> =>
     isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : mock.transcribeVoiceWav(),
 
-  deleteVoiceNote: (id: string): Promise<boolean> =>
-    isTauriRuntime() ? invoke("delete_voice_note", { id }) : Promise.resolve(true),
+  listVoiceNotes: (): Promise<VoiceNoteDto[]> =>
+    isTauriRuntime() ? invoke("list_voice_notes") : Promise.resolve(mock.listVoiceNotes()),
+
+  saveVoiceTranscript: (input: VoiceNoteInputDto): Promise<VoiceNoteDto> =>
+    isTauriRuntime()
+      ? invoke("save_voice_transcript", { ...input })
+      : Promise.resolve(mock.saveVoiceTranscript(input)),
+
+  /** Summary and action items from Chat's Local AI only. */
+  summarizeVoiceNote: (id: string): Promise<VoiceNoteDto> =>
+    isTauriRuntime() ? invoke("summarize_voice_note", { id }) : mock.summarizeVoiceNote(id),
+
+  deleteVoiceNote: (id: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("delete_voice_note", { id })
+      : Promise.resolve(mock.deleteVoiceNote(id)),
 
   upsertProjectProfile: (input: ProjectProfileInputDto): Promise<AppStateSnapshot> =>
     isTauriRuntime()
