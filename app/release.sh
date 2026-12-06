@@ -87,6 +87,10 @@ PY
 
 app/build.sh $darkbloom
 app="app/build/Cloak.app"
+# Enforce strict production exclusion (0 Shielded Wallet / Privacy Pools symbols,
+# zero JS SDK bundles, Node/Bun worker runtimes, or .zkey/.wasm proving artifacts)
+# before notarizing or publishing.
+python3 scripts/verify_prod_exclusion.py "$app"
 release=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 build=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
 tag="$release-$build"
