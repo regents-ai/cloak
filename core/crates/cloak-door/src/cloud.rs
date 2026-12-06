@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use crate::chat_stream::{StreamedReply, read_chat_stream};
+use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
 use crate::sender::SenderSidecarClient;
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
@@ -777,24 +777,29 @@ impl VeniceClient {
         Ok(bytes.to_vec())
     }
 
-    /// Asks for a streamed reply (`openai_body` sets `"stream": true`), hands
-    /// each piece of its text to `on_text` as it arrives, and returns the whole
-    /// reply with the usage Venice ends every stream with. Dropping the future
+    /// Asks `model` for a streamed reply (`openai_body` sets `"stream": true`),
+    /// hands each piece of its text to `on_text` as it arrives, and returns the
+    /// whole reply with the usage Venice ends every stream with. A chunk that
+    /// names another model ends it (`Venice.swift:646`). Dropping the future
     /// closes the connection, which ends the reply.
     pub async fn stream_chat_completions(
         &self,
         api_key: &str,
+        model: &str,
         openai_body: &[u8],
         on_text: impl FnMut(&str),
     ) -> Result<StreamedReply, DoorFailure> {
         let resp = self.post_chat(api_key, openai_body).await?;
-        read_chat_stream(resp, on_text).await.map_err(|err| {
-            DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
-                "venice_stream_failed",
-                format!("Venice's reply did not finish: {err}"),
-            )
-        })
+        read_chat_stream(resp, Some(model), on_text)
+            .await
+            .map_err(|err| match err {
+                ChatStreamError::OtherModel => venice_other_model(),
+                err => DoorFailure::new(
+                    StatusCode::BAD_GATEWAY,
+                    "venice_stream_failed",
+                    format!("Venice's reply did not finish: {err}"),
+                ),
+            })
     }
 
     async fn post_chat(
@@ -832,6 +837,16 @@ impl VeniceClient {
         }
         Ok(resp)
     }
+}
+
+/// A Venice reply that names a model other than the one asked, in the Mac's
+/// words (`VeniceStop.Kind.otherModel`, `Venice.swift:280`).
+pub(crate) fn venice_other_model() -> DoorFailure {
+    DoorFailure::new(
+        StatusCode::BAD_GATEWAY,
+        "venice_other_model",
+        "Venice answered from a different model, so the answer is not shown.",
+    )
 }
 
 fn map_venice_http_error(status: reqwest::StatusCode) -> DoorFailure {

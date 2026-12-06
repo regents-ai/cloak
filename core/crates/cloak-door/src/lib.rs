@@ -1,9 +1,12 @@
 //! Regents Cloak localhost-only (`127.0.0.1`) dual-protocol OpenAI + Anthropic gateway.
 
 pub mod anthropic;
+mod asked;
 pub mod chat_stream;
 pub mod cloud;
 pub mod error;
+mod failover;
+mod hold;
 pub mod llama_runtime;
 pub mod local_server;
 pub mod sender;

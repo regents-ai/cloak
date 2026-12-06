@@ -2752,7 +2752,7 @@ async fn answer_chat_turn(
                     let asked = unless_stopped(&stopped, async {
                         announce_sending();
                         client
-                            .stream_chat_completions(&key, &body, |piece| {
+                            .stream_chat_completions(&key, &requested_model, &body, |piece| {
                                 let safe = if restores {
                                     shown.push(piece)
                                 } else {
@@ -2787,10 +2787,14 @@ async fn answer_chat_turn(
                         }
                         Some(Err(err)) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
-                            format!(
-                                "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+                            if err.code == "venice_other_model" {
                                 err.message
-                            ),
+                            } else {
+                                format!(
+                                    "Direct Venice request failed: {}\n\nVerify your Venice API key or Tor setting in Private Cloud.",
+                                    err.message
+                                )
+                            },
                             g,
                             format!("Venice error ({})", err.code),
                         ),

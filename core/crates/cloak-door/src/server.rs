@@ -15,8 +15,8 @@ use chrono::Utc;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DoorConnectionCheck, DoorRoute, PaymentNetworkId, PrivacyShield,
-    PrivacyShieldError, RedactionMap, SpendDecision, SpendLedger, SpendQuote, SpendSnapshot,
-    generate_app_api_key,
+    PrivacyShieldError, RedactionMap, SpendDecision, SpendLedger, SpendPolicy, SpendQuote,
+    SpendSnapshot, generate_app_api_key,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -24,7 +24,11 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::anthropic::AnthropicBridge;
+use crate::asked::{self, Asked};
+use crate::cloud::venice_other_model;
 use crate::error::DoorFailure;
+use crate::failover::ProviderHealth;
+use crate::hold::{self, Pricing};
 use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
 
 /// Hard maximum request body size (`8 MiB`), matching `HTTP.swift`.
@@ -169,8 +173,8 @@ struct DoorInner {
     spend_ledger: SpendLedger,
     redaction_maps: HashMap<Uuid, RedactionMap>,
     activity: VecDeque<ActivityEntryDto>,
-    default_paid_quote_micro_usd: u64,
     models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>,
+    provider_health: ProviderHealth,
 }
 
 /// Thread-safe shared state for `CloakDoor`.
@@ -193,18 +197,11 @@ impl DoorState {
                 spend_ledger,
                 redaction_maps: HashMap::new(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
-                default_paid_quote_micro_usd: 50_000, // $0.05 conservative default ceiling
                 models_cache: HashMap::new(),
+                provider_health: ProviderHealth::default(),
             })),
             upstream,
         }
-    }
-
-    pub fn with_paid_quote_micro_usd(self, micro_usd: u64) -> Self {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.default_paid_quote_micro_usd = micro_usd;
-        }
-        self
     }
 
     pub fn config(&self) -> CloakConfig {
@@ -295,6 +292,16 @@ impl DoorState {
         while guard.activity.len() > MAX_ACTIVITY_ENTRIES {
             guard.activity.pop_back();
         }
+    }
+
+    /// A sent request's outcome on `route`, which Smart Private Cloud
+    /// failover reads (`onRailOutcome`).
+    fn record_outcome(&self, route: DoorRoute, failure: Option<&str>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .provider_health
+            .record(route, failure, Instant::now());
     }
 
     fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
@@ -524,15 +531,43 @@ fn effective_model(
     }
 }
 
-/// The request with its `model` set to the one Cloak chose.
-fn with_model(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure> {
-    let mut value: Value = serde_json::from_slice(body)
-        .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| DoorFailure::invalid("Send the request as a JSON object."))?;
-    object.insert("model".to_string(), Value::String(model.to_string()));
-    Ok(serde_json::to_vec(&value).unwrap_or_default())
+/// The least of the spending limits left for `app`, when any applies: the
+/// global per-request, daily and monthly limits while they are on, and the
+/// app's own (`Door.swift` 1841–1874).
+fn spend_cap(snapshot: &SpendSnapshot, policy: &SpendPolicy, app: &AdmittedApp) -> Option<u64> {
+    let summary = snapshot.spend_summary_for(app.id);
+    let corrupted = snapshot.corruption.is_some();
+    let app_left = |left: u64| if corrupted { 0 } else { left };
+    let global = policy.enabled.then(|| {
+        [
+            Some(policy.per_call_limit_micro_usd),
+            Some(snapshot.remaining_today_micro_usd(policy.daily_limit_micro_usd)),
+            policy
+                .monthly_limit_micro_usd
+                .map(|limit| snapshot.remaining_this_month_micro_usd(limit)),
+        ]
+    });
+    global
+        .into_iter()
+        .flatten()
+        .chain([
+            app.app_per_call_limit,
+            app.app_daily_limit
+                .map(|limit| app_left(summary.remaining_today_micro_usd(limit))),
+            app.app_monthly_limit
+                .map(|limit| app_left(summary.remaining_this_month_micro_usd(limit))),
+        ])
+        .flatten()
+        .min()
+}
+
+/// A Venice completion that names a model other than `model` (`Venice.swift:646`).
+fn names_other_model(completion: &[u8], model: &str) -> bool {
+    serde_json::from_slice::<Value>(completion).is_ok_and(|value| {
+        value
+            .get("model")
+            .is_some_and(|named| !named.is_null() && named.as_str() != Some(model))
+    })
 }
 
 /// Handle to a running localhost-only (`127.0.0.1`) `CloakDoor` server.
@@ -705,7 +740,9 @@ struct AdmittedApp {
     name: String,
     /// The app's own route or the default for all apps; Local while Local only is on.
     primary: DoorRoute,
-    /// The primary route, then the app's allowed alternatives (`Door.swift` `candidateRoutes`).
+    /// The primary route, then the app's allowed alternatives, then, while Smart
+    /// Private Cloud failover is on, the other cloud providers the profile allows
+    /// (`Door.swift` `candidateRoutes`).
     candidates: Vec<DoorRoute>,
     model_override: Option<String>,
     app_daily_limit: Option<u64>,
@@ -737,33 +774,43 @@ fn admit_request(state: &DoorState, headers: &HeaderMap) -> Result<AdmittedApp, 
     let app = &mut guard.apps[idx];
     app.requests = app.requests.saturating_add(1);
     app.last_used = Some(Utc::now());
-    let (primary, candidates) = if app.policy.local_only {
+    let (id, name, policy) = (app.id, app.name.clone(), app.policy.clone());
+    let (primary, candidates) = if policy.local_only {
         (DoorRoute::Local, vec![DoorRoute::Local])
     } else {
-        let primary = app.policy.route.unwrap_or(default_route);
+        let primary = policy.route.unwrap_or(default_route);
+        // Smart Private Cloud failover: the other cloud providers the profile
+        // allows, after the app's own routes (`autoFailoverRoutes`).
+        let failover = if guard.config.smart_auto_failover {
+            let profile = guard.config.security_profile();
+            guard
+                .provider_health
+                .failover(primary, profile, Instant::now())
+        } else {
+            Vec::new()
+        };
         let mut candidates = vec![primary];
-        for &alternative in &app.policy.allowed_alternatives {
-            if !candidates.contains(&alternative) {
-                candidates.push(alternative);
+        for route in policy.allowed_alternatives.iter().copied().chain(failover) {
+            if !candidates.contains(&route) {
+                candidates.push(route);
             }
         }
         (primary, candidates)
     };
     Ok(AdmittedApp {
-        id: app.id,
-        name: app.name.clone(),
+        id,
+        name,
         primary,
         candidates,
-        model_override: app
-            .policy
+        model_override: policy
             .model_override
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_string),
-        app_daily_limit: app.policy.daily_limit_micro_usd,
-        app_monthly_limit: app.policy.monthly_limit_micro_usd,
-        app_per_call_limit: app.policy.per_request_limit_micro_usd,
+        app_daily_limit: policy.daily_limit_micro_usd,
+        app_monthly_limit: policy.monthly_limit_micro_usd,
+        app_per_call_limit: policy.per_request_limit_micro_usd,
     })
 }
 
@@ -932,18 +979,17 @@ async fn process_completion_request(
         return err.into_http_response(anthropic);
     }
 
-    // 2. Parse / translate Anthropic -> OpenAI JSON.
-    let (openai_bytes, requested_model, streaming) = if anthropic {
-        match AnthropicBridge::translate_request(&raw_bytes) {
-            Ok(t) => (t.openai_bytes, t.requested_model, t.streaming),
-            Err(err) => return err.into_http_response(true),
-        }
+    // 2. Read the request as the Mac's `Asked.read` does; `/v1/messages` is
+    //    translated to OpenAI JSON, which checks the same.
+    let read = if anthropic {
+        AnthropicBridge::translate_request(&raw_bytes)
+            .map(|t| (t.openai_bytes, t.requested_model, t.streaming))
     } else {
-        let parsed_model = serde_json::from_slice::<Value>(&raw_bytes)
-            .ok()
-            .and_then(|v| v.get("model")?.as_str().map(str::to_string))
-            .unwrap_or_else(|| cfg.default_model.clone());
-        (raw_bytes.to_vec(), parsed_model, false)
+        Asked::read(&raw_bytes).map(|asked| (raw_bytes.to_vec(), asked.model, asked.streaming))
+    };
+    let (openai_bytes, requested_model, streaming) = match read {
+        Ok(read) => read,
+        Err(err) => return err.into_http_response(anthropic),
     };
 
     // 3. Apply Privacy Shield (deterministic secret block + per-app reversible alias masking).
@@ -1003,10 +1049,10 @@ async fn process_completion_request(
             preferred_model(&cfg, resolved.route),
             anthropic,
         )
-        .map(|model| (resolved.route, model)),
+        .map(|model| (resolved.route, resolved.list, model)),
         Err(err) => Err(err),
     };
-    let (route, model) = match chosen {
+    let (route, list, model) = match chosen {
         Ok(pair) => pair,
         Err(err) => {
             state.record_activity(ActivityEntryDto {
@@ -1029,16 +1075,20 @@ async fn process_completion_request(
             return err.into_http_response(anthropic);
         }
     };
-    let (outbound_bytes, model_label) = if model == requested_model {
-        (protected_bytes, requested_model.clone())
+    let model_label = if model == requested_model {
+        requested_model.clone()
     } else {
-        match with_model(&protected_bytes, &model) {
-            Ok(bytes) => (bytes, format!("{requested_model} → {model}")),
-            Err(err) => return err.into_http_response(anthropic),
-        }
+        format!("{requested_model} → {model}")
     };
+    // The door asks the provider for one whole answer (`Asked.body`).
+    let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) {
+        Ok(bytes) => bytes,
+        Err(err) => return err.into_http_response(anthropic),
+    };
+    let pricing = Pricing::in_list(&list, &model);
 
-    // 5. SpendGuard deterministic pre-authorization for wallet-billed routes.
+    // 5. SpendGuard holds the most the request can cost on wallet-billed routes, the
+    //    answer capped to fit the limits left (`planSpendAndCapOutput`).
     let mut reservation_id: Option<Uuid> = None;
     let mut reserved_micro_usd = 0u64;
     if route.uses_spend_ledger() {
@@ -1052,8 +1102,11 @@ async fn process_completion_request(
         let quote_id = Uuid::new_v4().to_string();
         let decision = {
             let mut guard = state.inner.lock().unwrap();
-            reserved_micro_usd = guard.default_paid_quote_micro_usd;
             let policy = guard.config.spend_policy.clone();
+            let cap = spend_cap(&guard.spend_ledger.snapshot(Utc::now()), &policy, &admitted);
+            let (capped, hold) = hold::plan(outbound_bytes, pricing, cap);
+            outbound_bytes = capped;
+            reserved_micro_usd = hold;
             let quote = SpendQuote {
                 idempotency_key: quote_id,
                 app_id: Some(admitted.id),
@@ -1063,7 +1116,7 @@ async fn process_completion_request(
                 network,
                 expected_chain_id: network.chain_id(),
                 asset: asset.to_string(),
-                max_micro_usd: reserved_micro_usd,
+                max_micro_usd: hold,
                 leaves_this_device: if shield_policy.mask_entities {
                     "Alias-shielded prompt".to_string()
                 } else {
@@ -1149,21 +1202,9 @@ async fn process_completion_request(
         return err.into_http_response(anthropic);
     }
 
-    // 7. Upstream execution.
-    let upstream_result = state.upstream.complete(route, outbound_bytes).await;
-
-    let raw_completion = match upstream_result {
-        Ok(bytes) => {
-            if let Some(res_id) = reservation_id {
-                state
-                    .inner
-                    .lock()
-                    .unwrap()
-                    .spend_ledger
-                    .settle(res_id, reserved_micro_usd, None, None);
-            }
-            bytes
-        }
+    // 7. Upstream execution, once: nothing is retried on another provider after sending.
+    let raw_completion = match state.upstream.complete(route, outbound_bytes).await {
+        Ok(bytes) => bytes,
         Err(err) => {
             if let Some(res_id) = reservation_id {
                 let mut guard = state.inner.lock().unwrap();
@@ -1173,6 +1214,7 @@ async fn process_completion_request(
                     guard.spend_ledger.release(res_id, true);
                 }
             }
+            state.record_outcome(route, Some(err.code));
             state.record_activity(ActivityEntryDto {
                 id: Uuid::new_v4(),
                 timestamp: Utc::now(),
@@ -1193,64 +1235,113 @@ async fn process_completion_request(
             return err.into_http_response(anthropic);
         }
     };
-
-    // 8. Restore aliases ONLY in human-facing assistant text (NEVER tool_calls arguments).
-    let (final_openai, restored_count) = if shield_policy.mask_entities {
-        let snapshot_map = state
-            .inner
-            .lock()
-            .unwrap()
-            .redaction_maps
-            .get(&admitted.id)
-            .cloned();
-        if let Some(map) = snapshot_map {
-            PrivacyShield::restore_completion_json(&raw_completion, &map)
-        } else {
-            (raw_completion, 0)
-        }
-    } else {
-        (raw_completion, 0)
-    };
-
-    // 9. Translate back to Anthropic JSON/SSE when requested on `/v1/messages`.
-    let (content_type, response_body) = if anthropic {
-        match AnthropicBridge::translate_response(&final_openai, &requested_model, streaming) {
-            Ok(pair) => pair,
-            Err(err) => return err.into_http_response(true),
-        }
-    } else {
-        ("application/json", final_openai)
-    };
-
-    state.record_activity(ActivityEntryDto {
-        id: Uuid::new_v4(),
-        timestamp: Utc::now(),
-        app_id: Some(admitted.id),
-        app_name: admitted.name,
-        route,
-        model: Some(model_label),
-        endpoint: endpoint.to_string(),
-        stage: "answered".to_string(),
-        status_code: 200,
-        shielded_count: masked_count,
-        restored_count,
-        blocked_secret_kinds: Vec::new(),
-        error_code: None,
-        summary: format!(
-            "Answered via {} ({masked_count} masked, {restored_count} restored).",
-            route.provider_name()
-        ),
-        duration_ms: started.elapsed().as_millis() as u64,
+    // What the answer cost by the provider's own count (`actualMicroUSD`).
+    let settlement = reservation_id.map(|id| {
+        let charged = hold::charge(&raw_completion, pricing, reserved_micro_usd);
+        (id, charged)
     });
 
-    ok_response(content_type, response_body)
+    // 8. A Venice reply from another model is not shown (`Venice.swift:646`). Aliases come
+    //    back only in human-facing assistant text (never tool_calls arguments), and the
+    //    answer goes back as the app asked for it: JSON, server-sent events, or Anthropic's.
+    let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
+        Err(venice_other_model())
+    } else {
+        let snapshot_map = shield_policy
+            .mask_entities
+            .then(|| {
+                state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .redaction_maps
+                    .get(&admitted.id)
+                    .cloned()
+            })
+            .flatten();
+        let (final_openai, restored_count) = match snapshot_map {
+            Some(map) => PrivacyShield::restore_completion_json(&raw_completion, &map),
+            None => (raw_completion, 0),
+        };
+        let shaped = if anthropic {
+            AnthropicBridge::translate_response(&final_openai, &requested_model, streaming)
+        } else {
+            asked::answer(final_openai, streaming)
+        };
+        shaped.map(|(content_type, body)| (content_type, body, restored_count))
+    };
+
+    match answered {
+        Ok((content_type, response_body, restored_count)) => {
+            if let Some((res_id, charged)) = settlement {
+                state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .spend_ledger
+                    .settle(res_id, charged, None, None);
+            }
+            state.record_outcome(route, None);
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: Some(admitted.id),
+                app_name: admitted.name,
+                route,
+                model: Some(model_label),
+                endpoint: endpoint.to_string(),
+                stage: "answered".to_string(),
+                status_code: 200,
+                shielded_count: masked_count,
+                restored_count,
+                blocked_secret_kinds: Vec::new(),
+                error_code: None,
+                summary: format!(
+                    "Answered via {} ({masked_count} masked, {restored_count} restored).",
+                    route.provider_name()
+                ),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            ok_response(content_type, response_body)
+        }
+        // The provider answered, so it may have charged: the hold stays counted.
+        Err(err) => {
+            if let Some((res_id, _)) = settlement {
+                state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .spend_ledger
+                    .mark_ambiguous(res_id);
+            }
+            state.record_outcome(route, Some(err.code));
+            state.record_activity(ActivityEntryDto {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                app_id: Some(admitted.id),
+                app_name: admitted.name,
+                route,
+                model: Some(model_label),
+                endpoint: endpoint.to_string(),
+                stage: "error".to_string(),
+                status_code: err.status.as_u16(),
+                shielded_count: masked_count,
+                restored_count: 0,
+                blocked_secret_kinds: Vec::new(),
+                error_code: Some(err.code.to_string()),
+                summary: err.message.clone(),
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+            err.into_http_response(anthropic)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use cloak_core::SecurityProfile;
+    use cloak_core::{SecurityProfile, SpendReceiptStatus};
 
     use super::*;
 
@@ -1519,6 +1610,7 @@ mod tests {
         let mut cfg = CloakConfig::default();
         cfg.set_security_profile(SecurityProfile::PrivateCloud);
         cfg.default_route = DoorRoute::Near;
+        cfg.smart_auto_failover = true;
 
         let mock = Arc::new(MockUpstream::new());
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
@@ -1688,6 +1780,150 @@ mod tests {
         let (status, _) = ask_door(&server, &key, "cloak-local").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Local));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn failover_reaches_only_providers_the_profile_allows() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Near;
+
+        let mock = Arc::new(MockUpstream::listing(&["cloak-local"], &[DoorRoute::Near]));
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let (status, body) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("near_unavailable"));
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+
+        state.update_config(|c| c.smart_auto_failover = true);
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Tempo));
+
+        state.update_config(|c| c.set_security_profile(SecurityProfile::AnonCloud));
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Zkapi));
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn venice_answer_from_another_model_is_refused_and_its_hold_kept() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+
+        // The stand-in always answers as "cloak-local".
+        let mock = Arc::new(MockUpstream::listing(&["cloak-local", "other"], &[]));
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+
+        let (status, body) = ask_door(&server, &key, "other").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(body.contains("venice_other_model"));
+        assert!(!body.contains("Echo"));
+        let held = state.spend_snapshot();
+        let kept = held
+            .recent_receipts
+            .iter()
+            .find(|r| r.status == SpendReceiptStatus::Ambiguous)
+            .unwrap();
+        assert_eq!(held.spent_today_micro_usd, kept.authorized_max_micro_usd);
+        assert_eq!(held.reserved_micro_usd, 0);
+
+        let (status, _) = ask_door(&server, &key, "cloak-local").await;
+        assert_eq!(status, StatusCode::OK);
+        let after = state.spend_snapshot();
+        // 10 input tokens at $5 and 5 output tokens at $15 per million.
+        assert_eq!(after.spent_today_micro_usd, held.spent_today_micro_usd + 125);
+        assert_eq!(after.reserved_micro_usd, 0);
+
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_streamed_request_is_sent_whole_and_answered_as_one_event() {
+        let cfg = CloakConfig {
+            private_words: "Mira Vale".to_string(),
+            default_route: DoorRoute::Local,
+            ..Default::default()
+        };
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let post = |path: &str, body: Value| {
+            client
+                .post(format!("{}{path}", server.base_url()))
+                .header("Authorization", format!("Bearer {key}"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&body).unwrap())
+                .send()
+        };
+        let sent = || -> Value {
+            serde_json::from_slice(&mock.last_body.lock().unwrap().clone().unwrap()).unwrap()
+        };
+
+        let resp = post(
+            "/v1/chat/completions",
+            json!({
+                "model": "cloak-local",
+                "stream": true,
+                "stream_options": {"include_usage": true},
+                "messages": [{"role": "user", "content": "Ping Mira Vale"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(sent()["stream"], false);
+        assert!(sent().get("stream_options").is_none());
+        assert!(!sent().to_string().contains("Mira Vale"));
+        let events = resp.text().await.unwrap();
+        let chunk = events
+            .strip_prefix("data: ")
+            .and_then(|rest| rest.strip_suffix("\n\ndata: [DONE]\n\n"))
+            .unwrap();
+        let chunk: Value = serde_json::from_str(chunk).unwrap();
+        assert_eq!(chunk["object"], "chat.completion.chunk");
+        let delta = &chunk["choices"][0]["delta"];
+        assert!(delta["content"].as_str().unwrap().contains("Mira Vale"));
+        assert_eq!(delta["tool_calls"][0]["index"], 0);
+
+        let resp = post(
+            "/v1/messages",
+            json!({
+                "model": "claude-sonnet-4-6",
+                "max_tokens": 64,
+                "stream": true,
+                "messages": [{"role": "user", "content": "Ping Mira Vale"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(sent()["stream"], false);
+        assert!(resp.text().await.unwrap().contains("Mira Vale"));
+
+        let calls = mock.calls.load(Ordering::SeqCst);
+        let resp = post(
+            "/v1/chat/completions",
+            json!({"messages": [{"role": "user", "content": "hello"}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 400);
+        assert_eq!(mock.calls.load(Ordering::SeqCst), calls);
 
         server.shutdown().await;
     }

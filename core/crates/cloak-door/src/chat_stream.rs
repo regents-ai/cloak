@@ -2,7 +2,8 @@
 //! events arrive: Venice's, and every OpenAI-compatible server's on this PC.
 //! It reads as the Mac's `Venice.read` does: the text of each chunk's
 //! `delta.content`, up to `[DONE]`, which must follow a finish reason of
-//! `stop` or `length`, and keeps the last `usage` a chunk reports.
+//! `stop` or `length`, and keeps the last `usage` a chunk reports. A reply
+//! read for one model stops at a chunk that names another (`Venice.swift:646`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,15 +45,22 @@ pub enum ChatStreamError {
     Failed(String),
     #[error("the reply broke off before it finished")]
     Unfinished,
+    #[error("the reply came from a different model")]
+    OtherModel,
 }
 
 /// Reads `response`'s body to `[DONE]`, handing each piece of reply text to
-/// `on_text` as it arrives, and returns the whole reply.
+/// `on_text` as it arrives, and returns the whole reply. With `model`, a
+/// chunk may name only that model.
 pub(crate) async fn read_chat_stream(
     mut response: reqwest::Response,
+    model: Option<&str>,
     mut on_text: impl FnMut(&str),
 ) -> Result<StreamedReply, ChatStreamError> {
-    let mut stream = ChatStream::default();
+    let mut stream = ChatStream {
+        model: model.map(str::to_string),
+        ..ChatStream::default()
+    };
     while let Some(bytes) = response
         .chunk()
         .await
@@ -80,6 +88,8 @@ pub(crate) async fn read_chat_stream(
 /// joined by line feeds; comments and other fields are left out.
 #[derive(Debug, Default)]
 struct ChatStream {
+    /// The model asked for, when a chunk may name no other.
+    model: Option<String>,
     line: Vec<u8>,
     data: Vec<String>,
     text: String,
@@ -142,6 +152,14 @@ impl ChatStream {
                 .unwrap_or("the provider sent an error");
             return Err(ChatStreamError::Failed(said.to_string()));
         }
+        if let Some(asked) = &self.model {
+            match chunk.get("model") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(named)) if named == asked => {}
+                Some(Value::String(_)) => return Err(ChatStreamError::OtherModel),
+                Some(_) => return Err(ChatStreamError::Unreadable),
+            }
+        }
         let mut piece = String::new();
         for choice in chunk
             .get("choices")
@@ -185,7 +203,7 @@ mod tests {
     #[tokio::test]
     async fn a_streamed_reply_reads_to_done() {
         let mut shown = String::new();
-        let text = read_chat_stream(response(REPLY), |piece| shown.push_str(piece))
+        let text = read_chat_stream(response(REPLY), None, |piece| shown.push_str(piece))
             .await
             .map(|reply| reply.text);
         assert_eq!(text, Ok("Grüß dich".to_string()));
@@ -219,18 +237,25 @@ mod tests {
         let failed = "data: {\"error\":{\"message\":\"rate limited\"}}\n\n";
         let garbled = "data: {\"choices\":\n\n";
         assert_eq!(
-            read_chat_stream(response(cut), |_| {}).await,
+            read_chat_stream(response(cut), None, |_| {}).await,
             Err(ChatStreamError::Unfinished)
         );
         for body in [filtered, unfinished, failed] {
             assert!(matches!(
-                read_chat_stream(response(body), |_| {}).await,
+                read_chat_stream(response(body), None, |_| {}).await,
                 Err(ChatStreamError::Failed(_))
             ));
         }
         assert_eq!(
-            read_chat_stream(response(garbled), |_| {}).await,
+            read_chat_stream(response(garbled), None, |_| {}).await,
             Err(ChatStreamError::Unreadable)
+        );
+        let named = "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let same = read_chat_stream(response(named), Some("m"), |_| {}).await;
+        assert!(same.is_ok());
+        assert_eq!(
+            read_chat_stream(response(named), Some("M"), |_| {}).await,
+            Err(ChatStreamError::OtherModel)
         );
     }
 }

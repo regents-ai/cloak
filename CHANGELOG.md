@@ -55,6 +55,11 @@ All notable changes to Cloak are documented in this file.
 - In a Windows Local AI chat, press **Try a cloud model…** on an answer to ask a cloud provider your security profile allows. Edit the question, include the local answer if you want, and a new chat linked to the local one opens with the request ready to review. Nothing is sent until you press **Send**. Local files, notes and earlier messages stay on the PC, and the new chat says so at the top with a way back to the local chat.
 - The Windows tray menu now matches the Mac's: **Open Chat**, **Connected Apps**, **Funds**, **Models & Settings…**, **Start Tor** or **Stop Tor**, **Take a Tour…**, **Check for Updates…** and **Quit**, with the version at the bottom. Closing the Cloak window keeps Cloak running in the tray, and opening Cloak again brings its window back instead of starting a second copy.
 - Windows no longer marks Inkling 2 Mini and Inkling 2 Mini Cyber as using tools (**Tools** in Chat, **Coding tools** in Local Models), matching the Mac, where only Qwen 3.5 4B and Qwen 3.8 27B are.
+- A Windows connected app's request without a model or without messages is turned away before anything leaves the PC, with the same message the Mac gives. Cloak no longer picks a model for it.
+- A Windows connected app that asks for a streamed answer gets the whole answer in one piece, in the streaming format, with masked names put back, as on the Mac. Streamed requests through the Anthropic connection to Local AI and Venice, which used to fail, now work.
+- Windows sizes a paid connected-app request's spending hold from the request and the model's price, and shortens an answer with no set length so it fits your limits, as the Mac does. Each answer is charged what the provider counted.
+- With **Smart Private Cloud failover** on in Windows, a connected app moves to another cloud provider your security profile allows when its own can't be reached, and tries one that just failed last. A request that was sent is never sent again elsewhere.
+- Windows turns away a Direct Venice reply that comes from a different model than the one picked, in Chat and for connected apps.
 
 - Paste a website address on Mac or Windows to preview and save readable pages offline. For interactive sites, open a fresh browser, reveal what you need, then capture and save its visible text.
 
