@@ -5,6 +5,7 @@ import type { RagFolderDto, VoiceNoteDto, VoiceNoteSource } from "../types/cloak
 import { StatusPill } from "../components/Controls";
 import { decodeAudioFileToWav, recordVoice } from "../lib/voiceCapture";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { startAnswerModel } from "../lib/answerModel";
 import WindowsMediaSearch from "./WindowsMediaSearch";
 
 const languages = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
@@ -59,8 +60,6 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
   const [error, setError] = useState("");
   const stop = useRef<((keep: boolean) => void) | null>(null);
   const alive = useRef(true);
-  // One start serves every Summarize pressed while the model is still starting.
-  const modelStart = useRef<Promise<unknown> | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   const fail = (e: unknown) => {
@@ -188,26 +187,11 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     }
   }
 
-  /** The Mac's `summarizeNote`: when the built-in model isn't running, the chosen answer
-   *  model starts first, or else the first downloaded one, as Start in Local Models does.
-   *  A server the person chose answers as it is and is never replaced. */
   async function summarize(id: string) {
     begin();
     setSummarizing((previous) => new Set(previous).add(id));
     try {
-      const [managed, catalog, state] = await Promise.all([
-        cloakIpc.getManagedLlamaStatus(),
-        cloakIpc.listGgufCatalog(),
-        cloakIpc.getAppState(),
-      ]);
-      const installed = catalog.models.filter((m) => m.installed);
-      const model = installed.find((m) => m.name === state.defaultModel) ?? installed[0];
-      if (state.localServerUrl === null && !managed.running && model) {
-        modelStart.current ??= cloakIpc.startManagedLlama(model.id).finally(() => {
-          modelStart.current = null;
-        });
-        await modelStart.current;
-      }
+      await startAnswerModel();
       const note = await cloakIpc.summarizeVoiceNote(id);
       if (!alive.current) return;
       setNotes((previous) => previous.map((n) => (n.id === note.id ? note : n)));

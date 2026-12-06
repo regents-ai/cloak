@@ -494,18 +494,6 @@ impl CloakRuntime {
         port_override: Option<u16>,
     ) -> Result<u16, std::io::Error> {
         let target_port = port_override.unwrap_or_else(|| self.door_state.config().door_port);
-
-        // Auto-attach a running local loopback AI server (Ollama / LM Studio / llama-server)
-        // if no explicit local_server_url is configured yet.
-        if self.door_state.config().local_server_url.is_none() {
-            let discovered = discover_loopback_servers(Duration::from_millis(500)).await;
-            if let Some(first) = discovered.first() {
-                let _ = self
-                    .local_upstream
-                    .set_local_server_url(Some(first.base_url.clone()));
-            }
-        }
-
         let server = DoorServer::bind(self.door_state.clone(), target_port).await?;
         Ok(self.install_door(server).await)
     }

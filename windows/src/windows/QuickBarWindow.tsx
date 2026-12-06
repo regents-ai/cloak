@@ -29,6 +29,7 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { startAnswerModel } from "../lib/answerModel";
 import { useDictation } from "../lib/voiceCapture";
 import { mergeDictation } from "../lib/voiceText";
 import { NEAR_DEFAULT_MODEL } from "../lib/models";
@@ -314,6 +315,10 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
     setError(null);
     setNotice(null);
     try {
+      if (route === "local") {
+        await startAnswerModel();
+        if (!current()) return;
+      }
       const response = await cloakIpc.sendChatTurn(
         {
           turnId: id,

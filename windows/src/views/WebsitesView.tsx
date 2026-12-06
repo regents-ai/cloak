@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import { AnswerText } from "../components/AnswerText";
 import { SegmentedControl } from "../components/Controls";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import { startAnswerModel } from "../lib/answerModel";
 
 type Mode = "page" | "site" | "browse";
 type Page = { url: string; title: string; text: string };
@@ -92,6 +93,7 @@ function PageQuestion({ model, page }: { model: string; page: Page }) {
     if (!prompt.trim() || busy) return;
     setBusy(true); setError(""); setAnswer(""); setFailed(false);
     try {
+      await startAnswerModel();
       const reply = await cloakIpc.sendChatTurn({
         turnId: crypto.randomUUID(), route: "local", model, useRag: false, history: [], attachments: [],
         prompt: `Answer the question using this saved page as reference material.\n\nQuestion: ${prompt.trim()}\n\nSaved page: ${page.title}\n${page.text}`,
