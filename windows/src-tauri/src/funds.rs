@@ -122,7 +122,7 @@ fn ensure_cloud_wallet(cfg: &CloakConfig) -> Result<(), AppError> {
 
 /// What the Mac asks of the Venice and Boundless wallets (`VeniceMode.running`,
 /// `Wallet.canConnect`): a cloud wallet, and Tor running when Tor routing is on.
-fn ensure_token_wallet(cfg: &CloakConfig, tor_running: bool) -> Result<(), AppError> {
+pub(crate) fn ensure_token_wallet(cfg: &CloakConfig, tor_running: bool) -> Result<(), AppError> {
     ensure_cloud_wallet(cfg)?;
     if cfg.firewall_snapshot.token_tor && !tor_running {
         return Err(AppError::Runtime(

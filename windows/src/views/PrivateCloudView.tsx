@@ -42,6 +42,7 @@ import {
   type VaultWalletKind,
   type VeniceConnectionCheckDto,
   type VeniceCreditBalanceDto,
+  type VenicePays,
 } from "../types/cloak";
 import type { Chat } from "../lib/chatHistory";
 import { cloakIpc, openVaultDialog, saveVaultDialog } from "../lib/ipc";
@@ -50,6 +51,7 @@ import {
   CopySnippet,
   Disclosure,
   Modal,
+  SegmentedControl,
   StatusPill,
   Switch,
 } from "../components/Controls";
@@ -341,6 +343,15 @@ export function PrivateCloudView({
   };
 
   // Venice actions
+  const handleSetVenicePays = async (pays: VenicePays) => {
+    try {
+      onStateUpdated(await cloakIpc.setVenicePays(pays));
+      onAnnounce(pays === "wallet" ? "New Venice chats pay from the wallet" : "New Venice chats use your key");
+    } catch (err) {
+      onAnnounce(String(err));
+    }
+  };
+
   const handleSaveVeniceKey = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = veniceKeyDraft.trim();
@@ -988,7 +999,7 @@ export function PrivateCloudView({
          ================================================================ */}
       <ProviderCard
         title="Venice"
-        rail="Venice API key · zero-retention"
+        rail={state.venicePays === "key" ? "Venice API key · zero-retention" : "Base USDC · zero-retention"}
         summary="Venice says it does not keep your prompts."
         status={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1045,6 +1056,22 @@ export function PrivateCloudView({
           </div>
         }
       >
+        {/* How new Venice chats are paid; each chat keeps the choice it began with (`WalletView.swift:733`). */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[12.5px] font-medium">Pay with</p>
+          <div className="w-[320px] max-w-full">
+            <SegmentedControl<VenicePays>
+              ariaLabel="Pay with"
+              value={state.venicePays}
+              onChange={(pays) => void handleSetVenicePays(pays)}
+              options={[
+                { value: "wallet", label: "Base USDC Wallet" },
+                { value: "key", label: "Venice API Key" },
+              ]}
+            />
+          </div>
+        </div>
+
         <form onSubmit={(e) => void handleSaveVeniceKey(e)} className="space-y-2">
           <label htmlFor="venice-api-key-input" className="text-[12.5px] font-medium block">
             Venice API key

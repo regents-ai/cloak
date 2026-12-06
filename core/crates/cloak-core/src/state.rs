@@ -322,6 +322,10 @@ pub struct CloakConfig {
     /// for connected apps (the Mac's `veniceAllTiers`).
     #[serde(default)]
     pub venice_all_tiers: bool,
+    /// How a new Venice chat is paid; each chat keeps the choice it began with (the
+    /// Mac's `venicePays`).
+    #[serde(default)]
+    pub venice_pays: VenicePays,
     /// How long a passed NEAR hardware check is used again (the Mac's `proofFreshness`).
     #[serde(default)]
     pub proof_freshness: ProofFreshness,
@@ -399,6 +403,17 @@ impl ProofFreshness {
     }
 }
 
+/// What pays for a Venice chat: the Venice wallet's USDC on Base, signed in per request,
+/// or a saved Venice API key (the Mac's `VeniceChat.Pays`, `CloakChat/Venice.swift:125`).
+/// The wallet when none was picked, as on the Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VenicePays {
+    #[default]
+    Wallet,
+    Key,
+}
+
 /// A Smart Private Cloud preset, which picks a cloud provider by its own order (the Mac's
 /// `SmartPrivatePreset`, `CloakChat/SmartPrivateRouter.swift:7`). Coding when none was
 /// picked, as the Mac's door reads it.
@@ -467,6 +482,7 @@ impl Default for CloakConfig {
             response_effort: ResponseEffort::Medium,
             door_model: String::new(),
             venice_all_tiers: false,
+            venice_pays: VenicePays::Wallet,
             proof_freshness: ProofFreshness::TenMinutes,
             free_memory: FreeMemory::FifteenMinutes,
             quick_bar_shortcut: default_quick_bar_shortcut(),

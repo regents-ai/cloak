@@ -303,7 +303,7 @@ const VENICE_API: &str = "https://api.venice.ai/api/v1/";
 /// Base's USDC: the one asset a top-up is paid in (`VeniceWallet.usdc`).
 const BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 /// The most of a Venice answer read whole (`Venice.whole`).
-const VENICE_WHOLE_LIMIT: usize = 1 << 20;
+pub(crate) const VENICE_WHOLE_LIMIT: usize = 1 << 20;
 
 /// What the wallet has to spend at Venice (`VeniceAccount` for a wallet).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -336,7 +336,7 @@ pub struct VeniceTopUp {
 }
 
 /// Why a wallet request to Venice stopped (`VeniceStop.Kind`, the kinds a
-/// wallet's balance, terms and top-up can end in).
+/// wallet's chat, balance, terms and top-up can end in).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VeniceStopKind {
     SignIn,
@@ -352,6 +352,7 @@ pub enum VeniceStopKind {
     TorExitBlocked,
     TooLong,
     Busy,
+    OtherModel,
     Unreachable,
     Failed,
 }
@@ -373,6 +374,7 @@ impl VeniceStopKind {
             Self::TorExitBlocked => "Tor exit blocked",
             Self::TooLong => "Too long",
             Self::Busy => "Busy",
+            Self::OtherModel => "Other model",
             Self::Unreachable => "Tor connection failed",
             Self::Failed => "No answer over Tor",
         }
@@ -402,6 +404,9 @@ impl VeniceStopKind {
             }
             Self::TooLong => "This chat is too long for its model. Start a new chat.",
             Self::Busy => "This model is busy or offline at Venice. Send again in a minute.",
+            Self::OtherModel => {
+                "Venice answered from a different model, so the answer is not shown."
+            }
             Self::Unreachable => {
                 "Tor couldn't reach Venice (slow or dropped Tor circuit). Send again for a fresh circuit."
             }
@@ -423,7 +428,7 @@ pub struct VeniceStop {
 }
 
 impl VeniceStop {
-    fn new(kind: VeniceStopKind, sent: bool, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: VeniceStopKind, sent: bool, detail: impl Into<String>) -> Self {
         Self {
             kind,
             sent,
@@ -435,7 +440,7 @@ impl VeniceStop {
     /// Venice's documented `code` and whether the body is its challenge for
     /// credentials (`VeniceStop.answered`). `wallet` is false for a top-up's
     /// terms and payment, which carry no sign-in.
-    fn answered(status: u16, body: &[u8], wallet: bool) -> Self {
+    pub(crate) fn answered(status: u16, body: &[u8], wallet: bool) -> Self {
         let (code, challenge) = venice_failure(body);
         let refused_auth = if wallet {
             VeniceStopKind::SignIn
@@ -1740,8 +1745,14 @@ impl SenderSidecarClient {
     }
 
     /// A sign-in for one request to `url`, signed now and good for five
-    /// minutes; Venice takes each nonce once (`VeniceWallet.signIn`).
-    async fn venice_sign_in(&self, key: &str, address: &str, url: &str) -> Result<String, VeniceStop> {
+    /// minutes; Venice takes each nonce once (`VeniceWallet.signIn`). The
+    /// header goes on that request alone and is never logged.
+    pub async fn venice_sign_in(
+        &self,
+        key: &str,
+        address: &str,
+        url: &str,
+    ) -> Result<String, VeniceStop> {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
         let nonce = hex::encode(nonce);
@@ -2390,6 +2401,62 @@ mod tests {
             raw,
             r#"{"domain":"api.venice.ai","address":"0xA","statement":"Sign in to Venice AI","uri":"https://u","version":"1","nonce":"n","issuedAt":"i","expirationTime":"e","chainId":"eip155:8453","type":"eip191","signature":"0xs"}"#
         );
+    }
+
+    #[tokio::test]
+    async fn venice_sign_in_is_for_one_address_for_five_minutes_with_a_fresh_16_byte_nonce() {
+        let signed = Arc::new(StdMutex::new(Vec::<Value>::new()));
+        let seen = Arc::clone(&signed);
+        let refuse = Arc::new(StdMutex::new(false));
+        let refusing = Arc::clone(&refuse);
+        let addr = spawn_mock_sender_server(move |req, _| {
+            seen.lock().unwrap().push(req.clone());
+            if *refusing.lock().unwrap() {
+                json!({"stop": {"code": "failed", "detail": "no"}})
+            } else {
+                json!({"ok": {"signature": "0xsig"}})
+            }
+        });
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let key = "0x1111111111111111111111111111111111111111111111111111111111111111";
+        let wallet = "0x1111111111111111111111111111111111111111";
+        let url = "https://api.venice.ai/api/v1/chat/completions";
+
+        let read = |header: String| -> Value {
+            serde_json::from_slice(&BASE64.decode(header).unwrap()).unwrap()
+        };
+        let first = read(client.venice_sign_in(key, wallet, url).await.unwrap());
+        let second = read(client.venice_sign_in(key, wallet, url).await.unwrap());
+        for fields in [&first, &second] {
+            let nonce = fields["nonce"].as_str().unwrap();
+            assert_eq!(hex::decode(nonce).unwrap().len(), 16);
+            let time = |field: &str| {
+                chrono::DateTime::parse_from_rfc3339(fields[field].as_str().unwrap()).unwrap()
+            };
+            assert_eq!(time("expirationTime") - time("issuedAt"), ChronoDuration::seconds(300));
+            assert_eq!(fields["uri"], url);
+            assert_eq!(fields["address"], wallet);
+            assert_eq!(fields["signature"], "0xsig");
+        }
+        assert_ne!(first["nonce"], second["nonce"]);
+
+        // The helper signed Venice's sign-in message for exactly these fields, and nothing else.
+        let requests = signed.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0]["op"], "venice_sign");
+        let message = venice_sign_in_message(
+            wallet,
+            url,
+            first["nonce"].as_str().unwrap(),
+            first["issuedAt"].as_str().unwrap(),
+            first["expirationTime"].as_str().unwrap(),
+        );
+        assert_eq!(requests[0]["message"], message);
+
+        // A sign-in the helper does not sign stops the request before it goes.
+        *refuse.lock().unwrap() = true;
+        let stop = client.venice_sign_in(key, wallet, url).await.unwrap_err();
+        assert_eq!((stop.kind, stop.sent), (VeniceStopKind::Signing, false));
     }
 
     #[test]

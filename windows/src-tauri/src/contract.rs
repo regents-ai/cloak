@@ -9,6 +9,7 @@
 use cloak_core::control::Reason;
 pub use cloak_core::{
     BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort, SmartPrivatePreset,
+    VenicePays,
 };
 use cloak_core::{
     AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
@@ -223,12 +224,19 @@ impl DoorRoute {
         }
     }
 
-    /// How a turn on this route is paid for, and in what detail.
-    pub fn spending(self) -> (&'static str, &'static str) {
+    /// How a turn on this route is paid for, and in what detail; a Venice turn as
+    /// `venice` says (`Chat.swift:1768`).
+    pub fn spending(self, venice: VenicePays) -> (&'static str, &'static str) {
         match self {
             Self::Local => ("None", "Answered on this PC."),
             Self::Near => ("NEAR API key", "Billed to your configured NEAR AI account."),
-            Self::Venice => ("Venice API key", "Billed to your configured Venice key."),
+            Self::Venice => match venice {
+                VenicePays::Key => ("Venice API key", "Billed to your configured Venice key."),
+                VenicePays::Wallet => (
+                    "Base USDC wallet (Venice)",
+                    "Paid per request from your local Base USDC balance.",
+                ),
+            },
             Self::Tempo => (
                 "Tempo USDC.e wallet (Boundless)",
                 "Paid per request from your local Tempo deposit.",
@@ -611,6 +619,8 @@ pub struct AppStateSnapshot {
     pub welcomed: bool,
     /// Venice's Anonymous models are listed beside its Private and TEE ones.
     pub venice_all_tiers: bool,
+    /// How a new Venice chat is paid.
+    pub venice_pays: VenicePays,
     /// How long a passed NEAR hardware check is used again.
     pub proof_freshness: ProofFreshness,
     /// How long the built-in model may go unused before it leaves memory.
@@ -976,6 +986,10 @@ pub struct ChatTurnRequest {
     /// request; a cloud request that no longer matches it is not sent.
     #[serde(default)]
     pub reviewed: Option<String>,
+    /// How this chat's Venice turns are paid, kept from its first Venice turn;
+    /// none takes the setting (`conversation?.venice?.pays ?? settings.venicePays`).
+    #[serde(default)]
+    pub pays: Option<VenicePays>,
 }
 
 /// One earlier message of a reviewed request, as the provider receives it.

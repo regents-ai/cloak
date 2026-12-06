@@ -8,11 +8,15 @@ import type {
   RagCitationDto,
   SentRequest,
   TokenCounts,
+  VenicePays,
 } from "../types/cloak";
 import { cloakIpc } from "./ipc";
 
 /** What a failed turn needs to ask the same question again. */
-export type ChatResend = Pick<ChatTurnRequest, "route" | "model" | "prompt" | "allowScrubAndSend" | "attachments">;
+export type ChatResend = Pick<
+  ChatTurnRequest,
+  "route" | "model" | "prompt" | "allowScrubAndSend" | "attachments" | "pays"
+>;
 
 /** A file or image attached to a sent message, as saved: metadata only, never its text or pixels. */
 export interface SentAttachment {
@@ -67,6 +71,8 @@ export interface ChatMessage {
   text: string;
   route: DoorRoute;
   model: string;
+  /** How a Venice message was paid; the chat keeps what its first Venice turn used. */
+  pays?: VenicePays;
   blocked?: boolean;
   secretKinds?: string[];
   entitiesMasked?: number;
