@@ -26,10 +26,11 @@ pub struct ToolSpec {
     pub binaries: &'static [&'static str],
     pub mac_app_bundles: &'static [&'static str],
     pub windows_app_rel_paths: &'static [&'static str],
+    pub linux_config_rel_paths: &'static [&'static str],
 }
 
 /// Read-only local detector for all 12 coding agent CLIs & apps supported by Regents Cloak.
-/// Matches `LocalToolDetector.swift` 1:1 plus Windows executable extensions and WSL2 helper.
+/// Matches `LocalToolDetector.swift` 1:1 plus Windows executable extensions, Linux desktop/Snap/Flatpak paths, and WSL2 helper.
 pub struct LocalToolDetector;
 
 impl LocalToolDetector {
@@ -40,6 +41,7 @@ impl LocalToolDetector {
             binaries: &["claude"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "opencode",
@@ -47,6 +49,7 @@ impl LocalToolDetector {
             binaries: &["opencode"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "goose",
@@ -54,6 +57,7 @@ impl LocalToolDetector {
             binaries: &["goose"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[".config/goose"],
         },
         ToolSpec {
             id: "grok-build",
@@ -64,6 +68,7 @@ impl LocalToolDetector {
                 r"AppData\Local\Programs\cursor\Cursor.exe",
                 r"AppData\Local\Programs\Grok Build\Grok Build.exe",
             ],
+            linux_config_rel_paths: &[".config/Cursor", ".config/Windsurf"],
         },
         ToolSpec {
             id: "codex",
@@ -71,6 +76,7 @@ impl LocalToolDetector {
             binaries: &["codex"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "prime-agent",
@@ -78,6 +84,7 @@ impl LocalToolDetector {
             binaries: &["prime-agent"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "fx",
@@ -85,6 +92,7 @@ impl LocalToolDetector {
             binaries: &["fx"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "hermes",
@@ -92,6 +100,7 @@ impl LocalToolDetector {
             binaries: &["hermes"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "aider",
@@ -99,6 +108,7 @@ impl LocalToolDetector {
             binaries: &["aider"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "cline",
@@ -106,6 +116,11 @@ impl LocalToolDetector {
             binaries: &["cline"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[
+                ".config/Code/User/globalStorage/saoudrizwan.claude-dev",
+                ".config/Cursor/User/globalStorage/saoudrizwan.claude-dev",
+                ".config/Windsurf/User/globalStorage/saoudrizwan.claude-dev",
+            ],
         },
         ToolSpec {
             id: "continue",
@@ -113,6 +128,7 @@ impl LocalToolDetector {
             binaries: &["cn", "continue"],
             mac_app_bundles: &[],
             windows_app_rel_paths: &[],
+            linux_config_rel_paths: &[],
         },
         ToolSpec {
             id: "zed",
@@ -120,8 +136,67 @@ impl LocalToolDetector {
             binaries: &["zed"],
             mac_app_bundles: &["/Applications/Zed.app"],
             windows_app_rel_paths: &[r"AppData\Local\Programs\Zed\Zed.exe"],
+            linux_config_rel_paths: &[".config/zed", ".config/Zed"],
         },
     ];
+
+    /// Known Linux desktop editor & agent configuration roots under `$HOME/.config`.
+    pub const LINUX_DESKTOP_CONFIG_ROOTS: &'static [(&'static str, &'static str)] = &[
+        ("vscode", ".config/Code"),
+        ("cursor", ".config/Cursor"),
+        ("windsurf", ".config/Windsurf"),
+        ("zed", ".config/Zed"),
+        ("zed", ".config/zed"),
+        ("goose", ".config/goose"),
+    ];
+
+    /// Discovers existing Linux desktop editor/agent config directories under `home`
+    /// (`~/.config/{Code,Cursor,Windsurf,Zed,zed,goose}`).
+    pub fn detect_linux_desktop_configs(home: &Path) -> Vec<(&'static str, PathBuf)> {
+        let mut found = Vec::new();
+        for &(id, rel) in Self::LINUX_DESKTOP_CONFIG_ROOTS {
+            let candidate = home.join(rel);
+            if candidate.is_dir() {
+                found.push((id, candidate));
+            }
+        }
+        found
+    }
+
+    /// Standard Linux CLI binary search paths (user bins, Cargo, npm-global, nvm, Snap, Flatpak).
+    pub fn linux_search_directories(home: &Path) -> Vec<PathBuf> {
+        let mut candidates = vec![
+            home.join(".local").join("bin"),
+            home.join(".cargo").join("bin"),
+            home.join(".npm-global").join("bin"),
+            home.join(".bun").join("bin"),
+        ];
+
+        let nvm_versions = home.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = fs::read_dir(&nvm_versions) {
+            let mut bins: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            bins.sort();
+            bins.reverse();
+            candidates.extend(bins);
+        }
+
+        candidates.extend([
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/snap/bin"),
+            home.join(".local")
+                .join("share")
+                .join("flatpak")
+                .join("exports")
+                .join("bin"),
+            PathBuf::from("/var/lib/flatpak/exports/bin"),
+        ]);
+        candidates
+    }
 
     pub fn spec_by_id(id: &str) -> Option<&'static ToolSpec> {
         Self::KNOWN_SPECS.iter().find(|s| s.id == id)
@@ -154,10 +229,19 @@ impl LocalToolDetector {
             }
             candidates.push(home.join("scoop").join("shims"));
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
             candidates.push(PathBuf::from("/opt/homebrew/bin"));
             candidates.push(PathBuf::from("/usr/local/bin"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            candidates.extend(Self::linux_search_directories(home));
+        }
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+        {
+            candidates.push(PathBuf::from("/usr/local/bin"));
+            candidates.push(PathBuf::from("/usr/bin"));
         }
 
         if let Some(path_var) = std::env::var_os("PATH") {
@@ -296,6 +380,15 @@ impl LocalToolDetector {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            {
+                for rel in spec.linux_config_rel_paths {
+                    let candidate = home.join(rel);
+                    if candidate.exists() {
+                        return Some(candidate.to_string_lossy().to_string());
+                    }
+                }
+            }
             let _ = home;
         }
         None
@@ -337,6 +430,7 @@ pub enum WiringMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetShell {
     Unix,
+    Fish,
     Windows,
 }
 
@@ -348,6 +442,26 @@ impl TargetShell {
         }
         #[cfg(not(windows))]
         {
+            Self::Unix
+        }
+    }
+
+    /// Detects the active user shell from environment (`SHELL` ending in `/fish` on Unix).
+    pub fn detect_for_env() -> Self {
+        #[cfg(windows)]
+        {
+            Self::Windows
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(shell) = std::env::var("SHELL")
+                && Path::new(&shell)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("fish"))
+            {
+                return Self::Fish;
+            }
             Self::Unix
         }
     }
@@ -449,13 +563,20 @@ impl AgentAutoWirer {
                     .is_some_and(|v| v == openai_base_url)
             }
             _ => {
-                for ext in ["env", "ps1", "cmd"] {
+                for ext in ["env", "fish", "ps1", "cmd"] {
                     let path = home.join(".cloak").join("agents").join(format!("{tool_id}.{ext}"));
                     if let Ok(text) = fs::read_to_string(path)
                         && (text.contains(openai_base_url) || text.contains(base_url))
                     {
                         return true;
                     }
+                }
+                let fish_conf = Self::fish_conf_path(home);
+                if let Ok(text) = fs::read_to_string(fish_conf)
+                    && text.contains(&fish_block_start(tool_id))
+                    && (text.contains(openai_base_url) || text.contains(base_url))
+                {
+                    return true;
                 }
                 false
             }
@@ -510,7 +631,7 @@ impl AgentAutoWirer {
                     .filter(|s| !s.is_empty())
             }
             _ => {
-                for ext in ["env", "ps1", "cmd"] {
+                for ext in ["env", "fish", "ps1", "cmd"] {
                     let path = home.join(".cloak").join("agents").join(format!("{tool_id}.{ext}"));
                     if let Ok(text) = fs::read_to_string(path)
                         && let Some(key) = extract_api_key_from_env_text(&text)
@@ -636,6 +757,10 @@ impl AgentAutoWirer {
                         "Run `source ~/.cloak/agents/codex.env && codex -c model_provider=cloak`."
                             .to_string()
                     }
+                    TargetShell::Fish => {
+                        "Open a new Fish shell (loads ~/.config/fish/conf.d/regents-cloak.fish) or run `source ~/.cloak/agents/codex.fish; and codex -c model_provider=cloak`."
+                            .to_string()
+                    }
                     TargetShell::Windows => {
                         "Run `. \"$HOME\\.cloak\\agents\\codex.ps1\"; codex -c model_provider=cloak` in PowerShell."
                             .to_string()
@@ -686,6 +811,7 @@ impl AgentAutoWirer {
                 merge_fx_settings(&target, openai_base_url, &backups.join("fx.json"))?;
                 let hint = match shell {
                     TargetShell::Unix => "source ~/.cloak/agents/fx.env && fx --provider cloak".to_string(),
+                    TargetShell::Fish => "source ~/.cloak/agents/fx.fish; and fx --provider cloak".to_string(),
                     TargetShell::Windows => ". \"$HOME\\.cloak\\agents\\fx.ps1\"; fx --provider cloak".to_string(),
                 };
                 Ok(WireOutcome {
@@ -807,7 +933,9 @@ impl AgentAutoWirer {
                 )?;
                 let is_gui = tool.path.ends_with(".app")
                     || tool.path.to_ascii_lowercase().ends_with("cursor.exe")
-                    || tool.path.to_ascii_lowercase().ends_with("grok build.exe");
+                    || tool.path.to_ascii_lowercase().ends_with("grok build.exe")
+                    || tool.path.contains(".config/Cursor")
+                    || tool.path.contains(".config/Windsurf");
                 let hint = if is_gui {
                     format!(
                         "In Grok Build Settings → Models → Override OpenAI Base URL, paste {openai_base_url} and your Cloak API key (or load {}).",
@@ -816,6 +944,7 @@ impl AgentAutoWirer {
                 } else {
                     match shell {
                         TargetShell::Unix => "source ~/.cloak/agents/grok-build.env && grok".to_string(),
+                        TargetShell::Fish => "source ~/.cloak/agents/grok-build.fish; and grok".to_string(),
                         TargetShell::Windows => ". \"$HOME\\.cloak\\agents\\grok-build.ps1\"; grok".to_string(),
                     }
                 };
@@ -899,13 +1028,72 @@ impl AgentAutoWirer {
         };
         Ok(changed)
     }
+
+    /// Path to Cloak's Fish shell autoload profile (`~/.config/fish/conf.d/regents-cloak.fish`).
+    pub fn fish_conf_path(home: &Path) -> PathBuf {
+        home.join(".config")
+            .join("fish")
+            .join("conf.d")
+            .join("regents-cloak.fish")
+    }
+
+    /// Idempotently writes a tool-scoped `set -gx` block into `~/.config/fish/conf.d/regents-cloak.fish`
+    /// with owner-only (`0o600`) permissions, preserving unrelated blocks and user lines.
+    pub fn wire_fish_conf(
+        tool_id: &str,
+        vars: &[(&str, &str)],
+        home: &Path,
+    ) -> Result<PathBuf, AgentError> {
+        let target = Self::fish_conf_path(home);
+        let existing = fs::read_to_string(&target).unwrap_or_default();
+        let cleaned = strip_tool_managed_block(&existing, tool_id);
+        let block = render_fish_managed_block(tool_id, vars);
+        let updated = if cleaned.trim().is_empty() {
+            format!(
+                "# Generated by Regents Cloak (127.0.0.1 local privacy gateway)\n{block}\n"
+            )
+        } else {
+            format!("{}\n\n{block}\n", cleaned.trim_end())
+        };
+        storage::write_owner_only_atomically(&target, updated.as_bytes())?;
+        Ok(target)
+    }
+
+    /// Idempotently removes `tool_id`'s managed block from `~/.config/fish/conf.d/regents-cloak.fish`,
+    /// removing the file cleanly if no custom lines or other tool blocks remain.
+    pub fn unwire_fish_conf(tool_id: &str, home: &Path) -> Result<bool, AgentError> {
+        let target = Self::fish_conf_path(home);
+        if !target.exists() {
+            return Ok(false);
+        }
+        let existing = fs::read_to_string(&target)?;
+        let start_marker = fish_block_start(tool_id);
+        if !existing.contains(&start_marker) {
+            return Ok(false);
+        }
+        let cleaned = strip_tool_managed_block(&existing, tool_id);
+        let has_remaining_content = cleaned.lines().any(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && trimmed != "# Generated by Regents Cloak (127.0.0.1 local privacy gateway)"
+        });
+        if !has_remaining_content {
+            let _ = fs::remove_file(&target);
+        } else {
+            let content = format!("{}\n", cleaned.trim_end());
+            storage::write_owner_only_atomically(&target, content.as_bytes())?;
+        }
+        Ok(true)
+    }
 }
 
 /// Goose's config file: `%APPDATA%\Block\goose\config\config.yaml` on
 /// Windows, `~/.config/goose/config.yaml` elsewhere.
 fn goose_config_path(home: &Path, shell: TargetShell) -> PathBuf {
     match shell {
-        TargetShell::Unix => home.join(".config").join("goose").join("config.yaml"),
+        TargetShell::Unix | TargetShell::Fish => {
+            home.join(".config").join("goose").join("config.yaml")
+        }
         TargetShell::Windows => home
             .join("AppData")
             .join("Roaming")
@@ -931,6 +1119,13 @@ fn env_outcome(
                 format!("source ~/.cloak/agents/{}.env && {cmd}", tool.id)
             }
         }
+        TargetShell::Fish => {
+            if cmd.is_empty() {
+                format!("source ~/.cloak/agents/{}.fish", tool.id)
+            } else {
+                format!("source ~/.cloak/agents/{}.fish; and {cmd}", tool.id)
+            }
+        }
         TargetShell::Windows => {
             if cmd.is_empty() {
                 format!(". \"$HOME\\.cloak\\agents\\{}.ps1\"", tool.id)
@@ -953,6 +1148,70 @@ fn env_outcome(
     }
 }
 
+fn escape_fish_double_quoted(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+}
+
+fn fish_block_start(tool_id: &str) -> String {
+    format!("# >>> cloak-managed:{tool_id} >>>")
+}
+
+fn fish_block_end(tool_id: &str) -> String {
+    format!("# <<< cloak-managed:{tool_id} <<<")
+}
+
+fn render_fish_managed_block(tool_id: &str, vars: &[(&str, &str)]) -> String {
+    let mut block = format!("{}\n", fish_block_start(tool_id));
+    for (k, v) in vars {
+        let escaped = escape_fish_double_quoted(v);
+        block.push_str(&format!("set -gx {k} \"{escaped}\"\n"));
+    }
+    block.push_str(&fish_block_end(tool_id));
+    block
+}
+
+fn strip_tool_managed_block(text: &str, tool_id: &str) -> String {
+    let start_marker = fish_block_start(tool_id);
+    let end_marker = fish_block_end(tool_id);
+    let Some(start) = text.find(&start_marker) else {
+        return text.to_string();
+    };
+    let Some(end_rel) = text[start..].find(&end_marker) else {
+        return text.to_string();
+    };
+    let mut end = start + end_rel + end_marker.len();
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    let before = text[..start].trim_end_matches('\n');
+    let after = text[end..].trim_start_matches('\n');
+    match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => after.to_string(),
+        (false, true) => before.to_string(),
+        (false, false) => format!("{before}\n\n{after}"),
+    }
+}
+
+fn write_fish_agent_file(
+    dir: &Path,
+    tool_id: &str,
+    vars: &[(&str, &str)],
+) -> Result<PathBuf, AgentError> {
+    let file = dir.join(format!("{tool_id}.fish"));
+    let mut content =
+        String::from("# Generated by Regents Cloak (127.0.0.1 local privacy gateway)\n");
+    for (k, v) in vars {
+        let escaped = escape_fish_double_quoted(v);
+        content.push_str(&format!("set -gx {k} \"{escaped}\"\n"));
+    }
+    storage::write_owner_only_atomically(&file, content.as_bytes())?;
+    Ok(file)
+}
+
 fn write_env_profiles(
     tool_id: &str,
     vars: &[(&str, &str)],
@@ -971,7 +1230,16 @@ fn write_env_profiles(
                 content.push_str(&format!("export {k}=\"{v}\"\n"));
             }
             storage::write_owner_only_atomically(&file, content.as_bytes())?;
+            if home.join(".config").join("fish").is_dir() {
+                let _ = write_fish_agent_file(&dir, tool_id, vars);
+                let _ = AgentAutoWirer::wire_fish_conf(tool_id, vars, home);
+            }
             Ok(file)
+        }
+        TargetShell::Fish => {
+            let fish_file = write_fish_agent_file(&dir, tool_id, vars)?;
+            let _ = AgentAutoWirer::wire_fish_conf(tool_id, vars, home)?;
+            Ok(fish_file)
         }
         TargetShell::Windows => {
             let ps1_file = dir.join(format!("{tool_id}.ps1"));
@@ -998,11 +1266,14 @@ fn write_env_profiles(
 fn remove_env_profiles(tool_id: &str, home: &Path) -> bool {
     let dir = home.join(".cloak").join("agents");
     let mut removed = false;
-    for ext in ["env", "ps1", "cmd"] {
+    for ext in ["env", "fish", "ps1", "cmd"] {
         let path = dir.join(format!("{tool_id}.{ext}"));
         if path.exists() && fs::remove_file(&path).is_ok() {
             removed = true;
         }
+    }
+    if AgentAutoWirer::unwire_fish_conf(tool_id, home).unwrap_or(false) {
+        removed = true;
     }
     removed
 }
@@ -1012,6 +1283,9 @@ fn extract_api_key_from_env_text(text: &str) -> Option<String> {
         "export CLOAK_CODEX_API_KEY=",
         "export CLOAK_FX_API_KEY=",
         "export OPENAI_API_KEY=",
+        "set -gx CLOAK_CODEX_API_KEY ",
+        "set -gx CLOAK_FX_API_KEY ",
+        "set -gx OPENAI_API_KEY ",
         "$env:CLOAK_CODEX_API_KEY =",
         "$env:CLOAK_FX_API_KEY =",
         "$env:OPENAI_API_KEY =",
@@ -1484,5 +1758,143 @@ mod tests {
         assert!(found[0].wsl);
         assert_eq!(found[1].id, "codex");
         assert!(found[1].wsl);
+    }
+
+    #[test]
+    fn linux_search_paths_and_desktop_config_discovery() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path();
+        fs::create_dir_all(home.join(".nvm/versions/node/v22.14.0/bin")).unwrap();
+        fs::create_dir_all(home.join(".config/Code")).unwrap();
+        fs::create_dir_all(home.join(".config/Cursor")).unwrap();
+        fs::create_dir_all(home.join(".config/Windsurf")).unwrap();
+        fs::create_dir_all(home.join(".config/Zed")).unwrap();
+        fs::create_dir_all(home.join(".config/goose")).unwrap();
+
+        let dirs = LocalToolDetector::linux_search_directories(home);
+        assert!(dirs.contains(&home.join(".cargo/bin")));
+        assert!(dirs.contains(&home.join(".npm-global/bin")));
+        assert!(dirs.contains(&home.join(".local/bin")));
+        assert!(dirs.contains(&home.join(".nvm/versions/node/v22.14.0/bin")));
+        assert!(dirs.contains(&PathBuf::from("/snap/bin")));
+        assert!(dirs.contains(&home.join(".local/share/flatpak/exports/bin")));
+        assert!(dirs.contains(&PathBuf::from("/var/lib/flatpak/exports/bin")));
+
+        let configs = LocalToolDetector::detect_linux_desktop_configs(home);
+        let ids: Vec<&str> = configs.iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&"vscode"));
+        assert!(ids.contains(&"cursor"));
+        assert!(ids.contains(&"windsurf"));
+        assert!(ids.contains(&"zed"));
+        assert!(ids.contains(&"goose"));
+    }
+
+    #[test]
+    fn fish_shell_profile_wire_and_unwire_is_idempotent_and_preserves_user_lines() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let home = home_dir.path();
+        let base_url = "http://127.0.0.1:8742";
+        let openai_url = "http://127.0.0.1:8742/v1";
+        let api_key = format!("cloak-{}", "b".repeat(64));
+
+        // Seed a custom user line in ~/.config/fish/conf.d/regents-cloak.fish.
+        let fish_conf = AgentAutoWirer::fish_conf_path(home);
+        storage::write_owner_only_atomically(&fish_conf, b"set -gx CUSTOM_USER_FLAG 1\n").unwrap();
+
+        let aider = DetectedCodingTool {
+            id: "aider".to_string(),
+            name: "Aider".to_string(),
+            path: "/home/dev/.local/bin/aider".to_string(),
+            wired: false,
+            wsl: false,
+        };
+        let hermes = DetectedCodingTool {
+            id: "hermes".to_string(),
+            name: "Hermes".to_string(),
+            path: "/home/dev/.cargo/bin/hermes".to_string(),
+            wired: false,
+            wsl: false,
+        };
+
+        // Wire aider twice to confirm strict idempotency.
+        let out1 = AgentAutoWirer::wire_with_shell(
+            &aider,
+            base_url,
+            openai_url,
+            &api_key,
+            home,
+            None,
+            TargetShell::Fish,
+        )
+        .unwrap();
+        assert!(out1.launch_hint.as_deref().unwrap().contains("aider.fish"));
+        let after_first = fs::read_to_string(&fish_conf).unwrap();
+
+        AgentAutoWirer::wire_with_shell(
+            &aider,
+            base_url,
+            openai_url,
+            &api_key,
+            home,
+            None,
+            TargetShell::Fish,
+        )
+        .unwrap();
+        let after_second = fs::read_to_string(&fish_conf).unwrap();
+        assert_eq!(after_first, after_second);
+        assert_eq!(after_second.matches("# >>> cloak-managed:aider >>>").count(), 1);
+        assert!(after_second.contains("set -gx CUSTOM_USER_FLAG 1"));
+        assert!(AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
+        assert_eq!(
+            AgentAutoWirer::wired_api_key("aider", home).as_deref(),
+            Some(api_key.as_str())
+        );
+
+        // Coexist with a second tool (hermes).
+        AgentAutoWirer::wire_with_shell(
+            &hermes,
+            base_url,
+            openai_url,
+            &api_key,
+            home,
+            None,
+            TargetShell::Fish,
+        )
+        .unwrap();
+        let with_both = fs::read_to_string(&fish_conf).unwrap();
+        assert!(with_both.contains("# >>> cloak-managed:aider >>>"));
+        assert!(with_both.contains("# >>> cloak-managed:hermes >>>"));
+
+        // Unwire aider -> hermes and custom user line remain intact.
+        assert!(AgentAutoWirer::unwire("aider", home, None).unwrap());
+        assert!(!AgentAutoWirer::is_wired("aider", base_url, openai_url, home));
+        assert!(AgentAutoWirer::is_wired("hermes", base_url, openai_url, home));
+        let after_aider_unwire = fs::read_to_string(&fish_conf).unwrap();
+        assert!(!after_aider_unwire.contains("cloak-managed:aider"));
+        assert!(after_aider_unwire.contains("# >>> cloak-managed:hermes >>>"));
+        assert!(after_aider_unwire.contains("set -gx CUSTOM_USER_FLAG 1"));
+
+        // Unwire hermes -> custom user line preserved; second unwire is idempotent no-op.
+        assert!(AgentAutoWirer::unwire("hermes", home, None).unwrap());
+        assert!(!AgentAutoWirer::unwire("hermes", home, None).unwrap());
+        let final_content = fs::read_to_string(&fish_conf).unwrap();
+        assert_eq!(final_content.trim(), "set -gx CUSTOM_USER_FLAG 1");
+
+        // Fresh home without custom lines removes regents-cloak.fish completely on unwire.
+        let clean_home = tempfile::tempdir().unwrap();
+        AgentAutoWirer::wire_with_shell(
+            &aider,
+            base_url,
+            openai_url,
+            &api_key,
+            clean_home.path(),
+            None,
+            TargetShell::Fish,
+        )
+        .unwrap();
+        let clean_fish = AgentAutoWirer::fish_conf_path(clean_home.path());
+        assert!(clean_fish.exists());
+        assert!(AgentAutoWirer::unwire("aider", clean_home.path(), None).unwrap());
+        assert!(!clean_fish.exists());
     }
 }

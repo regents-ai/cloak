@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 #[cfg(unix)]
-use cloak_core::make_owner_only_dir;
+use cloak_core::{configure_child_death_signal, make_owner_only_dir};
 use cloak_core::{
     BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy, ProcessJobObject,
     RelayBasePermitPayload, RelayBridgeQuote, RelayDepositReceipt, RelayIntentStatus,
@@ -351,6 +351,7 @@ impl SenderSidecarClient {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
+            configure_child_death_signal(&mut cmd);
 
             let mut child = cmd.spawn().map_err(|e| {
                 DoorFailure::new(

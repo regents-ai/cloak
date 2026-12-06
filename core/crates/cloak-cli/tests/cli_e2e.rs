@@ -249,3 +249,121 @@ fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
     let hv_json: serde_json::Value = serde_json::from_slice(&hv_out.stdout).unwrap();
     assert_eq!(hv_json["readyToBoot"], false);
 }
+
+#[test]
+fn binary_service_install_status_uninstall_and_quickbar_work_with_xdg_config_home() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let xdg_dir = tempfile::tempdir().unwrap();
+    let expected_unit = xdg_dir
+        .path()
+        .join("systemd")
+        .join("user")
+        .join("cloakd.service");
+
+    // 1. Install unit file into temp XDG_CONFIG_HOME
+    let install_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", xdg_dir.path())
+        .args([
+            "service",
+            "install",
+            "--port",
+            "8749",
+            "--local-url",
+            "http://127.0.0.1:11434",
+            "--no-enable",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        install_out.status.success(),
+        "service install failed: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+    let install_json: serde_json::Value = serde_json::from_slice(&install_out.stdout).unwrap();
+    assert_eq!(install_json["installed"], true);
+    assert!(expected_unit.is_file());
+    let unit_text = fs::read_to_string(&expected_unit).unwrap();
+    assert!(unit_text.contains("serve --port 8749 --local-url \"http://127.0.0.1:11434\""));
+    assert!(unit_text.contains("NoNewPrivileges=yes"));
+
+    // 2. Reject non-loopback --local-url fail-closed
+    let bad_url_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", xdg_dir.path())
+        .args([
+            "service",
+            "install",
+            "--local-url",
+            "http://192.168.1.50:11434",
+            "--no-enable",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_url_out.status.code(), Some(2));
+
+    // 3. Status reports installed
+    let status_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", xdg_dir.path())
+        .args(["service", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status_out.status.success());
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["installed"], true);
+
+    // 4. Uninstall removes the unit file cleanly
+    let uninstall_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", xdg_dir.path())
+        .args(["service", "uninstall", "--no-disable", "--json"])
+        .output()
+        .unwrap();
+    assert!(uninstall_out.status.success());
+    let uninstall_json: serde_json::Value = serde_json::from_slice(&uninstall_out.stdout).unwrap();
+    assert_eq!(uninstall_json["installed"], false);
+    assert!(!expected_unit.exists());
+
+    // 5. Quickbar IPC hook works over Unix runtime socket (and returns clean JSON when absent)
+    #[cfg(unix)]
+    {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let rt_dir = tempfile::tempdir().unwrap();
+        let sock_dir = rt_dir.path().join("regents-cloak");
+        fs::create_dir_all(&sock_dir).unwrap();
+        let sock_path = sock_dir.join("quickbar.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 64];
+            let n = stream.read(&mut buf).unwrap();
+            let _ = stream.write_all(b"ok\n");
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+
+        let qb_out = Command::new(bin)
+            .env("XDG_RUNTIME_DIR", rt_dir.path())
+            .env("XDG_DATA_HOME", rt_dir.path())
+            .args(["quickbar", "--json"])
+            .output()
+            .unwrap();
+        // On macOS, default_runtime_dir() uses ~/Library/Application Support/Regents Cloak/run,
+        // so test socket dispatch on Linux where XDG_RUNTIME_DIR controls default_runtime_dir(),
+        // and verify valid JSON on macOS.
+        #[cfg(target_os = "linux")]
+        {
+            assert!(qb_out.status.success());
+            let qb_json: serde_json::Value = serde_json::from_slice(&qb_out.stdout).unwrap();
+            assert_eq!(qb_json["triggered"], true);
+            assert_eq!(qb_json["method"], "unixSocket");
+            assert_eq!(server.join().unwrap().trim(), "toggle-quickbar");
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = std::os::unix::net::UnixStream::connect(&sock_path);
+            let _ = server.join();
+            let qb_json: serde_json::Value = serde_json::from_slice(&qb_out.stdout).unwrap();
+            assert!(qb_json.get("triggered").is_some());
+        }
+    }
+}

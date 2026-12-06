@@ -1,10 +1,14 @@
+use std::ffi::{OsStr, OsString};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use cloak_core::{GpuBackend, ProcessJobObject, detect_gpu_backend};
+use cloak_core::{
+    GpuBackend, ProcessJobObject, configure_child_death_signal, default_cpu_backend,
+    detect_gpu_backend,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -51,13 +55,34 @@ pub fn locate_llama_server() -> Option<PathBuf> {
         && let Some(parent) = exe.parent()
     {
         for name in names {
-            for candidate in [
+            #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+            let mut candidates = vec![
                 parent.join("llama-runtime").join(name),
                 parent.join(name),
                 parent.join("binaries").join(name),
-            ] {
+            ];
+            #[cfg(target_os = "linux")]
+            {
+                candidates.push(parent.join("../lib/regents-cloak/llama-runtime").join(name));
+                candidates.push(parent.join("../lib/regents-cloak").join(name));
+            }
+            for candidate in candidates {
                 if candidate.is_file() {
                     return Some(candidate);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for name in names {
+            for standard in [
+                PathBuf::from("/usr/lib/regents-cloak/llama-runtime").join(name),
+                PathBuf::from("/usr/lib/regents-cloak").join(name),
+            ] {
+                if standard.is_file() {
+                    return Some(standard);
                 }
             }
         }
@@ -172,6 +197,50 @@ pub fn build_llama_server_args(
     args
 }
 
+/// Resolves the packaged Vulkan ggml plugin shared library path inside a bundled `llama-runtime` directory.
+pub fn bundled_vulkan_plugin_path(bundle_dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let name = "ggml-vulkan.dll";
+    #[cfg(target_os = "macos")]
+    let name = "libggml-vulkan.dylib";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let name = "libggml-vulkan.so";
+
+    bundle_dir.join("vulkan").join(name)
+}
+
+/// Composes a clean `LD_LIBRARY_PATH` prepending `binary`'s parent directory (and optional
+/// Vulkan plugin parent directory) ahead of any existing entries so bundled `libllama.so` /
+/// `libggml*.so` resolve cleanly across `.deb`, `.rpm`, and `AppImage` mount points.
+pub fn build_linux_ld_library_path(
+    binary: &Path,
+    vulkan_plugin: Option<&Path>,
+    existing: Option<&OsStr>,
+) -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+    }
+    if let Some(plugin_dir) = vulkan_plugin
+        .and_then(Path::parent)
+        .filter(|p| !p.as_os_str().is_empty())
+        && !dirs.iter().any(|d| d == plugin_dir)
+    {
+        dirs.push(plugin_dir.to_path_buf());
+    }
+    if let Some(prev) = existing {
+        for entry in std::env::split_paths(prev) {
+            if !entry.as_os_str().is_empty() && !dirs.iter().any(|d| d == &entry) {
+                dirs.push(entry);
+            }
+        }
+    }
+    if dirs.is_empty() {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
+}
+
 fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
     let mut cmd = Command::new(binary);
     if let Some(parent) = binary.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -182,6 +251,16 @@ fn engine_command(binary: &Path, vulkan_plugin: Option<&Path>) -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    #[cfg(target_os = "linux")]
+    {
+        let existing = std::env::var_os("LD_LIBRARY_PATH");
+        if let Some(ld_path) =
+            build_linux_ld_library_path(binary, vulkan_plugin, existing.as_deref())
+        {
+            cmd.env("LD_LIBRARY_PATH", ld_path);
+        }
+    }
+    configure_child_death_signal(&mut cmd);
     cmd.env_remove("GGML_BACKEND_PATH");
     if let Some(plugin) = vulkan_plugin {
         cmd.env("GGML_BACKEND_PATH", plugin);
@@ -284,7 +363,7 @@ impl ManagedLlamaRuntime {
                 base_url: None,
                 has_vision_mmproj: false,
                 binary_path: locate_llama_server(),
-                gpu_backend: GpuBackend::CpuAvx2,
+                gpu_backend: default_cpu_backend(),
             }),
         }
     }
@@ -318,7 +397,7 @@ impl ManagedLlamaRuntime {
         };
         let bundle = binary.parent().filter(|p| p.ends_with("llama-runtime"));
         if let Some(dir) = bundle {
-            let plugin = dir.join("vulkan").join("ggml-vulkan.dll");
+            let plugin = bundled_vulkan_plugin_path(dir);
             if let Some(device) = vulkan_device(&binary, &plugin).await {
                 match self
                     .launch(
@@ -340,7 +419,7 @@ impl ManagedLlamaRuntime {
                 &cfg,
                 &binary,
                 generation,
-                GpuBackend::CpuAvx2,
+                default_cpu_backend(),
                 Some("none"),
                 None,
             )
@@ -385,7 +464,7 @@ impl ManagedLlamaRuntime {
                     "--parallel",
                     "1",
                 ]);
-                if backend == GpuBackend::CpuAvx2 {
+                if !backend.is_gpu_accelerated() {
                     cmd.args(["--n-gpu-layers", "0"]);
                 }
             }
@@ -538,6 +617,30 @@ mod tests {
 
         let cpu_args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuAvx2);
         assert!(!cpu_args.contains(&"--n-gpu-layers".to_string()));
+
+        let arm_args = build_llama_server_args(&cfg, 18081, GpuBackend::CpuArm64);
+        assert!(!arm_args.contains(&"--n-gpu-layers".to_string()));
+    }
+
+    #[test]
+    fn composes_linux_ld_library_path_without_duplicates() {
+        let bin = Path::new("/opt/regents-cloak/llama-runtime/llama-server");
+        let plugin = Path::new("/opt/regents-cloak/llama-runtime/vulkan/libggml-vulkan.so");
+        let existing = std::env::join_paths([
+            Path::new("/usr/local/lib"),
+            Path::new("/opt/regents-cloak/llama-runtime"),
+        ])
+        .unwrap();
+        let combined = build_linux_ld_library_path(bin, Some(plugin), Some(&existing)).unwrap();
+        let parts: Vec<PathBuf> = std::env::split_paths(&combined).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/opt/regents-cloak/llama-runtime"),
+                PathBuf::from("/opt/regents-cloak/llama-runtime/vulkan"),
+                PathBuf::from("/usr/local/lib"),
+            ]
+        );
     }
 
     #[tokio::test]

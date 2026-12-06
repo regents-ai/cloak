@@ -36,6 +36,9 @@ cloak-door = { path = "../../core/crates/cloak-door" }
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cloak-core = { path = "../../core/crates/cloak-core", features = ["linux-keyring"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.61.3", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams"] }

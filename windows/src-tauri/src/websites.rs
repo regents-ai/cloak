@@ -77,6 +77,11 @@ fn import_url(input: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+#[cfg(windows)]
+const WEB_HELPER_BIN: &str = "cloak-web.exe";
+#[cfg(not(windows))]
+const WEB_HELPER_BIN: &str = "cloak-web";
+
 #[tauri::command]
 pub async fn start_website_import(
     app: AppHandle,
@@ -91,7 +96,7 @@ pub async fn start_website_import(
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("web-tools")
-        .join("cloak-web.exe");
+        .join(WEB_HELPER_BIN);
     let mut command = Command::new(helper);
     match mode {
         ImportMode::Page => command.args(["import", "--scope", "page"]),

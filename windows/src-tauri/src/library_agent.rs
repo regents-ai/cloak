@@ -35,6 +35,16 @@ fn check_sources(
     Ok(())
 }
 
+#[cfg(windows)]
+const LLAMA_SERVER_REL: &str = "llama-runtime/llama-server.exe";
+#[cfg(not(windows))]
+const LLAMA_SERVER_REL: &str = "llama-runtime/llama-server";
+
+#[cfg(windows)]
+const WORKSPACE_AGENT_REL: &str = "workspace-agent/cloak-workspace-agent.exe";
+#[cfg(not(windows))]
+const WORKSPACE_AGENT_REL: &str = "workspace-agent/cloak-workspace-agent";
+
 #[derive(Serialize)]
 #[serde(tag = "method", content = "passages", rename_all = "camelCase")]
 pub enum LibraryAnswer {
@@ -73,7 +83,7 @@ pub async fn library_ask_local(
     }
     let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
     let installed = resources
-        .join("llama-runtime/llama-server.exe")
+        .join(LLAMA_SERVER_REL)
         .canonicalize()
         .map_err(|_| "The bundled model engine is missing.")?;
     if worker
@@ -122,7 +132,7 @@ pub async fn library_ask_local(
         check_sources(&runtime, &folder_id, &root, &hits)
     };
     let client = LocalLoopbackClient::new(endpoint).map_err(|e| e.to_string())?;
-    let helper = resources.join("workspace-agent/cloak-workspace-agent.exe");
+    let helper = resources.join(WORKSPACE_AGENT_REL);
     let ids = workspace_agent::select(
         &helper,
         question,

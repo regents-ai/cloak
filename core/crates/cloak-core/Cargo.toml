@@ -7,11 +7,16 @@ license.workspace = true
 publish = false
 description = "Regents Cloak cross-platform security core: SecurityProfile, FirewallLevel, PrivacyShield, MCPPrivacyProxy, ScrubEngine, SpendGuard, .cloakvault, owner-only storage, and coding agent wirers"
 
+[features]
+default = []
+linux-keyring = ["dep:oo7"]
+
 [dependencies]
 base64.workspace = true
 cap-primitives = "3"
 cap-std = "3"
 lopdf = { version = "0.38", default-features = false }
+oo7 = { version = "0.4", optional = true, default-features = false, features = ["tokio", "native_crypto"] }
 ring = "0.17"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
@@ -35,6 +40,12 @@ tiny-keccak.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpio = "0.4"
+landlock = "0.4"
+libc = "0.2"
+socket2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 cpio = "0.4"

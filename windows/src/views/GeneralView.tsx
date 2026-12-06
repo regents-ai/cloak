@@ -21,6 +21,11 @@ import {
 } from "../types/cloak";
 import { Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 import { cloakIpc } from "../lib/ipc";
+import {
+  deviceNoun,
+  secretAccountLabel,
+  systemTrayLabel,
+} from "../lib/platform";
 
 const CreditsDialog = lazy(() => import("../components/CreditsDialog"));
 
@@ -401,7 +406,7 @@ export function GeneralView({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>
-            Your local files and notes never leave this PC.
+            Your local files and notes never leave this {deviceNoun(state.platform)}.
           </p>
           <button
             type="button"
@@ -444,6 +449,11 @@ export function GeneralView({
             </div>
           </div>
           <ShortcutRecorder shortcut={state.quickBarShortcut} refusal={state.quickBarRefusal} />
+          {state.platform === "linux" && (
+            <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              On Wayland, you can also bind <code className="font-mono-cloak">cloak quickbar</code> in your desktop or compositor keyboard shortcuts.
+            </p>
+          )}
         </div>
 
         <div
@@ -455,7 +465,7 @@ export function GeneralView({
               Launch at login
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Starts Regents Cloak in the Windows system tray. Local models load on demand, and Tor starts only when a Tor route is active.
+              Starts Regents Cloak in the {systemTrayLabel(state.platform)}. Local models load on demand, and Tor starts only when a Tor route is active.
             </p>
           </div>
           <Switch
@@ -475,7 +485,7 @@ export function GeneralView({
               Save chat history
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Save new chats on this PC, encrypted for your Windows account. Blocked turns stay in memory. Turning this off deletes your saved chats.
+              Save new chats on this {deviceNoun(state.platform)}, encrypted for {secretAccountLabel(state.platform)}. Blocked turns stay in memory. Turning this off deletes your saved chats.
             </p>
           </div>
           <Switch
@@ -498,7 +508,7 @@ export function GeneralView({
               Read replies aloud automatically
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Reads new answers aloud on this PC. Dictation and read-aloud work offline.
+              Reads new answers aloud on this {deviceNoun(state.platform)}. Dictation and read-aloud work offline.
             </p>
           </div>
           <Switch
@@ -514,6 +524,7 @@ export function GeneralView({
         onCheckStarted={onUpdatesChecked}
         checksAutomatically={state.checkUpdatesAutomatically}
         updateAvailable={state.updateAvailable}
+        platform={state.platform}
       />
 
       <section aria-labelledby="about-heading" className="cloak-card">
@@ -537,7 +548,7 @@ export function GeneralView({
         </div>
       </section>
 
-      <Feedback onAnnounce={onAnnounce} />
+      <Feedback onAnnounce={onAnnounce} platform={state.platform} />
 
       <section aria-labelledby="defaults-heading" className="cloak-card">
         <div className="flex items-center justify-between gap-4 p-4">

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::security_profile::DoorRoute;
-use crate::storage::{ProcessJobObject, make_owner_only_dir};
+use crate::storage::{ProcessJobObject, configure_child_death_signal, make_owner_only_dir};
 
 /// Embedded cover traffic target list (`reference/cover.json`) shared with macOS.
 const EMBEDDED_COVER_JSON: &str = include_str!("../../../../reference/cover.json");
@@ -50,6 +50,8 @@ pub struct TorStatus {
     pub state: TorState,
     pub bootstrap_percent: u8,
     pub socks_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_socks_path: Option<String>,
     pub binary_path: Option<String>,
     pub summary: String,
     pub last_error: Option<String>,
@@ -112,11 +114,19 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(parent) = exe.parent()
     {
-        for rel in [
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut rels = vec![
             PathBuf::from(bin_name),
             PathBuf::from("tor").join(bin_name),
             PathBuf::from("binaries").join(bin_name),
-        ] {
+        ];
+        #[cfg(target_os = "linux")]
+        {
+            rels.push(PathBuf::from("../lib/regents-cloak").join(bin_name));
+            rels.push(PathBuf::from("../lib/regents-cloak/binaries").join(bin_name));
+            rels.push(PathBuf::from("../lib/regents-cloak/tor").join(bin_name));
+        }
+        for rel in rels {
             let candidate = parent.join(rel);
             if candidate.is_file() {
                 return Some(candidate);
@@ -141,6 +151,22 @@ pub fn locate_tor_binary() -> Option<PathBuf> {
             }
             if !dir.pop() {
                 break;
+            }
+        }
+    }
+
+    // Standard Linux package / system install locations.
+    #[cfg(target_os = "linux")]
+    {
+        for standard in [
+            "/usr/lib/regents-cloak/tor",
+            "/usr/lib/regents-cloak/binaries/tor",
+            "/usr/bin/tor",
+            "/usr/sbin/tor",
+        ] {
+            let candidate = PathBuf::from(standard);
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -188,6 +214,61 @@ pub fn build_tor_args(data_dir: &Path, socks_port: u16, owner_pid: u32) -> Vec<S
     ]
 }
 
+/// Default owner-only (`0o700` dir) Unix domain socket path for Tor SOCKS5 (`tor-socks.sock`).
+#[cfg(unix)]
+pub fn default_tor_unix_socket_path(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("tor-socks.sock")
+}
+
+/// Builds hardened Tor arguments binding an owner-only Unix domain socket `SocksPort`
+/// (`unix:<0o700-dir>/tor-socks.sock IsolateSOCKSAuth`), with an optional loopback TCP port
+/// fallback for clients that require `127.0.0.1:<port>`.
+#[cfg(unix)]
+pub fn build_tor_args_with_unix_socket(
+    data_dir: &Path,
+    unix_socket: &Path,
+    loopback_port: Option<u16>,
+    owner_pid: u32,
+) -> Vec<String> {
+    let absent_torrc = data_dir.join("torrc");
+    let absent_str = absent_torrc.to_string_lossy().into_owned();
+    let data_str = data_dir.to_string_lossy().into_owned();
+    let sock_str = unix_socket.to_string_lossy();
+    let unix_spec = if sock_str.chars().any(char::is_whitespace) {
+        let escaped = sock_str.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("unix:\"{escaped}\" IsolateSOCKSAuth")
+    } else {
+        format!("unix:{sock_str} IsolateSOCKSAuth")
+    };
+
+    let mut args = vec![
+        "--defaults-torrc".to_string(),
+        absent_str.clone(),
+        "--ignore-missing-torrc".to_string(),
+        "-f".to_string(),
+        absent_str,
+        "--SocksPort".to_string(),
+        unix_spec,
+    ];
+    if let Some(port) = loopback_port {
+        args.push("--SocksPort".to_string());
+        args.push(format!("127.0.0.1:{port} IsolateSOCKSAuth"));
+    }
+    args.extend([
+        "--CircuitBuildTimeout".to_string(),
+        "20".to_string(),
+        "--SocksTimeout".to_string(),
+        "30".to_string(),
+        "--DataDirectory".to_string(),
+        data_str,
+        "--Log".to_string(),
+        "notice stdout".to_string(),
+        "--__OwningControllerProcess".to_string(),
+        owner_pid.to_string(),
+    ]);
+    args
+}
+
 struct SharedBootstrapState {
     percent: u8,
     summary: String,
@@ -202,6 +283,7 @@ struct ManagedTorInner {
     #[allow(dead_code)]
     job: Option<ProcessJobObject>,
     socks_addr: Option<SocketAddr>,
+    unix_socks_path: Option<PathBuf>,
     binary_path: Option<PathBuf>,
     bootstrap: Arc<(Mutex<SharedBootstrapState>, Condvar)>,
     last_error: Option<String>,
@@ -210,13 +292,17 @@ struct ManagedTorInner {
 /// Supervised Tor Expert Bundle (`tor.exe` / `tor`) lifecycle manager.
 ///
 /// Guarantees:
-/// - Loopback-only SOCKS5 listener (`127.0.0.1:<ephemeral>` with `IsolateSOCKSAuth`)
+/// - Loopback-only SOCKS5 listener (`127.0.0.1:<ephemeral>` with `IsolateSOCKSAuth`) and optional
+///   owner-only (`0o700`) Unix domain socket on Unix (`unix:<dir>/tor-socks.sock IsolateSOCKSAuth`)
 /// - Zero external `torrc` influence (`--defaults-torrc <absent> --ignore-missing-torrc -f <absent>`)
 /// - Owner-only persistent `--DataDirectory` (reuses entry guards across launches)
-/// - Windows Job Object (`KILL_ON_JOB_CLOSE`) + `--__OwningControllerProcess` so Tor never orphans
+/// - Windows Job Object (`KILL_ON_JOB_CLOSE`) / Linux `PR_SET_PDEATHSIG(SIGKILL)` +
+///   `--__OwningControllerProcess` so Tor never orphans
 /// - Fail-closed on timeout (90s) or early exit before `Bootstrapped 100%`
 pub struct TorManager {
     data_dir: PathBuf,
+    #[cfg(unix)]
+    unix_socket_dir: Option<PathBuf>,
     binary_override: Option<PathBuf>,
     bootstrap_timeout: Duration,
     inner: Mutex<ManagedTorInner>,
@@ -243,6 +329,8 @@ impl TorManager {
         ));
         Self {
             data_dir,
+            #[cfg(unix)]
+            unix_socket_dir: None,
             binary_override: None,
             bootstrap_timeout: DEFAULT_BOOTSTRAP_TIMEOUT,
             inner: Mutex::new(ManagedTorInner {
@@ -250,11 +338,20 @@ impl TorManager {
                 child: None,
                 job: None,
                 socks_addr: None,
+                unix_socks_path: None,
                 binary_path: discovered,
                 bootstrap,
                 last_error: None,
             }),
         }
+    }
+
+    /// Configures an owner-only (`0o700`) directory where Tor binds a Unix domain socket
+    /// (`tor-socks.sock`) with `IsolateSOCKSAuth` alongside the loopback TCP listener.
+    #[cfg(unix)]
+    pub fn with_unix_socket_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.unix_socket_dir = Some(dir.into());
+        self
     }
 
     pub fn with_binary_override(mut self, path: Option<PathBuf>) -> Self {
@@ -301,13 +398,41 @@ impl TorManager {
 
         let socks_port = allocate_loopback_port()?;
         let socks_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, socks_port));
-        let args = build_tor_args(&tor_data_dir, socks_port, std::process::id());
+        let unix_socks_path: Option<PathBuf>;
+        let args = {
+            #[cfg(unix)]
+            {
+                if let Some(ref sock_dir) = self.unix_socket_dir {
+                    make_owner_only_dir(sock_dir)
+                        .map_err(|e| TorError::DataDir(e.to_string()))?;
+                    let sock_path = default_tor_unix_socket_path(sock_dir);
+                    let _ = fs::remove_file(&sock_path);
+                    let built = build_tor_args_with_unix_socket(
+                        &tor_data_dir,
+                        &sock_path,
+                        Some(socks_port),
+                        std::process::id(),
+                    );
+                    unix_socks_path = Some(sock_path);
+                    built
+                } else {
+                    unix_socks_path = None;
+                    build_tor_args(&tor_data_dir, socks_port, std::process::id())
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                unix_socks_path = None;
+                build_tor_args(&tor_data_dir, socks_port, std::process::id())
+            }
+        };
 
         let mut cmd = Command::new(&binary);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        configure_child_death_signal(&mut cmd);
 
         let mut child = cmd
             .spawn()
@@ -336,6 +461,7 @@ impl TorManager {
             guard.child = Some(child);
             guard.job = job;
             guard.socks_addr = Some(socks_addr);
+            guard.unix_socks_path = unix_socks_path;
             guard.binary_path = Some(binary.clone());
             guard.bootstrap = Arc::clone(&bootstrap);
             guard.last_error = None;
@@ -426,6 +552,7 @@ impl TorManager {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.state = TorState::Failed;
             guard.socks_addr = None;
+            guard.unix_socks_path = None;
             guard.last_error = Some(err.to_string());
         }
         Err(err)
@@ -443,6 +570,7 @@ impl TorManager {
             TorState::Unavailable
         };
         guard.socks_addr = None;
+        guard.unix_socks_path = None;
         guard.last_error = None;
         {
             let (lock, _) = &*guard.bootstrap;
@@ -465,6 +593,17 @@ impl TorManager {
         }
     }
 
+    /// Returns the active owner-only Unix domain socket SOCKS5 path when configured & bootstrapped.
+    #[cfg(unix)]
+    pub fn unix_socks_path(&self) -> Option<PathBuf> {
+        let status = self.status();
+        if status.state == TorState::Bootstrapped {
+            status.unix_socks_path.map(PathBuf::from)
+        } else {
+            None
+        }
+    }
+
     /// Inspects live Tor process liveness and returns the current status snapshot.
     pub fn status(&self) -> TorStatus {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -474,6 +613,7 @@ impl TorManager {
             guard.child = None;
             guard.job = None;
             guard.socks_addr = None;
+            guard.unix_socks_path = None;
             guard.state = TorState::Failed;
             guard.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
         }
@@ -515,6 +655,14 @@ impl TorManager {
             } else {
                 None
             },
+            unix_socks_path: if guard.state == TorState::Bootstrapped {
+                guard
+                    .unix_socks_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            },
             binary_path: guard
                 .binary_path
                 .as_ref()
@@ -531,6 +679,9 @@ impl TorManager {
             let _ = child.wait();
         }
         guard.job = None;
+        if let Some(sock_path) = guard.unix_socks_path.take() {
+            let _ = fs::remove_file(sock_path);
+        }
     }
 }
 
@@ -748,5 +899,74 @@ mod tests {
         let stopped = mgr.stop();
         assert_eq!(stopped.state, TorState::Stopped);
         assert!(mgr.socks_addr().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn builds_unix_domain_socket_tor_args_with_isolate_socks_auth() {
+        let dir = Path::new("/tmp/cloak-tor-data");
+        let sock = default_tor_unix_socket_path(Path::new("/run/user/1000/regents-cloak"));
+        assert_eq!(sock, PathBuf::from("/run/user/1000/regents-cloak/tor-socks.sock"));
+
+        // Unix-only SocksPort (no TCP loopback listener).
+        let unix_only = build_tor_args_with_unix_socket(dir, &sock, None, 9999);
+        assert!(unix_only.contains(&"unix:/run/user/1000/regents-cloak/tor-socks.sock IsolateSOCKSAuth".to_string()));
+        assert!(!unix_only.iter().any(|a| a.contains("127.0.0.1:")));
+        assert!(unix_only.contains(&"--__OwningControllerProcess".to_string()));
+
+        // Dual Unix + loopback SocksPort, plus whitespace quoting.
+        let spaced = Path::new("/tmp/cloak dir/tor-socks.sock");
+        let dual = build_tor_args_with_unix_socket(dir, spaced, Some(19051), 9999);
+        assert!(dual.contains(&"unix:\"/tmp/cloak dir/tor-socks.sock\" IsolateSOCKSAuth".to_string()));
+        assert!(dual.contains(&"127.0.0.1:19051 IsolateSOCKSAuth".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tor_manager_with_unix_socket_dir_creates_owner_only_dir_and_tracks_socket() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_dir = dir.path().join("runtime-sock");
+        let args_dump = dir.path().join("args.txt");
+        let script = dir.path().join("mock-tor-unix");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" > '{}'\n\
+                 echo 'Dec 02 10:00:01 [notice] Bootstrapped 100% (done): Done'\n\
+                 sleep 30\n",
+                args_dump.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mgr = TorManager::new(dir.path())
+            .with_unix_socket_dir(&sock_dir)
+            .with_binary_override(Some(script))
+            .with_bootstrap_timeout(Duration::from_secs(5));
+        let started = mgr.start().expect("mock tor with unix socket should bootstrap");
+        assert_eq!(started.state, TorState::Bootstrapped);
+        assert_eq!(
+            started.unix_socks_path.as_deref(),
+            Some(sock_dir.join("tor-socks.sock").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            mgr.unix_socks_path(),
+            Some(sock_dir.join("tor-socks.sock"))
+        );
+
+        let dir_mode = fs::metadata(&sock_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+
+        let recorded_args = fs::read_to_string(&args_dump).unwrap();
+        assert!(recorded_args.contains("tor-socks.sock"));
+        assert!(recorded_args.contains("IsolateSOCKSAuth"));
+
+        let stopped = mgr.stop();
+        assert_eq!(stopped.state, TorState::Stopped);
+        assert!(mgr.unix_socks_path().is_none());
     }
 }

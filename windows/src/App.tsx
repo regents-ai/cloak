@@ -31,6 +31,7 @@ import {
   type TripwireDecision,
 } from "./types/cloak";
 import { cloakIpc, isTauriRuntime } from "./lib/ipc";
+import { platformLabel } from "./lib/platform";
 import { CloakTileLogo } from "./components/BrandMark";
 import { GeneralView } from "./views/GeneralView";
 import { AppsFirewallView } from "./views/AppsFirewallView";
@@ -140,7 +141,7 @@ function MainShell() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    const [snap, detected, connected, recent, servers, folders, creds, p3] =
+    const [snap, detected, connected, recent, servers, folders, creds, p3, autostart] =
       await Promise.all([
         cloakIpc.getAppState(),
         cloakIpc.detectCodingTools(),
@@ -150,6 +151,7 @@ function MainShell() {
         cloakIpc.listRagFolders().catch(() => [] as RagFolderDto[]),
         cloakIpc.getProviderCredentialsStatus().catch(() => null),
         cloakIpc.getPhase3RuntimeStatus().catch(() => null),
+        cloakIpc.getLaunchAtLogin().catch(() => null),
       ]);
     setState(snap);
     setTools(detected);
@@ -159,6 +161,7 @@ function MainShell() {
     setRagFolders(folders);
     if (creds) setCredentialsStatus(creds);
     if (p3) setPhase3Status(p3);
+    if (autostart !== null) setLaunchAtLogin(autostart);
   }, []);
 
   // Once, on the first launch, as on the Mac (`RegentsCloakApp.swift:1055`). Decided while
@@ -443,7 +446,7 @@ function MainShell() {
                   Regents&nbsp;Cloak
                 </p>
                 <p className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                  v0.6.4 · Windows
+                  v0.6.4 · {platformLabel(state.platform)}
                 </p>
               </div>
             </div>
@@ -587,8 +590,13 @@ function MainShell() {
             saveChatHistory={history.saving}
             historyBusy={history.busy}
             onChangeLaunchAtLogin={(v) => {
-              setLaunchAtLogin(v);
-              announce(v ? "Launch at login enabled" : "Launch at login disabled");
+              void cloakIpc
+                .setLaunchAtLogin(v)
+                .then((saved) => {
+                  setLaunchAtLogin(saved);
+                  announce(saved ? "Launch at login enabled" : "Launch at login disabled");
+                })
+                .catch((err) => announce(String(err)));
             }}
             onChangeSaveChatHistory={async (v) => {
               if (await history.change(v)) announce(v ? "New chat messages will be saved" : "Saved chat history deleted");

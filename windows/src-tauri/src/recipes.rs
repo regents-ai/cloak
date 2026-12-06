@@ -202,12 +202,17 @@ pub async fn recipe_send(
         .near_api_key()
         .ok_or("Add your NEAR key in Private Cloud.")?
         .to_owned();
+    #[cfg(windows)]
+    let near_bin = "cloak-near.exe";
+    #[cfg(not(windows))]
+    let near_bin = "cloak-near";
+
     let helper = app
         .path()
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("binaries")
-        .join("cloak-near.exe");
+        .join(near_bin);
     if !helper.is_file() {
         return Err("The installed NEAR helper is unavailable.".into());
     }

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { ArrowUpRight } from "lucide-react";
 import { isTauriRuntime } from "../lib/ipc";
+import { platformLabel, type CloakPlatform } from "../lib/platform";
 
 // The Mac's channels (`SettingsView.swift:1732`). Outside links open in the
 // default browser through the opener plugin's link handling.
@@ -11,7 +12,13 @@ const X_URL = "https://x.com/regents_sh";
 const GITHUB_URL = "https://github.com/regents-ai/cloak";
 
 /** Support links, as in the Mac's Feedback pane. */
-export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) {
+export function Feedback({
+  onAnnounce,
+  platform = "windows",
+}: {
+  onAnnounce: (msg: string) => void;
+  platform?: CloakPlatform;
+}) {
   const [release, setRelease] = useState("");
 
   useEffect(() => {
@@ -26,7 +33,7 @@ export function Feedback({ onAnnounce }: { onAnnounce: (msg: string) => void }) 
 
   const named = release ? `Cloak ${release}` : "Cloak";
   const agentPrompt =
-    `Post my feedback about the Regents Cloak Windows app${release ? `, version ${release},` : ""} on Patchbay at ${PATCHBAY_URL}. ` +
+    `Post my feedback about the Regents Cloak ${platformLabel(platform)} app${release ? `, version ${release},` : ""} on Patchbay at ${PATCHBAY_URL}. ` +
     "Ask me what I was doing, what happened and what I expected, and post exactly that. " +
     "Leave out keys, passwords, wallet addresses and what my chats said.";
   const emailUrl = `mailto:${EMAIL}?subject=${encodeURIComponent(`${named} Feedback`)}`;

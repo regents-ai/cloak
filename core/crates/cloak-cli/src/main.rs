@@ -60,6 +60,10 @@ enum Commands {
     Tor(TorArgs),
     /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
     Hyperv(HypervArgs),
+    /// Manage the Linux `systemd --user` background service (`cloakd.service`) for CloakDoor.
+    Service(ServiceArgs),
+    /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
+    Quickbar(QuickbarArgs),
 }
 
 #[derive(Debug, Args)]
@@ -340,6 +344,52 @@ enum HypervAction {
     },
 }
 
+#[derive(Debug, Args)]
+struct ServiceArgs {
+    #[command(subcommand)]
+    action: ServiceAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    /// Generate `~/.config/systemd/user/cloakd.service` and optionally enable it with `systemctl --user`.
+    Install {
+        /// Localhost TCP port for CloakDoor (`127.0.0.1:<port>`).
+        #[arg(long, default_value_t = DEFAULT_DOOR_PORT)]
+        port: u16,
+        /// Optional loopback local AI server URL passed to `cloak serve --local-url`.
+        #[arg(long)]
+        local_url: Option<String>,
+        /// Write the unit file without invoking `systemctl --user enable --now`.
+        #[arg(long)]
+        no_enable: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show whether `cloakd.service` is installed and active.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop/disable (unless `--no-disable`) and remove `~/.config/systemd/user/cloakd.service`.
+    Uninstall {
+        /// Remove the unit file without invoking `systemctl --user disable --now`.
+        #[arg(long)]
+        no_disable: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct QuickbarArgs {
+    /// Optional explicit path to the Regents Cloak desktop binary for single-instance IPC fallback.
+    #[arg(long)]
+    app_bin: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -354,6 +404,8 @@ fn main() -> ExitCode {
         Commands::Bridge(args) => run_bridge(args),
         Commands::Tor(args) => run_tor(args),
         Commands::Hyperv(args) => run_hyperv(args),
+        Commands::Service(args) => run_service(args),
+        Commands::Quickbar(args) => run_quickbar(args),
     }
 }
 
@@ -1547,6 +1599,376 @@ fn run_hyperv(args: HypervArgs) -> ExitCode {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceStatusDocument {
+    action: &'static str,
+    installed: bool,
+    unit_path: String,
+    active_state: Option<String>,
+    systemctl_note: Option<String>,
+}
+
+fn systemd_user_unit_path() -> PathBuf {
+    let config_root = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            storage::user_home_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".config")
+        });
+    config_root
+        .join("systemd")
+        .join("user")
+        .join("cloakd.service")
+}
+
+fn quote_systemd_arg(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn render_systemd_unit(cloak_exe: &Path, port: u16, local_url: Option<&str>) -> String {
+    let mut exec_start = format!(
+        "{} serve --port {port}",
+        quote_systemd_arg(&cloak_exe.to_string_lossy())
+    );
+    if let Some(url) = local_url.map(str::trim).filter(|s| !s.is_empty()) {
+        exec_start.push_str(" --local-url ");
+        exec_start.push_str(&quote_systemd_arg(url));
+    }
+    format!(
+        "[Unit]\n\
+         Description=Regents Cloak — Local AI Privacy Gateway (127.0.0.1)\n\
+         Documentation=https://github.com/regents-ai/cloak\n\
+         After=network.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart={exec_start}\n\
+         Restart=on-failure\n\
+         RestartSec=3\n\
+         NoNewPrivileges=yes\n\
+         PrivateTmp=yes\n\
+         RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\n\
+         UMask=0077\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n"
+    )
+}
+
+fn try_systemctl_user(args: &[&str]) -> Option<Result<String, String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .output()
+            .ok()?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            Some(Ok(stdout))
+        } else {
+            Some(Err(if stderr.is_empty() { stdout } else { stderr }))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = args;
+        None
+    }
+}
+
+fn run_service(args: ServiceArgs) -> ExitCode {
+    let unit_path = systemd_user_unit_path();
+    match args.action {
+        ServiceAction::Install {
+            port,
+            local_url,
+            no_enable,
+            json,
+        } => {
+            if let Some(ref url) = local_url
+                && !cloak_door::is_loopback_url(url)
+            {
+                eprintln!(
+                    "cloak service install: refusing non-loopback --local-url '{url}' (must be 127.0.0.1, localhost, or [::1])"
+                );
+                return ExitCode::from(2);
+            }
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cloak"));
+            let unit_text = render_systemd_unit(&exe, port, local_url.as_deref());
+            if let Err(err) = storage::write_owner_only_atomically(&unit_path, unit_text.as_bytes())
+            {
+                eprintln!(
+                    "cloak service install: failed writing {}: {err}",
+                    unit_path.display()
+                );
+                return ExitCode::FAILURE;
+            }
+
+            let systemctl_note = if no_enable {
+                Some("Skipped `systemctl --user enable --now` (--no-enable).".to_string())
+            } else {
+                let _ = try_systemctl_user(&["daemon-reload"]);
+                match try_systemctl_user(&["enable", "--now", "cloakd.service"]) {
+                    Some(Ok(_)) => Some("Enabled and started cloakd.service via systemd --user.".to_string()),
+                    Some(Err(msg)) => Some(format!(
+                        "Unit written, but `systemctl --user enable --now cloakd.service` did not complete: {msg}"
+                    )),
+                    None => Some(
+                        "Unit file written (run `systemctl --user daemon-reload && systemctl --user enable --now cloakd.service` on a systemd Linux host)."
+                            .to_string(),
+                    ),
+                }
+            };
+
+            let doc = ServiceStatusDocument {
+                action: "install",
+                installed: true,
+                unit_path: unit_path.to_string_lossy().into_owned(),
+                active_state: None,
+                systemctl_note,
+            };
+            if json {
+                if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                    println!("{s}");
+                }
+            } else {
+                println!("Installed systemd user unit: {}", doc.unit_path);
+                if let Some(note) = &doc.systemctl_note {
+                    println!("{note}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        ServiceAction::Status { json } => {
+            let installed = unit_path.is_file();
+            let active_state = match try_systemctl_user(&["is-active", "cloakd.service"]) {
+                Some(Ok(state)) if !state.is_empty() => Some(state),
+                Some(Err(state)) if !state.is_empty() => Some(state),
+                _ => None,
+            };
+            let doc = ServiceStatusDocument {
+                action: "status",
+                installed,
+                unit_path: unit_path.to_string_lossy().into_owned(),
+                active_state,
+                systemctl_note: None,
+            };
+            if json {
+                if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                    println!("{s}");
+                }
+            } else {
+                println!(
+                    "Unit file:    {} ({})",
+                    doc.unit_path,
+                    if doc.installed { "installed" } else { "not installed" }
+                );
+                if let Some(ref state) = doc.active_state {
+                    println!("systemd user: {state}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        ServiceAction::Uninstall { no_disable, json } => {
+            let systemctl_note = if no_disable {
+                Some("Skipped `systemctl --user disable --now` (--no-disable).".to_string())
+            } else {
+                let res = try_systemctl_user(&["disable", "--now", "cloakd.service"]);
+                let _ = try_systemctl_user(&["daemon-reload"]);
+                match res {
+                    Some(Ok(_)) => Some("Stopped and disabled cloakd.service.".to_string()),
+                    Some(Err(msg)) => Some(format!("systemctl disable note: {msg}")),
+                    None => None,
+                }
+            };
+            let removed = if unit_path.exists() {
+                match fs::remove_file(&unit_path) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        eprintln!(
+                            "cloak service uninstall: failed removing {}: {err}",
+                            unit_path.display()
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                false
+            };
+            let doc = ServiceStatusDocument {
+                action: "uninstall",
+                installed: false,
+                unit_path: unit_path.to_string_lossy().into_owned(),
+                active_state: None,
+                systemctl_note: systemctl_note.or_else(|| {
+                    Some(if removed {
+                        "Removed cloakd.service.".to_string()
+                    } else {
+                        "cloakd.service was not installed.".to_string()
+                    })
+                }),
+            };
+            if json {
+                if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                    println!("{s}");
+                }
+            } else if removed {
+                println!("Removed systemd user unit: {}", doc.unit_path);
+            } else {
+                println!("No systemd user unit found at {}", doc.unit_path);
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuickbarCliDocument {
+    triggered: bool,
+    method: &'static str,
+    endpoint: Option<String>,
+    summary: String,
+}
+
+fn locate_desktop_binary(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && p.is_file()
+    {
+        return Some(p.to_path_buf());
+    }
+    if let Ok(env_bin) = std::env::var("CLOAK_APP_BIN") {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let bin_name = if cfg!(windows) {
+        "regents-cloak.exe"
+    } else {
+        "regents-cloak"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        let sibling = parent.join(bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for standard in ["/usr/bin/regents-cloak", "/usr/local/bin/regents-cloak"] {
+            let p = PathBuf::from(standard);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn run_quickbar(args: QuickbarArgs) -> ExitCode {
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        let sock_path = storage::default_runtime_dir().join("quickbar.sock");
+        if sock_path.exists()
+            && let Ok(mut stream) = UnixStream::connect(&sock_path)
+        {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            if stream.write_all(b"toggle-quickbar\n").is_ok() {
+                let _ = stream.flush();
+                let mut reply = [0u8; 32];
+                let _ = stream.read(&mut reply);
+                let doc = QuickbarCliDocument {
+                    triggered: true,
+                    method: "unixSocket",
+                    endpoint: Some(sock_path.to_string_lossy().into_owned()),
+                    summary: "Signaled running Regents Cloak desktop instance to toggle Quick Bar."
+                        .to_string(),
+                };
+                if args.json {
+                    if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                        println!("{s}");
+                    }
+                } else {
+                    println!("{}", doc.summary);
+                }
+                return ExitCode::SUCCESS;
+            }
+        }
+    }
+
+    if let Some(app_bin) = locate_desktop_binary(args.app_bin.as_deref()) {
+        match Command::new(&app_bin)
+            .arg("--quickbar")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(_) => {
+                let doc = QuickbarCliDocument {
+                    triggered: true,
+                    method: "singleInstanceArg",
+                    endpoint: Some(app_bin.to_string_lossy().into_owned()),
+                    summary: format!(
+                        "Invoked {} --quickbar via single-instance IPC.",
+                        app_bin.display()
+                    ),
+                };
+                if args.json {
+                    if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                        println!("{s}");
+                    }
+                } else {
+                    println!("{}", doc.summary);
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!(
+                    "cloak quickbar: failed invoking {}: {err}",
+                    app_bin.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let doc = QuickbarCliDocument {
+        triggered: false,
+        method: "none",
+        endpoint: None,
+        summary: "No running Regents Cloak desktop instance or regents-cloak binary found. Start Regents Cloak and bind `cloak quickbar` to a compositor shortcut."
+            .to_string(),
+    };
+    if args.json {
+        if let Ok(s) = serde_json::to_string_pretty(&doc) {
+            println!("{s}");
+        }
+    } else {
+        eprintln!("{}", doc.summary);
+    }
+    ExitCode::FAILURE
+}
+
 fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
     out.clear();
     let mut limited = reader.take((max_bytes + 2) as u64);
@@ -1694,5 +2116,42 @@ mod tests {
         .unwrap();
         let _ = Cli::try_parse_from(["cloak", "tor", "status", "--json"]).unwrap();
         let _ = Cli::try_parse_from(["cloak", "hyperv", "check", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "service",
+            "install",
+            "--port",
+            "8742",
+            "--no-enable",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "service", "status", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "service",
+            "uninstall",
+            "--no-disable",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "quickbar", "--json"]).unwrap();
+    }
+
+    #[test]
+    fn renders_hardened_systemd_user_unit_file() {
+        let unit = render_systemd_unit(
+            Path::new("/usr/local/bin/cloak"),
+            8742,
+            Some("http://127.0.0.1:11434"),
+        );
+        assert!(unit.contains("[Unit]"));
+        assert!(unit.contains(
+            "ExecStart=\"/usr/local/bin/cloak\" serve --port 8742 --local-url \"http://127.0.0.1:11434\""
+        ));
+        assert!(unit.contains("NoNewPrivileges=yes"));
+        assert!(unit.contains("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX"));
+        assert!(unit.contains("UMask=0077"));
+        assert!(unit.contains("WantedBy=default.target"));
     }
 }

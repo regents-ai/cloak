@@ -2,6 +2,12 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
+import {
+  deviceNoun,
+  updatesCheckingLabel,
+  updatesHeading,
+  type CloakPlatform,
+} from "../lib/platform";
 import { Switch } from "./Controls";
 import { OutsideLink } from "./Feedback";
 
@@ -13,6 +19,8 @@ interface WindowsUpdatesProps {
   checksAutomatically: boolean;
   /** The version the daily check found; the card then fetches it, ready to install. */
   updateAvailable: string | null;
+  /** Host platform used to tailor headings and Linux package-manager guidance. */
+  platform?: CloakPlatform;
 }
 
 export default function WindowsUpdates({
@@ -20,6 +28,7 @@ export default function WindowsUpdates({
   onCheckStarted,
   checksAutomatically,
   updateAvailable,
+  platform = "windows",
 }: WindowsUpdatesProps) {
   const [version, setVersion] = useState("");
   const [available, setAvailable] = useState("");
@@ -51,7 +60,7 @@ export default function WindowsUpdates({
         setStatus("Downloading and verifying the update…");
         await update.downloadAndInstall();
       } else {
-        setStatus("Checking for a Windows update…");
+        setStatus(updatesCheckingLabel(platform));
         const next = await check({ timeout: 15000 });
         if (!mounted.current) {
           await next?.close();
@@ -103,7 +112,7 @@ export default function WindowsUpdates({
   }, [updateAvailable]);
 
   return <section aria-labelledby="windows-updates-heading" className="cloak-card p-5 space-y-3">
-    <h2 id="windows-updates-heading" className="text-[15px] font-semibold">Windows updates</h2>
+    <h2 id="windows-updates-heading" className="text-[15px] font-semibold">{updatesHeading(platform)}</h2>
     {version && <p className="text-[13px]">Installed version {version}</p>}
     <div className="flex items-center justify-between gap-4">
       <div>
@@ -111,7 +120,8 @@ export default function WindowsUpdates({
           Check automatically
         </label>
         <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-          Once a day, straight from this PC. Never shares chat data, and installs only when you choose.
+          Once a day, straight from this {deviceNoun(platform)}. Never shares chat data, and installs only when you choose.
+          {platform === "linux" && " AppImage installs signed updates in place; .deb and .rpm packages update via your package manager or Releases."}
         </p>
       </div>
       <Switch
