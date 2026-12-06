@@ -1482,7 +1482,7 @@ export function ArcTransfersModal({
       onConfirm: () =>
         void run("Signing…", async () => {
           const receipt = await cloakIpc.circleCctpBurn(recipient, micros);
-          return `Burned ${amount} USDC on Arc. Transaction ${shortHash(receipt.burnTxHash)}. Press Check Status, then Mint.`;
+          return `Burned ${amount} USDC on Arc. Transaction ${shortHash(receipt.burnTxHash)}. Press Mint once Circle has finished it.`;
         }),
     });
   };
@@ -1669,7 +1669,6 @@ export function ArcTransfersModal({
                       </button>
                       <button
                         type="button"
-                        disabled={!burn.ready}
                         onClick={() => mintBurn(burn.burnTxHash, burn.amountMicroUnits)}
                         className="cloak-btn-primary"
                       >

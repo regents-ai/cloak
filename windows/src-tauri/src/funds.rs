@@ -876,9 +876,10 @@ pub async fn check_cctp_burn(
     Ok(check)
 }
 
-/// Mints a kept burn's USDC on Base with Circle's attestation, paying Base
-/// gas from the Arc wallet's key, then lets the burn go
-/// (`ArcMode.completePendingCCTPMint`).
+/// Mints a burn's USDC on Base with Circle's attestation, read at this press,
+/// paying Base gas from the Arc wallet's key, then lets the burn go
+/// (`ArcMode.completePendingCCTPMint`). A burn Circle has not finished is
+/// refused in plain words and stays on the list.
 #[tauri::command]
 pub async fn circle_cctp_mint(
     burn_tx_hash: String,
@@ -888,16 +889,18 @@ pub async fn circle_cctp_mint(
     ensure_cloud_wallet(&cfg)?;
     ensure_spend_networks(&cfg, &[PaymentNetworkId::Base])?;
     let hash = burn_tx_hash.trim();
-    let attestation = runtime
+    let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
+    let helper = payment_helper(&runtime).await?;
+    let attestation = helper
+        .circle_cctp_attestation(hash)
+        .await
+        .map_err(|f| wallet_stop(f, "USDC on Arc", cfg.firewall_snapshot.token_tor, false))?;
+    runtime
         .cctp_attestations
         .lock()
         .map_err(|_| AppError::StateLock)?
-        .get(&hash.to_ascii_lowercase())
-        .cloned()
-        .ok_or_else(|| AppError::InvalidInput("Press Check Status first, then mint.".to_string()))?;
-    let key = wallet_key(&runtime, WalletKind::Arc, "Create an Arc wallet first.")?;
-    let receipt = payment_helper(&runtime)
-        .await?
+        .insert(hash.to_ascii_lowercase(), attestation.clone());
+    let receipt = helper
         .circle_cctp_mint(&key, &attestation)
         .await
         .map_err(|f| wallet_stop(f, "ETH on Base", cfg.firewall_snapshot.token_tor, true))?;

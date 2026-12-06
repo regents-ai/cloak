@@ -3460,11 +3460,10 @@ class BrowserMockBackend {
     return { status: "complete", ready: true };
   }
 
+  /** Reads the burn with the stand-in Circle, which has finished every burn, then mints. */
   circleCctpMint(burnTxHash: string): CircleCctpMintReceipt {
     const hash = burnTxHash.trim().toLowerCase();
-    if (!this.arcBridges.cctpBurns.some((b) => b.burnTxHash.toLowerCase() === hash && b.ready)) {
-      throw new Error("Press Check Status first, then mint.");
-    }
+    this.checkCctpBurn(hash);
     this.clearCctpBurn(hash);
     return { mintTxHash: `0x${"f".repeat(64)}`, destinationDomain: 6 };
   }
