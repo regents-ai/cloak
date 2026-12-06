@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -28,12 +28,13 @@ use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::anthropic::AnthropicBridge;
-use crate::asked::{self, Asked};
+use crate::asked::{self, Asked, Memory};
 use crate::cloud::venice_other_model;
 use crate::error::DoorFailure;
 use crate::failover::ProviderHealth;
 use crate::hold::{self, Pricing};
 use crate::local_server::{LocalLoopbackClient, LocalServerError, is_loopback_url};
+use crate::rewrite::RewriteStop;
 
 /// Hard maximum request body size (`8 MiB`), matching `HTTP.swift`.
 pub const MAX_REQUEST_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -45,6 +46,12 @@ const MODELS_CACHE_TTL: Duration = Duration::from_secs(60);
 const BOUNDLESS_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Rewords one message's texts on this device, in one call to the rewording model, or answers
+/// the refusal the app gets, with nothing sent (`Door.reword`, which the Mac's app hands its
+/// door).
+pub type Reworder =
+    Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, Result<Vec<String>, DoorFailure>> + Send + Sync>;
 
 /// Clean async upstream seam supporting loopback local servers (`Ollama` / `LM Studio` /
 /// `llama-server`), cloud adapters, and deterministic in-memory test doubles.
@@ -181,6 +188,9 @@ struct DoorInner {
     provider_health: ProviderHealth,
     /// The box passes, by the agent's conversation, while the guest door is open.
     boxes: HashMap<Uuid, AgentBox>,
+    /// What is remembered of each app's or agent conversation's last request to a provider
+    /// that rewords; its lock keeps that app's requests in order (`Door.swift` `memories`).
+    memories: HashMap<Uuid, Arc<tokio::sync::Mutex<Memory>>>,
 }
 
 /// One of the owner's agent conversations in the Sealed VM (`Door.swift` `boxes`): its box
@@ -196,6 +206,7 @@ struct AgentBox {
 pub struct DoorState {
     inner: Arc<Mutex<DoorInner>>,
     upstream: Arc<dyn UpstreamAdapter>,
+    reworder: Arc<OnceLock<Reworder>>,
 }
 
 impl DoorState {
@@ -214,9 +225,18 @@ impl DoorState {
                 models_cache: HashMap::new(),
                 provider_health: ProviderHealth::default(),
                 boxes: HashMap::new(),
+                memories: HashMap::new(),
             })),
             upstream,
+            reworder: Arc::default(),
         }
+    }
+
+    /// Gives the door the rewording model's rewrites, once; the first one given stands.
+    /// Until then, a request to a provider that rewords is refused as when the rewording
+    /// model has stopped, so nothing goes as written.
+    pub fn set_reworder(&self, reworder: Reworder) {
+        let _ = self.reworder.set(reworder);
     }
 
     pub fn config(&self) -> CloakConfig {
@@ -300,6 +320,7 @@ impl DoorState {
         let before = guard.apps.len();
         guard.apps.retain(|a| a.id != app_id);
         guard.redaction_maps.remove(&app_id);
+        guard.memories.remove(&app_id);
         guard.apps.len() != before
     }
 
@@ -463,6 +484,24 @@ impl DoorState {
         } else {
             None
         }
+    }
+
+    /// The messages of `asked` to send to a provider that rewords, for the app or agent
+    /// conversation `id`, one of its requests at a time (`Door.swift` `rewriteInOrder`):
+    /// what is remembered of its last request is kept only while it is still there.
+    async fn reworded(&self, id: Uuid, asked: &Asked) -> Result<Vec<Value>, DoorFailure> {
+        let Some(reword) = self.reworder.get() else {
+            return Err(RewriteStop::Stopped.into());
+        };
+        let memory = {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.apps.iter().any(|app| app.id == id) || guard.boxes.contains_key(&id) {
+                Arc::clone(guard.memories.entry(id).or_default())
+            } else {
+                Arc::default()
+            }
+        };
+        memory.lock().await.rewrite(asked, reword).await
     }
 }
 
@@ -732,6 +771,7 @@ impl GuestDoor {
         let inner = &mut *guard;
         for (conversation, _) in inner.boxes.drain() {
             inner.redaction_maps.remove(&conversation);
+            inner.memories.remove(&conversation);
         }
         drop(guard);
         let _ = self.closed.send(());
@@ -1275,63 +1315,34 @@ async fn process_completion_request(
     //    translated to OpenAI JSON first, then read the same way.
     let read = if anthropic {
         AnthropicBridge::translate_request(&raw_bytes).and_then(|t| {
-            Asked::read(&t.openai_bytes)?;
-            Ok((t.openai_bytes, t.requested_model, t.streaming))
+            let asked = Asked::read(&t.openai_bytes)?;
+            Ok((t.openai_bytes, t.requested_model, t.streaming, asked))
         })
     } else {
-        Asked::read(&raw_bytes).map(|asked| (raw_bytes.to_vec(), asked.model, asked.streaming))
+        Asked::read(&raw_bytes).map(|asked| {
+            let (model, streaming) = (asked.model.clone(), asked.streaming);
+            (raw_bytes.to_vec(), model, streaming, asked)
+        })
     };
-    let (openai_bytes, requested_model, streaming) = match read {
+    let (openai_bytes, requested_model, streaming, asked) = match read {
         Ok(read) => read,
         Err(err) => return err.into_http_response(anthropic),
     };
 
-    // 3. Apply Privacy Shield (deterministic secret block + per-app reversible alias masking,
-    //    merging pinned or active project private terms).
+    // 3. The Secret Tripwire on the request as the app wrote it, before anything rewords or
+    //    sends it (`Door.swift:1607`).
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
-    let (protected_bytes, masked_count) = {
-        let mut guard = state.inner.lock().unwrap();
-        let map = guard.redaction_maps.entry(admitted.id).or_default();
-        match PrivacyShield::protect_request_json(&openai_bytes, map, &shield_policy) {
-            Ok(p) => (p.data, p.masked_count),
-            Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
-                drop(guard);
-                let err = DoorFailure::secret_blocked(message);
-                state.record_activity(ActivityEntryDto {
-                    id: Uuid::new_v4(),
-                    timestamp: Utc::now(),
-                    app_id: admitted.app_id(),
-                    app_name: admitted.name,
-                    route: admitted.primary,
-                    model: Some(requested_model),
-                    endpoint: endpoint.to_string(),
-                    stage: "blocked".to_string(),
-                    status_code: err.status.as_u16(),
-                    shielded_count: 0,
-                    restored_count: 0,
-                    blocked_secret_kinds: kinds.clone(),
-                    error_code: Some(err.code.to_string()),
-                    summary: format!("Secret Tripwire blocked: {}.", kinds.join(", ")),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                });
-                return err.into_http_response(anthropic);
-            }
-            Err(PrivacyShieldError::InvalidJson(msg)) => {
-                drop(guard);
-                return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", msg)
-                    .into_http_response(anthropic);
-            }
-            Err(PrivacyShieldError::EncodeFailed(msg)) => {
-                drop(guard);
-                return DoorFailure::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "shield_encode_failed",
-                    msg,
-                )
+    if shield_policy.block_secrets {
+        let kinds: Vec<String> = PrivacyShield::scan_request_json_for_secrets(&openai_bytes)
+            .into_iter()
+            .map(|finding| finding.kind)
+            .collect();
+        if !kinds.is_empty() {
+            let message = PrivacyShield::secret_blocked_message(&kinds);
+            return secret_refused(&state, admitted, requested_model, endpoint, started, kinds, message)
                 .into_http_response(anthropic);
-            }
         }
-    };
+    }
 
     // 4. Route and model: the first allowed route whose model list loads, then the app's
     //    model override, the asked model, or the provider's pick, each only while listed.
@@ -1360,7 +1371,7 @@ async fn process_completion_request(
                 endpoint: endpoint.to_string(),
                 stage: "error".to_string(),
                 status_code: err.status.as_u16(),
-                shielded_count: masked_count,
+                shielded_count: 0,
                 restored_count: 0,
                 blocked_secret_kinds: Vec::new(),
                 error_code: Some(err.code.to_string()),
@@ -1375,6 +1386,70 @@ async fn process_completion_request(
     } else {
         format!("{requested_model} → {model}")
     };
+
+    // 5. To a provider that rewords, each user message goes reworded on this device, or as
+    //    it was reworded before; Local AI and NEAR take the request as written
+    //    (`Door.swift:1729`).
+    let (shield_input, reworded) = if route.rewords() {
+        let rewritten = state
+            .reworded(admitted.id, &asked)
+            .await
+            .and_then(|messages| asked::with_messages(&openai_bytes, messages));
+        match rewritten {
+            Ok(body) => (body, asked.drafts()),
+            Err(err) => {
+                state.record_activity(ActivityEntryDto {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    app_id: admitted.app_id(),
+                    app_name: admitted.name,
+                    route,
+                    model: Some(model_label),
+                    endpoint: endpoint.to_string(),
+                    stage: "error".to_string(),
+                    status_code: err.status.as_u16(),
+                    shielded_count: 0,
+                    restored_count: 0,
+                    blocked_secret_kinds: Vec::new(),
+                    error_code: Some(err.code.to_string()),
+                    summary: err.message.clone(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+                return err.into_http_response(anthropic);
+            }
+        }
+    } else {
+        (openai_bytes, 0)
+    };
+
+    // 6. Privacy Shield on what goes: the Secret Tripwire again, then per-app reversible
+    //    alias masking, merging pinned or active project private terms (`Door.swift:1793`).
+    let (protected_bytes, masked_count) = {
+        let mut guard = state.inner.lock().unwrap();
+        let map = guard.redaction_maps.entry(admitted.id).or_default();
+        match PrivacyShield::protect_request_json(&shield_input, map, &shield_policy) {
+            Ok(p) => (p.data, p.masked_count),
+            Err(PrivacyShieldError::SecretBlocked { kinds, message }) => {
+                drop(guard);
+                return secret_refused(&state, admitted, model_label, endpoint, started, kinds, message)
+                    .into_http_response(anthropic);
+            }
+            Err(PrivacyShieldError::InvalidJson(msg)) => {
+                drop(guard);
+                return DoorFailure::new(StatusCode::BAD_REQUEST, "invalid_json", msg)
+                    .into_http_response(anthropic);
+            }
+            Err(PrivacyShieldError::EncodeFailed(msg)) => {
+                drop(guard);
+                return DoorFailure::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "shield_encode_failed",
+                    msg,
+                )
+                .into_http_response(anthropic);
+            }
+        }
+    };
     // The door asks the provider for one whole answer (`Asked.body`).
     let mut outbound_bytes = match asked::outbound(&protected_bytes, &model) {
         Ok(bytes) => bytes,
@@ -1382,7 +1457,7 @@ async fn process_completion_request(
     };
     let pricing = Pricing::in_list(&list, &model);
 
-    // 5. SpendGuard holds the most the request can cost on wallet-billed routes, the
+    // 7. SpendGuard holds the most the request can cost on wallet-billed routes, the
     //    answer capped to fit the limits left (`planSpendAndCapOutput`).
     let mut reservation_id: Option<Uuid> = None;
     let mut reserved_micro_usd = 0u64;
@@ -1413,10 +1488,11 @@ async fn process_completion_request(
                 expected_chain_id: network.chain_id(),
                 asset: asset.to_string(),
                 max_micro_usd: hold,
+                // Every route paid here rewords (`Door.swift:1907`).
                 leaves_this_device: if shield_policy.mask_entities {
-                    "Masked prompt".to_string()
+                    "Rewritten & alias-shielded prompt".to_string()
                 } else {
-                    "Prompt only".to_string()
+                    "Rewritten prompt only".to_string()
                 },
             };
             guard.spend_ledger.authorize(
@@ -1472,7 +1548,7 @@ async fn process_completion_request(
         }
     }
 
-    // 6. A pause, or Local only switched on, since an app's request came in stops it unpaid.
+    // 8. A pause, or Local only switched on, since an app's request came in stops it unpaid.
     if !admitted.agent
         && let Some(err) = state.refusal_before_send(admitted.id, route)
     {
@@ -1504,7 +1580,7 @@ async fn process_completion_request(
         return err.into_http_response(anthropic);
     }
 
-    // 7. Upstream execution, once: nothing is retried on another provider after sending.
+    // 9. Upstream execution, once: nothing is retried on another provider after sending.
     let raw_completion = match state.upstream.complete(route, outbound_bytes).await {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -1544,9 +1620,9 @@ async fn process_completion_request(
         (id, charged)
     });
 
-    // 8. A Venice reply from another model is not shown (`Venice.swift:646`). Aliases come
-    //    back only in human-facing assistant text (never tool_calls arguments), and the
-    //    answer goes back as the app asked for it: JSON, server-sent events, or Anthropic's.
+    // 10. A Venice reply from another model is not shown (`Venice.swift:646`). Aliases come
+    //     back only in human-facing assistant text (never tool_calls arguments), and the
+    //     answer goes back as the app asked for it: JSON, server-sent events, or Anthropic's.
     let answered = if route == DoorRoute::Venice && names_other_model(&raw_completion, &model) {
         Err(venice_other_model())
     } else {
@@ -1600,7 +1676,7 @@ async fn process_completion_request(
                 blocked_secret_kinds: Vec::new(),
                 error_code: None,
                 summary: format!(
-                    "Answered via {} ({masked_count} masked, {restored_count} restored).",
+                    "Answered via {} ({reworded} reworded, {masked_count} masked, {restored_count} restored).",
                     route.provider_name()
                 ),
                 duration_ms: started.elapsed().as_millis() as u64,
@@ -1639,6 +1715,38 @@ async fn process_completion_request(
             err.into_http_response(anthropic)
         }
     }
+}
+
+/// The Secret Tripwire's refusal of a request holding secrets of `kinds`, nothing sent,
+/// recorded in the activity.
+fn secret_refused(
+    state: &DoorState,
+    admitted: AdmittedApp,
+    model: String,
+    endpoint: &str,
+    started: Instant,
+    kinds: Vec<String>,
+    message: String,
+) -> DoorFailure {
+    let err = DoorFailure::secret_blocked(message);
+    state.record_activity(ActivityEntryDto {
+        id: Uuid::new_v4(),
+        timestamp: Utc::now(),
+        app_id: admitted.app_id(),
+        app_name: admitted.name,
+        route: admitted.primary,
+        model: Some(model),
+        endpoint: endpoint.to_string(),
+        stage: "blocked".to_string(),
+        status_code: err.status.as_u16(),
+        shielded_count: 0,
+        restored_count: 0,
+        error_code: Some(err.code.to_string()),
+        summary: format!("Secret Tripwire blocked: {}.", kinds.join(", ")),
+        blocked_secret_kinds: kinds,
+        duration_ms: started.elapsed().as_millis() as u64,
+    });
+    err
 }
 
 #[cfg(test)]
@@ -1681,6 +1789,32 @@ mod tests {
             let parsed: Value = serde_json::from_slice(&body).unwrap();
             parsed["model"].as_str().unwrap().to_string()
         }
+    }
+
+    /// What the stand-in rewording model gives instead of rewording, when set.
+    type Answer = Arc<Mutex<Option<Result<Vec<String>, RewriteStop>>>>;
+
+    /// A stand-in for the rewording model: each text comes back as "reworded" and its
+    /// length, unless `answer` holds what to give instead; each call is counted.
+    fn stand_in(calls: Arc<AtomicUsize>, answer: Answer) -> Reworder {
+        Arc::new(move |texts: Vec<String>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let given = answer.lock().unwrap().clone();
+            Box::pin(async move {
+                let given = given
+                    .unwrap_or_else(|| Ok(texts.iter().map(|text| reworded(text)).collect()));
+                given.map_err(DoorFailure::from)
+            })
+        })
+    }
+
+    fn reworded(text: &str) -> String {
+        format!("reworded {}", text.len())
+    }
+
+    /// Rewording on this device, by the stand-in.
+    fn rewording(state: &DoorState) {
+        state.set_reworder(stand_in(Arc::default(), Arc::default()));
     }
 
     impl UpstreamAdapter for MockUpstream {
@@ -1967,6 +2101,7 @@ mod tests {
 
         let mock = Arc::new(MockUpstream::new());
         let state = DoorState::new(cfg, ledger, mock.clone());
+        rewording(&state);
         let key = state.create_app("Codex").one_time_api_key;
         let server = DoorServer::bind(state, 0).await.unwrap();
 
@@ -2016,6 +2151,7 @@ mod tests {
 
         let mock = Arc::new(MockUpstream::new());
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
         let created = state.create_app("Codex");
         let key = created.one_time_api_key.clone();
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
@@ -2137,6 +2273,7 @@ mod tests {
 
         let mock = Arc::new(MockUpstream::listing(&["cloak-local"], &[DoorRoute::Near]));
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
         let key = state.create_app("Codex").one_time_api_key;
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
 
@@ -2167,6 +2304,7 @@ mod tests {
         // The stand-in always answers as "cloak-local".
         let mock = Arc::new(MockUpstream::listing(&["cloak-local", "other"], &[]));
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
         let key = state.create_app("Codex").one_time_api_key;
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
 
@@ -2200,6 +2338,7 @@ mod tests {
         cfg.default_route = DoorRoute::Venice;
         let mock = Arc::new(MockUpstream::new());
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
         let key = state.create_app("Codex").one_time_api_key;
         let server = DoorServer::bind(state.clone(), 0).await.unwrap();
 
@@ -2280,6 +2419,7 @@ mod tests {
         cfg.set_security_profile(SecurityProfile::PrivateCloud);
         cfg.default_route = DoorRoute::Venice;
         let state = DoorState::new(cfg, SpendLedger::in_memory(), Arc::new(Silent));
+        rewording(&state);
         let key = state.create_app("Codex").one_time_api_key;
         let server = Arc::new(DoorServer::bind(state.clone(), 0).await.unwrap());
 
@@ -2296,6 +2436,119 @@ mod tests {
             kept.spent_today_micro_usd,
             kept.recent_receipts[0].authorized_max_micro_usd
         );
+    }
+
+    /// To a provider that rewords, nothing an app wrote leaves this device: each user message
+    /// goes reworded, or as it was reworded before, and nothing goes when rewording cannot
+    /// finish or the request as written holds a secret. Local AI and NEAR take it as written.
+    #[tokio::test]
+    async fn nothing_an_app_wrote_reaches_a_provider_that_rewords() {
+        let mut cfg = CloakConfig::default();
+        cfg.set_security_profile(SecurityProfile::PrivateCloud);
+        cfg.default_route = DoorRoute::Venice;
+        let mock = Arc::new(MockUpstream::new());
+        let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        let key = state.create_app("Codex").one_time_api_key;
+        let server = DoorServer::bind(state.clone(), 0).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ask = async |path: &str, body: Value| {
+            let resp = client
+                .post(format!("{}{path}", server.base_url()))
+                .header("Authorization", format!("Bearer {key}"))
+                .header("Content-Type", "application/json")
+                .body(serde_json::to_vec(&body).unwrap())
+                .send()
+                .await
+                .unwrap();
+            (resp.status().as_u16(), resp.text().await.unwrap())
+        };
+        let chat = |messages: Value| json!({"model": "cloak-local", "messages": messages});
+        let sent = || -> Value {
+            serde_json::from_slice(&mock.last_body.lock().unwrap().clone().unwrap()).unwrap()
+        };
+        let sends = || mock.calls.load(Ordering::SeqCst);
+
+        // Until the rewording model is there, nothing goes.
+        let gate = json!({"role": "user", "content": "Meet me at the north gate"});
+        let (status, body) = ask("/v1/chat/completions", chat(json!([gate]))).await;
+        assert_eq!((status, body.contains("cloak_stopped")), (503, true), "{body}");
+        assert_eq!(sends(), 0);
+
+        let (rewords, answer) = (Arc::new(AtomicUsize::new(0)), Answer::default());
+        state.set_reworder(stand_in(Arc::clone(&rewords), Arc::clone(&answer)));
+        let system = json!({"role": "system", "content": "Answer briefly."});
+        let gate_reworded = json!({"role": "user", "content": reworded("Meet me at the north gate")});
+        let (status, body) = ask("/v1/chat/completions", chat(json!([system, gate]))).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(sent()["messages"], json!([system, gate_reworded]));
+        assert_eq!(rewords.load(Ordering::SeqCst), 1);
+
+        // The conversation goes on: what was reworded before goes again as it was, and only
+        // the new message is reworded, each of its texts in its place.
+        let assistant = json!({"role": "assistant", "content": "Which day?"});
+        let image = json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}});
+        let parts = json!([
+            {"type": "text", "text": "Tuesday at noon"},
+            {"type": "text", "text": "  "},
+            image,
+            {"type": "text", "text": "bring the map"}
+        ]);
+        let next = json!([system, gate, assistant, {"role": "user", "content": parts}]);
+        let (status, body) = ask("/v1/chat/completions", chat(next)).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(rewords.load(Ordering::SeqCst), 2);
+        let parts_reworded = json!([
+            {"type": "text", "text": reworded("Tuesday at noon")},
+            {"type": "text", "text": "  "},
+            image,
+            {"type": "text", "text": reworded("bring the map")}
+        ]);
+        assert_eq!(
+            sent()["messages"],
+            json!([system, gate_reworded, assistant, {"role": "user", "content": parts_reworded}])
+        );
+
+        let anthropic = json!({"model": "cloak-local", "max_tokens": 64, "messages": [gate]});
+        let (status, body) = ask("/v1/messages", anthropic).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(!sent().to_string().contains("north gate"));
+        assert_eq!(rewords.load(Ordering::SeqCst), 3);
+
+        // Rewording that cannot finish sends nothing and holds nothing.
+        let (sends_before, held) = (sends(), state.spend_snapshot().recent_receipts.len());
+        let call = json!([{"role": "user", "content": "Call Dana tonight"}]);
+        for (stop, status, code) in [
+            (Err(RewriteStop::TimedOut), 504, "rewrite_timed_out"),
+            (Err(RewriteStop::Refused), 502, "rewrite_failed"),
+            (Err(RewriteStop::Stopped), 503, "cloak_stopped"),
+            (Ok(Vec::new()), 502, "rewrite_failed"),
+        ] {
+            *answer.lock().unwrap() = Some(stop);
+            let (got, body) = ask("/v1/chat/completions", chat(call.clone())).await;
+            assert_eq!((got, body.contains(code)), (status, true), "{body}");
+        }
+        *answer.lock().unwrap() = None;
+        assert_eq!(sends(), sends_before);
+        assert_eq!(state.spend_snapshot().recent_receipts.len(), held);
+
+        // A secret in the request as written stops it before anything rewords or sends it.
+        let rewords_before = rewords.load(Ordering::SeqCst);
+        let secret = json!([{"role": "user", "content": "Key is AKIAIOSFODNN7EXAMPLE"}]);
+        let (status, body) = ask("/v1/chat/completions", chat(secret)).await;
+        assert_eq!((status, body.contains("secret_blocked")), (400, true), "{body}");
+        assert_eq!(rewords.load(Ordering::SeqCst), rewords_before);
+        assert_eq!(sends(), sends_before);
+
+        for route in [DoorRoute::Near, DoorRoute::Local] {
+            state.update_config(|c| c.default_route = route);
+            let (status, body) = ask("/v1/chat/completions", chat(json!([gate]))).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(*mock.last_route.lock().unwrap(), Some(route));
+            assert_eq!(sent()["messages"], json!([gate]));
+        }
+        assert_eq!(rewords.load(Ordering::SeqCst), rewords_before);
+
+        server.shutdown().await;
     }
 
     #[tokio::test]
@@ -2444,8 +2697,8 @@ mod tests {
     }
 
     /// The guest door takes box passes only and the localhost door never takes one; an
-    /// agent's request is paid on its conversation's route, within the spending limits and
-    /// counted against no app; once the guest door closes, its passes open nothing.
+    /// agent's request goes reworded, paid on its conversation's route, within the spending
+    /// limits and counted against no app; once the guest door closes, its passes open nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_guest_door_takes_only_box_passes_and_pays_by_their_route_within_the_limits() {
         let mut cfg = CloakConfig::default();
@@ -2455,6 +2708,7 @@ mod tests {
 
         let mock = Arc::new(MockUpstream::new());
         let state = DoorState::new(cfg, SpendLedger::in_memory(), mock.clone());
+        rewording(&state);
         let app_key = state.create_app("Codex").one_time_api_key;
         let door = GuestDoor::open(state.clone());
         let pass = door.pass(Uuid::new_v4(), DoorRoute::Tempo);
@@ -2471,6 +2725,8 @@ mod tests {
         let (status, body) = ask_guest_door(&door, &pass).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(*mock.last_route.lock().unwrap(), Some(DoorRoute::Tempo));
+        let sent = String::from_utf8(mock.last_body.lock().unwrap().clone().unwrap()).unwrap();
+        assert!(sent.contains(&reworded("hello")) && !sent.contains("hello"), "{sent}");
         assert_eq!(state.spend_snapshot().recent_receipts[0].app_id, None);
 
         door.close();

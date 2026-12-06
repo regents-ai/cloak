@@ -98,6 +98,12 @@ impl DoorRoute {
         }
     }
 
+    /// Whether a message to this route is reworded on this device before it leaves: zkAPI,
+    /// Boundless and Venice. Local AI and NEAR take it as written (`Door.swift:1729`).
+    pub const fn rewords(self) -> bool {
+        matches!(self, Self::Venice | Self::Tempo | Self::Zkapi)
+    }
+
     /// True for routes that bill against Cloak's local wallet & `SpendLedger`.
     pub const fn uses_spend_ledger(self) -> bool {
         matches!(self, Self::Zkapi | Self::Tempo | Self::Venice)

@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, what connected apps and agent tasks send to Venice, Boundless and zkAPI is now reworded on your PC before it goes, as on the Mac: each new message is reworded once and goes the same way again later in the conversation, while Local AI and NEAR get it as written. If rewording can't finish, or the rewording model isn't downloaded, nothing is sent and nothing is held, and a secret in what the app wrote still stops the request before anything is reworded. Receipts now say **Rewritten prompt only** or **Rewritten & alias-shielded prompt**. It has not been tried on a Windows PC yet.
 - On Windows, a Local AI message with more than four photos now goes with its first four, as on the Mac, instead of being refused.
 - On Windows, installing Cloak now puts `cloak` on your PATH, so a new terminal can run it by name, as Homebrew does on the Mac; uninstalling takes just that entry off again. A PATH too long for the installer to change safely is left as it is.
 - On Windows, before Cloak starts Tor, the Sealed VM, the NEAR or payment helper or a local model, it now checks that the files are exactly the ones it was installed with, as on the Mac. If one was changed or is missing, nothing starts and Cloak says to reinstall it, and `cloak doctor` shows the check for each part.

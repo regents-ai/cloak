@@ -16,10 +16,12 @@ use cloak_core::{
 };
 use cloak_door::rewrite;
 use cloak_door::{
-    ChatTemplate, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, locate_llama_server,
+    ChatTemplate, DoorFailure, ManagedLlamaConfig, ManagedLlamaRuntime, RewriteStop, Reworder,
+    locate_llama_server,
 };
+use reqwest::StatusCode;
 use tauri::{AppHandle, State};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use uuid::Uuid;
 
 use crate::contract::{RewordOutcomeDto, RewordingModelDto, RewordingModelState};
@@ -119,6 +121,37 @@ impl CloakRuntime {
         outcome
     }
 
+    /// Hands the door this rewording model, as the Mac's app hands its door the supervisor's
+    /// rewrite (`RegentsCloakApp.swift:454`), so what connected apps and agent tasks send to a
+    /// provider that rewords is reworded on this PC first. An app that hangs up on its request
+    /// cancels the rewrite, as Chat's Cancel does. On the Mac no Start is without the model; on
+    /// Windows Cloak runs without it, so a request that needs it says the model is to download.
+    pub fn reword_at_the_door(self: &Arc<Self>) {
+        let runtime = Arc::downgrade(self);
+        let reword: Reworder = Arc::new(move |texts: Vec<String>| {
+            let runtime = runtime.clone();
+            Box::pin(async move {
+                let runtime = runtime.upgrade().ok_or(RewriteStop::Stopped)?;
+                if !runtime.rewording_model_installed() {
+                    return Err(DoorFailure::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "rewording_model_missing",
+                        "The rewording model isn't on this PC yet, so nothing was sent. Download it in Cloak's Local Models, then try again.",
+                    ));
+                }
+                let (_hang_up, hung_up) = oneshot::channel::<()>();
+                let rewrite = tokio::spawn(async move {
+                    let cancel = async {
+                        let _ = hung_up.await;
+                    };
+                    runtime.reword(&texts, cancel).await
+                });
+                Ok(rewrite.await.unwrap_or(Err(RewriteStop::Stopped))?)
+            })
+        });
+        self.door_state.set_reworder(reword);
+    }
+
     /// The worker's base URL, once it runs: started here when it isn't, with every pinned file
     /// checked first, within `startup`. `None` when it can't start or Quit has begun, with why
     /// in this session's log.
@@ -165,6 +198,13 @@ impl CloakRuntime {
             .ok()?;
         session_log::note("reword", format!("started the rewording model, {}", status.summary));
         status.base_url
+    }
+
+    /// Whether every file of the rewording model is on this PC, by size; its start checks each.
+    fn rewording_model_installed(&self) -> bool {
+        rewording_model().is_ok_and(|pin| {
+            inspect_rewording_model(&default_models_dir(&self.data_dir), &pin).installed
+        })
     }
 
     fn rewording_model_dto(&self) -> Result<RewordingModelDto, AppError> {

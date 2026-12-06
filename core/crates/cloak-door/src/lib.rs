@@ -52,7 +52,7 @@ pub use sender::{
 };
 pub use server::{
     BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LoopbackUpstreamAdapter,
-    MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, UpstreamAdapter, build_router,
+    MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, Reworder, UpstreamAdapter, build_router,
     verify_door_connection,
 };
 pub use zkapi::{
