@@ -570,6 +570,7 @@ impl CloakRuntime {
             door_paused: cfg.door_paused,
             default_route: cfg.default_route.into(),
             default_model: cfg.default_model.clone(),
+            local_server_url: cfg.local_server_url.clone(),
             door_model: cfg.door_model.clone(),
             smart_auto_failover: cfg.smart_auto_failover,
             chat_models: cfg
@@ -608,6 +609,9 @@ impl CloakRuntime {
         }
     }
 
+    /// Chooses Local AI's server: `base_url` is a server on this PC the person picked, and
+    /// none is Cloak's built-in model, as the Mac's `selectExternalLocal`. The built-in
+    /// model's own address is never saved: it changes each time the model starts.
     pub fn set_local_server_internal(
         &self,
         base_url: Option<String>,
@@ -625,10 +629,6 @@ impl CloakRuntime {
             )));
         }
 
-        self.local_upstream
-            .set_local_server_url(cleaned_url.clone())
-            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
-
         let updated_cfg = self.door_state.update_config(|cfg| {
             cfg.local_server_url = cleaned_url;
             if let Some(m) = model {
@@ -638,8 +638,22 @@ impl CloakRuntime {
                 }
             }
         });
+        self.point_local_upstream()?;
         self.save_config_and_sync(&updated_cfg)?;
         Ok(self.snapshot())
+    }
+
+    /// Points the door's Local AI at the server the person chose, or else at the built-in
+    /// model while it runs.
+    fn point_local_upstream(&self) -> Result<(), AppError> {
+        let url = self
+            .door_state
+            .config()
+            .local_server_url
+            .or_else(|| self.managed_llama.base_url());
+        self.local_upstream
+            .set_local_server_url(url)
+            .map_err(|e| AppError::InvalidInput(e.to_string()))
     }
 
     pub fn provider_credentials_status(&self) -> Result<ProviderCredentialsStatusDto, AppError> {
@@ -651,9 +665,10 @@ impl CloakRuntime {
         let sender_path = locate_sender_sidecar();
         let tor_addr = self.active_tor_socks();
         let active_local = self
-            .managed_llama
-            .base_url()
-            .or_else(|| self.door_state.config().local_server_url);
+            .door_state
+            .config()
+            .local_server_url
+            .or_else(|| self.managed_llama.base_url());
 
         Ok(ProviderCredentialsStatusDto {
             has_near_key,
@@ -810,9 +825,6 @@ impl CloakRuntime {
     /// scale stays, as the Mac keeps them. The zkAPI deposit's expiry stays for its
     /// reminders, as on the Mac; the automatic withdrawal turns off.
     fn restore_settings(&self) -> Result<(), AppError> {
-        self.local_upstream
-            .set_local_server_url(None)
-            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
         let updated_cfg = self.door_state.update_config(|cfg| {
             let mut chat_models = std::mem::take(&mut cfg.chat_models);
             chat_models.remove(&cloak_core::DoorRoute::Near);
@@ -832,6 +844,7 @@ impl CloakRuntime {
             restored.firewall_snapshot.spend_guard_enabled = restored.spend_policy.enabled;
             *cfg = restored;
         });
+        self.point_local_upstream()?;
         self.save_config_and_sync(&updated_cfg)
     }
 
@@ -1687,13 +1700,8 @@ impl CloakRuntime {
         // Stop managed llama-server first if it is currently serving this model.
         let running_st = self.managed_llama.status();
         if running_st.running && running_st.model_id.as_deref() == Some(trimmed) {
-            let prev_url = running_st.base_url.clone();
             let _ = self.managed_llama.stop();
-            if let Some(url) = prev_url
-                && self.door_state.config().local_server_url.as_deref() == Some(url.as_str())
-            {
-                let _ = self.set_local_server_internal(None, None);
-            }
+            self.point_local_upstream()?;
         }
 
         let models_dir = default_models_dir(&self.data_dir);
@@ -4184,7 +4192,8 @@ fn local_request_body(
 }
 
 /// Asks the local model on 127.0.0.1, handing each piece of its reply to
-/// `on_text` as it is written.
+/// `on_text` as it is written. As on the Mac (`Chat.ask`), the server the person
+/// chose answers as it is; with none chosen, the built-in model answers while it runs.
 async fn dispatch_local_loopback(
     runtime: &CloakRuntime,
     cfg: &CloakConfig,
@@ -4193,50 +4202,30 @@ async fn dispatch_local_loopback(
     local_secret_count: u32,
     on_text: impl FnMut(&str),
 ) -> LocalReply {
-    let managed = runtime.managed_llama.status();
     // The last field says whether this is Cloak's built-in server.
-    let mut target: Option<(String, String, String, bool)> = if managed.running
-        && let Some(ref url) = managed.base_url
-    {
-        Some((
-            format!("Managed llama-server ({})", managed.gpu_backend.label()),
-            url.clone(),
-            managed
-                .model_name
-                .unwrap_or_else(|| requested_model.to_string()),
-            true,
-        ))
-    } else {
-        cfg.local_server_url
-            .as_deref()
-            .filter(|u| is_loopback_url(u))
-            .map(|u| {
+    let target: Option<(String, String, String, bool)> = match cfg.local_server_url.as_deref() {
+        Some(url) => is_loopback_url(url).then(|| {
+            (
+                "Local server".to_string(),
+                url.to_string(),
+                requested_model.to_string(),
+                false,
+            )
+        }),
+        None => {
+            let managed = runtime.managed_llama.status();
+            managed.base_url.filter(|_| managed.running).map(|url| {
                 (
-                    "Local server".to_string(),
-                    u.to_string(),
-                    requested_model.to_string(),
-                    false,
+                    format!("Managed llama-server ({})", managed.gpu_backend.label()),
+                    url,
+                    managed
+                        .model_name
+                        .unwrap_or_else(|| requested_model.to_string()),
+                    true,
                 )
             })
-    };
-
-    if target.is_none() {
-        let discovered = discover_loopback_servers(Duration::from_millis(600)).await;
-        if let Some(srv) = discovered.into_iter().next() {
-            let model = if srv.models.iter().any(|m| m == requested_model) {
-                requested_model.to_string()
-            } else {
-                srv.models
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| requested_model.to_string())
-            };
-            let _ = runtime
-                .local_upstream
-                .set_local_server_url(Some(srv.base_url.clone()));
-            target = Some((srv.kind, srv.base_url, model, false));
         }
-    }
+    };
 
     if let Some((kind, base_url, model, built_in)) = target
         && let Ok(client) = LocalLoopbackClient::new(&base_url)
@@ -4284,7 +4273,7 @@ async fn dispatch_local_loopback(
 
     LocalReply {
         reply: format!(
-            "No local AI server responded on 127.0.0.1 yet{secret_note}.\n\nStart Ollama (`127.0.0.1:11434`), LM Studio (`127.0.0.1:1234`), or `llama-server` (`127.0.0.1:8080`) on this PC and click **Rescan 127.0.0.1** in **Local Models** — Cloak auto-discovers loopback servers with zero cloud traffic."
+            "No model on this PC is running{secret_note}.\n\nStart one in **Local Models**, or choose one there from a server on this PC such as Ollama or LM Studio."
         ),
         model: requested_model.to_string(),
         guarantees: vec![
@@ -5198,34 +5187,24 @@ async fn start_managed_llama(
     })?;
     session_log::note("model", format!("started {}", spec.display_name));
 
-    if let Some(ref url) = status.base_url {
-        let snap =
-            runtime.set_local_server_internal(Some(url.clone()), Some(spec.display_name.clone()))?;
-        sync_tray_and_emit(&app, &snap);
-    }
+    // The model started is Local AI's choice, as the Mac's Use on a built-in model.
+    let snap = runtime.set_local_server_internal(None, Some(spec.display_name.clone()))?;
+    sync_tray_and_emit(&app, &snap);
 
     Ok(ManagedLlamaStatusDto::from(status))
 }
 
 #[tauri::command]
 async fn stop_managed_llama(
-    app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<ManagedLlamaStatusDto, AppError> {
     runtime.workspace_runs.invalidate();
-    let prev_url = runtime.managed_llama.base_url();
     let rt = Arc::clone(&runtime);
     let status = tokio::task::spawn_blocking(move || rt.managed_llama.stop())
         .await
         .map_err(|e| AppError::Model(format!("Stop llama worker failed: {e}")))?;
     session_log::note("model", "stopped");
-
-    if let Some(url) = prev_url
-        && runtime.door_state.config().local_server_url.as_deref() == Some(url.as_str())
-    {
-        let snap = runtime.set_local_server_internal(None, None)?;
-        sync_tray_and_emit(&app, &snap);
-    }
+    runtime.point_local_upstream()?;
 
     Ok(ManagedLlamaStatusDto::from(status))
 }
@@ -6871,6 +6850,39 @@ mod tests {
         let status = rt.provider_credentials_status().expect("status");
         assert_eq!(
             status.active_local_server_url.as_deref(),
+            Some("http://127.0.0.1:11434")
+        );
+    }
+
+    #[tokio::test]
+    async fn local_ai_answers_from_the_chosen_server_or_the_built_in_model_alone() {
+        let tmp = TempDirGuard::new("local-choice");
+        let (data_dir, home_dir) = (tmp.path().join("data"), tmp.path().join("home"));
+        let rt = CloakRuntime::open_in_dir(data_dir.clone(), home_dir.clone());
+
+        // Choosing the built-in model saves no address; while it is not running, a Local AI
+        // turn goes to no other server.
+        let snap = rt
+            .set_local_server_internal(None, Some("Inkling 2 Mini".to_string()))
+            .expect("choose the built-in model");
+        assert_eq!(snap.local_server_url, None);
+        assert_eq!(snap.default_model, "Inkling 2 Mini");
+        let status = rt.provider_credentials_status().expect("status");
+        assert_eq!(status.active_local_server_url, None);
+        let cfg = rt.door_state.config();
+        let reply = dispatch_local_loopback(&rt, &cfg, "Inkling 2 Mini", &[], 0, |_| {}).await;
+        assert_eq!(reply.failure, Some(ChatTurnFailure::NotSent));
+
+        // A server the person chose stays chosen after a restart, running or not.
+        rt.set_local_server_internal(
+            Some("http://127.0.0.1:11434".to_string()),
+            Some("qwen3:8b".to_string()),
+        )
+        .expect("choose a server");
+        drop(rt);
+        let reopened = CloakRuntime::open_in_dir(data_dir, home_dir);
+        assert_eq!(
+            reopened.snapshot().local_server_url.as_deref(),
             Some("http://127.0.0.1:11434")
         );
     }

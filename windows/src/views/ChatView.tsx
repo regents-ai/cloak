@@ -545,8 +545,15 @@ export function ChatView({
   /** A turn waits for Venice's or zkAPI's model list before it goes out. */
   const [readingModels, setReadingModels] = useState(false);
   const sending = chat.pending !== null || readingModels;
-  /** Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo payment runs to its end. */
-  const stoppable = chat.pending !== null && chat.pending.route !== "tempo";
+  /** The built-in model Cloak is starting for a message, by name. */
+  const [starting, setStarting] = useState<string | null>(null);
+  // One start serves every message sent while the built-in model is still starting.
+  const modelStart = useRef<Promise<ManagedLlamaStatusDto> | null>(null);
+  /**
+   * Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo
+   * payment runs to its end, and a local turn can be stopped once its model has started.
+   */
+  const stoppable = chat.pending !== null && chat.pending.route !== "tempo" && starting === null;
   /** Venice or Boundless picked in place for a started chat, as the Mac's Token Inference chats switch (`Chat.swift:1023`). */
   const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null);
   // A chat keeps the provider it last sent to, also after saved history loads.
@@ -577,8 +584,6 @@ export function ChatView({
   const [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]);
   /** Built-in models being downloaded now, by id. */
   const [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
-  /** The built-in model Cloak is starting, by name. */
-  const [starting, setStarting] = useState<string | null>(null);
   const [looking, setLooking] = useState(false);
   const lookGen = useRef(0);
   const [useRag, setUseRag] = useState(true);
@@ -1157,23 +1162,14 @@ export function ChatView({
         onOpenLocalModels();
         return;
       }
-      const running = builtIn !== undefined && managed?.running && managed.modelId === builtIn.id ? managed.baseUrl : null;
+      // A built-in model is chosen and starts when a message is sent, as on the Mac.
+      const baseUrl = builtIn ? null : choice.serverBaseUrl;
+      if (baseUrl === undefined) return;
       try {
-        if (builtIn && running === null) {
-          setStarting(builtIn.name);
-          const status = await cloakIpc.startManagedLlama(builtIn.id);
-          setManaged(status);
-          onAnnounce(status.summary);
-        } else {
-          const baseUrl = running ?? choice.serverBaseUrl;
-          if (baseUrl === undefined) return;
-          await cloakIpc.setLocalServer(baseUrl, choice.model);
-        }
+        await cloakIpc.setLocalServer(baseUrl, choice.model);
         await onRefreshState();
       } catch (err) {
         setError({ chat: chat.id, text: String(err) });
-      } finally {
-        setStarting(null);
       }
       return;
     }
@@ -1439,6 +1435,27 @@ export function ChatView({
   });
 
   /**
+   * As the Mac's `Chat.ask`: with no server chosen, Local AI answers with the built-in model
+   * `model` names, or else the recommended one, which starts first when it isn't running.
+   */
+  const startChosenModel = async (model: string) => {
+    const [status, catalog] = await Promise.all([cloakIpc.getManagedLlamaStatus(), cloakIpc.listGgufCatalog()]);
+    const builtIn = catalog.models.find((m) => m.name === model) ?? catalog.models.find((m) => m.recommended);
+    if (builtIn === undefined || (status.running && status.modelId === builtIn.id)) return;
+    setStarting(builtIn.name);
+    try {
+      modelStart.current ??= cloakIpc.startManagedLlama(builtIn.id).finally(() => {
+        modelStart.current = null;
+      });
+      const started = await modelStart.current;
+      setManaged(started);
+      onAnnounce(started.summary);
+    } finally {
+      setStarting(null);
+    }
+  };
+
+  /**
    * One request for `question` in `chatId`. `before` is the transcript the model
    * may see again; `reviewed` is the fingerprint of the request the person reviewed.
    */
@@ -1457,6 +1474,7 @@ export function ChatView({
     if (fresh) turn.show(question);
 
     try {
+      if (resend.route === "local" && state.localServerUrl === null) await startChosenModel(resend.model);
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
         turnRequest(resend, before, turnId, continued, reviewed),
         turn.write,

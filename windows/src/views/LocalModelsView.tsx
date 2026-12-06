@@ -193,7 +193,6 @@ export function LocalModelsView({
   const allModels = (catalog?.models ?? []).filter((model) => model.installed || model.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
   const specialistModels = allModels.filter((m) => m.role === "specialist");
-  const activeExternalServer = localServers.find((s) => s.active) ?? null;
   // The Inkling models share one Unfiltered adapter; this row shows it.
   const unfilteredModel = allModels.find((m) => m.unfiltered) ?? null;
 
@@ -240,8 +239,8 @@ export function LocalModelsView({
     setSelectingKey("builtin");
     setServerError(null);
     try {
-      if (managedLlama?.running && managedLlama.baseUrl && managedLlama.modelName) {
-        onStateUpdated(await cloakIpc.setLocalServer(managedLlama.baseUrl, managedLlama.modelName));
+      if (managedLlama?.running && managedLlama.modelName) {
+        onStateUpdated(await cloakIpc.setLocalServer(null, managedLlama.modelName));
         onAnnounce(`Using built-in model ${managedLlama.modelName}`);
       } else if (builtInToStart) {
         const status = await cloakIpc.startManagedLlama(builtInToStart.id);
@@ -559,7 +558,7 @@ export function LocalModelsView({
   const renderModelCard = (model: GgufModelStatusDto) => {
     const isRunningHere =
       managedLlama?.running && managedLlama.modelId === model.id;
-    const isSelected = !activeExternalServer && state.defaultModel === model.name;
+    const isSelected = state.localServerUrl === null && state.defaultModel === model.name;
     const isDownloading = downloadingId === model.id;
     const isDeleting = deletingId === model.id;
     const prog = isDownloading ? downloadProgress[model.id] : undefined;
@@ -1018,7 +1017,7 @@ export function LocalModelsView({
           </div>
 
           <div className="flex items-center gap-2">
-            {activeExternalServer && (
+            {state.localServerUrl !== null && (
               <>
                 {!canUseBuiltIn && (
                   <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>

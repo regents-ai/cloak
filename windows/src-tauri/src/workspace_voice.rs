@@ -159,15 +159,17 @@ pub async fn summarize_voice_note(
     summarize(&runtime, id).await
 }
 
-/// Summarizes a note the way the Mac does, through Chat's Local AI alone: the built-in
-/// model while it runs, or the server on this PC chosen in Local Models.
+/// Summarizes a note the way the Mac does, through Chat's Local AI alone: the server on
+/// this PC chosen in Local Models, or else the built-in model while it runs.
 async fn summarize(runtime: &CloakRuntime, id: Uuid) -> Result<VoiceNote> {
     let root = &runtime.data_dir;
     let note = read_saved(&database(root)?, root, id)?;
     let mut cfg = runtime.door_state.config();
-    if runtime.managed_llama.base_url().is_none()
-        && !cfg.local_server_url.as_deref().is_some_and(is_loopback_url)
-    {
+    let ready = match cfg.local_server_url.as_deref() {
+        Some(url) => is_loopback_url(url),
+        None => runtime.managed_llama.base_url().is_some(),
+    };
+    if !ready {
         return Err(NO_LOCAL_MODEL.into());
     }
     cfg.response_effort = ResponseEffort::Low;

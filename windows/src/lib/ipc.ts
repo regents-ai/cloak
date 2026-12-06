@@ -713,6 +713,7 @@ class BrowserMockBackend {
       doorPaused: false,
       defaultRoute: "local",
       defaultModel: "Inkling 2 Mini (2.6 bpw GGUF)",
+      localServerUrl: "http://127.0.0.1:11434",
       doorModel: "",
       smartAutoFailover: false,
       chatModels: {},
@@ -2121,7 +2122,8 @@ class BrowserMockBackend {
         throw new Error("Non-loopback local server URL rejected fail-closed.");
       }
     }
-    this.credentialsStatus.activeLocalServerUrl = baseUrl;
+    this.state.localServerUrl = baseUrl;
+    this.credentialsStatus.activeLocalServerUrl = baseUrl ?? this.managedLlama.baseUrl;
     this.localServers = this.localServers.map((s) => ({
       ...s,
       active: baseUrl !== null && s.baseUrl === baseUrl,
@@ -2718,7 +2720,7 @@ class BrowserMockBackend {
       hasVisionMmproj: target.hasVisionMmproj,
       summary: `Serving ${target.name} on 127.0.0.1:8080 (${this.ggufCatalog.gpuBackend}${target.hasVisionMmproj ? " · libmtmd vision" : ""}).`,
     };
-    this.setLocalServer("http://127.0.0.1:8080", target.name);
+    this.setLocalServer(null, target.name);
     this.note("model", `started ${target.name}`);
     this.llamaCommand = [
       "C:\\Program Files\\Regents Cloak\\llama-runtime\\llama-server.exe",
@@ -2732,9 +2734,6 @@ class BrowserMockBackend {
 
   stopManagedLlama(): ManagedLlamaStatusDto {
     this.note("model", "stopped");
-    if (this.managedLlama.baseUrl && this.credentialsStatus.activeLocalServerUrl === this.managedLlama.baseUrl) {
-      this.setLocalServer(null);
-    }
     this.managedLlama = {
       running: false,
       modelId: null,
@@ -2744,6 +2743,7 @@ class BrowserMockBackend {
       hasVisionMmproj: false,
       summary: "Managed llama-server stopped.",
     };
+    this.credentialsStatus.activeLocalServerUrl = this.state.localServerUrl;
     return structuredClone(this.managedLlama);
   }
 
@@ -3321,11 +3321,12 @@ class BrowserMockBackend {
 
   /** Answers from the model Chat's Local AI would use, as the Windows app does. */
   async summarizeVoiceNote(id: string): Promise<VoiceNoteDto> {
-    const model = this.managedLlama.running
-      ? this.managedLlama.modelName
-      : this.credentialsStatus.activeLocalServerUrl !== null
+    const model =
+      this.state.localServerUrl !== null
         ? this.state.defaultModel
-        : null;
+        : this.managedLlama.running
+          ? this.managedLlama.modelName
+          : null;
     if (!model) {
       throw new Error("Download a local model in Local Models to summarize offline.");
     }

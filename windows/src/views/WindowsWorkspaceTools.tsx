@@ -189,7 +189,8 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
   }
 
   /** The Mac's `summarizeNote`: when the built-in model isn't running, the chosen answer
-   *  model starts first, or else the first downloaded one, as Start in Local Models does. */
+   *  model starts first, or else the first downloaded one, as Start in Local Models does.
+   *  A server the person chose answers as it is and is never replaced. */
   async function summarize(id: string) {
     begin();
     setSummarizing((previous) => new Set(previous).add(id));
@@ -201,7 +202,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       ]);
       const installed = catalog.models.filter((m) => m.installed);
       const model = installed.find((m) => m.name === state.defaultModel) ?? installed[0];
-      if (!managed.running && model) {
+      if (state.localServerUrl === null && !managed.running && model) {
         modelStart.current ??= cloakIpc.startManagedLlama(model.id).finally(() => {
           modelStart.current = null;
         });

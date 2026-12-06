@@ -324,7 +324,7 @@ impl Control {
     /// sender answers, which is the startup check. Ends in `prepared` or the
     /// first failure; once the phase has moved on, it starts nothing more.
     async fn prepare(self: Arc<Self>) {
-        let _ = stop_managed_llama(self.app.clone(), self.app.state()).await;
+        let _ = stop_managed_llama(self.app.state()).await;
         if !self.preparing() {
             return;
         }
@@ -368,7 +368,7 @@ impl Control {
         if let Some(preparation) = preparation {
             let _ = preparation.await;
         }
-        let _ = stop_managed_llama(self.app.clone(), self.app.state()).await;
+        let _ = stop_managed_llama(self.app.state()).await;
         let _ = stop_zkapi_vm(self.app.state()).await;
         let _ = run_tor(&self.app, &self.runtime, false).await;
         self.apply(Event::Stopped, None);

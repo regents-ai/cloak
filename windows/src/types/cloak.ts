@@ -113,6 +113,8 @@ export interface AppStateSnapshot {
   doorPaused: boolean;
   defaultRoute: DoorRoute;
   defaultModel: string;
+  /** The server on this PC the person chose for Local AI, or null for Cloak's built-in model. */
+  localServerUrl: string | null;
   /** The model every connected app is given when its own rules name none; empty is Auto. */
   doorModel: string;
   smartAutoFailover: boolean;

@@ -596,6 +596,8 @@ pub struct AppStateSnapshot {
     pub door_paused: bool,
     pub default_route: DoorRoute,
     pub default_model: String,
+    /// The server on this PC the person chose for Local AI, or none for Cloak's built-in model.
+    pub local_server_url: Option<String>,
     /// The model every connected app is given when its own rules name none; empty is Auto.
     pub door_model: String,
     pub smart_auto_failover: bool,
