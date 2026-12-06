@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,7 +12,6 @@ use cloak_core::{
 };
 use rand::RngCore;
 use rand::rngs::OsRng;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -20,12 +20,12 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use crate::chat_stream::{ChatStreamError, StreamedReply, read_chat_stream};
 use crate::error::DoorFailure;
 use crate::sender::{
-    SenderSidecarClient, VENICE_WHOLE_LIMIT, VeniceStop, VeniceStopKind, fresh_64_hex_identity,
+    SenderSidecarClient, VENICE_API, VeniceAnswer, VeniceStop, VeniceStopKind,
+    fresh_64_hex_identity,
 };
 use crate::server::{BoxFuture, LoopbackUpstreamAdapter, UpstreamAdapter};
 use crate::zkapi::ZkApiClient;
 
-pub const DEFAULT_VENICE_BASE_URL: &str = "https://api.venice.ai/api/v1";
 pub const DEFAULT_NEAR_MODEL: &str = "Qwen/Qwen3.8-27B";
 /// Said when a NEAR turn has no key to send with.
 pub const NEAR_KEY_WORDS: &str = "Add your NEAR key in Private Cloud.";
@@ -801,112 +801,76 @@ pub struct VeniceKeyCreditBalance {
     pub via_tor: bool,
 }
 
-/// Direct HTTPS / Tor (`socks5h://`) Venice AI client with strict header allowlist
-/// and zero redirects. Never logs the API key.
-///
-/// Over Tor, `identity` is the SOCKS user name, as the Mac's helper gives it
-/// (`socks5h://{identity}:cloak@`, `guest/sender/src/lib.rs:190`). Tor runs
-/// with `IsolateSOCKSAuth`, so each identity has a circuit of its own.
-#[derive(Debug, Clone)]
+/// Venice's API through `cloak-sender` (`op: "venice"`, `Remote.veniceTransport`):
+/// the Sealed VM's sender, over Tor, when "Tor for Boundless & Venice" is on,
+/// and the helper on this PC, direct, when it is off. Over Tor, `identity`
+/// puts its requests on a circuit of their own. Never logs the API key.
+#[derive(Clone)]
 pub struct VeniceClient {
-    base_url: String,
-    use_tor: bool,
+    sender: Arc<SenderSidecarClient>,
     identity: String,
-    tor_socks_override: Option<SocketAddr>,
+    via_tor: bool,
 }
 
 impl VeniceClient {
-    pub fn new(use_tor: bool, identity: impl Into<String>) -> Self {
-        Self::with_base_url(DEFAULT_VENICE_BASE_URL, use_tor, identity)
-    }
-
-    pub fn with_base_url(
-        base_url: impl Into<String>,
-        use_tor: bool,
-        identity: impl Into<String>,
-    ) -> Self {
+    /// `via_tor` says whether `sender` is the Sealed VM's, for the words a
+    /// failure shows.
+    pub fn new(sender: Arc<SenderSidecarClient>, identity: impl Into<String>, via_tor: bool) -> Self {
         Self {
-            base_url: base_url.into().trim().trim_end_matches('/').to_string(),
-            use_tor,
+            sender,
             identity: identity.into(),
-            tor_socks_override: None,
+            via_tor,
         }
     }
 
-    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
-        self.tor_socks_override = addr;
-        self
-    }
-
-    fn build_http_client(&self) -> Result<(Client, bool), DoorFailure> {
-        let mut builder = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120));
-
-        if self.use_tor {
-            let socks = match self.tor_socks_override {
-                Some(addr) if addr.ip().is_loopback() => Some(addr),
-                Some(_) => None,
-                None => probe_local_tor_socks(DEFAULT_TOR_PROBE_TIMEOUT),
-            };
-            let Some(addr) = socks else {
+    /// One request to Venice's API at `path`, with the key when `key` is
+    /// given, answered once its status comes. A status other than success is
+    /// Venice's refusal, in the words of the wallet's stops.
+    async fn ask(
+        &self,
+        method: &'static str,
+        path: &str,
+        key: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Result<VeniceAnswer, DoorFailure> {
+        let mut headers = BTreeMap::new();
+        if let Some(key) = key.map(str::trim) {
+            if key.is_empty() {
                 return Err(DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "tor_unavailable",
-                    "Tor isn't running. Start Tor in Private Cloud.",
+                    StatusCode::UNAUTHORIZED,
+                    "venice_api_key_missing",
+                    VENICE_KEY_WORDS,
                 ));
-            };
-            let proxy_url = format!("socks5h://{}:cloak@{addr}", self.identity);
-            let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| {
-                DoorFailure::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "tor_unavailable",
-                    "Cloak couldn't send to Venice over Tor. Restart Cloak, then try again.",
-                )
-                .with_detail(format!("the Tor proxy address did not read: {e}"))
-            })?;
-            builder = builder.proxy(proxy);
-        } else {
-            builder = builder.no_proxy();
+            }
+            headers.insert("authorization", format!("Bearer {key}"));
         }
+        if body.is_some() {
+            headers.insert("content-type", "application/json".to_string());
+        }
+        let answer = self
+            .sender
+            .venice_stream(&self.identity, method, &format!("{VENICE_API}{path}"), headers, body)
+            .await
+            .map_err(|stop| venice_send_failure(stop, self.via_tor))?;
+        if !(200..300).contains(&answer.status) {
+            return Err(map_venice_http_error(answer.status));
+        }
+        Ok(answer)
+    }
 
-        let client = builder.build().map_err(|e| {
-            DoorFailure::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "venice_client_error",
-                "Cloak couldn't open a connection to Venice. Restart Cloak, then try again.",
-            )
-            .with_detail(format!("building the Venice client: {e}"))
-        })?;
-        Ok((client, self.use_tor))
+    /// The answer's body whole, up to a megabyte (`Venice.whole`).
+    async fn whole(&self, answer: VeniceAnswer) -> Result<Vec<u8>, DoorFailure> {
+        answer
+            .whole()
+            .await
+            .map_err(|stop| venice_send_failure(stop, self.via_tor))
     }
 
     pub async fn fetch_models(&self, api_key: &str) -> Result<VeniceModelsResult, DoorFailure> {
-        let key = api_key.trim();
-        if key.is_empty() {
-            return Err(DoorFailure::new(
-                StatusCode::UNAUTHORIZED,
-                "venice_api_key_missing",
-                VENICE_KEY_WORDS,
-            ));
-        }
-        let (http, via_tor) = self.build_http_client()?;
-        let endpoint = format!("{}/models", self.base_url);
         let started = Instant::now();
-        let resp = http
-            .get(&endpoint)
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|err| venice_send_failure(err, self.use_tor))?;
+        let answer = self.ask("GET", "models", Some(api_key), None).await?;
         let latency_ms = started.elapsed().as_millis().max(1) as u64;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
-        if !status.is_success() {
-            return Err(map_venice_http_error(status));
-        }
+        let bytes = self.whole(answer).await?;
 
         let root: Value =
             serde_json::from_slice(&bytes).map_err(|_| DoorFailure::invalid_upstream())?;
@@ -923,9 +887,9 @@ impl VeniceClient {
             .unwrap_or_default();
 
         Ok(VeniceModelsResult {
-            models_json: bytes.to_vec(),
+            models_json: bytes,
             model_ids,
-            via_tor,
+            via_tor: self.via_tor,
             latency_ms,
         })
     }
@@ -935,28 +899,8 @@ impl VeniceClient {
         &self,
         api_key: &str,
     ) -> Result<VeniceKeyCreditBalance, DoorFailure> {
-        let key = api_key.trim();
-        if key.is_empty() {
-            return Err(DoorFailure::new(
-                StatusCode::UNAUTHORIZED,
-                "venice_api_key_missing",
-                VENICE_KEY_WORDS,
-            ));
-        }
-        let (http, via_tor) = self.build_http_client()?;
-        let endpoint = format!("{}/api_keys/rate_limits", self.base_url);
-        let resp = http
-            .get(&endpoint)
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|err| venice_send_failure(err, self.use_tor))?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
-        if !status.is_success() {
-            return Err(map_venice_http_error(status));
-        }
+        let answer = self.ask("GET", "api_keys/rate_limits", Some(api_key), None).await?;
+        let bytes = self.whole(answer).await?;
         let root: Value =
             serde_json::from_slice(&bytes).map_err(|_| DoorFailure::invalid_upstream())?;
         let data = root.get("data").unwrap_or(&root);
@@ -978,26 +922,15 @@ impl VeniceClient {
             usd,
             diem,
             can_spend,
-            via_tor,
+            via_tor: self.via_tor,
         })
     }
 
     /// Venice's text models now (`GET /models?type=text`). The list is public, so it
     /// goes without the key.
     pub async fn fetch_text_models(&self) -> Result<Vec<u8>, DoorFailure> {
-        let (http, _) = self.build_http_client()?;
-        let resp = http
-            .get(format!("{}/models?type=text", self.base_url))
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|err| venice_send_failure(err, self.use_tor))?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
-        if !status.is_success() {
-            return Err(map_venice_http_error(status));
-        }
-        Ok(bytes.to_vec())
+        let answer = self.ask("GET", "models?type=text", None, None).await?;
+        self.whole(answer).await
     }
 
     pub async fn chat_completions(
@@ -1005,16 +938,17 @@ impl VeniceClient {
         api_key: &str,
         openai_body: &[u8],
     ) -> Result<Vec<u8>, DoorFailure> {
-        let resp = self.post_chat(api_key, openai_body).await?;
-        let bytes = resp.bytes().await.map_err(|_| DoorFailure::invalid_upstream())?;
-        Ok(bytes.to_vec())
+        let answer = self
+            .ask("POST", "chat/completions", Some(api_key), Some(openai_body))
+            .await?;
+        self.whole(answer).await
     }
 
     /// Asks `model` for a streamed reply (`openai_body` sets `"stream": true`),
     /// hands each piece of its text to `on_text` as it arrives, and returns the
     /// whole reply with the usage Venice ends every stream with. A chunk that
     /// names another model ends it (`Venice.swift:646`). Dropping the future
-    /// closes the connection, which ends the reply.
+    /// hangs up the connection to the sender, which ends the reply.
     pub async fn stream_chat_completions(
         &self,
         api_key: &str,
@@ -1022,15 +956,17 @@ impl VeniceClient {
         openai_body: &[u8],
         on_text: impl FnMut(&str),
     ) -> Result<StreamedReply, DoorFailure> {
-        let resp = self.post_chat(api_key, openai_body).await?;
-        read_chat_stream(resp, Some(model), on_text)
+        let answer = self
+            .ask("POST", "chat/completions", Some(api_key), Some(openai_body))
+            .await?;
+        read_chat_stream(answer, Some(model), on_text)
             .await
             .map_err(|err| match err {
                 ChatStreamError::OtherModel => venice_other_model(),
                 err => DoorFailure::new(
                     StatusCode::BAD_GATEWAY,
                     "venice_stream_failed",
-                    VeniceStopKind::Failed.words(self.use_tor),
+                    VeniceStopKind::Failed.words(self.via_tor),
                 )
                 .with_detail(format!("the reply did not finish: {err}")),
             })
@@ -1039,14 +975,14 @@ impl VeniceClient {
     /// Where a chat request goes; a wallet's sign-in is signed for this
     /// address alone.
     pub fn chat_url(&self) -> String {
-        format!("{}/chat/completions", self.base_url)
+        format!("{VENICE_API}chat/completions")
     }
 
     /// Asks `model` for a streamed reply paid from the Venice wallet, as
     /// `stream_chat_completions` does with a key: the request carries
     /// `sign_in`, the `SIGN-IN-WITH-X` header signed for [`Self::chat_url`],
     /// and no key. A status other than 200 is read whole for Venice's stop
-    /// (`Venice.ask`). A stop is `sent: false` only when no connection opened.
+    /// (`Venice.ask`).
     pub async fn stream_wallet_chat_completions(
         &self,
         sign_in: &str,
@@ -1054,12 +990,12 @@ impl VeniceClient {
         openai_body: &[u8],
         on_text: impl FnMut(&str),
     ) -> Result<StreamedReply, VeniceStop> {
-        let resp = self.post_wallet_chat(sign_in, openai_body).await?;
-        let status = resp.status().as_u16();
-        if status != 200 {
-            return Err(VeniceStop::answered(status, &venice_whole(resp).await?, true));
+        let answer = self.ask_with_wallet(sign_in, openai_body).await?;
+        if answer.status != 200 {
+            let status = answer.status;
+            return Err(VeniceStop::answered(status, &answer.whole().await?, true));
         }
-        read_chat_stream(resp, Some(model), on_text)
+        read_chat_stream(answer, Some(model), on_text)
             .await
             .map_err(|err| match err {
                 ChatStreamError::OtherModel => VeniceStop::new(
@@ -1090,67 +1026,28 @@ impl VeniceClient {
         sign_in: &str,
         openai_body: &[u8],
     ) -> Result<Vec<u8>, VeniceStop> {
-        let resp = self.post_wallet_chat(sign_in, openai_body).await?;
-        let status = resp.status().as_u16();
-        let body = venice_whole(resp).await?;
+        let answer = self.ask_with_wallet(sign_in, openai_body).await?;
+        let status = answer.status;
+        let body = answer.whole().await?;
         if status != 200 {
             return Err(VeniceStop::answered(status, &body, true));
         }
         Ok(body)
     }
 
-    /// Sends a chat request with the wallet's sign-in. A stop is
-    /// `sent: false` only when no connection opened.
-    async fn post_wallet_chat(
+    /// Sends a chat request with the wallet's sign-in and no key.
+    async fn ask_with_wallet(
         &self,
         sign_in: &str,
         openai_body: &[u8],
-    ) -> Result<reqwest::Response, VeniceStop> {
-        let (http, _) = self.build_http_client().map_err(|_| {
-            VeniceStop::new(VeniceStopKind::Unreachable, false, "no way to reach Venice")
-        })?;
-        http.post(self.chat_url())
-            .header("sign-in-with-x", sign_in)
-            .header("Content-Type", "application/json")
-            .body(openai_body.to_vec())
-            .send()
+    ) -> Result<VeniceAnswer, VeniceStop> {
+        let headers = BTreeMap::from([
+            ("sign-in-with-x", sign_in.to_string()),
+            ("content-type", "application/json".to_string()),
+        ]);
+        self.sender
+            .venice_stream(&self.identity, "POST", &self.chat_url(), headers, Some(openai_body))
             .await
-            .map_err(|err| {
-                VeniceStop::new(
-                    VeniceStopKind::Unreachable,
-                    !err.is_connect(),
-                    "the transport did not carry the request",
-                )
-            })
-    }
-
-    async fn post_chat(
-        &self,
-        api_key: &str,
-        openai_body: &[u8],
-    ) -> Result<reqwest::Response, DoorFailure> {
-        let key = api_key.trim();
-        if key.is_empty() {
-            return Err(DoorFailure::new(
-                StatusCode::UNAUTHORIZED,
-                "venice_api_key_missing",
-                VENICE_KEY_WORDS,
-            ));
-        }
-        let (http, _) = self.build_http_client()?;
-        let resp = http
-            .post(self.chat_url())
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Content-Type", "application/json")
-            .body(openai_body.to_vec())
-            .send()
-            .await
-            .map_err(|err| venice_send_failure(err, self.use_tor))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(map_venice_http_error(status));
-        }
-        Ok(resp)
     }
 }
 
@@ -1238,26 +1135,25 @@ fn venice_door_list(listed: &[u8], all_tiers: bool) -> Result<Vec<u8>, DoorFailu
     Ok(json!({"object": "list", "data": data}).to_string().into_bytes())
 }
 
-/// A request to Venice that got no answer. When no connection opened, directly
-/// or through Tor, nothing was sent; once one opened, the request may have
-/// reached Venice (`hold::nothing_charged` reads the difference). The words
-/// name Tor only when the request went over it.
-fn venice_send_failure(err: reqwest::Error, via_tor: bool) -> DoorFailure {
-    if err.is_connect() {
-        DoorFailure::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "venice_unavailable",
-            VeniceStopKind::Unreachable.words(via_tor),
-        )
-        .with_detail(format!("no connection to Venice: {err}"))
-    } else {
+/// A request to Venice that got no whole answer. When it cannot have left,
+/// nothing was sent; otherwise it may have reached Venice
+/// (`hold::nothing_charged` reads the difference). The words name Tor only
+/// when the request went over it.
+fn venice_send_failure(stop: VeniceStop, via_tor: bool) -> DoorFailure {
+    let failure = if stop.sent {
         DoorFailure::new(
             StatusCode::BAD_GATEWAY,
             "venice_failed",
             VeniceStopKind::Failed.words(via_tor),
         )
-        .with_detail(format!("no answer from Venice: {err}"))
-    }
+    } else {
+        DoorFailure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "venice_unavailable",
+            VeniceStopKind::Unreachable.words(via_tor),
+        )
+    };
+    failure.with_detail(stop.detail)
 }
 
 /// A connected app's Venice request with Venice's privacy settings, unless it
@@ -1271,23 +1167,6 @@ fn venice_door_body(openai_body: &[u8]) -> Result<Vec<u8>, DoorFailure> {
         || json!({ "include_venice_system_prompt": false, "enable_web_search": "off" }),
     );
     Ok(Value::Object(fields).to_string().into_bytes())
-}
-
-/// A wallet request's answer read whole, up to a megabyte (`Venice.whole`).
-async fn venice_whole(mut resp: reqwest::Response) -> Result<Vec<u8>, VeniceStop> {
-    let broke_off = || VeniceStop::new(VeniceStopKind::Unreachable, true, "the answer broke off");
-    let mut body = Vec::new();
-    while let Some(piece) = resp.chunk().await.map_err(|_| broke_off())? {
-        body.extend_from_slice(&piece);
-        if body.len() > VENICE_WHOLE_LIMIT {
-            return Err(VeniceStop::new(
-                VeniceStopKind::Failed,
-                true,
-                "the answer is over a megabyte",
-            ));
-        }
-    }
-    Ok(body)
 }
 
 /// A connected app's wallet request to Venice that stopped, as the door
@@ -1332,8 +1211,8 @@ pub(crate) fn venice_other_model() -> DoorFailure {
 
 /// A status other than success from Venice, for a request sent with the key,
 /// in the words of the wallet's stops (`VeniceStop.Kind.words`).
-fn map_venice_http_error(status: reqwest::StatusCode) -> DoorFailure {
-    let failure = match status.as_u16() {
+fn map_venice_http_error(status: u16) -> DoorFailure {
+    let failure = match status {
         401 | 403 => DoorFailure::new(
             StatusCode::UNAUTHORIZED,
             "venice_unauthorized",
@@ -1360,7 +1239,7 @@ fn map_venice_http_error(status: reqwest::StatusCode) -> DoorFailure {
             "Venice couldn't answer right now. Try again in a moment.",
         ),
     };
-    failure.with_detail(format!("Venice answered status {}", status.as_u16()))
+    failure.with_detail(format!("Venice answered status {status}"))
 }
 
 /// Live cloud transport settings synchronized from `CloakConfig` whenever firewall toggles change.
@@ -1409,7 +1288,6 @@ enum VenicePayer {
     Wallet {
         address: String,
         key: WalletSigningKey,
-        sender: Arc<SenderSidecarClient>,
     },
 }
 
@@ -1421,8 +1299,6 @@ pub struct CompositeUpstreamAdapter {
     credentials: Arc<Mutex<EncryptedCredentialStore>>,
     settings: Arc<Mutex<CloudRouteSettings>>,
     near_sidecar_override: Option<PathBuf>,
-    venice_base_url_override: Option<String>,
-    tor_socks_override: Option<SocketAddr>,
     sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     vm_sender_client: Mutex<Option<Arc<SenderSidecarClient>>>,
     tempo_deposit_path: Option<PathBuf>,
@@ -1440,8 +1316,6 @@ impl CompositeUpstreamAdapter {
             credentials,
             settings,
             near_sidecar_override: None,
-            venice_base_url_override: None,
-            tor_socks_override: None,
             sender_client: Mutex::new(None),
             vm_sender_client: Mutex::new(None),
             tempo_deposit_path: None,
@@ -1451,16 +1325,6 @@ impl CompositeUpstreamAdapter {
 
     pub fn with_near_sidecar_override(mut self, path: Option<PathBuf>) -> Self {
         self.near_sidecar_override = path;
-        self
-    }
-
-    pub fn with_venice_base_url_override(mut self, base_url: Option<String>) -> Self {
-        self.venice_base_url_override = base_url;
-        self
-    }
-
-    pub fn with_tor_socks_override(mut self, addr: Option<SocketAddr>) -> Self {
-        self.tor_socks_override = addr;
         self
     }
 
@@ -1476,16 +1340,19 @@ impl CompositeUpstreamAdapter {
         self
     }
 
-    /// The payment helper on this device, which goes direct: it carries
-    /// Venice and Boundless requests while "Route through Tor" is off.
+    /// The payment helper on this device, which goes direct: for connected
+    /// apps, it carries Venice requests while "Tor for Boundless & Venice"
+    /// is off.
     pub fn set_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
         if let Ok(mut guard) = self.sender_client.lock() {
             *guard = client;
         }
     }
 
-    /// The Sealed VM's sender on port 8020, there while Cloak runs: it
-    /// carries Venice and Boundless requests while "Route through Tor" is on.
+    /// The Sealed VM's sender on port 8020, there while Cloak runs: for
+    /// connected apps, it carries every Boundless request, whatever the
+    /// switch says, and Venice requests while "Tor for Boundless & Venice"
+    /// is on (`Door.Parts.exchange`, `RegentsCloakApp.swift:456`).
     pub fn set_vm_sender_client(&self, client: Option<Arc<SenderSidecarClient>>) {
         if let Ok(mut guard) = self.vm_sender_client.lock() {
             *guard = client;
@@ -1516,22 +1383,10 @@ impl CompositeUpstreamAdapter {
     }
 
     fn build_near_client(&self) -> Result<NearSidecarClient, DoorFailure> {
-        let client = match &self.near_sidecar_override {
-            Some(path) => NearSidecarClient::new(path),
-            None => NearSidecarClient::discover()?,
-        };
-        Ok(client.with_tor_socks_override(self.tor_socks_override))
-    }
-
-    /// A Venice client with a Tor identity of its own for each request: the
-    /// door keeps no conversation to give one to.
-    fn build_venice_client(&self, use_tor: bool) -> VeniceClient {
-        let identity = fresh_64_hex_identity();
-        let client = match &self.venice_base_url_override {
-            Some(base) => VeniceClient::with_base_url(base, use_tor, identity),
-            None => VeniceClient::new(use_tor, identity),
-        };
-        client.with_tor_socks_override(self.tor_socks_override)
+        match &self.near_sidecar_override {
+            Some(path) => Ok(NearSidecarClient::new(path)),
+            None => NearSidecarClient::discover(),
+        }
     }
 
     fn near_api_key(&self) -> Option<String> {
@@ -1549,10 +1404,10 @@ impl CompositeUpstreamAdapter {
     }
 
     /// What pays Venice, as Pay with says (`veniceComplete`,
-    /// `RegentsCloakApp.swift:703`): the saved key, or the Venice wallet and
-    /// the payment helper that signs for it. The wallet's way never reads
-    /// the saved key.
-    fn venice_payer(&self, pays: VenicePays, token_tor: bool) -> Result<VenicePayer, DoorFailure> {
+    /// `RegentsCloakApp.swift:703`): the saved key, or the Venice wallet,
+    /// whose sign-in the sender signs. The wallet's way never reads the
+    /// saved key.
+    fn venice_payer(&self, pays: VenicePays) -> Result<VenicePayer, DoorFailure> {
         match pays {
             VenicePays::Key => self.venice_api_key().map(VenicePayer::Key).ok_or_else(|| {
                 DoorFailure::new(
@@ -1574,18 +1429,7 @@ impl CompositeUpstreamAdapter {
                         VENICE_WALLET_WORDS,
                     ));
                 };
-                let sender = self.sender(token_tor, || {
-                    DoorFailure::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "sender_sidecar_unavailable",
-                        "Venice isn't ready yet. Send one message in a Venice chat in Cloak to start it, then try again.",
-                    )
-                })?;
-                Ok(VenicePayer::Wallet {
-                    address,
-                    key,
-                    sender,
-                })
+                Ok(VenicePayer::Wallet { address, key })
             }
         }
     }
@@ -1597,24 +1441,25 @@ impl CompositeUpstreamAdapter {
             .and_then(|c| c.wallet_signing_key_for_kind(WalletKind::Tempo))
     }
 
-    /// The sender a Venice or Boundless request goes through, as "Route
-    /// through Tor" says: with it on, the Sealed VM's, so nothing is sent
-    /// while Cloak is stopped (`Failure.stopped`); with it off, the helper on
-    /// this device.
-    fn sender(
-        &self,
-        token_tor: bool,
-        no_helper: impl FnOnce() -> DoorFailure,
-    ) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
+    /// The sender a connected app's Venice request goes through, as "Tor for
+    /// Boundless & Venice" says (`veniceModels`, `veniceComplete`): with it
+    /// on, the Sealed VM's, so nothing is sent while Cloak is stopped
+    /// (`Failure.stopped`); with it off, the helper on this device.
+    fn venice_sender(&self, token_tor: bool) -> Result<Arc<SenderSidecarClient>, DoorFailure> {
         if token_tor {
-            self.vm_sender_client().ok_or_else(cloak_stopped)
-        } else {
-            self.sender_client
-                .lock()
-                .ok()
-                .and_then(|g| g.clone())
-                .ok_or_else(no_helper)
+            return self.vm_sender_client().ok_or_else(cloak_stopped);
         }
+        self.sender_client
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| {
+                DoorFailure::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "sender_sidecar_unavailable",
+                    "Venice isn't ready yet. Send one message in a Venice chat in Cloak to start it, then try again.",
+                )
+            })
     }
 
     fn current_zkapi_client(&self) -> Option<Arc<ZkApiClient>> {
@@ -1643,19 +1488,16 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     // Venice lists its models to anyone; the door lists them only
                     // with what Pay with sends with.
                     let s = self.current_settings();
-                    self.venice_payer(s.venice_pays, s.token_tor)?;
-                    let client = self.build_venice_client(s.token_tor);
+                    self.venice_payer(s.venice_pays)?;
+                    let sender = self.venice_sender(s.token_tor)?;
+                    // A Tor identity of its own for each request: the door
+                    // keeps no conversation to give one to.
+                    let client = VeniceClient::new(sender, fresh_64_hex_identity(), s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
                 }
+                // Through the Sealed VM's sender, whatever the switch says.
                 DoorRoute::Tempo => {
-                    let s = self.current_settings();
-                    let sender = self.sender(s.token_tor, || {
-                        DoorFailure::new(
-                            StatusCode::PAYMENT_REQUIRED,
-                            "tempo_wallet_required",
-                            "Boundless isn't ready. Set up a Tempo wallet with USDC.e in Private Cloud, then send one message in a Boundless chat in Cloak.",
-                        )
-                    })?;
+                    let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
                     sender.list_boundless_models().await
                 }
                 DoorRoute::Zkapi => {
@@ -1710,17 +1552,16 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 DoorRoute::Venice => {
                     let s = self.current_settings();
-                    let client = self.build_venice_client(s.token_tor);
                     let openai_body = venice_door_body(&openai_body)?;
-                    match self.venice_payer(s.venice_pays, s.token_tor)? {
+                    let payer = self.venice_payer(s.venice_pays)?;
+                    let sender = self.venice_sender(s.token_tor)?;
+                    let client =
+                        VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), s.token_tor);
+                    match payer {
                         VenicePayer::Key(key) => client.chat_completions(&key, &openai_body).await,
-                        // A sign-in for this one request, signed by the payment
-                        // helper, which keeps the wallet's key on this PC.
-                        VenicePayer::Wallet {
-                            address,
-                            key,
-                            sender,
-                        } => {
+                        // A sign-in for this one request, signed by the sender
+                        // the request goes through.
+                        VenicePayer::Wallet { address, key } => {
                             let sign_in = sender
                                 .venice_sign_in(&key, &address, &client.chat_url())
                                 .await
@@ -1740,13 +1581,8 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             "Boundless needs a Tempo wallet with USDC.e. Set one up in Private Cloud, then try again.",
                         ));
                     };
-                    let sender = self.sender(self.current_settings().token_tor, || {
-                        DoorFailure::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "sender_sidecar_unavailable",
-                            "Boundless isn't running yet. Send one message in a Boundless chat in Cloak to start it, then try again.",
-                        )
-                    })?;
+                    // Through the Sealed VM's sender, whatever the switch says.
+                    let sender = self.vm_sender_client().ok_or_else(cloak_stopped)?;
                     let deposit = self.load_tempo_deposit();
                     let deposit_path = self.tempo_deposit_path.clone();
                     sender
@@ -1786,11 +1622,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::Router;
-    use axum::http::HeaderMap;
-    use axum::routing::{get, post};
+    use crate::zkapi::PayConnection;
     use cloak_core::SecretStore;
-    use tokio::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn parses_near_helper_protocol_answers_and_hybrid_pqc() {
@@ -1862,123 +1696,132 @@ mod tests {
         assert_eq!(err.status, StatusCode::BAD_GATEWAY);
     }
 
-    #[tokio::test]
-    async fn venice_client_and_composite_adapter_work_with_live_mock_and_fail_closed_tor() {
-        let mock_venice = Router::new()
-            .route(
-                "/models",
-                get(|headers: HeaderMap| async move {
-                    let auth = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if auth != "Bearer venice-test-key" {
-                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
-                    }
-                    (
-                        StatusCode::OK,
-                        axum::Json(json!({
-                            "object": "list",
-                            "data": [{"id": "llama-3.3-70b"}, {"id": "qwen3-235b"}]
-                        })),
-                    )
-                }),
-            )
-            .route(
-                "/chat/completions",
-                post(|headers: HeaderMap, body: bytes::Bytes| async move {
-                    let auth = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if auth != "Bearer venice-test-key" {
-                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": "bad key"})));
-                    }
-                    let req: Value = serde_json::from_slice(&body).unwrap();
-                    let msg = req["messages"][0]["content"].as_str().unwrap_or("");
-                    (
-                        StatusCode::OK,
-                        axum::Json(json!({
-                            "id": "chatcmpl-venice-1",
-                            "choices": [{
-                                "index": 0,
-                                "finish_reason": "stop",
-                                "message": { "role": "assistant", "content": format!("Venice: {msg}") }
-                            }]
-                        })),
-                    )
-                }),
-            );
+    /// What a fake sender answers a Venice request with: a status and a body.
+    type VeniceReply = (u16, String);
 
-        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server_task = tokio::spawn(async move {
-            let _ = axum::serve(listener, mock_venice).await;
+    /// A fake `cloak-sender` on loopback, named `name`. It signs each Venice
+    /// sign-in, lists one Boundless model named after itself, answers each
+    /// Venice request with what `venice` makes of it, and keeps every
+    /// request it is sent.
+    fn fake_sender(
+        name: &'static str,
+        venice: impl Fn(&Value) -> VeniceReply + Send + 'static,
+    ) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
+        use crate::sender::{
+            SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST,
+            SENDER_FRAME_TURN, read_wire_frame, write_wire_frame,
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]);
+                let Ok(Some((SENDER_FRAME_REQUEST, payload))) = read_wire_frame(&mut stream) else {
+                    continue;
+                };
+                let req: Value = serde_json::from_slice(&payload).unwrap();
+                kept.lock().unwrap().push(req.clone());
+                let answer = match req["op"].as_str() {
+                    Some("venice") => {
+                        let (status, body) = venice(&req);
+                        let head = json!({"status": status, "headers": {}}).to_string();
+                        let _ = write_wire_frame(&mut stream, SENDER_FRAME_HEAD, head.as_bytes());
+                        let _ = write_wire_frame(&mut stream, SENDER_FRAME_PIECE, body.as_bytes());
+                        json!({"ok": {}})
+                    }
+                    Some("venice_sign") => json!({"ok": {"signature": "0xsig"}}),
+                    Some("models") => {
+                        json!({"ok": {"models": {"object": "list", "data": [{"id": name}]}}})
+                    }
+                    _ => json!({"stop": {"code": "failed", "detail": "unexpected op"}}),
+                };
+                let _ = write_wire_frame(&mut stream, SENDER_FRAME_ANSWER, answer.to_string().as_bytes());
+            }
         });
+        (addr, asked)
+    }
 
-        let base_url = format!("http://127.0.0.1:{port}");
-        let direct_client = VeniceClient::with_base_url(&base_url, false, fresh_64_hex_identity());
-        let models = direct_client.fetch_models("venice-test-key").await.unwrap();
-        assert_eq!(models.model_ids, vec!["llama-3.3-70b", "qwen3-235b"]);
+    /// A client for the sender at `addr` whose opener counts each connection.
+    fn counted(addr: SocketAddr, opened: &Arc<AtomicUsize>) -> Arc<SenderSidecarClient> {
+        let opened = Arc::clone(opened);
+        Arc::new(SenderSidecarClient::with_opener(Arc::new(move || {
+            opened.fetch_add(1, Ordering::SeqCst);
+            let stream = std::net::TcpStream::connect(addr).map_err(|_| cloak_stopped())?;
+            let peer = stream.try_clone().map_err(|_| cloak_stopped())?;
+            Ok(PayConnection {
+                stream: Box::new(stream),
+                hang_up: Box::new(move || {
+                    let _ = peer.shutdown(std::net::Shutdown::Both);
+                }),
+            })
+        })))
+    }
+
+    /// Venice as seen through the sender named `name`: its text models are
+    /// one private model named after the sender, and a chat answers with the
+    /// sender's name.
+    fn venice_named(name: &'static str) -> impl Fn(&Value) -> VeniceReply + Send + 'static {
+        move |req| {
+            if req["url"].as_str().unwrap_or("").ends_with("models?type=text") {
+                let listed = json!({"data": [{
+                    "id": name,
+                    "type": "text",
+                    "model_spec": {
+                        "name": name,
+                        "privacy": "private",
+                        "offline": false,
+                        "availableContextTokens": 32768,
+                        "capabilities": {"supportsTeeAttestation": false},
+                        "pricing": {"input": {"usd": 0.5}, "output": {"usd": 2.0}},
+                    },
+                }]});
+                (200, listed.to_string())
+            } else {
+                let reply = json!({"choices": [{"message": {"role": "assistant", "content": name}}]});
+                (200, reply.to_string())
+            }
+        }
+    }
+
+    /// The key check lists Venice's models with the key, through the sender,
+    /// as the client's identity; a key Venice refuses reads as refused, and
+    /// no key sends nothing.
+    #[tokio::test]
+    async fn the_venice_key_check_lists_models_through_the_sender() {
+        let (addr, asked) = fake_sender("helper", |req| {
+            if req["headers"]["authorization"] == "Bearer venice-test-key" {
+                let models = json!({"object": "list", "data": [{"id": "llama-3.3-70b"}, {"id": "qwen3-235b"}]});
+                (200, models.to_string())
+            } else {
+                (401, json!({"error": "bad key"}).to_string())
+            }
+        });
+        let identity = fresh_64_hex_identity();
+        let client = VeniceClient::new(
+            Arc::new(SenderSidecarClient::connect_tcp(addr).unwrap()),
+            identity.clone(),
+            false,
+        );
+        let models = client.fetch_models("venice-test-key").await.unwrap();
+        assert_eq!(models.model_ids, ["llama-3.3-70b", "qwen3-235b"]);
         assert!(!models.via_tor);
+        let first = asked.lock().unwrap()[0].clone();
+        assert_eq!(first["op"], "venice");
+        assert_eq!(first["identity"], identity.as_str());
+        assert_eq!(first["method"], "GET");
+        assert_eq!(first["url"], "https://api.venice.ai/api/v1/models");
+        assert_eq!(first["headers"], json!({"authorization": "Bearer venice-test-key"}));
+        assert_eq!(first["body"], Value::Null);
 
-        // Wrong key rejected cleanly
-        let bad = direct_client.fetch_models("wrong-key").await.unwrap_err();
+        let bad = client.fetch_models("wrong-key").await.unwrap_err();
         assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
 
-        // Fail-closed Tor when use_tor=true and non-loopback override / unreachable Tor
-        let tor_client = VeniceClient::with_base_url(&base_url, true, fresh_64_hex_identity())
-            .with_tor_socks_override(Some(SocketAddr::from(([192, 168, 1, 1], 9050))));
-        let tor_err = tor_client.fetch_models("venice-test-key").await.unwrap_err();
-        assert_eq!(tor_err.code, "tor_unavailable");
-        assert_eq!(tor_err.status, StatusCode::SERVICE_UNAVAILABLE);
-
-        // CompositeUpstreamAdapter routing Venice + honest Tempo/zkAPI responses
-        let dir = tempfile::tempdir().unwrap();
-        let mut creds = EncryptedCredentialStore::open(
-            dir.path().join("credentials.enc"),
-            SecretStore::new(dir.path()),
-        )
-        .unwrap();
-        creds
-            .set_venice_api_key(Some("venice-test-key".to_string()))
-            .unwrap();
-
-        let local = Arc::new(LoopbackUpstreamAdapter::new(None).unwrap());
-        let settings = Arc::new(Mutex::new(CloudRouteSettings {
-            token_tor: false,
-            venice_pays: VenicePays::Key,
-            ..Default::default()
-        }));
-        let composite = CompositeUpstreamAdapter::new(
-            local,
-            Arc::new(Mutex::new(creds)),
-            settings,
-        )
-        .with_venice_base_url_override(Some(base_url));
-
-        let reply = composite
-            .complete(
-                DoorRoute::Venice,
-                br#"{"model":"llama-3.3-70b","messages":[{"role":"user","content":"hello"}]}"#
-                    .to_vec(),
-            )
-            .await
-            .unwrap();
-        let reply_json: Value = serde_json::from_slice(&reply).unwrap();
-        assert_eq!(
-            reply_json["choices"][0]["message"]["content"].as_str(),
-            Some("Venice: hello")
-        );
-
-        let tempo_err = composite.list_models(DoorRoute::Tempo).await.unwrap_err();
-        assert_eq!(tempo_err.code, "tempo_wallet_required");
-        let zkapi_err = composite.list_models(DoorRoute::Zkapi).await.unwrap_err();
-        assert_eq!(zkapi_err.code, "zkapi_requires_sealed_vm");
-
-        server_task.abort();
+        let none = client.fetch_models("  ").await.unwrap_err();
+        assert_eq!(none.code, "venice_api_key_missing");
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -2056,46 +1899,24 @@ mod tests {
 
     #[tokio::test]
     async fn each_venice_payment_carries_only_its_own_credential() {
-        // A fake Venice that records what each chat request carried. A sign-in
-        // it is told to find unfunded gets a bare 402, and one it is told to
-        // turn down gets its challenge for credentials.
-        type Carried = (Option<String>, Option<String>);
-        let seen = Arc::new(Mutex::new(Vec::<Carried>::new()));
-        let record = Arc::clone(&seen);
-        let app = Router::new().route(
-            "/api/v1/chat/completions",
-            post(move |headers: HeaderMap| {
-                let record = Arc::clone(&record);
-                async move {
-                    let header = |name: &str| {
-                        headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
-                    };
-                    let carried = (header("authorization"), header("sign-in-with-x"));
-                    record.lock().unwrap().push(carried.clone());
-                    match carried.1.as_deref() {
-                        Some("unfunded") => (StatusCode::PAYMENT_REQUIRED, "{}"),
-                        Some("turned-down") => {
-                            (StatusCode::PAYMENT_REQUIRED, r#"{"authOptions":["x402"]}"#)
-                        }
-                        _ => (
-                            StatusCode::OK,
-                            "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
-                        ),
-                    }
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
+        // A fake Venice behind the sender. A sign-in it is told to find
+        // unfunded gets a bare 402, and one it is told to turn down gets its
+        // challenge for credentials.
+        let (addr, asked) = fake_sender("helper", |req| match req["headers"]["sign-in-with-x"].as_str() {
+            Some("unfunded") => (402, "{}".to_string()),
+            Some("turned-down") => (402, r#"{"authOptions":["x402"]}"#.to_string()),
+            _ => (
+                200,
+                "data: {\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string(),
+            ),
         });
-        let venice = VeniceClient::with_base_url(
-            format!("http://{addr}/api/v1"),
+        let identity = fresh_64_hex_identity();
+        let venice = VeniceClient::new(
+            Arc::new(SenderSidecarClient::connect_tcp(addr).unwrap()),
+            identity.clone(),
             false,
-            fresh_64_hex_identity(),
         );
-        assert_eq!(venice.chat_url(), format!("http://{addr}/api/v1/chat/completions"));
+        assert_eq!(venice.chat_url(), "https://api.venice.ai/api/v1/chat/completions");
         let body = br#"{"model":"m","messages":[],"stream":true}"#;
 
         let by_key = venice
@@ -2108,13 +1929,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(by_wallet.text, "hi");
+        let sent = asked.lock().unwrap().clone();
         assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                (Some("Bearer venice-key".to_string()), None),
-                (None, Some("signed".to_string())),
-            ]
+            sent[0]["headers"],
+            json!({"authorization": "Bearer venice-key", "content-type": "application/json"})
         );
+        assert_eq!(
+            sent[1]["headers"],
+            json!({"sign-in-with-x": "signed", "content-type": "application/json"})
+        );
+        for req in &sent {
+            assert_eq!(req["identity"], identity.as_str());
+            assert_eq!(req["method"], "POST");
+            assert_eq!(req["url"], venice.chat_url());
+            assert_eq!(req["body"], std::str::from_utf8(body).unwrap());
+        }
 
         // A 402 is "no funds", or "sign-in refused" when it asks for credentials;
         // either way the request reached Venice.
@@ -2128,179 +1957,52 @@ mod tests {
                 .unwrap_err();
             assert_eq!((stop.kind, stop.sent), (kind, true));
         }
-
-        // Nothing listening: the wallet's request cannot have left.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
-        let stop = VeniceClient::with_base_url(
-            format!("http://{closed_addr}"),
-            false,
-            fresh_64_hex_identity(),
-        )
-            .stream_wallet_chat_completions("signed", "m", body, |_| {})
-            .await
-            .unwrap_err();
-        assert_eq!((stop.kind, stop.sent), (VeniceStopKind::Unreachable, false));
     }
 
     #[tokio::test]
     async fn a_venice_failure_says_whether_the_request_left_this_pc() {
-        // Nothing listens, directly or as Tor's proxy: no connection opened.
+        use crate::sender::{SENDER_FRAME_TURN, read_wire_frame, write_wire_frame};
+
+        // Nothing listens: no connection opened, so nothing was sent.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_addr = closed.local_addr().unwrap();
         drop(closed);
-        let direct = VeniceClient::with_base_url(
-            format!("http://{closed_addr}"),
-            false,
+        let unreached = VeniceClient::new(
+            Arc::new(SenderSidecarClient::connect_tcp(closed_addr).unwrap()),
             fresh_64_hex_identity(),
+            true,
         );
-        let err = direct.chat_completions("k", b"{}").await.unwrap_err();
-        assert_eq!(err.code, "venice_unavailable");
-        assert!(crate::hold::nothing_charged(&err));
-        let via_tor =
-            VeniceClient::with_base_url("http://venice.invalid", true, fresh_64_hex_identity())
-                .with_tor_socks_override(Some(closed_addr));
-        let err = via_tor.chat_completions("k", b"{}").await.unwrap_err();
+        let err = unreached.chat_completions("k", b"{}").await.unwrap_err();
         assert_eq!(err.code, "venice_unavailable");
         assert!(crate::hold::nothing_charged(&err));
 
-        // The connection opened and closed after the request: it may have reached Venice.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // The sender took the request and closed before any answer: it may
+        // have reached Venice.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let open_addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = vec![0u8; 4096];
-            let _ = stream.read(&mut request).await;
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
+            let _ = read_wire_frame(&mut stream);
         });
-        let cut = VeniceClient::with_base_url(
-            format!("http://{open_addr}"),
-            false,
+        let cut = VeniceClient::new(
+            Arc::new(SenderSidecarClient::connect_tcp(open_addr).unwrap()),
             fresh_64_hex_identity(),
+            true,
         );
         let err = cut.chat_completions("k", b"{}").await.unwrap_err();
         assert_eq!(err.code, "venice_failed");
         assert!(!crate::hold::nothing_charged(&err));
     }
 
+    /// Connected apps' Boundless goes through the Sealed VM's sender whatever
+    /// "Tor for Boundless & Venice" says, and nothing is sent while Cloak is
+    /// stopped (`RegentsCloakApp.swift:456`). Their Venice follows the
+    /// switch: the Sealed VM's sender with it on, and nothing sent while
+    /// Cloak is stopped; the helper on this device with it off
+    /// (`RegentsCloakApp.swift:679`). Neither sender stands in for the other.
     #[tokio::test]
-    async fn venice_over_tor_signs_in_to_tor_with_its_identity() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        // A fake Tor proxy that takes each SOCKS5 user name and password,
-        // passes them on, and then connects nowhere.
-        let socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let socks_addr = socks.local_addr().unwrap();
-        let (tx, mut names) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = socks.accept().await {
-                let mut greeting = [0u8; 2];
-                stream.read_exact(&mut greeting).await.unwrap();
-                let mut methods = vec![0u8; greeting[1] as usize];
-                stream.read_exact(&mut methods).await.unwrap();
-                stream.write_all(&[5, 2]).await.unwrap();
-                let mut head = [0u8; 2];
-                stream.read_exact(&mut head).await.unwrap();
-                let mut user = vec![0u8; head[1] as usize];
-                stream.read_exact(&mut user).await.unwrap();
-                let mut length = [0u8; 1];
-                stream.read_exact(&mut length).await.unwrap();
-                let mut password = vec![0u8; length[0] as usize];
-                stream.read_exact(&mut password).await.unwrap();
-                stream.write_all(&[1, 0]).await.unwrap();
-                let _ = tx.send((
-                    String::from_utf8(user).unwrap(),
-                    String::from_utf8(password).unwrap(),
-                ));
-                let mut connect = [0u8; 512];
-                let _ = stream.read(&mut connect).await;
-                let _ = stream.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-            }
-        });
-
-        // A chat's client carries the chat's identity, with the Mac's password.
-        let identity = fresh_64_hex_identity();
-        let err = VeniceClient::with_base_url("http://venice.invalid", true, identity.clone())
-            .with_tor_socks_override(Some(socks_addr))
-            .fetch_text_models()
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "venice_unavailable");
-        assert_eq!(names.recv().await.unwrap(), (identity, "cloak".to_string()));
-
-        // The door gives each request an identity of its own.
-        let dir = tempfile::tempdir().unwrap();
-        let mut creds = EncryptedCredentialStore::open(
-            dir.path().join("creds.sealed"),
-            SecretStore::new(dir.path()),
-        )
-        .unwrap();
-        creds.set_venice_api_key(Some("venice-key".to_string())).unwrap();
-        let adapter = CompositeUpstreamAdapter::new(
-            Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
-            Arc::new(Mutex::new(creds)),
-            Arc::new(Mutex::new(CloudRouteSettings {
-                venice_pays: VenicePays::Key,
-                ..Default::default()
-            })),
-        )
-        .with_venice_base_url_override(Some("http://venice.invalid".to_string()))
-        .with_tor_socks_override(Some(socks_addr));
-        let mut seen = Vec::new();
-        for _ in 0..2 {
-            adapter.list_models(DoorRoute::Venice).await.unwrap_err();
-            let (name, password) = names.recv().await.unwrap();
-            assert_eq!((name.len(), password.as_str()), (64, "cloak"));
-            seen.push(name);
-        }
-        assert_ne!(seen[0], seen[1]);
-    }
-
-    /// With "Route through Tor" on, Boundless goes through the Sealed VM's
-    /// sender, and nothing is sent while Cloak is stopped; with it off, it
-    /// goes through the helper on this device. Neither stands in for the other.
-    #[tokio::test]
-    async fn boundless_goes_through_the_sealed_vm_with_tor_on_and_the_helper_with_it_off() {
-        use crate::sender::{
-            SENDER_FRAME_ANSWER, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, read_wire_frame,
-            write_wire_frame,
-        };
-        use crate::zkapi::PayStream;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        // A sender that lists one model, named after the sender.
-        fn fake_sender(name: &'static str) -> SocketAddr {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            std::thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
-                    let Some((SENDER_FRAME_REQUEST, _)) = read_wire_frame(&mut stream).unwrap()
-                    else {
-                        continue;
-                    };
-                    let reply = json!({"ok": {"models": {"object": "list", "data": [{"id": name}]}}});
-                    write_wire_frame(
-                        &mut stream,
-                        SENDER_FRAME_ANSWER,
-                        &serde_json::to_vec(&reply).unwrap(),
-                    )
-                    .unwrap();
-                }
-            });
-            addr
-        }
-        // A client whose opener counts each connection it opens.
-        fn counted(addr: SocketAddr, opened: &Arc<AtomicUsize>) -> Arc<SenderSidecarClient> {
-            let opened = Arc::clone(opened);
-            Arc::new(SenderSidecarClient::with_opener(Arc::new(move || {
-                opened.fetch_add(1, Ordering::SeqCst);
-                let stream = std::net::TcpStream::connect(addr).map_err(|_| cloak_stopped())?;
-                Ok(Box::new(stream) as Box<dyn PayStream>)
-            })))
-        }
-
+    async fn connected_apps_send_boundless_through_the_sealed_vm_and_venice_as_the_switch_says() {
         let dir = tempfile::tempdir().unwrap();
         let mut creds = EncryptedCredentialStore::open(
             dir.path().join("creds.sealed"),
@@ -2308,7 +2010,11 @@ mod tests {
         )
         .unwrap();
         creds.create_wallet(WalletKind::Tempo, "Tempo").unwrap();
-        let settings = Arc::new(Mutex::new(CloudRouteSettings::default()));
+        creds.set_venice_api_key(Some("venice-key".to_string())).unwrap();
+        let settings = Arc::new(Mutex::new(CloudRouteSettings {
+            venice_pays: VenicePays::Key,
+            ..Default::default()
+        }));
         assert!(settings.lock().unwrap().token_tor);
         let adapter = CompositeUpstreamAdapter::new(
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
@@ -2316,73 +2022,76 @@ mod tests {
             Arc::clone(&settings),
         );
         let (vm_opened, helper_opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        adapter.set_sender_client(Some(counted(fake_sender("helper"), &helper_opened)));
+        let (vm_addr, vm_asked) = fake_sender("vm", venice_named("vm"));
+        let (helper_addr, _) = fake_sender("helper", venice_named("helper"));
+        adapter.set_sender_client(Some(counted(helper_addr, &helper_opened)));
         let opened = || (vm_opened.load(Ordering::SeqCst), helper_opened.load(Ordering::SeqCst));
+        let ask = || br#"{"model":"m","messages":[]}"#.to_vec();
+        let from = |reply: Result<Vec<u8>, DoorFailure>, name: &str| {
+            String::from_utf8_lossy(&reply.unwrap()).contains(&format!("\"{name}\""))
+        };
 
         // Tor on and Cloak stopped: nothing is sent, and the helper is not used.
-        let err = adapter.list_models(DoorRoute::Tempo).await.unwrap_err();
-        assert_eq!(err.code, "cloak_stopped");
-        let ask = br#"{"model":"m","messages":[]}"#.to_vec();
-        let err = adapter.complete(DoorRoute::Tempo, ask).await.unwrap_err();
-        assert_eq!(err.code, "cloak_stopped");
-        assert!(crate::hold::nothing_charged(&err));
+        for route in [DoorRoute::Tempo, DoorRoute::Venice] {
+            assert_eq!(adapter.list_models(route).await.unwrap_err().code, "cloak_stopped");
+            let err = adapter.complete(route, ask()).await.unwrap_err();
+            assert_eq!(err.code, "cloak_stopped");
+            assert!(crate::hold::nothing_charged(&err));
+        }
+        let err = adapter.list_models(DoorRoute::Zkapi).await.unwrap_err();
+        assert_eq!(err.code, "zkapi_requires_sealed_vm");
         assert_eq!(opened(), (0, 0));
 
-        // Tor on and Cloak running: the Sealed VM's sender answers.
-        adapter.set_vm_sender_client(Some(counted(fake_sender("vm"), &vm_opened)));
-        let models = adapter.list_models(DoorRoute::Tempo).await.unwrap();
-        assert!(String::from_utf8_lossy(&models).contains(r#""vm""#));
-        assert_eq!(opened(), (1, 0));
+        // Tor on and Cloak running: the Sealed VM's sender carries both.
+        adapter.set_vm_sender_client(Some(counted(vm_addr, &vm_opened)));
+        assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
+        assert!(from(adapter.list_models(DoorRoute::Venice).await, "vm"));
+        assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "vm"));
+        assert_eq!(opened(), (3, 0));
 
-        // Tor off: the helper answers, never the Sealed VM.
+        // Tor off: Venice goes through the helper, Boundless still through
+        // the Sealed VM.
         settings.lock().unwrap().token_tor = false;
-        let models = adapter.list_models(DoorRoute::Tempo).await.unwrap();
-        assert!(String::from_utf8_lossy(&models).contains(r#""helper""#));
-        assert_eq!(opened(), (1, 1));
+        assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
+        assert!(from(adapter.list_models(DoorRoute::Venice).await, "helper"));
+        assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "helper"));
+        assert_eq!(opened(), (4, 2));
+
+        // Tor off and Cloak stopped: Boundless sends nothing rather than use
+        // the helper.
+        adapter.set_vm_sender_client(None);
+        assert_eq!(adapter.list_models(DoorRoute::Tempo).await.unwrap_err().code, "cloak_stopped");
+        let err = adapter.complete(DoorRoute::Tempo, ask()).await.unwrap_err();
+        assert_eq!(err.code, "cloak_stopped");
+        assert!(crate::hold::nothing_charged(&err));
+        assert_eq!(opened(), (4, 2));
+
+        // The door gave each Venice request a Tor identity of its own.
+        let identities: Vec<String> = vm_asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|req| req["op"] == "venice")
+            .map(|req| req["identity"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(identities.len(), 2);
+        assert!(identities.iter().all(|identity| identity.len() == 64));
+        assert_ne!(identities[0], identities[1]);
     }
 
     #[tokio::test]
     async fn a_connected_apps_venice_request_pays_as_pay_with_says() {
-        use crate::sender::{
-            SENDER_FRAME_ANSWER, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, read_wire_frame,
-            write_wire_frame,
-        };
-
-        // A fake Venice that records what each chat request carried, and
-        // finds the wallet unfunded for the model "unfunded".
-        type Carried = (Option<String>, Option<String>);
-        let seen = Arc::new(Mutex::new(Vec::<Carried>::new()));
-        let record = Arc::clone(&seen);
-        let app = Router::new().route(
-            "/chat/completions",
-            post(move |headers: HeaderMap, body: bytes::Bytes| {
-                let record = Arc::clone(&record);
-                async move {
-                    let header = |name: &str| {
-                        headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
-                    };
-                    record
-                        .lock()
-                        .unwrap()
-                        .push((header("authorization"), header("sign-in-with-x")));
-                    let asked: Value = serde_json::from_slice(&body).unwrap();
-                    if asked["model"] == "unfunded" {
-                        return (StatusCode::PAYMENT_REQUIRED, "{}");
-                    }
-                    (
-                        StatusCode::OK,
-                        r#"{"choices":[{"message":{"role":"assistant","content":"paid"}}]}"#,
-                    )
-                }
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let venice_addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
+        // A sender that signs each sign-in, in front of a Venice that finds
+        // the wallet unfunded for the model "unfunded".
+        let (sender_addr, asked) = fake_sender("helper", |req| {
+            let body: Value = serde_json::from_str(req["body"].as_str().unwrap_or("{}")).unwrap();
+            if body["model"] == "unfunded" {
+                return (402, "{}".to_string());
+            }
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"paid"}}]}"#.to_string())
         });
 
-        // The key is saved and Pay with is on Wallet.
+        // The key is saved, Pay with is on Wallet, and Tor is off.
         let dir = tempfile::tempdir().unwrap();
         let mut creds = EncryptedCredentialStore::open(
             dir.path().join("creds.sealed"),
@@ -2400,8 +2109,7 @@ mod tests {
             Arc::new(LoopbackUpstreamAdapter::new(None).unwrap()),
             Arc::clone(&creds),
             Arc::clone(&settings),
-        )
-        .with_venice_base_url_override(Some(format!("http://{venice_addr}")));
+        );
         let ask = |model: &str| format!(r#"{{"model":"{model}","messages":[]}}"#).into_bytes();
 
         // No wallet: refused before anything is sent, never paid with the key.
@@ -2411,7 +2119,7 @@ mod tests {
         let err = adapter.list_models(DoorRoute::Venice).await.unwrap_err();
         assert_eq!(err.code, "venice_wallet_required");
 
-        // A wallet but no payment helper to sign for it: still nothing sent.
+        // A wallet but the helper on this PC not running yet: still nothing sent.
         creds
             .lock()
             .unwrap()
@@ -2420,31 +2128,7 @@ mod tests {
         let err = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap_err();
         assert_eq!(err.code, "sender_sidecar_unavailable");
         assert!(crate::hold::nothing_charged(&err));
-        assert!(seen.lock().unwrap().is_empty());
-
-        // A payment helper that signs each sign-in it is asked for.
-        let sender_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let sender_addr = sender_listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            for mut stream in sender_listener.incoming().flatten() {
-                write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
-                let Some((SENDER_FRAME_REQUEST, payload)) = read_wire_frame(&mut stream).unwrap()
-                else {
-                    continue;
-                };
-                let req: Value = serde_json::from_slice(&payload).unwrap();
-                let reply = match req["op"].as_str() {
-                    Some("venice_sign") => json!({"ok": {"signature": "0xsig"}}),
-                    _ => json!({"stop": {"code": "failed", "detail": "bad op"}}),
-                };
-                write_wire_frame(
-                    &mut stream,
-                    SENDER_FRAME_ANSWER,
-                    &serde_json::to_vec(&reply).unwrap(),
-                )
-                .unwrap();
-            }
-        });
+        assert!(asked.lock().unwrap().is_empty());
         adapter.set_sender_client(Some(Arc::new(
             SenderSidecarClient::connect_tcp(sender_addr).unwrap(),
         )));
@@ -2463,13 +2147,17 @@ mod tests {
         settings.lock().unwrap().venice_pays = VenicePays::Key;
         adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap();
 
-        let seen = seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 3);
-        for (key, sign_in) in &seen[..2] {
-            assert_eq!(key, &None);
-            assert!(sign_in.is_some());
+        let sent = asked.lock().unwrap().clone();
+        let ops: Vec<&str> = sent.iter().map(|req| req["op"].as_str().unwrap()).collect();
+        assert_eq!(ops, ["venice_sign", "venice", "venice_sign", "venice", "venice"]);
+        for req in [&sent[1], &sent[3]] {
+            assert!(req["headers"].get("authorization").is_none());
+            assert!(req["headers"]["sign-in-with-x"].is_string());
         }
-        assert_eq!(seen[2], (Some("Bearer venice-key".to_string()), None));
+        assert_eq!(
+            sent[4]["headers"],
+            json!({"authorization": "Bearer venice-key", "content-type": "application/json"})
+        );
     }
 
     #[cfg(unix)]

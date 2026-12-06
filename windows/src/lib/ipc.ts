@@ -17,7 +17,6 @@ import type {
   BridgeTransferRecordDto,
   ChainBalanceSummaryDto,
   ChatAttachment,
-  ChatTurnFailure,
   ChatTurnRequest,
   ChatTurnResponse,
   ChatTurnReview,
@@ -1978,35 +1977,33 @@ class BrowserMockBackend {
     }
 
     // Preview failures: Direct Venice without what pays for it (the Venice wallet, or a saved
-    // key) stops before sending; with it while Tor routing is on and Tor is stopped, the
-    // request fails after it goes out.
+    // key), or with Tor routing on while Cloak is stopped, stops before sending.
     const venicePays = request.pays ?? this.state.venicePays;
     const veniceUnpaid =
       venicePays === "key"
         ? !this.credentialsStatus.hasVeniceKey
         : !this.vaultWallets.some((w) => w.kind === "venice");
-    const veniceFailure: ChatTurnFailure | null =
+    const veniceStop: string | null =
       request.route !== "venice"
         ? null
         : veniceUnpaid
-          ? "notSent"
-          : fw.tokenTor && this.phase3Status.torState !== "running"
-            ? "mayHaveSent"
+          ? venicePays === "key"
+            ? "Add your Venice key in Private Cloud."
+            : "Create a Venice wallet in Private Cloud."
+          : fw.tokenTor && this.phase3Status.vmState !== "running"
+            ? "Start Cloak, then try again."
             : null;
     const veniceGuarantees = [
       fw.tokenTor ? "Over Tor" : "Direct connection",
       "Zero retention",
       ...(venicePays === "wallet" ? ["Pays per prompt in USDC on Base"] : []),
     ];
-    if (veniceFailure === "notSent") {
+    if (veniceStop !== null) {
       return {
         id,
         route: request.route,
         model: request.model,
-        reply:
-          venicePays === "key"
-            ? "Add your Venice key in Private Cloud."
-            : "Create a Venice wallet in Private Cloud.",
+        reply: veniceStop,
         blocked: false,
         blockReason: null,
         secretsDetected: scrub.secretCount,
@@ -2019,7 +2016,7 @@ class BrowserMockBackend {
         sentRequest: null,
         guarantees: veniceGuarantees,
         timestamp,
-        failure: veniceFailure,
+        failure: "notSent",
         stopped: false,
       };
     }
@@ -2050,29 +2047,6 @@ class BrowserMockBackend {
     const streams = isLocal || request.route === "venice";
     if (!(await waitUnlessStopped(streams ? 600 : 1200, stop))) {
       return this.stoppedTurn(request, scrub, sentRequest, guarantees, timestamp);
-    }
-
-    if (veniceFailure === "mayHaveSent") {
-      return {
-        id,
-        route: request.route,
-        model: request.model,
-        reply: "Venice stopped before it answered. No complete answer came back over Tor. Send again for a fresh Tor circuit.",
-        blocked: false,
-        blockReason: null,
-        secretsDetected: scrub.secretCount,
-        secretKinds: scrub.secretKinds,
-        entitiesMasked: scrub.entityCount,
-        costMicroUsd: 0,
-        tokens: null,
-        restoredCount: 0,
-        nearSignature: null,
-        sentRequest,
-        guarantees: veniceGuarantees,
-        timestamp,
-        failure: veniceFailure,
-        stopped: false,
-      };
     }
 
     // Typing "signature unavailable" or "signature invalid" previews those NEAR results.
@@ -2452,6 +2426,16 @@ class BrowserMockBackend {
       };
     }
     const viaTor = this.state.firewallSnapshot.tokenTor;
+    if (viaTor && this.phase3Status.vmState !== "running") {
+      return {
+        ok: false,
+        modelCount: 0,
+        sampleModels: [],
+        viaTor,
+        latencyMs: 0,
+        summary: "Start Cloak, then try again.",
+      };
+    }
     return {
       ok: true,
       modelCount: 18,
@@ -2472,8 +2456,8 @@ class BrowserMockBackend {
     if (route === "near" && fw.nearTor && !torRunning) {
       throw new Error("Tor isn't running. Start Tor in Private Cloud.");
     }
-    if (route === "venice" && fw.tokenTor && !torRunning) {
-      throw new Error("Tor isn't running. Start Tor in Private Cloud.");
+    if (route === "venice" && fw.tokenTor && this.phase3Status.vmState !== "running") {
+      throw new Error("Start Cloak to load Venice models.");
     }
     if (route === "tempo") {
       if (!this.vaultWallets.some((w) => w.kind === "tempo")) {

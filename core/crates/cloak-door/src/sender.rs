@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::DoorFailure;
-use crate::zkapi::PayStream;
+use crate::zkapi::{PayConnection, PayLine};
 
 /// Exact binary frame tags matching `guest/sender/src/lib.rs` and `CloakHost/Sender.swift`.
 pub const SENDER_FRAME_TURN: u8 = b'Y';
@@ -365,8 +365,8 @@ pub fn is_tx_hash(hash: &str) -> bool {
         .is_some_and(|body| body.len() == 64 && body.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Venice's API, which the wallet's requests go to (`Venice.base`).
-const VENICE_API: &str = "https://api.venice.ai/api/v1/";
+/// Venice's API, which every Venice request goes to (`Venice.base`).
+pub(crate) const VENICE_API: &str = "https://api.venice.ai/api/v1/";
 /// Base's USDC: the one asset a top-up is paid in (`VeniceWallet.usdc`).
 const BASE_USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 /// The most of a Venice answer read whole (`Venice.whole`).
@@ -599,12 +599,24 @@ fn venice_failure(body: &[u8]) -> (Option<String>, bool) {
     (code, top.contains_key("authOptions"))
 }
 
-/// Carries one Venice request through `cloak-sender` (`Y` → `R` → `L` → `P`* → `A`)
-/// and reads its answer whole, up to a megabyte (`Remote.veniceTransport`,
-/// `Venice.carry`, `Venice.whole`). A stop is `sent: false` only when the
-/// request cannot have left: no connection, no turn, the request not written,
-/// or the sender's own stop with Tor down before any answer began.
-fn exchange_venice_whole<S>(stream: &mut S, request: &[u8]) -> Result<(u16, Vec<u8>), VeniceStop>
+/// What comes back of a Venice request through `cloak-sender`, in order:
+/// the status, the body's pieces as they arrive, then the end.
+enum VeniceArrival {
+    Head(u16),
+    Piece(Vec<u8>),
+    End,
+}
+
+/// Carries one Venice request through `cloak-sender` (`Y` → `R` → `L` → `P`* → `A`),
+/// handing on each arrival as it comes (`Remote.veniceTransport`). Ends early,
+/// with nothing more read, once `hand_on` says nobody is listening. A stop is
+/// `sent: false` only when the request cannot have left: no turn, the request
+/// not written, or the sender's own stop with Tor down before any answer began.
+fn exchange_venice<S>(
+    stream: &mut S,
+    request: &[u8],
+    mut hand_on: impl FnMut(VeniceArrival) -> bool,
+) -> Result<(), VeniceStop>
 where
     S: Read + Write,
 {
@@ -617,34 +629,23 @@ where
     write_wire_frame(stream, SENDER_FRAME_REQUEST, request)
         .map_err(|_| unsent("the sender closed before the request"))?;
 
-    let mut status: Option<u16> = None;
-    let mut body = Vec::new();
+    let mut headed = false;
     loop {
         let Ok(Some((kind, payload))) = read_wire_frame(stream) else {
             return Err(lost("the stream ended without an answer"));
         };
-        match (kind, status) {
-            (SENDER_FRAME_HEAD, None) => {
-                let head: Value =
-                    serde_json::from_slice(&payload).map_err(|_| lost("the head did not read"))?;
-                let code = head
-                    .get("status")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| u16::try_from(s).ok())
+        let arrival = match (kind, headed) {
+            (SENDER_FRAME_HEAD, false) => {
+                let status = serde_json::from_slice::<Value>(&payload)
+                    .ok()
+                    .and_then(|head| head.get("status")?.as_u64())
+                    .and_then(|status| u16::try_from(status).ok())
                     .ok_or_else(|| lost("the head did not read"))?;
-                status = Some(code);
+                headed = true;
+                VeniceArrival::Head(status)
             }
-            (SENDER_FRAME_PIECE, Some(_)) => {
-                body.extend_from_slice(&payload);
-                if body.len() > VENICE_WHOLE_LIMIT {
-                    return Err(VeniceStop::new(
-                        VeniceStopKind::Failed,
-                        true,
-                        "the answer is over a megabyte",
-                    ));
-                }
-            }
-            (SENDER_FRAME_ANSWER, None) => {
+            (SENDER_FRAME_PIECE, true) => VeniceArrival::Piece(payload),
+            (SENDER_FRAME_ANSWER, false) => {
                 let tor_down = serde_json::from_slice::<Value>(&payload)
                     .ok()
                     .and_then(|v| v.get("stop")?.get("code")?.as_str().map(str::to_string))
@@ -655,18 +656,80 @@ where
                     "the request ended before Venice answered",
                 ));
             }
-            (SENDER_FRAME_ANSWER, Some(code)) => {
+            (SENDER_FRAME_ANSWER, true) => {
                 let ended_ok = serde_json::from_slice::<Value>(&payload)
                     .ok()
                     .is_some_and(|v| v.get("ok").is_some());
-                return if ended_ok {
-                    Ok((code, body))
-                } else {
-                    Err(lost("the answer broke off"))
-                };
+                if !ended_ok {
+                    return Err(lost("the answer broke off"));
+                }
+                hand_on(VeniceArrival::End);
+                return Ok(());
             }
             _ => return Err(lost("the sender sent an unexpected frame")),
+        };
+        if !hand_on(arrival) {
+            return Ok(());
         }
+    }
+}
+
+/// Stops a Venice request's line when dropped: a request not yet sent is
+/// never sent, and an open connection is hung up (`PayConnection.hang_up`).
+struct VeniceLine(Arc<Mutex<PayLine>>);
+
+impl Drop for VeniceLine {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).stop();
+    }
+}
+
+/// A Venice answer coming through `cloak-sender`: its status, then its body
+/// as it arrives. Dropping it hangs up the connection, so the sender stops
+/// carrying the answer, as a chat's Stop does on the Mac.
+pub(crate) struct VeniceAnswer {
+    pub status: u16,
+    arrivals: tokio::sync::mpsc::Receiver<Result<VeniceArrival, VeniceStop>>,
+    _line: VeniceLine,
+}
+
+impl VeniceAnswer {
+    /// The next piece of the body; `None` once it has ended whole.
+    pub(crate) async fn piece(&mut self) -> Result<Option<Vec<u8>>, VeniceStop> {
+        match self.arrivals.recv().await {
+            Some(Ok(VeniceArrival::Piece(bytes))) => Ok(Some(bytes)),
+            Some(Ok(VeniceArrival::End)) => Ok(None),
+            Some(Err(stop)) => Err(stop),
+            Some(Ok(VeniceArrival::Head(_))) | None => Err(VeniceStop::new(
+                VeniceStopKind::Unreachable,
+                true,
+                "the answer broke off",
+            )),
+        }
+    }
+
+    /// The whole body, up to a megabyte (`Venice.whole`).
+    pub(crate) async fn whole(mut self) -> Result<Vec<u8>, VeniceStop> {
+        let mut body = Vec::new();
+        while let Some(bytes) = self.piece().await? {
+            body.extend_from_slice(&bytes);
+            if body.len() > VENICE_WHOLE_LIMIT {
+                return Err(VeniceStop::new(
+                    VeniceStopKind::Failed,
+                    true,
+                    "the answer is over a megabyte",
+                ));
+            }
+        }
+        Ok(body)
+    }
+}
+
+impl crate::chat_stream::Pieces for VeniceAnswer {
+    async fn next_piece(&mut self) -> Result<Option<Vec<u8>>, crate::chat_stream::ChatStreamError> {
+        self.piece()
+            .await
+            .map_err(|_| crate::chat_stream::ChatStreamError::Unfinished)
     }
 }
 
@@ -945,9 +1008,9 @@ fn read_venice_wallet_balance_answer(
 /// Opens one connection to `cloak-sender`, for one request: the helper on
 /// this device (`spawn`, `connect_tcp`) or the Sealed VM's sender on port
 /// 8020 (`HyperVGuestSupervisor::connect_vsock_port`). Each connection reads
-/// and writes within `SENDER_IO_TIMEOUT`.
-pub type SenderStreamOpener =
-    Arc<dyn Fn() -> Result<Box<dyn PayStream>, DoorFailure> + Send + Sync>;
+/// and writes within `SENDER_IO_TIMEOUT`, and can be hung up from another
+/// thread, as a Venice answer is when its chat stops.
+pub type SenderStreamOpener = Arc<dyn Fn() -> Result<PayConnection, DoorFailure> + Send + Sync>;
 
 /// Said when a connection to the helper does not open, so nothing was sent.
 fn helper_unreachable(detail: String) -> DoorFailure {
@@ -966,7 +1029,15 @@ fn tcp_opener(addr: SocketAddr) -> SenderStreamOpener {
             .map_err(|e| helper_unreachable(format!("connecting to cloak-sender on {addr}: {e}")))?;
         let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
         let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-        Ok(Box::new(stream) as Box<dyn PayStream>)
+        let peer = stream.try_clone().map_err(|e| {
+            helper_unreachable(format!("holding the cloak-sender connection on {addr}: {e}"))
+        })?;
+        Ok(PayConnection {
+            stream: Box::new(stream),
+            hang_up: Box::new(move || {
+                let _ = peer.shutdown(Shutdown::Both);
+            }),
+        })
     })
 }
 
@@ -1189,7 +1260,15 @@ impl SenderSidecarClient {
                 })?;
                 let _ = stream.set_read_timeout(Some(SENDER_IO_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SENDER_IO_TIMEOUT));
-                Ok(Box::new(stream) as Box<dyn PayStream>)
+                let peer = stream.try_clone().map_err(|e| {
+                    helper_unreachable(format!("holding the cloak-sender socket: {e}"))
+                })?;
+                Ok(PayConnection {
+                    stream: Box::new(stream),
+                    hang_up: Box::new(move || {
+                        let _ = peer.shutdown(Shutdown::Both);
+                    }),
+                })
             });
             Ok(Self {
                 opener,
@@ -1213,7 +1292,7 @@ impl SenderSidecarClient {
         })?;
 
         let raw_answer = tokio::task::spawn_blocking(move || {
-            let mut stream = opener()?;
+            let PayConnection { mut stream, .. } = opener()?;
             exchange_sender_frames(&mut stream, &req_bytes, on_keep)
         })
         .await
@@ -1865,43 +1944,81 @@ impl SenderSidecarClient {
 
     /// Carries one Venice request through `cloak-sender` (`op: "venice"`) as
     /// `identity`, through Tor in the Sealed VM or direct from the helper, and
-    /// reads the answer whole (`Remote.veniceTransport`).
-    async fn venice_whole(
+    /// gives its status once it comes, with the body to follow
+    /// (`Remote.veniceTransport`). Dropped at any point, the request stops:
+    /// never sent if it has not been, hung up if it has.
+    pub(crate) async fn venice_stream(
         &self,
         identity: &str,
         method: &'static str,
         url: &str,
         headers: BTreeMap<&'static str, String>,
-    ) -> Result<(u16, Vec<u8>), VeniceStop> {
-        let opener = Arc::clone(&self.opener);
+        body: Option<&[u8]>,
+    ) -> Result<VeniceAnswer, VeniceStop> {
         let request = serde_json::to_vec(&json!({
             "op": "venice",
             "identity": identity,
             "method": method,
             "url": url,
             "headers": headers,
-            "body": null,
+            "body": body.map(String::from_utf8_lossy),
         }))
         .map_err(|_| VeniceStop::new(VeniceStopKind::Unreachable, false, "the request did not encode"))?;
-        let unsent = || {
-            VeniceStop::new(
-                VeniceStopKind::Unreachable,
-                false,
-                "the sender could not be reached",
-            )
-        };
+        let opener = Arc::clone(&self.opener);
+        let line = VeniceLine(Arc::new(Mutex::new(PayLine::default())));
+        let thread_line = Arc::clone(&line.0);
+        let (arrived, mut arrivals) = tokio::sync::mpsc::channel(16);
         tokio::task::spawn_blocking(move || {
-            let mut stream = opener().map_err(|_| unsent())?;
-            exchange_venice_whole(&mut stream, &request)
-        })
-        .await
-        .map_err(|_| {
-            VeniceStop::new(
+            let Ok(PayConnection { mut stream, hang_up }) = opener() else {
+                let _ = arrived.blocking_send(Err(VeniceStop::new(
+                    VeniceStopKind::Unreachable,
+                    false,
+                    "the sender could not be reached",
+                )));
+                return;
+            };
+            let open = thread_line
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .opened(hang_up);
+            if !open {
+                return;
+            }
+            let carried = exchange_venice(&mut stream, &request, |arrival| {
+                arrived.blocking_send(Ok(arrival)).is_ok()
+            });
+            if let Err(stop) = carried {
+                let _ = arrived.blocking_send(Err(stop));
+            }
+        });
+        match arrivals.recv().await {
+            Some(Ok(VeniceArrival::Head(status))) => Ok(VeniceAnswer {
+                status,
+                arrivals,
+                _line: line,
+            }),
+            Some(Err(stop)) => Err(stop),
+            Some(Ok(_)) | None => Err(VeniceStop::new(
                 VeniceStopKind::Unreachable,
                 true,
                 "the Venice request's task failed",
-            )
-        })?
+            )),
+        }
+    }
+
+    /// One Venice request through `cloak-sender`, its answer read whole, up
+    /// to a megabyte (`Venice.carry`, `Venice.whole`).
+    pub(crate) async fn venice_whole(
+        &self,
+        identity: &str,
+        method: &'static str,
+        url: &str,
+        headers: BTreeMap<&'static str, String>,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), VeniceStop> {
+        let answer = self.venice_stream(identity, method, url, headers, body).await?;
+        let status = answer.status;
+        Ok((status, answer.whole().await?))
     }
 
     /// A signature made in the guest with the wallet's key: `venice_sign` signs
@@ -1954,9 +2071,8 @@ impl SenderSidecarClient {
     ) -> Result<VeniceWalletBalance, VeniceStop> {
         let url = format!("{VENICE_API}x402/balance/{address}");
         let sign_in = self.venice_sign_in(private_key_hex, address, &url).await?;
-        let (status, body) = self
-            .venice_whole(identity, "GET", &url, BTreeMap::from([("sign-in-with-x", sign_in)]))
-            .await?;
+        let headers = BTreeMap::from([("sign-in-with-x", sign_in)]);
+        let (status, body) = self.venice_whole(identity, "GET", &url, headers, None).await?;
         read_venice_wallet_balance_answer(status, &body)
     }
 
@@ -1964,7 +2080,7 @@ impl SenderSidecarClient {
     /// Venice answers with `402` and its terms. Costs nothing (`Venice.topUpTerms`).
     pub async fn venice_top_up_terms(&self, identity: &str) -> Result<VeniceTopUpTerms, VeniceStop> {
         let url = format!("{VENICE_API}x402/top-up");
-        let (status, body) = self.venice_whole(identity, "POST", &url, BTreeMap::new()).await?;
+        let (status, body) = self.venice_whole(identity, "POST", &url, BTreeMap::new(), None).await?;
         if status != 402 {
             return Err(VeniceStop::answered(status, &body, false));
         }
@@ -2007,7 +2123,7 @@ impl SenderSidecarClient {
             })?;
         let url = format!("{VENICE_API}x402/top-up");
         let headers = BTreeMap::from([("payment-signature", transfer.payment_header(&signature))]);
-        let (status, body) = self.venice_whole(identity, "POST", &url, headers).await?;
+        let (status, body) = self.venice_whole(identity, "POST", &url, headers, None).await?;
         read_venice_top_up_answer(status, &body)
     }
 }
@@ -2818,15 +2934,30 @@ mod tests {
         }
     }
 
-    #[test]
-    fn venice_stops_are_unsent_only_when_the_request_cannot_have_left() {
+    /// One Venice request through a client whose connection reads `frames`,
+    /// as a sender would send them, read whole.
+    async fn carried(frames: Vec<(u8, Vec<u8>)>) -> Result<(u16, Vec<u8>), VeniceStop> {
+        let client = SenderSidecarClient::with_opener(Arc::new(move || {
+            Ok(PayConnection {
+                stream: Box::new(venice_stream(&frames)),
+                hang_up: Box::new(|| {}),
+            })
+        }));
+        let url = format!("{VENICE_API}models");
+        client
+            .venice_whole(&"a".repeat(64), "GET", &url, BTreeMap::new(), None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn venice_stops_are_unsent_only_when_the_request_cannot_have_left() {
         let turn = (SENDER_FRAME_TURN, Vec::new());
         let head = (SENDER_FRAME_HEAD, br#"{"status":402,"headers":{}}"#.to_vec());
         let stop = |code: &str| (SENDER_FRAME_ANSWER, format!(r#"{{"stop":{{"code":"{code}","detail":"d"}}}}"#).into_bytes());
         let ok = (SENDER_FRAME_ANSWER, br#"{"ok":{}}"#.to_vec());
 
-        let mut whole = venice_stream(&[turn.clone(), head.clone(), (SENDER_FRAME_PIECE, b"{\"a\"".to_vec()), (SENDER_FRAME_PIECE, b":1}".to_vec()), ok.clone()]);
-        assert_eq!(exchange_venice_whole(&mut whole, b"{}").unwrap(), (402, b"{\"a\":1}".to_vec()));
+        let whole = vec![turn.clone(), head.clone(), (SENDER_FRAME_PIECE, b"{\"a\"".to_vec()), (SENDER_FRAME_PIECE, b":1}".to_vec()), ok.clone()];
+        assert_eq!(carried(whole).await.unwrap(), (402, b"{\"a\":1}".to_vec()));
 
         type Frames = Vec<(u8, Vec<u8>)>;
         let cases: [(Frames, bool); 6] = [
@@ -2838,14 +2969,84 @@ mod tests {
             (vec![turn.clone(), head.clone(), (SENDER_FRAME_PIECE, b"x".to_vec())], true),
         ];
         for (frames, sent) in cases {
-            let failure = exchange_venice_whole(&mut venice_stream(&frames), b"{}").unwrap_err();
+            let failure = carried(frames).await.unwrap_err();
             assert_eq!((failure.kind, failure.sent), (VeniceStopKind::Unreachable, sent));
         }
 
+        // No connection: nothing was sent.
+        let unopened = SenderSidecarClient::with_opener(Arc::new(|| {
+            Err(helper_unreachable("nothing listens".to_string()))
+        }));
+        let url = format!("{VENICE_API}models");
+        let failure = unopened
+            .venice_whole(&"a".repeat(64), "GET", &url, BTreeMap::new(), None)
+            .await
+            .unwrap_err();
+        assert_eq!((failure.kind, failure.sent), (VeniceStopKind::Unreachable, false));
+
         let mut big = vec![turn, head];
         big.extend((0..17).map(|_| (SENDER_FRAME_PIECE, vec![b' '; 64 * 1024])));
-        let failure = exchange_venice_whole(&mut venice_stream(&big), b"{}").unwrap_err();
+        let failure = carried(big).await.unwrap_err();
         assert_eq!((failure.kind, failure.sent), (VeniceStopKind::Failed, true));
+    }
+
+    /// A Venice answer stopped before or after Venice begins answering hangs
+    /// up its connection at once, so the sender stops carrying it.
+    #[tokio::test]
+    async fn a_stopped_venice_answer_hangs_up_its_connection() {
+        use std::sync::mpsc;
+        use tokio::sync::oneshot;
+
+        // A sender that takes each request, sends a head and a piece when
+        // `headed`, then tells when the connection closes from this side.
+        fn holding_sender(headed: bool) -> (SocketAddr, oneshot::Receiver<()>, mpsc::Receiver<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (asked, asked_rx) = oneshot::channel();
+            let (closed, closed_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                write_wire_frame(&mut stream, SENDER_FRAME_TURN, &[]).unwrap();
+                read_wire_frame(&mut stream).unwrap().unwrap();
+                if headed {
+                    let head = br#"{"status":200,"headers":{}}"#;
+                    write_wire_frame(&mut stream, SENDER_FRAME_HEAD, head).unwrap();
+                    write_wire_frame(&mut stream, SENDER_FRAME_PIECE, b"data: {}\n\n").unwrap();
+                }
+                let _ = asked.send(());
+                let mut rest = [0u8; 64];
+                while matches!(stream.read(&mut rest), Ok(n) if n > 0) {}
+                let _ = closed.send(());
+            });
+            (addr, asked_rx, closed_rx)
+        }
+        async fn ask(client: &SenderSidecarClient) -> Result<VeniceAnswer, VeniceStop> {
+            let url = format!("{VENICE_API}chat/completions");
+            let headers = BTreeMap::from([("content-type", "application/json".to_string())]);
+            client
+                .venice_stream(&"a".repeat(64), "POST", &url, headers, Some(b"{}"))
+                .await
+        }
+        let hung_up = |closed: mpsc::Receiver<()>| closed.recv_timeout(Duration::from_secs(5)).is_ok();
+
+        // Stopped while the answer comes.
+        let (addr, asked, closed) = holding_sender(true);
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        let mut answer = ask(&client).await.unwrap();
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.piece().await.unwrap(), Some(b"data: {}\n\n".to_vec()));
+        asked.await.unwrap();
+        drop(answer);
+        assert!(hung_up(closed));
+
+        // Stopped before Venice answers.
+        let (addr, asked, closed) = holding_sender(false);
+        let client = SenderSidecarClient::connect_tcp(addr).unwrap();
+        tokio::select! {
+            _ = ask(&client) => panic!("the sender sent no head"),
+            _ = asked => {}
+        }
+        assert!(hung_up(closed));
     }
 
     #[tokio::test]

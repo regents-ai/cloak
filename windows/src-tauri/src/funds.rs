@@ -420,8 +420,8 @@ pub async fn get_venice_credit_balance(
     // A key that does not read leaves the wallet's figures to read
     // (`VeniceMode.refreshBalances`).
     if let Some(key) = api_key {
-        let client = VeniceClient::new(use_tor, fresh_64_hex_identity())
-            .with_tor_socks_override(runtime.active_tor_socks());
+        let sender = runtime.ensure_sender_client().await?;
+        let client = VeniceClient::new(sender, fresh_64_hex_identity(), use_tor);
         if let Ok(bal) = client.fetch_api_key_balance(&key).await {
             out.api_key_usd = bal.usd;
             out.api_key_diem = bal.diem;

@@ -170,15 +170,14 @@ pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
     matches!(failure.status.as_u16(), 400 | 401 | 402 | 403 | 404 | 429)
         || matches!(
             failure.code,
-            // Venice: no Tor on this PC, no client, or no connection opened.
-            "tor_unavailable"
-                | "venice_client_error"
-                | "venice_unavailable"
+            // Venice: the request cannot have left the sender.
+            "venice_unavailable"
                 // Boundless and Venice: Cloak stopped, so the Sealed VM's
                 // sender was not there or not reached.
                 | "cloak_stopped"
-                // Boundless: cloak-sender not running, not reached, or no turn given.
+                // Venice: the helper on this PC not running yet.
                 | "sender_sidecar_unavailable"
+                // Boundless: cloak-sender not reached, or no turn given.
                 | "sender_unreachable"
                 | "sender_no_turn"
                 // zkAPI: the sealed VM not running, cloak-pay not reached, or too large to send.
@@ -277,9 +276,8 @@ mod tests {
             (400, "invalid_request_error", true),
             // Venice.
             (401, "venice_api_key_missing", true),
-            (503, "tor_unavailable", true),
-            (503, "venice_client_error", true),
             (503, "venice_unavailable", true),
+            (503, "sender_sidecar_unavailable", true),
             (502, "venice_failed", false),
             (401, "venice_unauthorized", true),
             (402, "insufficient_funds", true),
@@ -289,7 +287,6 @@ mod tests {
             (502, "invalid_upstream_response", false),
             // Boundless, through cloak-sender.
             (402, "tempo_wallet_required", true),
-            (503, "sender_sidecar_unavailable", true),
             (503, "sender_unreachable", true),
             (503, "sender_no_turn", true),
             (502, "sender_io_error", false),
