@@ -27,7 +27,10 @@ mod attachments;
 pub mod contract;
 mod media_transcript;
 mod picture_text;
+mod shielded_phase3;
+mod shielded_wallet;
 mod trust_proofs;
+mod wallet_vault;
 mod websites;
 #[cfg(windows)]
 mod win_registry;
@@ -2203,6 +2206,7 @@ async fn set_security_profile(
     profile: SecurityProfile,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
+    shielded_wallet: State<'_, Arc<shielded_wallet::ShieldedWalletManager>>,
 ) -> Result<AppStateSnapshot, AppError> {
     let prev_token_tor = runtime.door_state.config().firewall_snapshot.token_tor;
     let updated_cfg = runtime.door_state.update_config(|cfg| {
@@ -2213,7 +2217,6 @@ async fn set_security_profile(
         runtime.trust_state.clear_checks();
     }
     runtime.save_config_and_sync(&updated_cfg)?;
-
     let mut tor_changed = false;
     if !updated_cfg.security_profile().allows_any_cloud() {
         let rt = Arc::clone(&runtime);
@@ -2228,6 +2231,8 @@ async fn set_security_profile(
         runtime.invalidate_sender_client().await;
     }
 
+    // End any live cloak-wallet engine + tunnel immediately so the new SecurityProfile applies at once.
+    shielded_wallet.stop_session().await;
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     if tor_changed {
@@ -2261,9 +2266,11 @@ async fn update_firewall_rule(
     patch: FirewallRulePatch,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
+    shielded_wallet: State<'_, Arc<shielded_wallet::ShieldedWalletManager>>,
 ) -> Result<AppStateSnapshot, AppError> {
     let prev_cfg = runtime.door_state.config();
     let prev_token_tor = prev_cfg.firewall_snapshot.token_tor;
+    let tor_patch_sent = patch.token_tor.is_some();
     let profile = prev_cfg.security_profile();
     if let Some(mode) = patch.rewrite_mode
         && profile.enforces_prompt_rewriting()
@@ -2297,6 +2304,9 @@ async fn update_firewall_rule(
     runtime.save_config_and_sync(&updated_cfg)?;
     if updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
         runtime.invalidate_sender_client().await;
+    }
+    if tor_patch_sent || updated_cfg.firewall_snapshot.token_tor != prev_token_tor {
+        shielded_wallet.stop_session().await;
     }
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
@@ -6094,6 +6104,9 @@ async fn prepare_for_update(
     runtime: State<'_, Arc<CloakRuntime>>,
 ) -> Result<(), AppError> {
     app.state::<websites::ActiveImport>().cancel_all();
+    if let Some(wallet) = app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>() {
+        wallet.stop_session().await;
+    }
     runtime.invalidate_sender_client().await;
     let rt = Arc::clone(&runtime);
     let _ = tokio::task::spawn_blocking(move || {
@@ -6591,6 +6604,11 @@ fn setup_tray(
                 let _ = app.opener().open_url(SKILL_PILOT_URL, None::<&str>);
             }
             "quit" => {
+                if let Some(wallet) =
+                    app.try_state::<Arc<shielded_wallet::ShieldedWalletManager>>()
+                {
+                    wallet.stop_session_blocking();
+                }
                 if let Some(runtime) = app.try_state::<Arc<CloakRuntime>>() {
                     runtime.shutdown_subprocesses();
                 }
@@ -6622,6 +6640,9 @@ pub fn run() {
     let runtime = Arc::new(CloakRuntime::open_default());
     runtime.reword_at_the_door();
     let clipboard_guard = Arc::new(clipboard_guard::ClipboardGuardState::default());
+    let shielded_wallet = Arc::new(shielded_wallet::ShieldedWalletManager::new(
+        runtime.data_dir.clone(),
+    ));
 
     tauri::Builder::default()
         // A second launch brings this copy forward instead of starting another.
@@ -6630,6 +6651,7 @@ pub fn run() {
         }))
         .manage(runtime.clone())
         .manage(clipboard_guard.clone())
+        .manage(shielded_wallet.clone())
         .manage(websites::ActiveImport::default())
         .manage(offline_data::OfflineData::default())
         .manage(TrayPanelHidden::default())
@@ -6649,6 +6671,7 @@ pub fn run() {
         )
         // Closing any Cloak window hides it instead of destroying the webview; Cloak keeps
         // running in the tray until Quit, so Quick Bar / Tripwire / Tray Panel keep working.
+        // Closing main also tears down any live Shielded Wallet engine and clears owned clipboard secrets.
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. }
                 if matches!(
@@ -6656,6 +6679,13 @@ pub fn run() {
                     "main" | "quickbar" | "tripwire" | "traypanel"
                 ) =>
             {
+                if window.label() == "main"
+                    && let Some(wallet) = window
+                        .app_handle()
+                        .try_state::<Arc<shielded_wallet::ShieldedWalletManager>>()
+                {
+                    wallet.stop_session_blocking();
+                }
                 api.prevent_close();
                 let _ = window.hide();
                 if window.label() == "quickbar" {
@@ -6672,6 +6702,7 @@ pub fn run() {
             _ => {}
         })
         .setup(move |app| {
+            shielded_wallet.attach_clipboard(app.handle().clone());
             if let Some(main_window) = app.get_webview_window("main") {
                 apply_windows_mica(&main_window);
                 // Started by Windows at sign-in, Cloak stays hidden in the tray without flashing (plan row 125).
@@ -6854,6 +6885,32 @@ pub fn run() {
             funds::check_cctp_burn,
             funds::circle_cctp_mint,
             funds::clear_cctp_burn,
+            shielded_wallet::shielded_wallet_dev_status,
+            shielded_wallet::shielded_wallet_set_dev_enabled,
+            shielded_wallet::shielded_wallet_status,
+            shielded_wallet::shielded_wallet_set_network,
+            shielded_wallet::shielded_wallet_new_phrase,
+            shielded_wallet::shielded_wallet_create,
+            shielded_wallet::shielded_wallet_import,
+            shielded_wallet::shielded_wallet_open,
+            shielded_wallet::shielded_wallet_close,
+            shielded_wallet::shielded_wallet_sync,
+            shielded_wallet::shielded_wallet_quote,
+            shielded_wallet::shielded_wallet_send,
+            shielded_wallet::shielded_wallet_faucet,
+            shielded_wallet::shielded_wallet_reveal_phrase,
+            shielded_wallet::shielded_wallet_forget,
+            shielded_wallet::shielded_wallet_pool_stats,
+            shielded_wallet::shielded_wallet_notes_and_utxos,
+            shielded_wallet::shielded_wallet_activity_history,
+            shielded_wallet::shielded_wallet_copy_secret,
+            shielded_wallet::shielded_wallet_clear_clipboard,
+            shielded_wallet::shielded_wallet_export_activity,
+            shielded_wallet::shielded_wallet_supported_chains,
+            shielded_wallet::shielded_wallet_private_swap_quote,
+            shielded_wallet::shielded_wallet_private_swap_execute,
+            shielded_wallet::shielded_wallet_fund_ai_quote,
+            shielded_wallet::shielded_wallet_fund_ai_execute,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,
