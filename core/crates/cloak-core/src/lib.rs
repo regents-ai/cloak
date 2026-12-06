@@ -80,7 +80,7 @@ pub use privacy_shield::{
 };
 pub use rag::{
     LocalFolderRagIndex, MarkdownNoteMetadata, RagCitation, RagError, RagFolderSummary, RagHit,
-    RagWatcher, extract_safe_query_terms, is_allowed_rag_file,
+    RagIndexSize, RagWatcher, extract_safe_query_terms, is_allowed_rag_file,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
 pub use security_profile::{DoorRoute, PlatformKind, SecurityProfile};

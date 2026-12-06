@@ -358,6 +358,13 @@ export interface RagFolderDto {
   watching: boolean;
 }
 
+/** The whole folder index: files and passages across every folder, and its size on disk. */
+export interface RagIndexSize {
+  fileCount: number;
+  chunkCount: number;
+  bytes: number;
+}
+
 export interface RagHitDto {
   folderId: string;
   relativePath: string;

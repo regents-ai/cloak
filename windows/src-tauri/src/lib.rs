@@ -61,7 +61,8 @@ use crate::contract::{
     DoorRoute, FirewallLevel, FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory,
     GgufCatalogSnapshotDto, GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
     NearAttestationResultDto, NearSignatureDto, NearSignedDto, Phase3RuntimeStatusDto,
-    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, ResponseEffort,
+    ProviderCredentialsStatusDto, RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize,
+    ResponseEffort,
     ReviewMessageDto, ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch, SpendSnapshot,
     TripwireDecision, TripwirePromptEvent, VaultExportResultDto,
     VaultImportResultDto, VaultInspectResultDto, VaultWalletDto, VaultWalletKind,
@@ -676,6 +677,18 @@ impl CloakRuntime {
             .and_then(|g| g.as_ref().map(|w| w.is_watching(&summary.id)))
             .unwrap_or(false);
         Ok(RagFolderDto::from_core(summary, watching))
+    }
+
+    pub fn rag_index_size_internal(&self) -> Result<RagIndexSize, AppError> {
+        let guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
+    }
+
+    pub fn clear_rag_index_internal(&self) -> Result<RagIndexSize, AppError> {
+        self.workspace_runs.invalidate();
+        let mut guard = self.rag_index.lock().map_err(|_| AppError::StateLock)?;
+        guard.clear().map_err(|e| AppError::Rag(e.to_string()))?;
+        guard.index_size().map_err(|e| AppError::Rag(e.to_string()))
     }
 
     pub fn search_rag_internal(
@@ -3806,6 +3819,26 @@ async fn reindex_rag_folder(
 }
 
 #[tauri::command]
+async fn get_rag_index_size(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagIndexSize, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.rag_index_size_internal())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG size worker failed: {e}")))?
+}
+
+#[tauri::command]
+async fn clear_rag_index(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<RagIndexSize, AppError> {
+    let rt = Arc::clone(&runtime);
+    tokio::task::spawn_blocking(move || rt.clear_rag_index_internal())
+        .await
+        .map_err(|e| AppError::Rag(format!("RAG clear worker failed: {e}")))?
+}
+
+#[tauri::command]
 async fn search_rag(
     query: String,
     limit: Option<usize>,
@@ -5273,6 +5306,8 @@ pub fn run() {
             pause_gguf_download,
             cancel_gguf_download,
             set_free_memory,
+            get_rag_index_size,
+            clear_rag_index,
             delete_gguf_model,
             get_managed_llama_status,
             start_managed_llama,

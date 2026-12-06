@@ -31,6 +31,7 @@ import {
   type ModelDownloadProgressEvent,
   type RagFolderDto,
   type RagHitDto,
+  type RagIndexSize,
   type ResponseEffort,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog } from "../lib/ipc";
@@ -76,6 +77,13 @@ function roleLabel(role: string): string {
 function formatBytesProgress(downloaded: number, total: number): string {
   const toGb = (b: number) => (b / (1024 * 1024 * 1024)).toFixed(1);
   return `${toGb(downloaded)} of ${toGb(total)} GB`;
+}
+
+/** A file size the way the Mac's index line shows it (`ByteCountFormatter`, `.file`). */
+function formatFileSize(bytes: number): string {
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`;
+  if (bytes < 1_000_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
 }
 
 /** The word a download's state shows beside its amount (`DownloadSection.status` on the Mac). */
@@ -124,6 +132,8 @@ export function LocalModelsView({
   const [manualFolderPath, setManualFolderPath] = useState("");
   const [ragError, setRagError] = useState<string | null>(null);
   const [reindexingId, setReindexingId] = useState<string | null>(null);
+  const [ragSize, setRagSize] = useState<RagIndexSize | null>(null);
+  const [clearingIndex, setClearingIndex] = useState(false);
 
   // Instant Local Search Preview state
   const [searchQuery, setSearchQuery] = useState("");
@@ -170,6 +180,11 @@ export function LocalModelsView({
       });
     return () => unlisten?.();
   }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
+
+  // The index line follows every change to the folder list: add, remove, reindex or clear.
+  useEffect(() => {
+    void cloakIpc.getRagIndexSize().then(setRagSize, (err) => setRagError(String(err)));
+  }, [ragFolders]);
 
   const allModels = (catalog?.models ?? []).filter((model) => model.installed || model.filename.toLowerCase().endsWith(".gguf"));
   const primaryModels = allModels.filter((m) => m.role !== "specialist");
@@ -392,6 +407,21 @@ export function LocalModelsView({
       onAnnounce(`Removed ${folder.name} from local index`);
     } catch (err) {
       setRagError(String(err));
+    }
+  };
+
+  const handleClearIndex = async () => {
+    setClearingIndex(true);
+    setRagError(null);
+    try {
+      setRagSize(await cloakIpc.clearRagIndex());
+      await onRefreshRag();
+      setSearchHits(null);
+      onAnnounce("Cleared the folder index");
+    } catch (err) {
+      setRagError(String(err));
+    } finally {
+      setClearingIndex(false);
     }
   };
 
@@ -1153,6 +1183,31 @@ export function LocalModelsView({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {(ragFolders.length > 0 || (ragSize?.chunkCount ?? 0) > 0) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+              Index:{" "}
+              {ragSize ? (
+                <>
+                  <strong>{ragSize.fileCount}</strong> files · <strong>{ragSize.chunkCount}</strong>{" "}
+                  passages · <strong>{formatFileSize(ragSize.bytes)}</strong>
+                </>
+              ) : (
+                "…"
+              )}
+            </p>
+            <button
+              type="button"
+              disabled={clearingIndex || !ragSize || ragSize.chunkCount === 0}
+              onClick={() => void handleClearIndex()}
+              className="cloak-btn-secondary inline-flex items-center gap-1"
+            >
+              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+              {clearingIndex ? "Clearing…" : "Clear Index"}
+            </button>
           </div>
         )}
 

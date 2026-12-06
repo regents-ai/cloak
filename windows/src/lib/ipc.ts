@@ -37,6 +37,7 @@ import type {
   RagCitationDto,
   RagFolderDto,
   RagHitDto,
+  RagIndexSize,
   ResponseEffort,
   ScrubPreviewResult,
   SecurityProfile,
@@ -1797,13 +1798,36 @@ class BrowserMockBackend {
     const folder = this.ragFolders.find((f) => f.id === folderId);
     if (!folder) throw new Error(`Folder '${folderId}' not found.`);
     folder.lastIndexedAt = new Date().toISOString();
-    folder.chunkCount += 2;
+    if (folder.fileCount === 0) {
+      Object.assign(folder, { fileCount: 14, chunkCount: 92, tagCount: 7, wikilinkCount: 18 });
+    } else {
+      folder.chunkCount += 2;
+    }
     return structuredClone(folder);
+  }
+
+  getRagIndexSize(): RagIndexSize {
+    const fileCount = this.ragFolders.reduce((sum, f) => sum + f.fileCount, 0);
+    const chunkCount = this.ragFolders.reduce((sum, f) => sum + f.chunkCount, 0);
+    return { fileCount, chunkCount, bytes: 94_208 + chunkCount * 3_300 };
+  }
+
+  clearRagIndex(): RagIndexSize {
+    for (const folder of this.ragFolders) {
+      Object.assign(folder, {
+        fileCount: 0,
+        chunkCount: 0,
+        tagCount: 0,
+        wikilinkCount: 0,
+        lastIndexedAt: null,
+      });
+    }
+    return this.getRagIndexSize();
   }
 
   searchRag(query: string, limit = 6): RagHitDto[] {
     const q = query.trim().toLowerCase();
-    if (!q || this.ragFolders.length === 0) return [];
+    if (!q || this.ragFolders.every((f) => f.chunkCount === 0)) return [];
     const folder = this.ragFolders[0];
     const samples: RagHitDto[] = [
       {
@@ -2651,6 +2675,16 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("reindex_rag_folder", { folderId })
       : Promise.resolve(mock.reindexRagFolder(folderId)),
+
+  getRagIndexSize: (): Promise<RagIndexSize> =>
+    isTauriRuntime()
+      ? invoke("get_rag_index_size")
+      : Promise.resolve(mock.getRagIndexSize()),
+
+  clearRagIndex: (): Promise<RagIndexSize> =>
+    isTauriRuntime()
+      ? invoke("clear_rag_index")
+      : Promise.resolve(mock.clearRagIndex()),
 
   searchRag: (query: string, limit?: number): Promise<RagHitDto[]> =>
     isTauriRuntime()

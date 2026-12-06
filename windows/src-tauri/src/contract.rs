@@ -6,7 +6,7 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::{BridgeAsset, FreeMemory, ResponseEffort};
+pub use cloak_core::{BridgeAsset, FreeMemory, RagIndexSize, ResponseEffort};
 use cloak_core::{
     AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
