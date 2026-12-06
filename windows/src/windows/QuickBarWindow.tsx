@@ -29,7 +29,7 @@ import {
   type ScrubPreviewResult,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
-import { recordVoice } from "../lib/voiceCapture";
+import { useDictation } from "../lib/voiceCapture";
 import { mergeDictation } from "../lib/voiceText";
 import { NEAR_DEFAULT_MODEL } from "../lib/models";
 import { CloakTileLogo } from "../components/BrandMark";
@@ -137,55 +137,23 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
   const [folderCount, setFolderCount] = useState(0);
   /** Search Folders stays on across questions until pressed again, as on the Mac. */
   const [searchFolders, setSearchFolders] = useState(false);
-  /** Local offline dictation state (`QuickPrompt.swift`, plan row 29). */
-  const [dictating, setDictating] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
-  const stopDictationRef = useRef<((keep: boolean) => void) | null>(null);
+  /** Local offline dictation (`QuickPrompt.swift`, plan row 29). */
+  const {
+    dictating,
+    transcribing,
+    toggle: toggleDictation,
+    cancel: cancelDictation,
+  } = useDictation({
+    onStart: () => {
+      setError(null);
+      setNotice(null);
+    },
+    onText: (text) => setInput((prev) => mergeDictation(prev, text)),
+    onNoSpeech: () => setNotice("No speech heard. Try again."),
+    onError: setError,
+  });
   // Pieces and results of a turn that was stopped by closing are dropped.
   const currentTurn = useRef<string | null>(null);
-
-  const cancelDictation = () => {
-    stopDictationRef.current?.(false);
-    stopDictationRef.current = null;
-    setDictating(false);
-  };
-
-  const toggleDictation = async () => {
-    if (dictating) {
-      stopDictationRef.current?.(true);
-      stopDictationRef.current = null;
-      setDictating(false);
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    try {
-      const stopper = await recordVoice(
-        (wav) => {
-          setDictating(false);
-          stopDictationRef.current = null;
-          setTranscribing(true);
-          void cloakIpc
-            .transcribeVoiceWav(wav)
-            .then((text) => {
-              if (text.trim()) setInput((prev) => mergeDictation(prev, text));
-              else setNotice("No speech heard. Try again.");
-            })
-            .catch((err) => setError(String(err)))
-            .finally(() => setTranscribing(false));
-        },
-        (err) => {
-          setDictating(false);
-          stopDictationRef.current = null;
-          if (err) setError(err);
-        }
-      );
-      stopDictationRef.current = stopper;
-      setDictating(true);
-    } catch (err) {
-      setError(String(err));
-    }
-  };
 
   /** Stops the answer and clears the Quick Bar, as the Mac's hiding does (`QuickPrompt.swift:219`). */
   const clear = () => {
