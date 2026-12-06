@@ -2410,6 +2410,18 @@ export const cloakIpc = {
       ? invoke("scrub_preview", { text, maskEntities })
       : Promise.resolve(mock.scrubPreview(text, maskEntities)),
 
+  /**
+   * The clipboard's text, or null when it holds none or cannot be read, as the
+   * Mac's `NSPasteboard.string(forType:)` answers. The app reads it through the
+   * clipboard plugin, which reports an empty clipboard as an error; a browser
+   * may refuse the stand-in the clipboard, which reads as no text too.
+   */
+  readClipboardText: (): Promise<string | null> =>
+    (isTauriRuntime()
+      ? invoke<string>("plugin:clipboard-manager|read_text")
+      : navigator.clipboard.readText()
+    ).catch(() => null),
+
   /** Answers one turn, handing `onReply` each piece of reply text as it is written. */
   sendChatTurn: (request: ChatTurnRequest, onReply: (piece: string) => void): Promise<ChatTurnResponse> => {
     if (!isTauriRuntime()) return mock.sendChatTurn(request, onReply);
