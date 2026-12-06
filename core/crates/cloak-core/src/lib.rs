@@ -48,6 +48,7 @@ pub mod storage;
 pub mod surplus;
 pub mod tor;
 pub mod tor_relay;
+pub mod trust_bundle;
 pub mod vault;
 
 pub use agent_task::{
@@ -161,6 +162,14 @@ pub use tor::{
 #[cfg(unix)]
 pub use tor::{build_tor_args_with_unix_socket, default_tor_unix_socket_path};
 pub use tor_relay::{GuestSocket, TorRelay};
+pub use trust_bundle::{
+    AttestationSummary as TrustAttestationSummary, BuildPosture as TrustBuildPosture,
+    FormalSpecItem, FormalVerificationCatalog, MAX_RECEIPT_FILE_BYTES, RECEIPT_SCHEMA_VERSION,
+    REDACTION_POLICY, ReceiptBundle, ReceiptBundleCheck, ReceiptEntry as TrustReceiptEntry,
+    ReceiptId, ReceiptTime, ReceiptUsageTotals, SignatureSummary as TrustSignatureSummary,
+    UsageSummary as TrustUsageSummary, formal_verification_catalog, mac_pretty_json, read_capped,
+    sha256_file_hex, sha256_hex, verify_receipt_bundle_bytes, verify_receipt_bundle_file,
+};
 pub use vault::{
     VaultEntry, VaultEnvelope, VaultError, VaultPayload, WalletKind, WalletRecoveryVault,
     additional_authenticated_data, is_valid_evm_address,

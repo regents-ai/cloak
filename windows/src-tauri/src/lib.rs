@@ -351,6 +351,8 @@ pub struct CloakRuntime {
     /// Wakes the expiry guard when the automatic withdrawal's switch or the kept deposit
     /// expiry changes.
     expiry_nudge: tokio::sync::Notify,
+    /// Tracks the last verified Windows scheduled expiry-reminder sync for Trust & Proofs.
+    expiry_schedule: expiry_care::ExpiryScheduleTracker,
 }
 
 /// How a model download under way is ended before it finishes.
@@ -535,6 +537,7 @@ impl CloakRuntime {
             update_found: Mutex::new(None),
             trust_state: trust_proofs::TrustState::default(),
             expiry_nudge: tokio::sync::Notify::new(),
+            expiry_schedule: expiry_care::ExpiryScheduleTracker::default(),
         }
     }
 

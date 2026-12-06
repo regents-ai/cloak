@@ -19,6 +19,8 @@ import {
   SECURITY_PROFILE_META,
   formatRelativeTime,
   type CloudReceipt,
+  type ExpiryCareDto,
+  type ExpiryScheduleStatus,
   type ExpiryTrust,
   type HardwareTrust,
   type ProofFreshness,
@@ -56,44 +58,133 @@ const SIGNATURE_PILL: Record<SignatureStatus, { label: string; tone: Tone }> = {
 
 const HELPER_MISSING = "The part of Cloak that checks NEAR is missing. Reinstall Cloak.";
 
-/** The checks in Cloak's formal suite, and the app each one is about. */
-const FORMAL_CHECKS: { title: string; covers: string; scope: "Mac app" | "Both apps" }[] = [
+/** The checks in Cloak's repository `formal/` suite (14 Everystate TLA+ models / 61 configs + 6 OpenShell Z3 checks). */
+const FORMAL_CHECKS: {
+  title: string;
+  spec: string;
+  covers: string;
+  scope: "Mac app" | "Both apps" | "Shared core" | "Shared engine";
+}[] = [
   {
     title: "Chat mode",
+    spec: "ModeIsolation.tla",
     covers: "A chat keeps the mode it started in, and files shared with a local chat never go to the cloud.",
     scope: "Mac app",
   },
   {
-    title: "Masking",
+    title: "Masking & door",
+    spec: "CloakDoorFailClosed.tla",
     covers:
-      "Secrets are never sent or paid for, a failed rewrite never sends the original, a failed name check stops the message, and masked names never go back into tool requests.",
-    scope: "Mac app",
-  },
-  {
-    title: "Expiry",
-    covers:
-      "Cloak never starts a withdrawal during a reply or without enough gas to finish it, and nothing stays held once it is withdrawn.",
-    scope: "Mac app",
-  },
-  {
-    title: "Payments",
-    covers:
-      "Boundless payments stay within the deposit, settle once, wait out the 15-minute grace period and stop when the channel closes.",
+      "Secrets are never sent or paid for, a failed rewrite never sends the original, a failed PII check stops the message, and masked names never go back into tool requests.",
     scope: "Both apps",
   },
   {
-    title: "History",
+    title: "Expiry guard",
+    spec: "ZkApiExpiryGuard.tla",
     covers:
-      "Raw secrets never reach the Sealed VM's saved chat history, its tools can't read that history, and spelling a secret out differently doesn't slip it past masking.",
+      "Cloak never starts an automatic withdrawal during a reply or without enough gas to finish it, and nothing stays held once it is withdrawn.",
     scope: "Both apps",
   },
   {
-    title: "VM limits",
+    title: "Boundless channel",
+    spec: "TempoChannel.tla",
     covers:
-      "Six test cases for the Sealed VM's network, process and file limits: the safe case stays within them, three unsafe cases are caught, and the checker can't decide the two about files.",
+      "Boundless payments stay within the deposit, settle once, wait out the 15-minute grace period, and stop when the channel closes.",
+    scope: "Both apps",
+  },
+  {
+    title: "Session history",
+    spec: "SessionHistoryIsolation.tla",
+    covers:
+      "Raw secrets never reach the Sealed VM's saved chat history, its tools can't read that history, and alternate encodings don't slip past masking.",
+    scope: "Both apps",
+  },
+  {
+    title: "Guest filesystem",
+    spec: "GuestFilesystemIsolation.tla",
+    covers:
+      "Writable /workspace and /tmp stay isolated from read-only /opt/cloak/wrapper and /var/lib/cloak-pay, including canonicalized symlink escape attempts.",
+    scope: "Both apps",
+  },
+  {
+    title: "Spend ledger",
+    spec: "SpendLedger.tla",
+    covers:
+      "Daily caps are never exceeded, corrupt ledgers block spend fail-closed, idempotency replays never double-charge, and every reservation terminates.",
+    scope: "Both apps",
+  },
+  {
+    title: "Arc bridge journal",
+    spec: "ArcBridgeJournal.tla",
+    covers:
+      "Pending CCTP burns are never double-claimed or dropped on corrupt or full journals, mints wait for a ready attestation, and persisted burns eventually settle.",
+    scope: "Both apps",
+  },
+  {
+    title: "Security profile gate",
+    spec: "SecurityProfileGate.tla",
+    covers:
+      "Local-only never starts cloud services, non-Private Cloud profiles stop direct senders, and switching to local-only shuts cloud paths down.",
+    scope: "Both apps",
+  },
+  {
+    title: "Shielded wallet",
+    spec: "ShieldedWallet.tla",
+    covers:
+      "No double-broadcast per quote, no broadcast after fee drift or without full simulation, and view-only, offline, or damaged states stay blocked.",
+    scope: "Shared engine",
+  },
+  {
+    title: "Keychain safety",
+    spec: "KeychainKeySafety.tla",
+    covers:
+      "Existing keys are never overwritten, new keys are never minted over sealed data, and isolated dev builds never touch legacy Keychain items.",
+    scope: "Mac app",
+  },
+  {
+    title: "Shielded broadcast",
+    spec: "ShieldedWalletBroadcast.tla",
+    covers:
+      "Broadcaster retries never double-pay, fee caps hold, Tor policy blocks clearnet leaks, and unverified prover artifacts are rejected.",
+    scope: "Shared engine",
+  },
+  {
+    title: "Shielded swaps & AI fund",
+    spec: "ShieldedWalletPhase3SwapAndAIFund.tla",
+    covers:
+      "No replay or tampered quote execution, no ephemeral address reuse or EOA linkage, stale oracle or excess slippage blocks, and no clearnet leak under Anon policy.",
+    scope: "Shared engine",
+  },
+  {
+    title: "Surplus payments",
+    spec: "SurplusPaymentAndPrivacy.tla",
+    covers:
+      "Surplus stays inside Private Cloud, never silently downgrades ZDR, never double-signs while uncertain, caps per-turn spend, and enforces Permit2 allowances.",
+    scope: "Shared core",
+  },
+  {
+    title: "VM boundary (Z3)",
+    spec: "cloak-guest-boundary.yaml · cloak-guest-readonly-boundary.yaml",
+    covers:
+      "All 6 OpenShell Z3 SMT checks pass with 0 undecided: 4 network/L4/root boundary checks plus 2 read-only filesystem write-denial checks (/opt/cloak/wrapper and /var/lib/cloak-pay).",
     scope: "Both apps",
   },
 ];
+
+const EXPIRY_SCHEDULE_PILL: Record<ExpiryScheduleStatus, { label: string; tone: Tone }> = {
+  scheduled: { label: "Alerts scheduled", tone: "green" },
+  cleared: { label: "No alerts due", tone: "neutral" },
+  refused: { label: "Alerts off", tone: "amber" },
+  failed: { label: "Alert check failed", tone: "amber" },
+  unverified: { label: "Unchecked", tone: "neutral" },
+};
+
+const REMINDER_LABEL: Record<ExpiryCareDto["reminders"][number]["tag"], string> = {
+  "10d": "10 days before",
+  "5d": "5 days before",
+  "2d": "2 days before",
+  "1d": "24 hours before",
+};
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -401,15 +492,14 @@ function FormalCard() {
     <section className="cloak-card space-y-2.5 p-4">
       <CardHeader icon={<FunctionSquare aria-hidden="true" className="h-3.5 w-3.5" />} title="Formal Checks" />
       <div className="flex flex-wrap items-center gap-2">
-        <StatusPill tone="neutral">5 models</StatusPill>
-        <StatusPill tone="neutral">6 VM checks</StatusPill>
-        <StatusPill tone="amber">2 undecided</StatusPill>
+        <StatusPill tone="neutral">14 models (61 configs)</StatusPill>
+        <StatusPill tone="green">6 VM checks · 0 undecided</StatusPill>
       </div>
       <Muted>
-        Automatic provers check small models of how Cloak behaves. These checks are run by hand on Cloak&apos;s
-        source code, not on this PC and not on every build. They cover the Mac app and the Sealed VM both apps
-        run, not the Windows app&apos;s own code, and each model is a bounded version of the design rather than
-        every line of code.
+        Everystate TLA+ and OpenShell Z3 checks run in the repository&apos;s formal/ suite at build and review
+        time, not inside this app at runtime. Bounded models verify stated invariants within each spec&apos;s
+        bounds across shared core, Sealed VM, and Mac components; they do not prove the compiled code bug-free
+        or replace a security audit.
       </Muted>
       <Disclosure
         title="Details"
@@ -425,6 +515,9 @@ function FormalCard() {
             >
               <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <span className="font-semibold">{item.title}</span>
+                <span className="font-mono text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                  {item.spec}
+                </span>
                 <StatusPill tone="neutral">{item.scope}</StatusPill>
               </div>
               <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
@@ -462,18 +555,21 @@ function expiryState(expiry: ExpiryTrust, profileTitle: string): { pill: string;
 
 function ExpiryCard({
   expiry,
+  care,
   profileTitle,
   note,
   testing,
   onTest,
 }: {
   expiry: ExpiryTrust;
+  care: ExpiryCareDto;
   profileTitle: string;
   note: Note | null;
   testing: boolean;
   onTest: () => void;
 }) {
   const state = expiryState(expiry, profileTitle);
+  const schedulePill = EXPIRY_SCHEDULE_PILL[care.status];
 
   return (
     <section className="cloak-card space-y-2.5 p-4">
@@ -488,9 +584,48 @@ function ExpiryCard({
           {state.text}
         </span>
       </div>
+      <div className="space-y-1.5 pt-0.5">
+        <KvRow label="Reminders">
+          <StatusPill tone={schedulePill.tone}>{schedulePill.label}</StatusPill>
+          <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {care.detail}
+          </span>
+        </KvRow>
+        <KvRow label="Auto-withdraw">
+          <StatusPill tone={care.autoWithdrawBeforeExpiry ? "green" : "neutral"}>
+            {care.autoWithdrawBeforeExpiry ? "On (3 days before)" : "Off"}
+          </StatusPill>
+          <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {care.autoWithdrawBeforeExpiry
+              ? "Withdraws automatically to your funding wallet 3 days before expiry while Cloak runs."
+              : "Turn on in Private Cloud → zkAPI wallet to withdraw automatically 3 days before expiry."}
+          </span>
+        </KvRow>
+      </div>
+      {care.reminders.length > 0 && (
+        <ul className="space-y-1 pt-0.5">
+          {care.reminders.map((reminder) => (
+            <li
+              key={reminder.tag}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-[11.5px]"
+              style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+            >
+              <span className="font-medium">
+                {REMINDER_LABEL[reminder.tag]} · {reminder.title}
+              </span>
+              <span className="tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                {new Date(reminder.fireAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       <Muted>
-        Cloak on Windows doesn&apos;t send reminders before a deposit expires yet. Test Alert checks that Windows
-        will show alerts from Cloak.
+        Cloak schedules Windows notifications 10, 5, 2, and 1 day before a zkAPI deposit expires so Windows can
+        deliver them even when Cloak is closed. Test Alert verifies that Windows allows alerts from Cloak.
       </Muted>
       <NoteLine note={note} />
     </section>
@@ -691,6 +826,9 @@ export default function TrustProofsDialog({
     try {
       const result = await cloakIpc.sendExpiryTestAlert();
       if (mounted.current) setExpiryNote({ tone: result.ok ? "green" : "amber", text: result.message });
+      if (result.ok) {
+        await refresh();
+      }
     } catch (err) {
       if (mounted.current) setExpiryNote({ tone: "amber", text: message(err) });
     } finally {
@@ -757,6 +895,7 @@ export default function TrustProofsDialog({
           <FormalCard />
           <ExpiryCard
             expiry={snapshot.expiry}
+            care={snapshot.expiryCare}
             profileTitle={profileTitle}
             note={expiryNote}
             testing={testing}

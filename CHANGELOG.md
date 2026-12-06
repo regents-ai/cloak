@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- **Cross-platform Trust & Proofs parity and `cloak trust` CLI.** Added shared `CloudReceiptBundle` verification (`core/crates/cloak-core/src/trust_bundle.rs`) and `cloak trust status` / `cloak trust verify <path>` CLI subcommands (with `--json` output and exit code `2` on tampered/invalid bundles). Fixed Windows receipt verification (`windows/src-tauri/src/trust_proofs.rs`) to preserve Mac `0.6.13+` `Entry.usage` (`CloudUsageReceipt`) in exact `.sortedKeys` canonical order so cross-platform Mac receipt bundles verify intact and detect usage tampering. Updated Windows **Trust & Proofs** (`TrustProofsDialog.tsx`) to reflect all 14 Everystate TLA+ models (61 configs) and 6 decisive OpenShell Z3 checks (`0` undecided), and wired verified Windows scheduled expiry reminder status (`$notifier.Setting` + `GetScheduledToastNotifications()` count verification) and Auto-withdraw state from `expiry_care.rs` directly into the **Expiry** card.
 - **Mac development build only (`-DCLOAK_SHIELDED_WALLET_DEV`, 0 symbols in Production).** Open Shielded Wallet from the menu bar in dev builds to create or restore a RAILGUN wallet (phrase or viewing key), sync balances on Ethereum, Sepolia, or a local test chain, inspect per-UTXO notes and anonymity metrics, and test shielded deposits, private transfers, swaps, and withdrawals through the sandboxed `cloak-wallet` engine.
 
 ## v0.7.0 (Beta) — 2026-12-06

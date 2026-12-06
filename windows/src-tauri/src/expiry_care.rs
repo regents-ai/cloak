@@ -2,7 +2,7 @@
 //! deposit expires, and, when the person switched it on, one automatic withdrawal to their
 //! own funding wallet 3 days before (the Mac's `ExpiryGuard`, in CloakChat and RegentsCloak).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
@@ -25,6 +25,155 @@ const LOOK_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The days before expiry each reminder comes, with its tag (`notificationIDs`).
 const MARKS: [(u64, &str); 4] = [(10, "10d"), (5, "5d"), (2, "2d"), (1, "1d")];
 const ATTENTION_TITLE: &str = "Auto-withdraw";
+
+/// Outcome of registering or clearing zkAPI expiry reminders in Windows notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExpiryScheduleStatus {
+    Scheduled,
+    Cleared,
+    Refused,
+    Failed,
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScheduleOutcome {
+    pub status: ExpiryScheduleStatus,
+    pub scheduled_count: usize,
+    pub expected_count: usize,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpiryReminderDto {
+    pub tag: &'static str,
+    pub fire_at: DateTime<Utc>,
+    pub title: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpiryCareDto {
+    pub status: ExpiryScheduleStatus,
+    pub scheduled_count: usize,
+    pub expected_count: usize,
+    pub detail: String,
+    pub auto_withdraw_before_expiry: bool,
+    pub reminders: Vec<ExpiryReminderDto>,
+}
+
+#[derive(Debug, Default)]
+struct TrackerInner {
+    last_outcome: Option<ScheduleOutcome>,
+    retry_requested: bool,
+}
+
+/// Session tracker bridging `expiry_care` scheduling with Trust & Proofs.
+#[derive(Debug, Default)]
+pub struct ExpiryScheduleTracker {
+    inner: Mutex<TrackerInner>,
+}
+
+impl ExpiryScheduleTracker {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TrackerInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn record(&self, outcome: ScheduleOutcome) {
+        let mut inner = self.lock();
+        inner.last_outcome = Some(outcome);
+        inner.retry_requested = false;
+    }
+
+    pub(crate) fn request_retry(&self) {
+        self.lock().retry_requested = true;
+    }
+
+    fn take_retry_requested(&self) -> bool {
+        let mut inner = self.lock();
+        std::mem::take(&mut inner.retry_requested)
+    }
+
+    fn last_outcome(&self) -> Option<ScheduleOutcome> {
+        self.lock().last_outcome.clone()
+    }
+}
+
+/// Syncs an expiry timestamp observed by Trust & Proofs into `config.json` and wakes the
+/// background expiry guard so Windows scheduled reminders stay current even if Funds wasn't opened.
+pub(crate) fn sync_observed_expiry(runtime: &CloakRuntime, expiry: Option<u64>) {
+    let current = runtime.door_state.config().deposit_expires;
+    if current != expiry {
+        let updated_cfg = runtime.door_state.update_config(|cfg| {
+            cfg.deposit_expires = expiry;
+        });
+        if let Err(err) = runtime.save_config_and_sync(&updated_cfg) {
+            session_log::note("expiry", err.to_string());
+            return;
+        }
+        runtime.expiry_nudge.notify_one();
+    } else if matches!(
+        runtime
+            .expiry_schedule
+            .last_outcome()
+            .map(|outcome| outcome.status),
+        Some(ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed)
+    ) {
+        runtime.expiry_schedule.request_retry();
+        runtime.expiry_nudge.notify_one();
+    }
+}
+
+/// Builds the live expiry-care view for Trust & Proofs (`ExpiryCard`).
+pub(crate) fn care_snapshot(
+    runtime: &CloakRuntime,
+    observed_expiry: Option<u64>,
+) -> ExpiryCareDto {
+    let cfg = runtime.door_state.config();
+    let effective_expiry = observed_expiry.or(cfg.deposit_expires);
+    let planned = reminders(effective_expiry, now());
+    let reminder_dtos: Vec<ExpiryReminderDto> = planned
+        .iter()
+        .filter_map(|item| {
+            let secs = i64::try_from(item.at).ok()?;
+            let fire_at = DateTime::from_timestamp(secs, 0)?;
+            Some(ExpiryReminderDto {
+                tag: item.tag,
+                fire_at,
+                title: item.title,
+            })
+        })
+        .collect();
+    let expected_count = reminder_dtos.len();
+    let (status, scheduled_count, detail) = match runtime.expiry_schedule.last_outcome() {
+        Some(outcome) => (outcome.status, outcome.scheduled_count, outcome.detail),
+        None if expected_count == 0 => (
+            ExpiryScheduleStatus::Cleared,
+            0,
+            "No upcoming zkAPI deposit expiry reminders are scheduled.".to_string(),
+        ),
+        None if cfg!(windows) => (
+            ExpiryScheduleStatus::Unverified,
+            0,
+            "Cloak is syncing expiry reminders with Windows notifications.".to_string(),
+        ),
+        None => (
+            ExpiryScheduleStatus::Unverified,
+            0,
+            "Windows scheduled expiry alerts run on Windows.".to_string(),
+        ),
+    };
+    ExpiryCareDto {
+        status,
+        scheduled_count,
+        expected_count,
+        detail,
+        auto_withdraw_before_expiry: cfg.auto_withdraw_before_expiry,
+        reminders: reminder_dtos,
+    }
+}
 
 /// Turns the automatic withdrawal 3 days before expiry on or off (`autoWithdrawBeforeExpiry`).
 #[tauri::command]
@@ -74,9 +223,12 @@ struct Guard {
 impl Guard {
     async fn look(&mut self, runtime: &CloakRuntime) {
         let cfg = runtime.door_state.config();
-        if self.scheduled != cfg.deposit_expires {
+        let retry = runtime.expiry_schedule.take_retry_requested();
+        if retry || self.scheduled != cfg.deposit_expires {
             self.scheduled = cfg.deposit_expires;
-            schedule_reminders(&reminders(cfg.deposit_expires, now())).await;
+            let planned = reminders(cfg.deposit_expires, now());
+            let outcome = schedule_reminders(&planned).await;
+            runtime.expiry_schedule.record(outcome);
         }
         let Some(expiry) = withdrawal_due(&cfg, now(), self.attempted) else {
             self.told_paused = false;
@@ -312,10 +464,10 @@ impl Notice {
     }
 }
 
-/// Puts `reminders` on Windows' schedule in place of the ones there.
-async fn schedule_reminders(reminders: &[Reminder]) {
+/// Puts `reminders` on Windows' schedule in place of the ones there, and verifies the result.
+async fn schedule_reminders(reminders: &[Reminder]) -> ScheduleOutcome {
     let input = json!({ "reminders": reminders }).to_string();
-    run_notice_script(SCHEDULE_SCRIPT, &input).await;
+    run_schedule_script(SCHEDULE_SCRIPT, &input, reminders.len()).await
 }
 
 /// Shows `notice` now, in place of the last one.
@@ -325,7 +477,9 @@ async fn show_attention(notice: &Notice) {
 }
 
 /// Removes the expiry reminders on Windows' schedule and schedules those in
-/// `CLOAK_NOTICES`. Prints `Done`, or `Error: ` and the reason.
+/// `CLOAK_NOTICES`, verifying `$notifier.Setting` and the resulting scheduled count.
+/// Prints `Cleared`, `Scheduled:<n>`, the Windows setting blocking alerts, or `Error: <reason>`.
+#[cfg_attr(not(windows), allow(dead_code))]
 const SCHEDULE_SCRIPT: &str = "\
 $ErrorActionPreference = 'Stop'; \
 try { \
@@ -333,28 +487,44 @@ try { \
   [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
   $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('sh.regents.cloak'); \
   foreach ($old in @($notifier.GetScheduledToastNotifications())) { \
-    if ($old.Group -eq 'expiry') { $notifier.RemoveFromSchedule($old) } \
+    if ($null -ne $old -and $old.Group -eq 'expiry') { $notifier.RemoveFromSchedule($old) } \
   }; \
   $data = ConvertFrom-Json $env:CLOAK_NOTICES; \
-  foreach ($r in @($data.reminders)) { \
-    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-    $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>'); \
-    $texts = $xml.GetElementsByTagName('text'); \
-    $texts.Item(0).AppendChild($xml.CreateTextNode([string]$r.title)) | Out-Null; \
-    $texts.Item(1).AppendChild($xml.CreateTextNode([string]$r.body)) | Out-Null; \
-    $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$r.at); \
-    $toast = [Windows.UI.Notifications.ScheduledToastNotification]::new($xml, $at); \
-    $toast.Tag = [string]$r.tag; \
-    $toast.Group = 'expiry'; \
-    $notifier.AddToSchedule($toast) \
-  }; \
-  'Done' \
+  $items = @(); \
+  if ($null -ne $data.reminders) { $items = @($data.reminders) }; \
+  if ($items.Count -eq 0) { \
+    'Cleared' \
+  } else { \
+    $setting = [string]$notifier.Setting; \
+    if ($setting -ne 'Enabled') { \
+      $setting \
+    } else { \
+      foreach ($r in $items) { \
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+        $xml.LoadXml('<toast><visual><binding template=''ToastGeneric''><text></text><text></text></binding></visual></toast>'); \
+        $texts = $xml.GetElementsByTagName('text'); \
+        $texts.Item(0).AppendChild($xml.CreateTextNode([string]$r.title)) | Out-Null; \
+        $texts.Item(1).AppendChild($xml.CreateTextNode([string]$r.body)) | Out-Null; \
+        $at = [DateTimeOffset]::FromUnixTimeSeconds([long]$r.at); \
+        $toast = [Windows.UI.Notifications.ScheduledToastNotification]::new($xml, $at); \
+        $toast.Tag = [string]$r.tag; \
+        $toast.Group = 'expiry'; \
+        $notifier.AddToSchedule($toast) \
+      }; \
+      $count = 0; \
+      foreach ($s in @($notifier.GetScheduledToastNotifications())) { \
+        if ($null -ne $s -and $s.Group -eq 'expiry') { $count++ } \
+      }; \
+      'Scheduled:' + [string]$count \
+    } \
+  } \
 } catch { \
   'Error: ' + $_.Exception.Message \
 }";
 
 /// Shows the notice in `CLOAK_NOTICES` now, replacing the last one shown. Prints `Done`,
 /// or `Error: ` and the reason.
+#[cfg_attr(not(windows), allow(dead_code))]
 const ATTENTION_SCRIPT: &str = "\
 $ErrorActionPreference = 'Stop'; \
 try { \
@@ -375,6 +545,119 @@ try { \
 } catch { \
   'Error: ' + $_.Exception.Message \
 }";
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_schedule_outcome(answer: &str, expected: usize) -> ScheduleOutcome {
+    let refused = |detail: &str| ScheduleOutcome {
+        status: ExpiryScheduleStatus::Refused,
+        scheduled_count: 0,
+        expected_count: expected,
+        detail: detail.to_string(),
+    };
+    let failed = |scheduled_count: usize, detail: String| ScheduleOutcome {
+        status: ExpiryScheduleStatus::Failed,
+        scheduled_count,
+        expected_count: expected,
+        detail,
+    };
+    if answer == "Cleared" && expected == 0 {
+        return ScheduleOutcome {
+            status: ExpiryScheduleStatus::Cleared,
+            scheduled_count: 0,
+            expected_count: 0,
+            detail: "No upcoming zkAPI deposit expiry reminders are scheduled.".to_string(),
+        };
+    }
+    if let Some(raw_count) = answer.strip_prefix("Scheduled:")
+        && let Ok(count) = raw_count.trim().parse::<usize>()
+    {
+        if expected > 0 && count >= expected {
+            return ScheduleOutcome {
+                status: ExpiryScheduleStatus::Scheduled,
+                scheduled_count: count,
+                expected_count: expected,
+                detail: format!(
+                    "Windows verified {count} of {expected} scheduled expiry reminders (delivered even when Cloak is closed)."
+                ),
+            };
+        }
+        return failed(
+            count,
+            format!(
+                "Windows kept {count} of {expected} expiry reminders. Check Windows notification settings and try Test Alert."
+            ),
+        );
+    }
+    match answer {
+        "DisabledForApplication" => refused("Alerts from Cloak are off in Windows Settings."),
+        "DisabledForUser" => refused("Alerts are off for this Windows account."),
+        "DisabledByGroupPolicy" => refused("Your organization turned off alerts on this PC."),
+        "DisabledByManifest" => refused("Windows doesn't allow alerts from this copy of Cloak."),
+        other => match other.strip_prefix("Error: ") {
+            Some(reason) => failed(
+                0,
+                format!("Windows didn't schedule expiry reminders: {reason}"),
+            ),
+            None => failed(
+                0,
+                "Windows gave no clear answer when scheduling expiry reminders.".to_string(),
+            ),
+        },
+    }
+}
+
+#[cfg(windows)]
+async fn run_schedule_script(
+    script: &'static str,
+    input: &str,
+    expected: usize,
+) -> ScheduleOutcome {
+    let input = Some(("CLOAK_NOTICES", std::ffi::OsStr::new(input)));
+    match crate::trust_proofs::run_powershell(script, input).await {
+        Ok(answer) => {
+            let outcome = parse_schedule_outcome(&answer, expected);
+            if matches!(
+                outcome.status,
+                ExpiryScheduleStatus::Refused | ExpiryScheduleStatus::Failed
+            ) {
+                session_log::note("expiry", outcome.detail.as_str());
+            }
+            outcome
+        }
+        Err(reason) => {
+            session_log::note("expiry", reason.as_str());
+            ScheduleOutcome {
+                status: ExpiryScheduleStatus::Failed,
+                scheduled_count: 0,
+                expected_count: expected,
+                detail: reason,
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+async fn run_schedule_script(
+    _script: &'static str,
+    _input: &str,
+    expected: usize,
+) -> ScheduleOutcome {
+    if expected == 0 {
+        ScheduleOutcome {
+            status: ExpiryScheduleStatus::Cleared,
+            scheduled_count: 0,
+            expected_count: 0,
+            detail: "No upcoming zkAPI deposit expiry reminders are scheduled.".to_string(),
+        }
+    } else {
+        ScheduleOutcome {
+            status: ExpiryScheduleStatus::Unverified,
+            scheduled_count: 0,
+            expected_count: expected,
+            detail: "Windows scheduled expiry alerts run on Windows.".to_string(),
+        }
+    }
+}
 
 #[cfg(windows)]
 async fn run_notice_script(script: &'static str, input: &str) {
@@ -601,5 +884,41 @@ mod tests {
         assert_eq!(eth_up(1_500_000_000_000_000), "0.0015 ETH");
         assert_eq!(eth_up(1_500_000_000_000_001), "0.001501 ETH");
         assert_eq!(eth_up(2_000_000_000_000_000_000), "2 ETH");
+    }
+
+    #[test]
+    fn schedule_answers_verify_count_and_report_windows_refusals() {
+        let ok = parse_schedule_outcome("Scheduled:4", 4);
+        assert_eq!(ok.status, ExpiryScheduleStatus::Scheduled);
+        assert_eq!((ok.scheduled_count, ok.expected_count), (4, 4));
+
+        let partial = parse_schedule_outcome("Scheduled:2", 4);
+        assert_eq!(partial.status, ExpiryScheduleStatus::Failed);
+        assert_eq!((partial.scheduled_count, partial.expected_count), (2, 4));
+
+        let cleared = parse_schedule_outcome("Cleared", 0);
+        assert_eq!(cleared.status, ExpiryScheduleStatus::Cleared);
+
+        for setting in [
+            "DisabledForApplication",
+            "DisabledForUser",
+            "DisabledByGroupPolicy",
+            "DisabledByManifest",
+        ] {
+            let refused = parse_schedule_outcome(setting, 4);
+            assert_eq!(refused.status, ExpiryScheduleStatus::Refused, "{setting}");
+            assert_eq!(refused.scheduled_count, 0);
+        }
+
+        let err = parse_schedule_outcome("Error: Access denied.", 4);
+        assert_eq!(err.status, ExpiryScheduleStatus::Failed);
+        assert!(err.detail.contains("Access denied."));
+
+        let tracker = ExpiryScheduleTracker::default();
+        tracker.record(err);
+        assert!(!tracker.take_retry_requested());
+        tracker.request_retry();
+        assert!(tracker.take_retry_requested());
+        assert!(!tracker.take_retry_requested());
     }
 }

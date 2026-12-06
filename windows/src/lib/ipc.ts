@@ -4510,6 +4510,27 @@ export const cloakIpc = {
         return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
       }
     };
+    const expiry = deposit();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expirySec =
+      expiry.state === "deposit" ? Math.floor(new Date(expiry.expiresAt).getTime() / 1000) : null;
+    const mockMarks: { days: number; tag: "10d" | "5d" | "2d" | "1d"; title: string }[] = [
+      { days: 10, tag: "10d", title: "Deposit expiring" },
+      { days: 5, tag: "5d", title: "Deposit expiring" },
+      { days: 2, tag: "2d", title: "Action needed" },
+      { days: 1, tag: "1d", title: "Final reminder" },
+    ];
+    const reminders =
+      expirySec && expirySec > nowSec
+        ? mockMarks
+            .map((mark) => ({ ...mark, at: expirySec - mark.days * 86_400 }))
+            .filter((mark) => mark.at > nowSec)
+            .map((mark) => ({
+              tag: mark.tag,
+              fireAt: new Date(mark.at * 1000).toISOString(),
+              title: mark.title,
+            }))
+        : [];
     return {
       profile: state.securityProfile,
       hardware: {
@@ -4536,7 +4557,18 @@ export const cloakIpc = {
         updateKeyId: null,
         commands: [],
       },
-      expiry: deposit(),
+      expiry,
+      expiryCare: {
+        status: reminders.length === 0 ? "cleared" : "unverified",
+        scheduledCount: 0,
+        expectedCount: reminders.length,
+        detail:
+          reminders.length === 0
+            ? "No upcoming zkAPI deposit expiry reminders are scheduled."
+            : "Windows scheduled expiry alerts run on Windows.",
+        autoWithdrawBeforeExpiry: state.autoWithdrawBeforeExpiry,
+        reminders,
+      },
       receipts: [],
     };
   },

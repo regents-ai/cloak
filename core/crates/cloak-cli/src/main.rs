@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 use clap::{Args, Parser, Subcommand};
 use cloak_core::{
     AgentAutoWirer, BridgeAsset, CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy,
-    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, GpuBackend,
-    InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
-    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PrivacyShieldPolicy, ScrubEngine,
-    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight,
-    control, default_models_dir, detect_gpu_backend, generate_app_api_key, is_valid_evm_address,
-    locate_tor_binary, scan_installed_models, storage,
+    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, FirewallLevel,
+    FormalVerificationCatalog, GpuBackend, InstalledModelStatus, LocalFolderRagIndex,
+    LocalToolDetector, MCPAuditLogger, MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy,
+    PlatformKind, PrivacyShieldPolicy, ReceiptBundleCheck, ScrubEngine, ScrubSecretHit,
+    SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight, control,
+    default_models_dir, detect_gpu_backend, formal_verification_catalog, generate_app_api_key,
+    is_valid_evm_address, locate_tor_binary, scan_installed_models, sha256_file_hex, storage,
+    verify_receipt_bundle_file,
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
@@ -72,6 +74,8 @@ enum Commands {
     Tor(TorArgs),
     /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
     Hyperv(HypervArgs),
+    /// Inspect local build posture & formal verification catalog, or verify an exported CloudReceiptBundle.
+    Trust(TrustArgs),
     /// Manage the Linux `systemd --user` background service (`cloakd.service`) for CloakDoor.
     Service(ServiceArgs),
     /// Toggle the Regents Cloak Quick Bar in a running desktop session (ideal for Wayland WM shortcuts).
@@ -357,6 +361,31 @@ enum HypervAction {
 }
 
 #[derive(Debug, Args)]
+struct TrustArgs {
+    #[command(subcommand)]
+    action: TrustAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum TrustAction {
+    /// Report executable SHA-256 fingerprint, Security Profile, firewall posture, Tor status, and formal verification catalog.
+    Status {
+        /// Optional custom Cloak config file path (defaults to `<data_dir>/config.json`).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify the canonical SHA-256 integrity digest of an exported Mac or Windows CloudReceiptBundle JSON file.
+    Verify {
+        /// Path to the exported `CloudReceiptBundle` JSON file (max 25 MiB).
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
 struct ServiceArgs {
     #[command(subcommand)]
     action: ServiceAction,
@@ -422,6 +451,7 @@ fn main() -> ExitCode {
         Commands::Bridge(args) => run_bridge(args),
         Commands::Tor(args) => run_tor(args),
         Commands::Hyperv(args) => run_hyperv(args),
+        Commands::Trust(args) => run_trust(args),
         Commands::Service(args) => run_service(args),
         Commands::Quickbar(args) => run_quickbar(args),
     }
@@ -1652,6 +1682,167 @@ fn run_hyperv(args: HypervArgs) -> ExitCode {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct TrustStatusCliDocument {
+    version: &'static str,
+    platform: PlatformKind,
+    executable_path: Option<String>,
+    executable_sha256: Option<String>,
+    security_profile: SecurityProfile,
+    security_profile_title: &'static str,
+    firewall_level: String,
+    tor_binary_found: bool,
+    tor_socks_addr: Option<String>,
+    formal_verification: FormalVerificationCatalog,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustVerifyCliDocument {
+    path: String,
+    #[serde(flatten)]
+    check: ReceiptBundleCheck,
+}
+
+fn run_trust(args: TrustArgs) -> ExitCode {
+    match args.action {
+        TrustAction::Status { config, json } => {
+            let cfg_path = config.unwrap_or_else(CloakConfig::default_path);
+            let cfg = CloakConfig::load_or_default(&cfg_path);
+            let profile = cfg.security_profile();
+            let exe = std::env::current_exe().ok();
+            let executable_sha256 = exe.as_deref().and_then(|p| sha256_file_hex(p).ok());
+            let tor_binary = locate_tor_binary();
+            let tor_socks = probe_local_tor_socks(Duration::from_millis(250));
+            let catalog = formal_verification_catalog();
+            let doc = TrustStatusCliDocument {
+                version: env!("CARGO_PKG_VERSION"),
+                platform: PlatformKind::current(),
+                executable_path: exe.map(|p| p.to_string_lossy().into_owned()),
+                executable_sha256,
+                security_profile: profile,
+                security_profile_title: profile.title(),
+                firewall_level: FirewallLevel::detect(&cfg.firewall_snapshot)
+                    .title()
+                    .to_string(),
+                tor_binary_found: tor_binary.is_some(),
+                tor_socks_addr: tor_socks.map(|a| a.to_string()),
+                formal_verification: catalog,
+            };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("Cloak CLI:      {}", doc.version);
+                println!("Platform:       {:?}", doc.platform);
+                println!(
+                    "Executable:     {}",
+                    doc.executable_path.as_deref().unwrap_or("unknown")
+                );
+                println!(
+                    "Binary SHA-256: {}",
+                    doc.executable_sha256.as_deref().unwrap_or("unavailable")
+                );
+                println!("Profile:        {}", doc.security_profile_title);
+                println!("Firewall:       {}", doc.firewall_level);
+                println!(
+                    "Tor:            {}",
+                    doc.tor_socks_addr.as_deref().unwrap_or(if doc.tor_binary_found {
+                        "binary installed (not running)"
+                    } else {
+                        "not installed"
+                    })
+                );
+                println!(
+                    "Formal Proofs:  {} TLA+ models ({} configs) · {} OpenShell Z3 checks ({} unsupported)",
+                    doc.formal_verification.tla_model_count,
+                    doc.formal_verification.tla_config_count,
+                    doc.formal_verification.z3_evaluated_count,
+                    doc.formal_verification.z3_unsupported_count,
+                );
+                println!("Scope Note:     {}", doc.formal_verification.scope_disclaimer);
+            }
+            ExitCode::SUCCESS
+        }
+        TrustAction::Verify { path, json } => {
+            let check = verify_receipt_bundle_file(&path);
+            let intact = check.is_intact();
+            let doc = TrustVerifyCliDocument {
+                path: path.to_string_lossy().into_owned(),
+                check,
+            };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                match &doc.check {
+                    ReceiptBundleCheck::Intact {
+                        entry_count,
+                        release,
+                        security_profile,
+                        bundle_sha256,
+                        verified_near_signatures,
+                        tee_attested_model,
+                        usage_totals,
+                    } => {
+                        println!("INTACT: {}", doc.path);
+                        println!("Release:           Cloak {release} ({security_profile})");
+                        println!("Receipts:          {entry_count}");
+                        println!("Verified NEAR sig: {verified_near_signatures}");
+                        if let Some(model) = tee_attested_model {
+                            println!("TEE Attested:      {model}");
+                        }
+                        if usage_totals.usage_entry_count > 0 {
+                            println!(
+                                "Usage Metadata:    {} entries (DIEM micro-USD: {}, USD credits micro-USD: {}, ETH gwei: {}, unresolved: {})",
+                                usage_totals.usage_entry_count,
+                                usage_totals.total_diem_micro_usd,
+                                usage_totals.total_usd_credits_micro_usd,
+                                usage_totals.total_eth_spent_gwei,
+                                usage_totals.unresolved_usage_count,
+                            );
+                        }
+                        println!("Bundle SHA-256:    {bundle_sha256}");
+                    }
+                    ReceiptBundleCheck::Altered => {
+                        eprintln!(
+                            "ALTERED: {} — bundleSHA256 does not match the canonical payload.",
+                            doc.path
+                        );
+                    }
+                    ReceiptBundleCheck::Unsupported { schema_version } => {
+                        eprintln!(
+                            "UNSUPPORTED: {} — schemaVersion {schema_version} is not supported by this version of cloak.",
+                            doc.path
+                        );
+                    }
+                    ReceiptBundleCheck::TooLarge => {
+                        eprintln!("TOO LARGE: {} exceeds the 25 MiB receipt bundle cap.", doc.path);
+                    }
+                    ReceiptBundleCheck::Unreadable => {
+                        eprintln!(
+                            "UNREADABLE: {} could not be opened or parsed as a Cloak receipt bundle.",
+                            doc.path
+                        );
+                    }
+                }
+            }
+            if intact {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ServiceStatusDocument {
     action: &'static str,
     installed: bool,
@@ -2167,6 +2358,8 @@ mod tests {
         .unwrap();
         let _ = Cli::try_parse_from(["cloak", "tor", "status", "--json"]).unwrap();
         let _ = Cli::try_parse_from(["cloak", "hyperv", "check", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "trust", "status", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "trust", "verify", "bundle.json", "--json"]).unwrap();
         let _ = Cli::try_parse_from([
             "cloak",
             "service",

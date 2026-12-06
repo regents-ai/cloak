@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, SubsecRound, Utc};
-use cloak_core::{CloakConfig, ProofFreshness, write_owner_only_atomically};
+use cloak_core::{CloakConfig, ProofFreshness, TrustUsageSummary, write_owner_only_atomically};
 use cloak_door::{NearAttestationProof, locate_near_sidecar};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -418,6 +418,9 @@ pub struct ReceiptEntry {
     spending_detail: String,
     spending_method: String,
     transport: String,
+    /// Structured credit/usage receipt (added in Mac 0.6.13, omitted on legacy bundles).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<TrustUsageSummary>,
 }
 
 impl ReceiptEntry {
@@ -452,6 +455,7 @@ impl ReceiptEntry {
             spending_detail: sent.spending_detail.clone(),
             spending_method: sent.spending_method.clone(),
             transport: if sent.via_tor { "Tor" } else { "Direct HTTPS" }.to_string(),
+            usage: None,
         })
     }
 }
@@ -847,6 +851,7 @@ pub struct TrustProofsSnapshotDto {
     hardware: HardwareDto,
     release: ReleaseDto,
     expiry: ExpiryDto,
+    expiry_care: crate::expiry_care::ExpiryCareDto,
     /// Newest first.
     receipts: Vec<ReceiptEntry>,
 }
@@ -1338,11 +1343,27 @@ pub async fn get_trust_proofs_snapshot(
         .await
         .clone();
     let expiry = deposit_expiry(&runtime, profile.allows_zkapi()).await;
+    let observed_expiry = match &expiry {
+        ExpiryDto::Deposit { expires_at } => {
+            let ts = u64::try_from(expires_at.timestamp()).ok();
+            if ts.is_some() {
+                crate::expiry_care::sync_observed_expiry(&runtime, ts);
+            }
+            ts
+        }
+        ExpiryDto::NoDeposit => {
+            crate::expiry_care::sync_observed_expiry(&runtime, None);
+            None
+        }
+        _ => None,
+    };
+    let expiry_care = crate::expiry_care::care_snapshot(&runtime, observed_expiry);
     Ok(TrustProofsSnapshotDto {
         profile: profile.into(),
         hardware,
         release,
         expiry,
+        expiry_care,
         receipts,
     })
 }
@@ -1448,8 +1469,15 @@ pub async fn verify_trust_receipt_file(
 }
 
 #[tauri::command]
-pub async fn send_expiry_test_alert() -> ExpiryTestAlertResultDto {
-    test_alert().await
+pub async fn send_expiry_test_alert(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<ExpiryTestAlertResultDto, AppError> {
+    let result = test_alert().await;
+    if result.ok {
+        runtime.expiry_schedule.request_retry();
+        runtime.expiry_nudge.notify_one();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1756,6 +1784,47 @@ mod tests {
         );
         let bundle: ReceiptBundle = serde_json::from_str(&file).unwrap();
         assert_eq!(mac_pretty(&bundle).unwrap(), file.as_bytes());
+    }
+
+    #[test]
+    fn mac_0613_receipt_file_with_usage_checks_intact_and_detects_tampering() {
+        let mut bundle: ReceiptBundle = serde_json::from_str(&mac_file()).unwrap();
+        bundle.build.release = "0.6.13".to_string();
+        bundle.entries[0].usage = Some(TrustUsageSummary {
+            compute_value_micro_usd: Some(12_500),
+            cost_source: "reported".to_string(),
+            diem_credits_micro_usd: Some(12_500),
+            eth_spent_gwei: None,
+            funding_kind: "account_credit".to_string(),
+            note: "Reported by Venice API key.".to_string(),
+            rail_label: Some("Venice account — DIEM / credits".to_string()),
+            status: "settled".to_string(),
+            usd_credits_micro_usd: Some(250),
+        });
+        bundle.bundle_sha256 = bundle.payload().digest().unwrap();
+        let pretty = mac_pretty(&bundle).unwrap();
+        let text = String::from_utf8(pretty.clone()).unwrap();
+
+        assert_eq!(
+            check_receipt_bytes(&pretty),
+            ReceiptCheck::Intact {
+                entry_count: 2,
+                release: "0.6.13".to_string(),
+                bundle_sha256: bundle.bundle_sha256.clone(),
+            }
+        );
+
+        let decoded: ReceiptBundle = serde_json::from_slice(&pretty).unwrap();
+        assert_eq!(mac_pretty(&decoded).unwrap(), pretty);
+
+        let tampered = text.replace(
+            "\"diemCreditsMicroUSD\" : 12500",
+            "\"diemCreditsMicroUSD\" : 12501",
+        );
+        assert_eq!(
+            check_receipt_bytes(tampered.as_bytes()),
+            ReceiptCheck::Altered
+        );
     }
 
     #[test]

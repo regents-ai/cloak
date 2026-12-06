@@ -1624,11 +1624,29 @@ export type ExpiryTrust =
   | { state: "deposit"; expiresAt: string }
   | { state: "unreadable"; reason: string };
 
+export type ExpiryScheduleStatus = "scheduled" | "cleared" | "refused" | "failed" | "unverified";
+
+export interface ExpiryReminderDto {
+  tag: "10d" | "5d" | "2d" | "1d";
+  fireAt: string;
+  title: string;
+}
+
+export interface ExpiryCareDto {
+  status: ExpiryScheduleStatus;
+  scheduledCount: number;
+  expectedCount: number;
+  detail: string;
+  autoWithdrawBeforeExpiry: boolean;
+  reminders: ExpiryReminderDto[];
+}
+
 export interface TrustProofsSnapshotDto {
   profile: SecurityProfile;
   hardware: HardwareTrust;
   release: ReleaseTrust;
   expiry: ExpiryTrust;
+  expiryCare: ExpiryCareDto;
   /** Newest first. */
   receipts: CloudReceipt[];
 }

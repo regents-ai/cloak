@@ -367,3 +367,115 @@ fn binary_service_install_status_uninstall_and_quickbar_work_with_xdg_config_hom
         }
     }
 }
+
+#[test]
+fn binary_trust_status_and_verify_mac_0613_receipt_bundle_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `cloak trust status --json` reports executable SHA-256 and 14-model / 6-Z3 formal catalog.
+    let cfg_path = dir.path().join("config.json");
+    let status_out = Command::new(bin)
+        .args([
+            "trust",
+            "status",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        status_out.status.success(),
+        "trust status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(status_json["executableSha256"].as_str().unwrap().len(), 64);
+    assert_eq!(status_json["formalVerification"]["tlaModelCount"], 14);
+    assert_eq!(status_json["formalVerification"]["tlaConfigCount"], 61);
+    assert_eq!(status_json["formalVerification"]["z3EvaluatedCount"], 6);
+    assert_eq!(status_json["formalVerification"]["z3UnsupportedCount"], 0);
+
+    // 2. Build a Mac 0.6.13+ receipt bundle carrying structured `Entry.usage` and verify via CLI.
+    let entry = cloak_core::TrustReceiptEntry {
+        degraded_notice: None,
+        destination: "Venice AI · llama-3.3-70b".to_string(),
+        model_name: "llama-3.3-70b".to_string(),
+        near_signature: None,
+        outgoing_text_sha256: cloak_core::sha256_hex(b"Draft memo for [PERSON 1]"),
+        prior_turn_count: 1,
+        provider_name: "Venice AI".to_string(),
+        receipt_id: cloak_core::ReceiptId::parse("11111111-2222-4333-8444-55555555aaaa").unwrap(),
+        replaced_kinds: vec!["PERSON".to_string()],
+        replacement_count: 1,
+        restored_placeholder_count: 1,
+        rewritten_locally: true,
+        sent_at: cloak_core::ReceiptTime::parse("2026-12-06T16:00:00Z").unwrap(),
+        spending_detail: "0.0150 DIEM · Venice account".to_string(),
+        spending_method: "Venice API key".to_string(),
+        transport: "Tor · Venice AI".to_string(),
+        usage: Some(cloak_core::TrustUsageSummary {
+            compute_value_micro_usd: Some(15_000),
+            cost_source: "reported".to_string(),
+            diem_credits_micro_usd: Some(15_000),
+            eth_spent_gwei: None,
+            funding_kind: "account_credit".to_string(),
+            note: "Reported by Venice API key.".to_string(),
+            rail_label: Some("Venice account — DIEM / credits".to_string()),
+            status: "settled".to_string(),
+            usd_credits_micro_usd: None,
+        }),
+    };
+    let build = cloak_core::TrustBuildPosture {
+        apple_cd_hash: Some("e8d1d885569167f2fcd6e93217f4d66f3e9cf35d".to_string()),
+        apple_team_id: Some("367G3Z7G3J".to_string()),
+        binary_sha256: None,
+        pq_key_fingerprint: None,
+        release: "0.6.13".to_string(),
+        security_profile: "Cloud allowed".to_string(),
+    };
+    let bundle = cloak_core::ReceiptBundle::build(
+        vec![entry],
+        build,
+        None,
+        cloak_core::ReceiptTime::parse("2026-12-06T16:05:00Z")
+            .unwrap()
+            .as_datetime(),
+    )
+    .unwrap();
+    let bundle_bytes = bundle.to_mac_pretty_json().unwrap();
+    let bundle_path = dir.path().join("mac-0613-receipt.json");
+    fs::write(&bundle_path, &bundle_bytes).unwrap();
+
+    let verify_ok = Command::new(bin)
+        .args(["trust", "verify", bundle_path.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        verify_ok.status.success(),
+        "trust verify failed on intact Mac 0.6.13 bundle: {}",
+        String::from_utf8_lossy(&verify_ok.stderr)
+    );
+    let ok_json: serde_json::Value = serde_json::from_slice(&verify_ok.stdout).unwrap();
+    assert_eq!(ok_json["outcome"], "intact");
+    assert_eq!(ok_json["entryCount"], 1);
+    assert_eq!(ok_json["release"], "0.6.13");
+    assert_eq!(ok_json["usageTotals"]["usageEntryCount"], 1);
+    assert_eq!(ok_json["usageTotals"]["totalDiemMicroUsd"], 15_000);
+
+    // 3. Tampering inside `Entry.usage` must exit 2 with `outcome: "altered"`.
+    let tampered_path = dir.path().join("tampered-receipt.json");
+    let tampered = String::from_utf8(bundle_bytes)
+        .unwrap()
+        .replace("\"diemCreditsMicroUSD\" : 15000", "\"diemCreditsMicroUSD\" : 15001");
+    fs::write(&tampered_path, tampered).unwrap();
+
+    let verify_bad = Command::new(bin)
+        .args(["trust", "verify", tampered_path.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(verify_bad.status.code(), Some(2));
+    let bad_json: serde_json::Value = serde_json::from_slice(&verify_bad.stdout).unwrap();
+    assert_eq!(bad_json["outcome"], "altered");
+}
