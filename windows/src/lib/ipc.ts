@@ -1282,6 +1282,7 @@ class BrowserMockBackend {
 
   /** Puts the stand-in's settings back as `restore_defaults` does. */
   restoreDefaults(): AppStateSnapshot {
+    this.launchAtLogin = false;
     const chatModels = { ...this.state.chatModels };
     delete chatModels.near;
     this.state = {
@@ -2594,6 +2595,14 @@ class BrowserMockBackend {
     return [...this.sessionLog];
   }
 
+  /** Whether the stand-in's Windows starts Cloak at sign-in. */
+  launchAtLogin = false;
+
+  setLaunchAtLogin(on: boolean): boolean {
+    this.launchAtLogin = on;
+    return on;
+  }
+
   startTorDaemon(): Phase3RuntimeStatusDto {
     this.note("tor", "started");
     const data = "C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\tor";
@@ -3470,6 +3479,14 @@ export const cloakIpc = {
   /** This session's log lines, oldest first: the time, the part and the message. */
   readSessionLog: (): Promise<string[]> =>
     isTauriRuntime() ? invoke("read_session_log") : Promise.resolve(mock.readSessionLog()),
+
+  /** Whether Windows starts Cloak when its owner signs in. */
+  getLaunchAtLogin: (): Promise<boolean> =>
+    isTauriRuntime() ? invoke("get_launch_at_login") : Promise.resolve(mock.launchAtLogin),
+
+  /** Turns Launch at login on or off and returns what Windows has after; rejects with Windows' refusal. */
+  setLaunchAtLogin: (on: boolean): Promise<boolean> =>
+    isTauriRuntime() ? invoke("set_launch_at_login", { on }) : Promise.resolve(mock.setLaunchAtLogin(on)),
 
   /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
   onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>

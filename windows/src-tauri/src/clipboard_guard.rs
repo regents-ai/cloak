@@ -4,6 +4,8 @@
 //! clipboard every 1,200 ms, ignores text under 12 bytes or over 256 KB, runs
 //! `PrivacyShield::detect_secrets`, never logs or stores the secret text, and
 //! emits `cloak://clipboard-secret-detected` so the UI offers 1-click Scrub or Clear.
+//! A copy its source marked as not for clipboard monitors, as password managers do, is
+//! never read (plan row 126).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -86,6 +88,29 @@ pub fn detect_clipboard_secret_kinds(text: &str) -> Vec<String> {
     kinds
 }
 
+/// Whether the copy on the clipboard is marked as not for clipboard monitors: Windows'
+/// `ExcludeClipboardContentFromMonitorProcessing` format, which password managers add to
+/// what they copy, as they add `org.nspasteboard.ConcealedType` on the Mac
+/// (`ClipboardSecretGuard.swift:19`). Asking whether a format is there reads no content.
+#[cfg(windows)]
+fn clipboard_is_concealed() -> bool {
+    use windows_sys::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+    let name = crate::win_registry::wide("ExcludeClipboardContentFromMonitorProcessing");
+    // SAFETY: `name` ends in a zero; both calls only look up a format by its name or number.
+    unsafe {
+        let format = RegisterClipboardFormatW(name.as_ptr());
+        format != 0 && IsClipboardFormatAvailable(format) != 0
+    }
+}
+
+/// Only Windows has the mark.
+#[cfg(not(windows))]
+fn clipboard_is_concealed() -> bool {
+    false
+}
+
 /// Spawns the background clipboard watcher tied to `CloakRuntime`.
 /// Snapshots the clipboard when first enabled so it never triggers retroactively.
 pub fn spawn_clipboard_secret_guard(
@@ -104,6 +129,10 @@ pub fn spawn_clipboard_secret_guard(
                     guard_state.clear_seen();
                     was_enabled = false;
                 }
+                continue;
+            }
+            if clipboard_is_concealed() {
+                was_enabled = true;
                 continue;
             }
             let Ok(text) = app.clipboard().read_text() else {

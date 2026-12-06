@@ -110,23 +110,131 @@ fn has_hermes_files(hermes_dir: Option<&Path>) -> bool {
         })
 }
 
-/// Basic PC info shared strictly with Local AI when `local_share_machine_info` is enabled.
+/// What Windows says about this PC, for [`pc_snapshot_block`]: read from the registry's
+/// description of the hardware and of Windows, and from the system drive.
+#[cfg(windows)]
+mod pc {
+    use crate::win_registry::{Hive, read_text, wide};
+
+    fn described(key: &str, name: &str) -> Option<String> {
+        read_text(Hive::LocalMachine, key, name)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Windows' name for the time zone, such as "W. Europe Standard Time".
+    pub fn zone() -> Option<String> {
+        described(
+            r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation",
+            "TimeZoneKeyName",
+        )
+    }
+
+    /// The maker and the model, as the PC's firmware states them.
+    pub fn model() -> Option<String> {
+        const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
+        let parts: Vec<String> = ["SystemManufacturer", "SystemProductName"]
+            .into_iter()
+            .filter_map(|name| described(BIOS, name))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// The chip's own name, or its type when Windows does not give one.
+    pub fn chip() -> String {
+        described(
+            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            "ProcessorNameString",
+        )
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string())
+    }
+
+    /// Windows' edition, release and build, such as "Windows 11 Pro 24H2 (build 26100)".
+    pub fn system() -> String {
+        const VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let build = described(VERSION, "CurrentBuild");
+        let mut name = described(VERSION, "ProductName").unwrap_or_else(|| "Windows".to_string());
+        // Windows 11 still calls itself Windows 10 here; it starts at build 22000.
+        let eleven = build
+            .as_deref()
+            .and_then(|build| build.parse::<u32>().ok())
+            .is_some_and(|build| build >= 22_000);
+        if eleven && name.starts_with("Windows 10") {
+            name = name.replacen("Windows 10", "Windows 11", 1);
+        }
+        if let Some(release) = described(VERSION, "DisplayVersion") {
+            name = format!("{name} {release}");
+        }
+        match build {
+            Some(build) => format!("{name} (build {build})"),
+            None => name,
+        }
+    }
+
+    /// Free space on the drive Windows is on, in GB as the Mac counts them.
+    pub fn free_disk_gb() -> Option<u64> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        let root = wide(&format!("{drive}\\"));
+        let mut free = 0u64;
+        // SAFETY: `root` ends in a zero and `free` outlives the call; the other two
+        // answers are not asked for.
+        let answered = unsafe {
+            GetDiskFreeSpaceExW(
+                root.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (answered != 0).then_some(free / 1_000_000_000)
+    }
+}
+
+/// Off Windows there is no registry to ask, so the block says what Rust knows.
+#[cfg(not(windows))]
+mod pc {
+    pub fn zone() -> Option<String> {
+        None
+    }
+
+    pub fn model() -> Option<String> {
+        None
+    }
+
+    pub fn chip() -> String {
+        std::env::consts::ARCH.to_string()
+    }
+
+    pub fn system() -> String {
+        std::env::consts::OS.to_string()
+    }
+
+    pub fn free_disk_gb() -> Option<u64> {
+        None
+    }
+}
+
+/// Basic PC info shared strictly with Local AI when `local_share_machine_info` is enabled,
+/// in the lines the Mac gives (`MacSnapshot.current`, `LocalContext.swift:157`): the
+/// time and its zone, the PC's model, the chip and its cores, memory, Windows' version
+/// and free disk space.
 /// Never includes serial numbers, UUIDs, usernames, hostnames, or network addresses.
 pub fn pc_snapshot_block() -> String {
     let now = Local::now().format("%A, %Y-%m-%d %H:%M %Z").to_string();
-    let os = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
     let cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let ram_line = detect_system_memory_gib()
-        .map(|gb| format!("Memory: {gb} GB RAM\n"))
-        .unwrap_or_default();
-    format!(
-        "## This PC\nCurrent local time: {now}\nOS: {os} ({arch})\nCPU cores: {cores}\n{ram_line}"
-    )
-    .trim_end()
-    .to_string()
+    let mut lines = vec![match pc::zone() {
+        Some(zone) => format!("Current local time: {now} ({zone})"),
+        None => format!("Current local time: {now}"),
+    }];
+    lines.extend(pc::model().map(|model| format!("PC model: {model}")));
+    lines.push(format!("CPU: {} ({cores} cores)", pc::chip()));
+    lines.extend(detect_system_memory_gib().map(|gb| format!("Memory: {gb} GB RAM")));
+    lines.push(format!("OS: {}", pc::system()));
+    lines.extend(pc::free_disk_gb().map(|gb| format!("Available disk space: {gb} GB")));
+    format!("## This PC\n{}", lines.join("\n"))
 }
 
 /// Assembles local-only context block (active project notes, basic PC info, USER.md, MEMORY.md).

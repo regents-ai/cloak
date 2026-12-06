@@ -5,6 +5,7 @@ mod diagnostics;
 mod funds;
 mod library;
 mod local_memory;
+mod login_item;
 mod near_traces;
 mod recipes;
 mod session_log;
@@ -18,6 +19,8 @@ mod attachments;
 pub mod contract;
 mod trust_proofs;
 mod websites;
+#[cfg(windows)]
+mod win_registry;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -2364,9 +2367,9 @@ async fn set_proof_freshness(
     Ok(snapshot)
 }
 
-/// Puts every setting back to its default and forgets the approved folders, as the
-/// Mac's Restore Defaults; wallets, keys, chats, connected apps, downloaded models and
-/// spending stay. The door moves to its default port last, so a port another app holds
+/// Puts every setting back to its default, forgets the approved folders and turns
+/// Launch at login off, as the Mac's Restore Defaults; wallets, keys, chats, connected
+/// apps, downloaded models and spending stay. The door moves to its default port last, so a port another app holds
 /// is refused once everything else is back. The Quick Bar goes back to its default
 /// shortcut first; when Windows refuses that one, the shortcut in use keeps working.
 #[tauri::command]
@@ -2382,9 +2385,10 @@ async fn restore_defaults(
         .map_err(|e| AppError::Rag(format!("RAG remove worker failed: {e}")))
         .and_then(std::convert::identity);
     let moved = runtime.move_door(DEFAULT_DOOR_PORT).await;
+    let login = login_item::turn(false).map(|_| ());
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
-    forgotten.and(moved).map(|()| snapshot)
+    forgotten.and(moved).and(login).map(|()| snapshot)
 }
 
 /// Records that the welcome tour has been shown, so it opens by itself only once.
@@ -5913,6 +5917,10 @@ pub fn run() {
         .setup(move |app| {
             if let Some(main_window) = app.get_webview_window("main") {
                 apply_windows_mica(&main_window);
+                // Started by Windows at sign-in, Cloak waits in the tray (plan row 125).
+                if std::env::args().any(|arg| arg == login_item::BACKGROUND_FLAG) {
+                    let _ = main_window.hide();
+                }
             }
             if let Some(tripwire_window) = app.get_webview_window("tripwire") {
                 configure_tripwire_non_activating(&tripwire_window);
@@ -6043,6 +6051,8 @@ pub fn run() {
             cover_traffic::get_cover_log,
             cover_traffic::clear_cover_log,
             session_log::read_session_log,
+            login_item::get_launch_at_login,
+            login_item::set_launch_at_login,
             local_memory::read_local_memory,
             local_memory::save_local_memory,
             local_memory::import_hermes_memory,

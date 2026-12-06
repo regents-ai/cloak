@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import WindowsUpdates from "../components/WindowsUpdates";
 import CoverLog from "../components/CoverLog";
 import SessionLog from "../components/SessionLog";
@@ -167,6 +167,58 @@ function ShortcutRecorder({
       {/* One line kept for the words, so they never move what is below. */}
       <p role="status" className="min-h-[18px] text-right text-[12px]" style={{ color: "var(--status-red)" }}>
         {words ?? ""}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Launch at login, shown as Windows has it now (`SettingsView.swift:918`, plan row 125).
+ * `stamp` changes when settings do, so a Restore Defaults is read again.
+ */
+function LaunchAtLogin({ stamp }: { stamp: AppStateSnapshot }) {
+  const [on, setOn] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    void cloakIpc.getLaunchAtLogin().then(
+      (now) => {
+        if (current) setOn(now);
+      },
+      () => {},
+    );
+    return () => {
+      current = false;
+    };
+  }, [stamp]);
+
+  const change = async (next: boolean) => {
+    try {
+      setOn(await cloakIpc.setLaunchAtLogin(next));
+      setRefusal(null);
+    } catch (err) {
+      setRefusal(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="space-y-1 p-4" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <label htmlFor="launch-login-switch" className="text-[13.5px] font-medium block">
+            Launch at login
+          </label>
+          <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            Opens Cloak in the tray when you sign in. Local models load on demand, and Tor starts only when you pick
+            a Tor route.
+          </p>
+        </div>
+        <Switch id="launch-login-switch" label="Launch at login" checked={on} onChange={(next) => void change(next)} />
+      </div>
+      {/* One line kept for the words, so they never move what is below. */}
+      <p role="status" className="min-h-[18px] text-right text-[12px]" style={{ color: "var(--status-red)" }}>
+        {refusal ?? ""}
       </p>
     </div>
   );
@@ -472,6 +524,8 @@ export function GeneralView({
           <ShortcutRecorder shortcut={state.quickBarShortcut} refusal={state.quickBarRefusal} />
         </div>
 
+        <LaunchAtLogin stamp={state} />
+
         <div
           className="flex items-center justify-between gap-4 p-4"
           style={{ borderTop: "1px solid var(--border-hairline)" }}
@@ -598,7 +652,8 @@ export function GeneralView({
               Share basic PC info
             </label>
             <p className="mt-0.5 text-[12px]" style={{ color: "var(--text-secondary)" }}>
-              Gives Local AI current time, OS, CPU cores, and RAM — never usernames, serials, or IP addresses.
+              Gives Local AI the time, this PC's model, chip, memory, Windows version and free disk space. Never
+              usernames, serials or network addresses.
             </p>
           </div>
           <Switch
