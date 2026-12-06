@@ -21,9 +21,14 @@ enum Speed {
         return Date(timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000)
     }()
 
+    /// Milliseconds elapsed since kernel process start (`kinfo_proc.p_starttime`).
+    static func millisecondsSinceLaunch() -> Double {
+        Date().timeIntervalSince(processStart) * 1000
+    }
+
     /// One line saying how long after the process started `event` happened.
     static func sinceLaunch(_ event: String) {
-        let milliseconds = Int((Date().timeIntervalSince(processStart) * 1000).rounded())
+        let milliseconds = Int(millisecondsSinceLaunch().rounded())
         log.notice("\(event, privacy: .public): \(milliseconds, privacy: .public) ms after launch")
     }
 

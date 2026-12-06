@@ -82,6 +82,7 @@ struct ChatView: View {
                 showLlamaSettings: showLlamaSettings, showLocalAccessSettings: showLocalAccessSettings)
             .environment(prompt))
         content.sceneBridgingOptions = [.toolbars]
+        content.sizingOptions = []
         window.contentViewController = content
         window.contentMinSize = NSSize(width: 640, height: 460)
         window.setContentSize(NSSize(width: 980, height: 660))
@@ -379,37 +380,45 @@ private struct WalletButton: View {
     @ScaledMetric(relativeTo: .body) private var badgeSize: CGFloat = 8
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
-            let band = v ? chat.payer.band(at: context.date) : nil
-            let warning: (Color, String)? =
-                switch band {
-                case .near?: (.orange, "Expires \(chat.payer.expiry?.formatted(.dateTime.day().month()) ?? ""). Withdraw before then.")
-                case .due?: (.red, "Expired. Withdraw now.")
-                case .far?, nil: nil
-                }
-            Button {
-                chat.showingWallet = true
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "creditcard")
-                        .overlay(alignment: .bottomTrailing) {
-                            if let (tint, _) = warning {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .font(.system(size: badgeSize, weight: .bold))
-                                    .foregroundStyle(tint)
-                                    .background(.background, in: .circle)
-                                    .offset(x: 3, y: 3)
-                            }
-                        }
-                    Text("Funds")
-                }
-                .padding(.horizontal, 6)
+        if v {
+            TimelineView(.everyMinute) { context in
+                button(at: context.date)
             }
-            .accessibilityLabel("Funds")
-            .tip(warning.map { "Funds. \($0.1)" } ?? "Manage Funds")
-            .accessibilityValue(warning?.1 ?? "")
-            .disabled(!chat.isOpen)
+        } else {
+            button(at: .now)
         }
+    }
+
+    private func button(at date: Date) -> some View {
+        let band = v ? chat.payer.band(at: date) : nil
+        let warning: (Color, String)? =
+            switch band {
+            case .near?: (.orange, "Expires \(chat.payer.expiry?.formatted(.dateTime.day().month()) ?? ""). Withdraw before then.")
+            case .due?: (.red, "Expired. Withdraw now.")
+            case .far?, nil: nil
+            }
+        return Button {
+            chat.showingWallet = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "creditcard")
+                    .overlay(alignment: .bottomTrailing) {
+                        if let (tint, _) = warning {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: badgeSize, weight: .bold))
+                                .foregroundStyle(tint)
+                                .background(.background, in: .circle)
+                                .offset(x: 3, y: 3)
+                        }
+                    }
+                Text("Funds")
+            }
+            .padding(.horizontal, 6)
+        }
+        .accessibilityLabel("Funds")
+        .tip(warning.map { "Funds. \($0.1)" } ?? "Manage Funds")
+        .accessibilityValue(warning?.1 ?? "")
+        .disabled(!chat.isOpen)
     }
 }
 

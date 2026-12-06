@@ -608,10 +608,21 @@ public enum LocalModelCatalog {
         ),
     ]
 
-    /// Looks up the tested catalog record for a built-in `models.json` model name.
+    private static let recordsByBuiltInName: [String: TestedModelRecord] = {
+        var map: [String: TestedModelRecord] = [:]
+        map.reserveCapacity(records.count)
+        for record in records {
+            if let key = record.builtInModelName, map[key] == nil {
+                map[key] = record
+            }
+        }
+        return map
+    }()
+
+    /// Looks up the tested catalog record for a built-in `models.json` model name in O(1).
     public static func builtInRecord(for modelName: String?) -> TestedModelRecord? {
         guard let modelName else { return nil }
-        return records.first { $0.builtInModelName == modelName }
+        return recordsByBuiltInName[modelName]
     }
 
     /// Returns all records for a given plain-English role, ranked by:

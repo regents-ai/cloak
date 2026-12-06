@@ -11,6 +11,9 @@ import SwiftUI
 /// Launch, reopen, opened links and quit.
 extension AppDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if PerfBench.isActive {
+            PerfBench.launchCodeBeginMs = Speed.millisecondsSinceLaunch()
+        }
         Speed.sinceLaunch("launch code begins")
         // A write to a worker or a guest connection that has gone must fail
         // (the callers handle that), not end Cloak, as the signal's default
@@ -23,9 +26,6 @@ extension AppDelegate {
         // With "quit" below, the two ends of a run in the Mac's log: a run
         // with no "quit" ended some other way (`app/log.sh`).
         logger.notice("opened \(Launch.manifest.release, privacy: .public) (\(Launch.manifest.build, privacy: .public))")
-        if AppSettings.standard.doorNeuralPII {
-            NeuralPIIManager.shared.refreshInstallState(loadIfPresent: true)
-        }
         door.setPaused(AppSettings.standard.doorPaused)
         menu = StatusMenu(
             supervisor: supervisor, download: download, settings: .standard,
@@ -262,10 +262,9 @@ extension AppDelegate {
             _ = darkbloomMode
         }
         #endif
-        // Register system-wide macOS Services ("Ask Cloak Privately",
-        // "Scrub Secrets with Cloak", "Rewrite Privately with Cloak").
+        // Register system-wide macOS Services; defer dynamic-services XPC refresh
+        // until after the menu bar icon is ready so cold launch stays non-blocking.
         NSApp.servicesProvider = servicesProvider
-        NSUpdateDynamicServices()
         // Enforcing a stricter Security Profile immediately stops disallowed
         // outbound services (Tor/VM in Local Only, network serving outside Private Cloud).
         Task { [unowned self, supervisor] in
@@ -321,10 +320,24 @@ extension AppDelegate {
                 window.miniwindowTitle = "Cloak - \(name)"
             }
         }
+        if PerfBench.isActive {
+            PerfBench.menuBarReadyMs = Speed.millisecondsSinceLaunch()
+        }
         Speed.sinceLaunch("menu bar ready")
-        // Asked now, so the first screen with the Launch at login switch
-        // has macOS's answer without waiting for it.
+        // Non-blocking post-launch warmups: Login Item status, dynamic Services
+        // registration, Quick Bar glass panel, and optional Neural PII model check.
         Task { _ = await LoginItem.fresh() }
+        DispatchQueue.main.async { [weak self] in
+            NSUpdateDynamicServices()
+            self?.prompt.warmPanel()
+        }
+        if AppSettings.standard.doorNeuralPII {
+            Task { NeuralPIIManager.shared.refreshInstallState(loadIfPresent: true) }
+        }
+        if PerfBench.isActive {
+            PerfBench.runIfRequested(delegate: self)
+            return
+        }
         // Offer to move out of a mounted DMG / Downloads before opening UI.
         if MoveToApplications.promptIfNeeded() { return }
 

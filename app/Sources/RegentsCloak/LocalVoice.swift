@@ -173,12 +173,21 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         return nil
     }
 
-    @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    /// Created lazily on first system read-aloud so constructing `LocalVoice`
+    /// during cold launch or Chat open never initializes SpeechSynthesis XPC.
+    @ObservationIgnored private var madeSynthesizer: AVSpeechSynthesizer?
     @ObservationIgnored private let logger = Logger(subsystem: "sh.regents.cloak.app", category: "voice")
+
+    private func ensureSynthesizer() -> AVSpeechSynthesizer {
+        if let madeSynthesizer { return madeSynthesizer }
+        let synth = AVSpeechSynthesizer()
+        synth.delegate = self
+        madeSynthesizer = synth
+        return synth
+    }
 
     override init() {
         super.init()
-        synthesizer.delegate = self
     }
 
     // MARK: - Explicit State Transitions
@@ -199,8 +208,8 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         case .listening(let session):
             session.teardown()
         case .speaking:
-            if synthesizer.isSpeaking {
-                synthesizer.stopSpeaking(at: .immediate)
+            if let madeSynthesizer, madeSynthesizer.isSpeaking {
+                madeSynthesizer.stopSpeaking(at: .immediate)
             }
         case .speakingWithModel(_, let playback):
             playback.stop()
@@ -523,7 +532,7 @@ final class LocalVoice: NSObject, AVSpeechSynthesizerDelegate {
         let utteranceID = ObjectIdentifier(utterance)
         // Tears down any active dictation or prior speech utterance first.
         transition(to: .speaking(turnID: turnID, utteranceID: utteranceID))
-        synthesizer.speak(utterance)
+        ensureSynthesizer().speak(utterance)
     }
 
     func stopSpeaking() {

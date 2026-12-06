@@ -40,15 +40,15 @@ final class AppWindow: NSObject, NSWindowDelegate {
             self.window = window
         }
         let wasAccessory = NSApp.activationPolicy() != .regular
-        NSApp.setActivationPolicy(.regular)
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if wasAccessory {
-            // Promoting an LSUIElement app from .accessory to .regular completes
-            // asynchronously with WindowServer; re-assert key/front on the next
-            // turn so windows opened from the menu bar always come to front.
+            // Paint the window immediately first, then promote the LSUIElement app
+            // to .regular asynchronously so Dock registration IPC (~120-180ms)
+            // never blocks the window's first rendered frame.
             DispatchQueue.main.async {
+                NSApp.setActivationPolicy(.regular)
                 NSApp.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil)
             }

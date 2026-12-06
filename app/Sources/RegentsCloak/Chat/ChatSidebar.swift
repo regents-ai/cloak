@@ -6,7 +6,6 @@ struct Sidebar: View {
     @Bindable var chat: Chat
     @State private var deleting: Conversation?
     @State private var hoveringNewChat = false
-    @State private var hoveredRow: UUID?
     /// The search field's words; the list shows the chats they are in.
     @State private var query = ""
     @FocusState private var searching: Bool
@@ -24,8 +23,9 @@ struct Sidebar: View {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = words.isEmpty ? visibleConversations : visibleConversations.filter { Self.holds($0, words) }
         let pins = chat.settings.pinnedChats
+        let pinSet = Set(pins)
         let pinned = pins.compactMap { id in shown.first { $0.id == id } }
-        let rest = shown.filter { !pins.contains($0.id) }
+        let rest = shown.filter { !pinSet.contains($0.id) }
         VStack(spacing: 0) {
             Button {
                 chat.newConversation(choosingModel: true)
@@ -72,11 +72,11 @@ struct Sidebar: View {
             List(selection: $chat.selection) {
                 if !pinned.isEmpty {
                     Section("Pinned") {
-                        ForEach(pinned) { row($0) }
+                        ForEach(pinned) { SidebarConversationRow(chat: chat, conversation: $0, pinned: true) }
                     }
                 }
                 Section {
-                    ForEach(rest) { row($0) }
+                    ForEach(rest) { SidebarConversationRow(chat: chat, conversation: $0, pinned: false) }
                     // Choosing one shows why it can't open; context menu lets users remove broken files.
                     if words.isEmpty {
                         ForEach(chat.unreadable, id: \.self) { id in
@@ -125,15 +125,32 @@ struct Sidebar: View {
         }
     }
 
-    /// One chat's row: its title and marks, and, under the pointer, Pin or
-    /// Unpin in their place.
-    @ViewBuilder
-    private func row(_ conversation: Conversation) -> some View {
+    /// Whether the chat's title, or any of its messages as written or
+    /// reworded or its answers, holds `words`. Read from the chats already
+    /// open in memory; nothing is kept for it.
+    private static func holds(_ conversation: Conversation, _ words: String) -> Bool {
+        conversation.title.localizedStandardContains(words)
+            || conversation.turns.contains {
+                $0.original.localizedStandardContains(words)
+                    || $0.reworded?.localizedStandardContains(words) == true
+                    || $0.answer?.localizedStandardContains(words) == true
+            }
+    }
+}
+
+/// Isolated sidebar row so pointer hover never re-evaluates the parent `Sidebar`
+/// list filter or unrelated rows.
+private struct SidebarConversationRow: View {
+    let chat: Chat
+    let conversation: Conversation
+    let pinned: Bool
+    @State private var hovering = false
+
+    var body: some View {
         let isEmpty = conversation.turns.isEmpty
         let agent = chat.isAgent(conversation)
         let mode = chat.kind(of: conversation)
         let unsaved = chat.unsaved.contains(conversation.id)
-        let pinned = chat.settings.pinnedChats.contains(conversation.id)
         let pinWord = pinned ? "Unpin" : "Pin"
         HStack(spacing: 6) {
             if isEmpty {
@@ -149,7 +166,7 @@ struct Sidebar: View {
                 Text(conversation.title)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if hoveredRow == conversation.id {
+                if hovering {
                     Button {
                         chat.togglePin(conversation.id)
                     } label: {
@@ -196,13 +213,7 @@ struct Sidebar: View {
             }
         }
         .sidebarHover(selected: chat.selection == conversation.id)
-        .onHover { inside in
-            if inside {
-                hoveredRow = conversation.id
-            } else if hoveredRow == conversation.id {
-                hoveredRow = nil
-            }
-        }
+        .onHover { hovering = $0 }
         .tag(conversation.id)
         .contextMenu {
             if !isEmpty {
@@ -223,18 +234,6 @@ struct Sidebar: View {
                 .keyboardShortcut(.delete, modifiers: [.command, .shift])
                 .disabled(isEmpty)
         }
-    }
-
-    /// Whether the chat's title, or any of its messages as written or
-    /// reworded or its answers, holds `words`. Read from the chats already
-    /// open in memory; nothing is kept for it.
-    private static func holds(_ conversation: Conversation, _ words: String) -> Bool {
-        conversation.title.localizedStandardContains(words)
-            || conversation.turns.contains {
-                $0.original.localizedStandardContains(words)
-                    || $0.reworded?.localizedStandardContains(words) == true
-                    || $0.answer?.localizedStandardContains(words) == true
-            }
     }
 }
 

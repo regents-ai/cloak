@@ -13,7 +13,7 @@ struct AIProfileView: View {
     let chat: Chat
     let openModels: @MainActor () -> Void
 
-    @State private var profile = PortableAIProfileStore.shared.load()
+    @State private var profile = PortableAIProfile()
     @State private var selectedCategory: AIProfileCategory? = .aboutMe
     @State private var newItemText = ""
     @State private var newItemCategory: AIProfileCategory = .aboutMe
@@ -428,7 +428,12 @@ struct AIProfileView: View {
     // MARK: - Actions
 
     private func reload() {
-        profile = PortableAIProfileStore.shared.load()
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                PortableAIProfileStore.shared.load()
+            }.value
+            profile = loaded
+        }
     }
 
     private func sourceCaption(for item: AIProfileItem) -> String {

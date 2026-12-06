@@ -327,15 +327,26 @@ struct MemoryProjectsView: View {
     // MARK: - Helpers
 
     private func reloadAll() {
-        let loaded = memoryStore.load(syncHermes: settings.localSyncHermesMemory)
-        userMemory = loaded.user
-        notesMemory = loaded.memory
-        memoryDirty = false
-        reloadSnapshots()
+        let store = memoryStore
+        let syncHermes = settings.localSyncHermesMemory
+        Task {
+            let (loaded, snaps) = await Task.detached(priority: .userInitiated) {
+                (store.load(syncHermes: syncHermes), LocalKnowledgeHistoryStore.shared.list())
+            }.value
+            userMemory = loaded.user
+            notesMemory = loaded.memory
+            memoryDirty = false
+            recentSnapshots = snaps
+        }
     }
 
     private func reloadSnapshots() {
-        recentSnapshots = LocalKnowledgeHistoryStore.shared.list()
+        Task {
+            let snaps = await Task.detached(priority: .userInitiated) {
+                LocalKnowledgeHistoryStore.shared.list()
+            }.value
+            recentSnapshots = snaps
+        }
     }
 
     private func saveMemory() {

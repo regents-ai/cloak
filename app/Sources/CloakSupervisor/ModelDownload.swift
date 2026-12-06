@@ -135,7 +135,7 @@ public final class ModelDownload {
     /// The wait before each try after a failed one; a failure with none
     /// left stops the download.
     private static let waits: [Duration] = [.seconds(2), .seconds(4), .seconds(8)]
-    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private lazy var session: URLSession = Self.session()
     /// The last run, pause or cancel; each waits for the one before it, so
     /// only one ever touches the files.
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -154,7 +154,6 @@ public final class ModelDownload {
         folder = layout.model(model)
         total = model.size
         hosts = files.compactMap { $0.url.host() }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
-        session = Self.session()
         state = .stopped(nil)
         readFiles()
         if inPlace.count == files.count { state = .installed }
@@ -220,6 +219,28 @@ public final class ModelDownload {
         let free: Int?
     }
 
+    nonisolated private static let freeSpaceCache = Mutex<(path: String, bytes: Int?, at: ContinuousClock.Instant)?>(nil)
+
+    /// Cached free space for background UI refreshes (2s TTL) so N models on the
+    /// same volume share a single APFS `cachedelete` query. Live `start()` still
+    /// reads `freeSpace(at:)` directly.
+    nonisolated private static func cachedFreeSpace(at folder: URL) -> Int? {
+        var existing = folder
+        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            existing.deleteLastPathComponent()
+        }
+        let key = existing.path
+        let now = ContinuousClock.now
+        if let entry = freeSpaceCache.withLock({ $0 }),
+           entry.path == key,
+           entry.at.duration(to: now) < .seconds(2) {
+            return entry.bytes
+        }
+        let bytes = freeSpace(at: existing)
+        freeSpaceCache.withLock { $0 = (key, bytes, now) }
+        return bytes
+    }
+
     @concurrent
     private static func scanDisk(files: [Manifest.Model.File], folder: URL) async -> DiskSnapshot {
         let inPlace = Set(files.filter { Checks.isInPlace($0, in: folder) }.map(\.path))
@@ -227,7 +248,7 @@ public final class ModelDownload {
         for file in files where !inPlace.contains(file.path) {
             partial[file.path] = Self.size(of: Self.partial(for: file, in: folder))
         }
-        let free = Self.freeSpace(at: folder)
+        let free = Self.cachedFreeSpace(at: folder)
         return DiskSnapshot(inPlace: inPlace, partial: partial, free: free)
     }
 

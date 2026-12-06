@@ -157,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .standard, prompt: prompt, supervisor: supervisor, door: door, updates: updates, near: nearMode,
                 wallet: chat.wallet, veniceMode: chat.veniceMode, surplusMode: chat.surplusMode, arcMode: chat.arcMode, payer: chat.payer,
                 download: download, downloads: downloads, adapterDownloads: adapterDownloads,
-                darkbloom: self.darkbloomMode,
+                darkbloom: { @MainActor [unowned self] in self.darkbloomMode },
                 openDoor: { self.turnDoor() }, showChat: { self.showChat() }, showFunds: { self.showFunds() }, showTour: { self.showTour() },
                 selection: settingsSelection)
             #else
@@ -190,8 +190,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         window.title = "Local AI & Data"
+        let content = NSHostingController(rootView: view)
+        content.sizingOptions = []
+        window.contentViewController = content
+        window.contentMinSize = NSSize(width: 820, height: 520)
+        window.setContentSize(NSSize(width: 940, height: 680))
         window.setFrameAutosaveName("Local AI and Data")
-        window.contentViewController = NSHostingController(rootView: view)
         return window
     }
     lazy var shieldedWallet: AppWindow = {

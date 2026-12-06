@@ -28,7 +28,7 @@ struct TaskCard: View {
         Card {
             HStack(alignment: .top, spacing: 12) {
                 if let reworded = turn.reworded {
-                    let diff = WordDiff(original: turn.original, reworded: reworded)
+                    let diff = WordDiffCache.diff(original: turn.original, reworded: reworded)
                     Pane(title: "Original", count: diff.removed.count, mark: .removed) {
                         TextBox(text: .constant(turn.original), label: "Original", editable: false, marks: diff.removed, mark: .removed)
                     }

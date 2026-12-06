@@ -45,8 +45,8 @@ struct OfflineDataPane: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .onAppear { manager.refreshFromDisk() }
-        .onReturn { manager.refreshFromDisk() }
+        .onAppear { manager.refreshFromDiskAsync() }
+        .onReturn { manager.refreshFromDiskAsync() }
     }
 }
 

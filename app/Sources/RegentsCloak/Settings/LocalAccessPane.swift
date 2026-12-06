@@ -15,9 +15,10 @@ struct LocalAccessPane: View {
     @State private var memoryStatus: (text: String, tone: Tone)?
     @State private var ragStats = LocalFolderRAGStats.empty
     @State private var isReindexingRAG = false
-    @State private var calendarStatus = PersonalDataConnectors.calendarStatus()
-    @State private var remindersStatus = PersonalDataConnectors.remindersStatus()
-    @State private var contactsStatus = PersonalDataConnectors.contactsStatus()
+    @State private var hasHermesMemories = false
+    @State private var calendarStatus: PersonalDataConnectors.AccessStatus = .notDetermined
+    @State private var remindersStatus: PersonalDataConnectors.AccessStatus = .notDetermined
+    @State private var contactsStatus: PersonalDataConnectors.AccessStatus = .notDetermined
 
     var body: some View {
         Form {
@@ -131,7 +132,7 @@ struct LocalAccessPane: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .disabled(!memoryDirty)
-                            if memoryStore.hasHermesMemories {
+                            if hasHermesMemories {
                                 Button("Import Hermes") { importHermes() }
                                     .controlSize(.small)
                             }
@@ -286,10 +287,17 @@ struct LocalAccessPane: View {
     }
 
     private func loadMemory() {
-        let loaded = memoryStore.load(syncHermes: settings.localSyncHermesMemory)
-        userMemory = loaded.user
-        notesMemory = loaded.memory
-        memoryDirty = false
+        let store = memoryStore
+        let syncHermes = settings.localSyncHermesMemory
+        Task {
+            let (loaded, hermes) = await Task.detached(priority: .userInitiated) {
+                (store.load(syncHermes: syncHermes), store.hasHermesMemories)
+            }.value
+            userMemory = loaded.user
+            notesMemory = loaded.memory
+            hasHermesMemories = hermes
+            memoryDirty = false
+        }
     }
 
     private func saveMemory() {
@@ -383,12 +391,21 @@ struct LocalAccessPane: View {
     }
 
     private func refreshStatuses() {
-        calendarStatus = PersonalDataConnectors.calendarStatus()
-        remindersStatus = PersonalDataConnectors.remindersStatus()
-        contactsStatus = PersonalDataConnectors.contactsStatus()
-        if calendarStatus != .authorized && settings.localUseCalendar { settings.localUseCalendar = false }
-        if remindersStatus != .authorized && settings.localUseReminders { settings.localUseReminders = false }
-        if contactsStatus != .authorized && settings.localUseContacts { settings.localUseContacts = false }
+        Task {
+            let (cal, rem, con) = await Task.detached(priority: .userInitiated) {
+                (
+                    PersonalDataConnectors.calendarStatus(),
+                    PersonalDataConnectors.remindersStatus(),
+                    PersonalDataConnectors.contactsStatus()
+                )
+            }.value
+            calendarStatus = cal
+            remindersStatus = rem
+            contactsStatus = con
+            if calendarStatus != .authorized && settings.localUseCalendar { settings.localUseCalendar = false }
+            if remindersStatus != .authorized && settings.localUseReminders { settings.localUseReminders = false }
+            if contactsStatus != .authorized && settings.localUseContacts { settings.localUseContacts = false }
+        }
     }
 }
 

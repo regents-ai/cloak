@@ -63,8 +63,11 @@ extension Chat {
                 return
             }
             let store = ConversationStore(folder: folder, key: key)
+            let entries = try await Task.detached(priority: .userInitiated) {
+                try store.load()
+            }.value
             var conversations = [Conversation](), unreadable = [UUID]()
-            for entry in try store.load() {
+            for entry in entries {
                 switch entry {
                 case .conversation(let conversation): conversations.append(conversation)
                 case .unreadable(let id): unreadable.append(id)

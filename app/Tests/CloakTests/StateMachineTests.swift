@@ -326,12 +326,18 @@ struct StateMachineTests {
             isDev: true,
             environment: ["HOME": "/tmp/cloak-throwaway-\(UUID().uuidString)"]
         ) == true)
+        // Any dev HOME (even outside /tmp) that lacks login.keychain-db / login.keychain skips legacy Keychain calls
+        // so macOS SecurityAgent never pops a blocking "Keychain Not Found" modal.
         #expect(KeychainStore.shouldSkipLegacyKeychain(
             isDev: true,
-            environment: ["HOME": "/Users/developer"]
+            environment: ["HOME": "/Users/developer-without-keychain-\(UUID().uuidString)"]
+        ) == true)
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: [:]
         ) == false)
 
-        // Once login.keychain-db exists in the isolated home, dev may access it normally.
+        // Once login.keychain-db exists in the home, dev may access it normally via HOME or CFFIXED_USER_HOME.
         let keychainsDir = tempHome.appending(path: "Library/Keychains")
         try? FileManager.default.createDirectory(at: keychainsDir, withIntermediateDirectories: true)
         FileManager.default.createFile(
@@ -341,6 +347,10 @@ struct StateMachineTests {
         #expect(KeychainStore.shouldSkipLegacyKeychain(
             isDev: true,
             environment: ["CFFIXED_USER_HOME": tempHome.path]
+        ) == false)
+        #expect(KeychainStore.shouldSkipLegacyKeychain(
+            isDev: true,
+            environment: ["HOME": tempHome.path]
         ) == false)
     }
 
