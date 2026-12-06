@@ -106,7 +106,14 @@ import type {
   ZkApiWalletStatusDto,
   ZkApiWithdrawalFee,
 } from "../types/cloak";
-import { BRIDGE_ASSET_META, DOOR_ROUTE_META, SECURITY_PROFILE_META, routeAllowedInProfile } from "../types/cloak";
+import {
+  BRIDGE_ASSET_META,
+  DOOR_ROUTE_META,
+  SECURITY_PROFILE_META,
+  enforcesPromptRewriting,
+  routeAllowedInProfile,
+  routeRewords,
+} from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
 import { NEAR_DEFAULT_MODEL, type CloudRoute } from "./models";
 
@@ -1859,6 +1866,27 @@ class BrowserMockBackend {
     return [...this.agentRan];
   }
 
+  /** The new message as it leaves, as the back end's `sent_text` decides it: reworded, or as written only when the person chose so. */
+  private sentText(request: ChatTurnRequest): string {
+    const { wording } = request;
+    const written = request.prompt.trim();
+    const profile = this.state.securityProfile;
+    const locked = () =>
+      new Error(`Prompt rewriting is locked ON with the '${SECURITY_PROFILE_META[profile].title}' security profile.`);
+    if (wording.kind === "reworded") {
+      if (wording.text.trim() === "") throw new Error("Reword it to send.");
+      return wording.text.trim();
+    }
+    if (wording.kind === "original") {
+      if (enforcesPromptRewriting(profile)) throw locked();
+      return written;
+    }
+    if (!routeRewords(request.route)) return written;
+    if (enforcesPromptRewriting(profile)) throw locked();
+    if (this.state.firewallSnapshot.rewriteMode === "off") return written;
+    throw new Error("Rewording is on, so this message goes only once it is reworded on this PC.");
+  }
+
   /** The checks and secret scan a turn gets before anything leaves, shared by a review and a send. */
   private prepareTurn(request: ChatTurnRequest): BrowserScrub {
     const attached = [request, ...request.history].flatMap((m) => m.attachments.map((file) => file.text));
@@ -1866,7 +1894,7 @@ class BrowserMockBackend {
       throw new Error("Attached files stay on this PC. Use them in a Local AI chat.");
     }
     return browserScrub(
-      [request.prompt, ...request.history.map((m) => m.content), ...attached].join("\n\n"),
+      [this.sentText(request), ...request.history.map((m) => m.reworded ?? m.content), ...attached].join("\n\n"),
       this.state.firewallSnapshot.maskEntities,
       this.effectivePrivateWords(),
     );
@@ -1888,7 +1916,7 @@ class BrowserMockBackend {
     const sent = this.sentRequestFor(request, scrub);
     const earlier = request.history.map((m) => ({
       role: m.role,
-      content: browserScrub(m.content, this.state.firewallSnapshot.maskEntities, this.effectivePrivateWords()).scrubbed,
+      content: browserScrub(m.reworded ?? m.content, this.state.firewallSnapshot.maskEntities, this.effectivePrivateWords()).scrubbed,
     }));
     const fingerprint = JSON.stringify([sent.route, sent.viaTor, sent.model, sent.message, earlier]);
     return { state: "ready", request: sent, earlier, fingerprint };
@@ -2246,7 +2274,8 @@ class BrowserMockBackend {
       model: request.model,
       destination: PREVIEW_DESTINATIONS[request.route],
       viaTor: request.route === "near" ? fw.nearTor : request.route === "zkapi" || fw.tokenTor,
-      message: browserScrub(request.prompt, fw.maskEntities, this.state.privateWords).scrubbed,
+      message: browserScrub(this.sentText(request), fw.maskEntities, this.state.privateWords).scrubbed,
+      rewrittenLocally: request.wording.kind === "reworded",
       maskedCount: scrub.entityCount,
       maskedKinds: [],
       secretsScrubbed: scrubSecrets ? scrub.secretCount : 0,
@@ -2875,16 +2904,6 @@ class BrowserMockBackend {
     const { id, name, blocked } = this.getRewordingModel();
     if (blocked) throw new Error(blocked);
     await this.runDownload(id, name, "Qwen3.5-9B-Q4_K_M.gguf", this.rewording);
-    return this.getRewordingModel();
-  }
-
-  removeRewordingModel(): RewordingModelDto {
-    if (this.downloadStops.has(this.getRewordingModel().id)) {
-      throw new Error("Cancel the download first.");
-    }
-    this.rewording.installed = false;
-    this.rewording.downloadedBytes = 0;
-    this.note("reword", "removed the rewording model");
     return this.getRewordingModel();
   }
 
@@ -4225,12 +4244,6 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("download_rewording_model")
       : mock.downloadRewordingModel(),
-
-  /** Stops the rewording model and deletes its files; refused while it downloads. */
-  removeRewordingModel: (): Promise<RewordingModelDto> =>
-    isTauriRuntime()
-      ? invoke("remove_rewording_model")
-      : Promise.resolve().then(() => mock.removeRewordingModel()),
 
   /** Rewords one message's texts on this PC; `cancelReword` with the same id ends it. */
   rewordTexts: (rewordId: string, texts: string[]): Promise<RewordOutcomeDto> =>

@@ -17,7 +17,7 @@ import { cloakIpc } from "./ipc";
 /** What a failed turn needs to ask the same question again. */
 export type ChatResend = Pick<
   ChatTurnRequest,
-  "route" | "model" | "prompt" | "allowScrubAndSend" | "attachments" | "pays"
+  "route" | "model" | "prompt" | "wording" | "allowScrubAndSend" | "attachments" | "pays"
 >;
 
 /** A file or image attached to a sent message, as saved: metadata only, never its text or pixels. */
@@ -70,7 +70,10 @@ export interface ChatFailure {
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
+  /** A message of yours as you wrote it. */
   text: string;
+  /** On a message of yours reworded on this PC, the text sent in its place (`Chat.Turn.reworded`). */
+  reworded?: string;
   route: DoorRoute;
   model: string;
   /** How a Venice message was paid; the chat keeps what its first Venice turn used. */
@@ -132,6 +135,44 @@ export interface Chat extends SavedChat {
   memoryOnly: boolean;
   /** The request waiting for its reply, if any. */
   pending: PendingTurn | null;
+  /** The rewrite under way in this chat, if any. In memory only, as every field below. */
+  rewording: RewordingTurn | null;
+  /** The message reworded and waiting for Send, the chat's one open message (`Chat.isOpen`). */
+  unsent: UnsentTurn | null;
+  /** Why the last rewrite stopped, until the next one starts or the notice is dismissed. */
+  stop: RewordStop | null;
+}
+
+/** A message being reworded on this PC (`Chat.Rewording`). */
+export interface RewordingTurn {
+  /** The rewrite's id, which Cancel takes. */
+  id: string;
+  /** The provider the message was written for. */
+  route: DoorRoute;
+  original: string;
+  /** Milliseconds since the epoch. */
+  started: number;
+  /** Reword again on the waiting message, rather than a new message from the box. */
+  again: boolean;
+}
+
+/** A message reworded on this PC and not sent yet. */
+export interface UnsentTurn {
+  /** The message as written. */
+  question: ChatMessage;
+  resend: ChatResend;
+  /** The reworded text, which can be edited until it is sent. */
+  reworded: string;
+}
+
+/** Why a rewrite stopped, in the Mac's words (`Chat.Stop`). */
+export interface RewordStop {
+  title: string;
+  detail: string;
+  /** A new message whose rewrite stopped, its text and files as written, until they are back in the message box. */
+  back: { text: string; files: ChatAttachment[] } | null;
+  /** Reword again on the waiting message stopped, so the notice shows on that message. */
+  again: boolean;
 }
 
 /** A turn sent from a chat and not yet answered. */
@@ -159,13 +200,19 @@ interface Chats {
 
 /** The first message's first 16 words, on one line. */
 export function chatTitle(chat: Chat): string {
-  const first = chat.messages[0];
-  return first ? first.text.split(/\s+/).filter(Boolean).slice(0, 16).join(" ") : "New chat";
+  const first = chat.messages[0]?.text ?? chat.unsent?.question.text ?? chat.rewording?.original;
+  return first ? first.split(/\s+/).filter(Boolean).slice(0, 16).join(" ") : "New chat";
 }
 
 /** A new chat with nothing in it; a continued chat is listed even before its first message. */
 export function isEmptyChat(chat: Chat): boolean {
-  return !chat.unreadable && chat.messages.length === 0 && chat.continuedFrom === null;
+  return (
+    !chat.unreadable &&
+    chat.messages.length === 0 &&
+    chat.continuedFrom === null &&
+    chat.rewording === null &&
+    chat.unsent === null
+  );
 }
 
 function blankChat(continuedFrom: ChatLink | null): Chat {
@@ -178,6 +225,9 @@ function blankChat(continuedFrom: ChatLink | null): Chat {
     stored: false,
     memoryOnly: false,
     pending: null,
+    rewording: null,
+    unsent: null,
+    stop: null,
   };
 }
 
@@ -245,7 +295,15 @@ export function useChatHistory() {
       commit(s => openEmpty({
         ...s,
         saving: saved.saving,
-        list: saved.chats.map(chat => ({ ...chat, stored: true, memoryOnly: false, pending: null })),
+        list: saved.chats.map(chat => ({
+          ...chat,
+          stored: true,
+          memoryOnly: false,
+          pending: null,
+          rewording: null,
+          unsent: null,
+          stop: null,
+        })),
       }));
     }).catch(() => {
       if (current) setError("Cloak couldn’t open saved chat history. New messages will stay in memory.");
@@ -351,6 +409,16 @@ export function useChatHistory() {
     updateChat(chatId, c => ({ ...c, messages: c.messages.filter(m => m.id !== messageId) }));
   }
 
+  /** Changes a chat's rewrite, its waiting message or its stop. A chat deleted meanwhile takes them with it. */
+  function reword(chatId: string, change: Partial<Pick<Chat, "rewording" | "unsent" | "stop">>) {
+    updateChat(chatId, c => ({ ...c, ...change }));
+  }
+
+  /** The chat as it is now, for work that ends after the person moved on. */
+  function current(chatId: string): Chat | undefined {
+    return find(chatId);
+  }
+
   /** Removes the chat at once, then from this PC. A chat still being written is deleted after it. */
   async function remove(id: string): Promise<boolean> {
     const chat = find(id);
@@ -398,6 +466,8 @@ export function useChatHistory() {
     continueChat,
     select,
     dismiss,
+    reword,
+    current,
     remove,
     change,
   };

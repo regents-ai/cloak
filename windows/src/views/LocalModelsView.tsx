@@ -33,6 +33,7 @@ import {
   type RagHitDto,
   type RagIndexSize,
   type ResponseEffort,
+  type RewordingModelDto,
   type UnfilteredAdapterDto,
 } from "../types/cloak";
 import { cloakIpc, pickFolderDialog, plural } from "../lib/ipc";
@@ -127,8 +128,14 @@ export function LocalModelsView({
     Record<string, ModelDownloadProgressEvent>
   >({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [cancelling, setCancelling] = useState<GgufModelStatusDto | null>(null);
+  /** The download whose Cancel waits for its confirmation: a built-in model's or the rewording model's. */
+  const [cancelling, setCancelling] = useState<{ id: string; name: string } | null>(null);
   const [adapterDownloading, setAdapterDownloading] = useState(false);
+  /** The model that rewords Chat's messages on this PC (`Prompt Rewriter` on the Mac). */
+  const [rewording, setRewording] = useState<RewordingModelDto | null>(null);
+  /** Its download, started here, is under way. */
+  const [rewordingBusy, setRewordingBusy] = useState(false);
+  const [rewordingError, setRewordingError] = useState<string | null>(null);
 
   // RAG folder state
   const [addingFolder, setAddingFolder] = useState(false);
@@ -160,6 +167,14 @@ export function LocalModelsView({
     }
   }, []);
 
+  const refreshRewording = useCallback(async () => {
+    try {
+      setRewording(await cloakIpc.getRewordingModel());
+    } catch (err) {
+      setRewordingError(String(err));
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
@@ -167,6 +182,7 @@ export function LocalModelsView({
           onRefreshServers(),
           onRefreshRag(),
           refreshCatalogAndRuntime(),
+          refreshRewording(),
         ]);
         setLastScannedAt(new Date().toLocaleTimeString());
       } catch (err) {
@@ -178,12 +194,14 @@ export function LocalModelsView({
     void cloakIpc
       .onModelDownloadProgress((ev) => {
         setDownloadProgress((prev) => ({ ...prev, [ev.modelId]: ev }));
+        // Any download that ends changes the room the rewording model has, as on the Mac.
+        if (ev.phase !== "downloading" && ev.phase !== "verifying") void refreshRewording();
       })
       .then((fn) => {
         unlisten = fn;
       });
     return () => unlisten?.();
-  }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime]);
+  }, [onRefreshServers, onRefreshRag, refreshCatalogAndRuntime, refreshRewording]);
 
   // The index line follows every change to the folder list: add, remove, reindex or clear.
   useEffect(() => {
@@ -296,6 +314,30 @@ export function LocalModelsView({
       if (await cloakIpc.cancelGgufDownload(model.id)) onAnnounce(`Cancelled ${model.name}`);
     } catch (err) {
       setCatalogError(String(err));
+    }
+  };
+
+  /** Downloads the rewording model, or continues it; each file's SHA-256 is checked. */
+  const handleDownloadRewording = async (model: RewordingModelDto) => {
+    setRewordingBusy(true);
+    setRewordingError(null);
+    try {
+      const result = await cloakIpc.downloadRewordingModel();
+      setRewording(result);
+      if (result.state === "installed") onAnnounce(`Downloaded and checked ${model.name}`);
+    } catch (err) {
+      setRewordingError(String(err));
+      await refreshRewording();
+    } finally {
+      setRewordingBusy(false);
+    }
+  };
+
+  const handlePauseRewording = async (model: RewordingModelDto) => {
+    try {
+      if (await cloakIpc.pauseGgufDownload(model.id)) onAnnounce(`Paused ${model.name}`);
+    } catch (err) {
+      setRewordingError(String(err));
     }
   };
 
@@ -815,6 +857,110 @@ export function LocalModelsView({
     );
   };
 
+  /** The rewording model's row: its size, its download with Pause and Cancel, and why it can't download or run. */
+  const renderRewording = (model: RewordingModelDto) => {
+    const underWay = rewordingBusy || model.state === "downloading";
+    const prog = underWay ? downloadProgress[model.id] : undefined;
+    const isPaused = model.state === "notInstalled" && !underWay && model.downloadedBytes > 0;
+    const shownBytes = prog?.downloadedBytes ?? model.downloadedBytes;
+    const shownPercent = Math.min(100, (shownBytes / Math.max(model.totalBytes, 1)) * 100);
+    const word = downloadWord(isPaused ? "paused" : prog?.phase);
+
+    return (
+      <div
+        className="rounded-[8px] p-3.5 space-y-2.5"
+        style={{ background: "var(--bg-card)", border: "1px solid var(--border-hairline)" }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13.5px] font-semibold">{model.name}</span>
+              {model.state === "installed" && <StatusPill tone="neutral">Installed</StatusPill>}
+            </div>
+            {model.blocked && (
+              <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                {model.blocked}
+              </p>
+            )}
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {underWay ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Pause ${model.name}`}
+                  onClick={() => void handlePauseRewording(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <Pause aria-hidden="true" className="h-3 w-3" />
+                  Pause
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Cancel ${model.name}`}
+                  onClick={() => setCancelling(model)}
+                  className="cloak-btn-secondary inline-flex items-center gap-1"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  Cancel
+                </button>
+              </>
+            ) : (
+              model.state === "notInstalled" && (
+                <button
+                  type="button"
+                  aria-label={`${isPaused ? "Continue" : "Download"} ${model.name}`}
+                  disabled={model.blocked !== null}
+                  onClick={() => void handleDownloadRewording(model)}
+                  className="cloak-btn-primary inline-flex items-center gap-1.5"
+                >
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                  {isPaused ? "Continue" : "Download"}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        {underWay || isPaused ? (
+          <div className="flex items-center gap-3 pt-0.5 text-[11.5px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <div
+              className="h-[5px] flex-1 overflow-hidden rounded-full"
+              style={{ background: "var(--bg-hover)" }}
+              role="progressbar"
+              aria-label={`${word} ${model.name}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(shownPercent)}
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-150 ease-out"
+                style={{
+                  width: `${shownPercent}%`,
+                  background: isPaused ? "var(--text-muted)" : "var(--status-green)",
+                }}
+              />
+            </div>
+            <span className="shrink-0">
+              {word} · {formatBytesProgress(shownBytes, model.totalBytes)}
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[11.5px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+            <span className="inline-flex items-center gap-1">
+              <HardDrive aria-hidden="true" className="h-3.5 w-3.5" />
+              Download: <strong>{formatFileSize(model.totalBytes)}</strong>
+            </span>
+            <span>
+              Memory: <strong>{model.needsMemoryGb} GB</strong>
+            </span>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="mx-auto max-w-[860px] space-y-5 pb-8">
       <header className="space-y-1">
@@ -1055,6 +1201,22 @@ export function LocalModelsView({
             Models folder: {catalog.modelsDir}
           </p>
         )}
+      </section>
+
+      {/* The model that rewords Chat's messages, apart from the models above (`Prompt Rewriter` on the Mac). */}
+      <section aria-labelledby="rewriter-heading" className="cloak-card p-5 space-y-4">
+        <h2 id="rewriter-heading" className="text-[15px] font-semibold tracking-tight">
+          Prompt Rewriter
+        </h2>
+        {rewording && renderRewording(rewording)}
+        {rewordingError && (
+          <p role="alert" className="text-[12.5px]" style={{ color: "var(--status-red)" }}>
+            {rewordingError}
+          </p>
+        )}
+        <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+          Rewords your messages on this PC before they go to zkAPI, Boundless or Venice. Not used for Local AI chats.
+        </p>
       </section>
 
       {/* ================================================================

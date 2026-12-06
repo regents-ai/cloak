@@ -596,6 +596,7 @@ function ReceiptsCard({
                   </p>
                   <p className="truncate text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
                     {receipt.destination} · {receipt.transport} · {formatRelativeTime(receipt.sentAt)}
+                    {receipt.rewrittenLocally ? " · Rewritten" : ""}
                     {receipt.replacementCount > 0 ? ` · ${receipt.replacementCount} masked` : ""}
                   </p>
                 </div>

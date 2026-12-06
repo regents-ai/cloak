@@ -326,6 +326,7 @@ export function QuickBarWindow({ onCloseBrowserPreview }: QuickBarWindowProps) {
           route,
           model,
           prompt: question,
+          wording: { kind: "asWritten" },
           history: [],
           attachments: [],
           allowScrubAndSend: false,

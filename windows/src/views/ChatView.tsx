@@ -22,6 +22,7 @@ import {
   Lock,
   Mic,
   Paperclip,
+  PencilLine,
   Play,
   Send,
   ShieldAlert,
@@ -39,10 +40,13 @@ import {
 import {
   DOOR_ROUTE_META,
   RESPONSE_EFFORT_META,
+  SECURITY_PROFILE_META,
+  enforcesPromptRewriting,
   firstStop,
   formatMicroUsd,
   modelFixTitle,
   routeAllowedInProfile,
+  routeRewords,
   type AgentStep,
   type AppStateSnapshot,
   type ChatAttachment,
@@ -61,12 +65,15 @@ import {
   type ProviderCredentialsStatusDto,
   type RagFolderDto,
   type ResponseEffort,
+  type RewordOutcomeDto,
+  type RewordingModelDto,
   type ScrubPreviewResult,
   type SmartPrivatePreset,
   type SmartPrivateSuggestionDto,
   type StopPart,
   type Stop,
   type TokenCounts,
+  type TurnWording,
   type VenicePays,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
@@ -106,6 +113,8 @@ import {
   type ChatLink,
   type ChatMessage,
   type ChatResend,
+  type RewordStop,
+  type UnsentTurn,
 } from "../lib/chatHistory";
 import { AttachmentChip, photoForLocalModel } from "../components/ChatAttachments";
 import { AnswerText } from "../components/AnswerText";
@@ -113,6 +122,7 @@ import { CloakTileLogo } from "../components/BrandMark";
 import { ChatList } from "../components/ChatList";
 import {
   ContinueDialog,
+  Elapsed,
   PendingTurnRow,
   ReviewDialog,
   SentButton,
@@ -242,7 +252,7 @@ const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: 
 /** A suggested provider and what it gives, as the Mac's suggestions name it (`SmartPrivateRouter.swift:62`). */
 const SUGGESTED_PROVIDER: Record<Exclude<CloudRoute, "venice">, string> = {
   near: "NEAR TEE · Hardware-attested TEE",
-  tempo: "Boundless · Tempo USDC.e",
+  tempo: "Boundless · Local rewrite · Tempo USDC.e",
   zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
 };
 
@@ -259,6 +269,9 @@ interface DraftTurn {
 }
 
 type ReadyReview = Extract<ChatTurnReview, { state: "ready" }>;
+
+/** What a review is of: the message box, or the message reworded and waiting for Send. */
+type ReviewOf = "box" | "unsent";
 
 interface ModelChoice {
   key: string;
@@ -317,8 +330,8 @@ function earlierMessages(messages: ChatMessage[], withImages: boolean): ChatHist
     const reply = messages[i + 1];
     return msg.role === "user" && reply?.role === "assistant" && !reply.blocked && !reply.failure
       ? [
-          { role: "user", content: msg.text, attachments: heldFiles(msg, withImages) },
-          { role: "assistant", content: reply.text, attachments: [] },
+          { role: "user", content: msg.text, reworded: msg.reworded ?? null, attachments: heldFiles(msg, withImages) },
+          { role: "assistant", content: reply.text, reworded: null, attachments: [] },
         ]
       : [];
   });
@@ -574,6 +587,174 @@ function LinkedNote({ link, onOpen }: { link: ChatLink; onOpen: (() => void) | n
   );
 }
 
+/** A rewrite's stop detail after what became of the message, as the Mac says it (`Chat.Stop.detail`, `ChatView.swift:4575`). */
+function stopDetail(back: string, detail: string): string {
+  return detail === "" ? back : `${back} ${detail}`;
+}
+
+/** One wording of a message, under its title (`Pane`, `ChatView.swift:1134`). */
+function Pane({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="min-w-0 space-y-1">
+      <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em]" style={{ color: "var(--text-muted)" }}>
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function MessageText({ text }: { text: string }) {
+  return <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{text}</p>;
+}
+
+/** A message as written and as reworded on this PC, side by side (`TurnCard`, `ChatView.swift:1134`). */
+function WordingPanes({ original, rewritten }: { original: string; rewritten: ReactNode }) {
+  return (
+    <div className="grid gap-3 @4xl:grid-cols-2">
+      <Pane title="Original">
+        <MessageText text={original} />
+      </Pane>
+      <Pane title="Rewritten">{rewritten}</Pane>
+    </div>
+  );
+}
+
+/** Why a rewrite stopped, with Dismiss (`Notice`, `ChatView.swift:4530`). */
+function RewordNotice({ stop, onDismiss }: { stop: RewordStop; onDismiss: () => void }) {
+  return (
+    <div
+      role="status"
+      className="flex items-start justify-between gap-2 rounded-[9px] px-3 py-2.5 text-[12px]"
+      style={{ background: "var(--status-amber-bg)", border: "1px solid var(--status-amber-border)" }}
+    >
+      <TriangleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="font-semibold">{stop.title}</p>
+        <p style={{ color: "var(--text-secondary)" }}>{stop.detail}</p>
+      </div>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        title="Dismiss"
+        onClick={onDismiss}
+        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)]"
+        style={{ color: "var(--text-muted)" }}
+      >
+        <X aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/** A rewrite under way: how long it has run, and Cancel (`Progress`, `ChatView.swift:2080`). */
+function RewritingRow({ started, onCancel }: { started: number; onCancel: () => void }) {
+  return (
+    <div className="flex h-8 items-center gap-2 text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+      <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+      <span role="status">Rewriting</span>
+      <Elapsed since={started} />
+      <button type="button" onClick={onCancel} className="cloak-btn-secondary ml-auto">
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+/**
+ * The menu beside a waiting message's Send: Send Original Text, which sends it as written, off as
+ * Send is; and Never reword, the setting itself (`SendOptions`, `ChatView.swift:1424`).
+ */
+function SendOptions({
+  blocked,
+  neverReword,
+  onSendOriginal,
+  onNeverReword,
+}: {
+  blocked: boolean;
+  neverReword: boolean;
+  onSendOriginal: () => void;
+  onNeverReword: (on: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const item =
+    "flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent";
+  return (
+    <div ref={menu} className="relative">
+      <button
+        type="button"
+        aria-label="Send Options"
+        title="Send Options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((shown) => !shown)}
+        className="cloak-btn-primary inline-flex h-full items-center"
+        style={{
+          borderTopLeftRadius: 0,
+          borderBottomLeftRadius: 0,
+          borderLeft: "1px solid color-mix(in srgb, var(--cta-text) 25%, transparent)",
+          paddingInline: 6,
+        }}
+      >
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 bottom-full z-20 mb-1.5 w-48 rounded-[10px] p-1"
+          style={{ background: "var(--bg-card)", border: "1px solid var(--border-strong)", boxShadow: "var(--shadow-float)" }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={blocked}
+            onClick={() => {
+              setOpen(false);
+              onSendOriginal();
+            }}
+            className={item}
+          >
+            Send Original Text
+          </button>
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={neverReword}
+            onClick={() => {
+              setOpen(false);
+              onNeverReword(!neverReword);
+            }}
+            className={item}
+          >
+            <CheckCircle2
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0"
+              style={{ color: neverReword ? "var(--status-green)" : "var(--text-muted)", opacity: neverReword ? 1 : 0.4 }}
+            />
+            Never reword
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ChatView({
   history,
   state,
@@ -628,16 +809,25 @@ export function ChatView({
   // The picker only chooses the provider for an empty chat; in a started chat
   // another provider or cloud model opens the empty chat instead, except that
   // Venice and Boundless switch in place.
-  const chatStarted = messages.length > 0;
+  // A message being reworded or waiting for Send starts its chat too, on the provider it was written for.
+  const chatStarted = messages.length > 0 || chat.unsent !== null || chat.rewording !== null;
   const route =
-    (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? pickedRoute;
+    (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ??
+    messages.at(-1)?.route ??
+    chat.unsent?.resend.route ??
+    chat.rewording?.route ??
+    pickedRoute;
   // A cloud chat also keeps its model on each provider. Local AI can change model mid-chat.
-  const chatModel = route === "local" ? undefined : messages.filter((m) => m.route === route).at(-1)?.model;
+  const chatModel =
+    route === "local"
+      ? undefined
+      : (messages.filter((m) => m.route === route).at(-1)?.model ??
+        (chat.unsent?.resend.route === route ? chat.unsent.resend.model : undefined));
   // A Venice chat is paid as its first Venice turn was; until then, as the setting says (`VeniceMode.swift:205`).
   const venicePays = messages.find((m) => m.route === "venice" && m.pays !== undefined)?.pays ?? state.venicePays;
   /** The chat is the agent's: its first message is a task or, while it is empty, the Agent switch is on in a zkAPI or Boundless chat (`Chat.isAgent`). */
   const agentChat = chatStarted
-    ? messages[0].agent === true
+    ? messages[0]?.agent === true
     : history.agentOn && hasAgent(route);
   /** The newest task in the agent's chat, the one that can run again. */
   const lastTask = messages.map((m) => m.role).lastIndexOf("user");
@@ -646,12 +836,31 @@ export function ChatView({
   const runBlock = vmRunning ? null : "Start Cloak to run.";
   /** The chats that ran a task since the Sealed VM last started: only their agent has the earlier tasks (`Agent.ran`). */
   const [ranChats, setRanChats] = useState<ReadonlySet<string>>(() => new Set());
-  /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. */
+  /** Never reword: Chat's messages go as written, with no rewrite and no review (`AppSettings.neverReword`). */
+  const neverReword = state.firewallSnapshot.rewriteMode === "off";
+  /** Each new message waits, reworded, for its own Send (`AppSettings.review`). */
+  const reviewsRewrites = state.firewallSnapshot.rewriteMode === "review";
+  /** zkAPI only: no message to a provider that rewords goes as written (`SecurityProfile.enforcesPromptRewriting`). */
+  const rewordLocked = enforcesPromptRewriting(state.securityProfile);
+  /** The words beside a waiting message's Send under the lock (`Chat.originalBlock`). */
+  const lockWords = `Prompt rewriting is locked ON with the '${SECURITY_PROFILE_META[state.securityProfile].title}' security profile.`;
+  /** This chat's messages are reworded on this PC before they go: zkAPI, Venice and Boundless, not the agent's, Never reword off. */
+  const rewordsHere = !agentChat && routeRewords(route) && !neverReword;
+  /** The model that rewords messages on this PC, as Local Models shows it (`Chat.rewordingDownload`). */
+  const [rewordingModel, setRewordingModel] = useState<RewordingModelDto | null>(null);
+  const canReword = rewordingModel?.canReword === true;
+  /** The chat whose rewrite is under way, in all chats: one model on this PC (`Chat.rewording`). */
+  const rewordingChat = history.chats.find((c) => c.rewording !== null);
+  /** Another chat's rewrite holds the model while this one would reword (`Chat.rewordsElsewhere`). */
+  const rewordsElsewhere = rewordsHere && rewordingChat !== undefined && rewordingChat.id !== chat.id;
+  /** The box takes no message now: one waits for Send here, or in a chat that rewords, a rewrite runs or the model can't reword (`Chat.canSubmit`). */
+  const boxHeld = chat.unsent !== null || (rewordsHere && (rewordingChat !== undefined || !canReword));
+  /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. `go` sends it in the chat it is given, `fresh` when that is a new thread. */
   const [switching, setSwitching] = useState<{
-    draft: DraftTurn;
-    reviewed?: string;
+    to: DoorRoute;
     from: DoorRoute;
     turns: number;
+    go: (chatId: string, fresh: boolean) => void;
   } | null>(null);
   /** Suggestions is open; its rows once read, as the Mac lists them in its model picker. */
   const [suggesting, setSuggesting] = useState(false);
@@ -665,6 +874,22 @@ export function ChatView({
   const [builtIns, setBuiltIns] = useState<GgufModelStatusDto[]>([]);
   /** Built-in models being downloaded now, by id. */
   const [downloading, setDownloading] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * Why a chat that rewords can't send now: rewording is on and the model is missing or can't run on this PC,
+   * so nothing goes as written (`ModeSetupRequirement`, `ChatView.swift:2965`).
+   */
+  const rewordNeed =
+    !rewordsHere || rewordingModel === null || canReword
+      ? null
+      : !rewordingModel.fits
+        ? `${rewordingModel.blocked ?? "This PC can't run the model."} Rewording is on, so nothing goes as written. ${
+            rewordLocked ? "Use Local AI to chat." : "Turn Rewrite wording off in Apps & Firewall, or use Local AI or NEAR."
+          }`
+        : rewordingModel.state === "downloading" || downloading.has(rewordingModel.id)
+          ? "Downloading the Prompt Rewriter. You can send once it is on this PC."
+          : rewordingModel.blocked !== null
+            ? `${rewordingModel.blocked} Free up space to download the Prompt Rewriter.`
+            : "Download the Prompt Rewriter to send. Rewording is on, so nothing goes as written.";
   const [looking, setLooking] = useState(false);
   const lookGen = useRef(0);
   const [useRag, setUseRag] = useState(true);
@@ -675,8 +900,8 @@ export function ChatView({
   const [focusAfterDelete, setFocusAfterDelete] = useState<{ chat: string | null } | null>(null);
   /** The turn whose sent request is open. */
   const [sentFor, setSentFor] = useState<string | null>(null);
-  /** The open review of the message box; `stale` once it changed after the review was shown. */
-  const [review, setReview] = useState<{ ready: ReadyReview; stale: boolean } | null>(null);
+  /** The open review of the message box or of the waiting message; `stale` once it changed after the review was shown. */
+  const [review, setReview] = useState<{ of: ReviewOf; ready: ReadyReview; stale: boolean } | null>(null);
   /** Cloak is working out the request to review. */
   const [reviewBusy, setReviewBusy] = useState(false);
   /** The local answer being carried into a new cloud chat. */
@@ -886,6 +1111,16 @@ export function ChatView({
     }
   };
 
+  /** Reads the rewording model again: as Chat opens, and as a download ends. */
+  const readRewordingModel = useEffectEvent(() => {
+    const chatId = chat.id;
+    cloakIpc.getRewordingModel().then(setRewordingModel, (err: unknown) => setError({ chat: chatId, text: String(err) }));
+  });
+
+  useEffect(() => {
+    readRewordingModel();
+  }, []);
+
   // A download from Local Models shows as Downloading… here, and its model as Ready once it is checked.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -900,6 +1135,8 @@ export function ChatView({
           else next.delete(ev.modelId);
           return next;
         });
+        // A download that ends, stops or fails may be the rewording model's, or change the room it has.
+        if (!underWay) readRewordingModel();
         if (ev.phase === "complete") {
           cloakIpc
             .listGgufCatalog()
@@ -1315,10 +1552,11 @@ export function ChatView({
     setFocusAfterDelete({ chat: listedChats[at + 1]?.id ?? listedChats[at - 1]?.id ?? null });
     setDeleting(null);
     const near = listedChats[at]?.messages[0]?.route === "near";
-    // Its task ends with it, as on the Mac (`Chat.swift:1310`).
+    // Its task ends with it, as on the Mac (`Chat.swift:1310`), and so does its rewrite.
     if (listedChats[at]?.pending?.steps) {
       cloakIpc.stopAgentTask(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
     }
+    cancelRewrite(listedChats[at]?.rewording?.id);
     const removed = await history.remove(id);
     if (removed) {
       // Deleting a NEAR chat also deletes its exported trace, so no copy stays on this PC (`Chat.swift:1322`).
@@ -1404,7 +1642,15 @@ export function ChatView({
   useEffect(() => {
     // "nearest" scrolls the transcript only, never the area around it.
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [chat.id, messages.length, sending, chat.pending?.text, chat.pending?.steps?.length]);
+  }, [
+    chat.id,
+    messages.length,
+    sending,
+    chat.pending?.text,
+    chat.pending?.steps?.length,
+    chat.rewording !== null,
+    chat.unsent !== null,
+  ]);
 
   const guarantees = useMemo(() => {
     const fw = state.firewallSnapshot;
@@ -1434,6 +1680,20 @@ export function ChatView({
         : "Secret blocking off",
       ok: fw.blockSecrets,
     };
+    // The agent's tasks are not reworded on Windows, so its chats show no rewording.
+    const rewording = agentChat
+      ? []
+      : [
+          {
+            label: "Rewording",
+            value: neverReword
+              ? "Off, sent as written"
+              : reviewsRewrites
+                ? "Rewritten on this PC, you check it"
+                : "Rewritten on this PC",
+            ok: !neverReword,
+          },
+        ];
     const dailyCap = {
       label: "Daily cap",
       value: state.spendPolicy.enabled
@@ -1469,6 +1729,7 @@ export function ChatView({
         ...projectItem,
         { label: "Isolation", value: "Sealed VM with no network card", ok: true },
         { label: "Anonymity", value: "One-time key, Tor and Cover Traffic always on", ok: true },
+        ...rewording,
         shield,
         { label: "Payments", value: "Encrypted payment disk", ok: true },
       ];
@@ -1495,10 +1756,11 @@ export function ChatView({
         ok: true,
       },
       { label: "Transport", value: fw.tokenTor ? "Over Tor" : "Direct connection", ok: fw.tokenTor },
+      ...rewording,
       shield,
       dailyCap,
     ];
-  }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
+  }, [route, state, localServers, ragFolders.length, useRag, activeProject, agentChat, neverReword, reviewsRewrites]);
 
   /** The request for `resend` in `chatId`, with the transcript `before` the model may see again, in a chat `continued` from a local one or not. */
   const turnRequest = (
@@ -1744,7 +2006,7 @@ export function ChatView({
         pays,
         attachments: files.length > 0 ? files.map(holdAttachment) : undefined,
       },
-      resend: { route, model, prompt: trimmed, allowScrubAndSend, attachments: files, pays },
+      resend: { route, model, prompt: trimmed, wording: { kind: "asWritten" }, allowScrubAndSend, attachments: files, pays },
     };
   };
 
@@ -1755,19 +2017,31 @@ export function ChatView({
     setSentCount((n) => n + 1);
   };
 
-  /** Sends `draft` in the open chat, after its whole transcript. */
-  const deliver = async (draft: DraftTurn, reviewed?: string) => {
-    emptyComposer();
-    await ask(chat.id, draft.resend, draft.question, messages, true, chat.continuedFrom !== null, reviewed);
+  /** `turn` as it goes alone to a new chat: paid as a new Venice chat is, not as the one it left. */
+  const asNewChat = <T extends DraftTurn>(turn: T): T => {
+    const pays = turn.resend.route === "venice" ? state.venicePays : undefined;
+    return { ...turn, question: { ...turn.question, pays }, resend: { ...turn.resend, pays } };
   };
 
-  /** Sends `draft`, first asking where it goes when the chat's answered turns went to another provider (`Chat.swift:1046`). */
-  const send = async (draft: DraftTurn, reviewed?: string) => {
+  /** Sends `draft` as written in the chat it is given, after that chat's whole transcript. */
+  const askDraft = (draft: DraftTurn, reviewed?: string) => (chatId: string, fresh: boolean) => {
+    emptyComposer();
+    const turn = fresh ? asNewChat(draft) : draft;
+    const now = history.current(chatId);
+    if (!now) return;
+    void ask(chatId, turn.resend, turn.question, now.messages, true, now.continuedFrom !== null, fresh ? undefined : reviewed);
+  };
+
+  /**
+   * Sends a message to `to` with `go`, first asking where it goes when the chat's answered turns went to
+   * another provider (`Chat.swift:1046`): `go` takes the chat it is sent in, `fresh` when that is a new thread.
+   */
+  const send = (to: DoorRoute, go: (chatId: string, fresh: boolean) => void) => {
     const from = messages.at(-1)?.route;
     // Each answered turn is a question and its reply.
     const turns = earlierMessages(messages, false).length / 2;
-    if (from !== undefined && from !== draft.resend.route && turns > 0) setSwitching({ draft, reviewed, from, turns });
-    else await deliver(draft, reviewed);
+    if (from !== undefined && from !== to && turns > 0) setSwitching({ to, from, turns, go });
+    else go(chat.id, false);
   };
 
   /** Start New Thread: the message goes alone to a new chat on the new provider (`Chat.swift:1082`). */
@@ -1778,46 +2052,142 @@ export function ChatView({
     const opened = history.newChat();
     if (opened === null) return;
     history.setAgentOn(false);
-    setPickedRoute(held.draft.resend.route);
-    emptyComposer();
-    // The new chat is paid as a new Venice chat is, not as the one it left.
-    const pays = held.draft.resend.route === "venice" ? state.venicePays : undefined;
-    void ask(opened, { ...held.draft.resend, pays }, { ...held.draft.question, pays }, [], true, false);
+    setPickedRoute(held.to);
+    held.go(opened, true);
   };
 
   /** Send All Thread Context: the whole chat goes to the new provider, through the Privacy Shield like every turn (`Chat.swift:1067`). */
   const shareThread = () => {
     const held = switching;
     setSwitching(null);
-    if (held) void deliver(held.draft, held.reviewed);
+    held?.go(chat.id, false);
   };
 
   const closeSwitch = useCallback(() => setSwitching(null), []);
-  const switchTo = switching ? DOOR_ROUTE_META[switching.draft.resend.route].shortLabel : "";
+  const switchTo = switching ? DOOR_ROUTE_META[switching.to].shortLabel : "";
   const switchFrom = switching ? DOOR_ROUTE_META[switching.from].shortLabel : "";
 
-  const sendTurn = async (allowScrubAndSend: boolean) => {
-    const draft = await draftTurn(allowScrubAndSend);
-    if (draft) await send(draft);
+  /** Cancel on a rewrite under way, in whichever chat it is (`Chat.cancel`). */
+  const cancelRewrite = (id: string | undefined) => {
+    if (id) cloakIpc.cancelReword(id).catch((err) => setError({ chat: chat.id, text: String(err) }));
   };
 
-  /** What `draft` would send, worked out on this PC with nothing sent; a blocked one shows why. */
-  const reviewOf = async (draft: DraftTurn): Promise<ReadyReview | null> => {
+  /** Rewords `original` in `chatId` on this PC, the one rewrite at a time; Cancel, Pause, Stop and Quit end it with a stop (`Chat.start`). */
+  const rewordIn = async (chatId: string, to: DoorRoute, original: string, again: boolean): Promise<RewordOutcomeDto> => {
+    const id = crypto.randomUUID();
+    history.reword(chatId, { rewording: { id, route: to, original, started: Date.now(), again }, stop: null });
+    try {
+      return await cloakIpc.rewordTexts(id, [original]);
+    } catch (err) {
+      return { outcome: "stopped", reason: "refused", title: "Couldn't rewrite this prompt.", detail: String(err) };
+    } finally {
+      history.reword(chatId, { rewording: null });
+    }
+  };
+
+  /**
+   * Rewords the new message `draft` in `chatId`. Reworded, it waits for its own Send, or with `sends`
+   * (Review off) goes at once; stopped, it is never sent and goes back to the box as written (`Chat.reword`).
+   */
+  const rewordNew = async (chatId: string, draft: DraftTurn, back: NonNullable<RewordStop["back"]>, sends: boolean) => {
+    const outcome = await rewordIn(chatId, draft.resend.route, draft.resend.prompt, false);
+    if (!history.current(chatId)) return;
+    if (outcome.outcome === "stopped") {
+      const detail = stopDetail("Your message is back in the box.", outcome.detail);
+      history.reword(chatId, { stop: { title: outcome.title, detail, back, again: false } });
+      return;
+    }
+    const unsent: UnsentTurn = { ...draft, reworded: outcome.texts[0] };
+    if (sends) sendWaiting(chatId, unsent, { kind: "reworded", text: unsent.reworded });
+    else history.reword(chatId, { unsent });
+  };
+
+  /** Reword again on the waiting message, from what was written; a stop leaves the message as it was (`Chat.reword(_:in:)`). */
+  const rewordAgain = async (chatId: string, unsent: UnsentTurn) => {
+    const outcome = await rewordIn(chatId, unsent.resend.route, unsent.resend.prompt, true);
+    const now = history.current(chatId)?.unsent;
+    if (!now) return;
+    if (outcome.outcome === "stopped") {
+      const detail = stopDetail("The message is as it was.", outcome.detail);
+      history.reword(chatId, { stop: { title: outcome.title, detail, back: null, again: true } });
+    } else {
+      history.reword(chatId, { unsent: { ...now, reworded: outcome.texts[0] } });
+    }
+  };
+
+  /** Sends the waiting message `unsent` in `chatId` with `wording`, after that chat's whole transcript (`Chat.send`). */
+  const sendWaiting = (chatId: string, unsent: UnsentTurn, wording: TurnWording, reviewed?: string) => {
+    history.reword(chatId, { unsent: null, stop: null });
+    const now = history.current(chatId);
+    if (!now) return;
+    // Sent as written, it is shown with its Original alone (`Chat.sendOriginal`).
+    const question = wording.kind === "reworded" ? { ...unsent.question, reworded: wording.text.trim() } : unsent.question;
+    void ask(chatId, { ...unsent.resend, wording }, question, now.messages, true, now.continuedFrom !== null, reviewed);
+  };
+
+  /** Send, or Send Original Text, on the open chat's waiting message; to a new thread it moves there (`Chat.confirmProviderSwitchNewThread`). */
+  const sendUnsent = (wording: TurnWording, reviewed?: string) => {
+    const unsent = chat.unsent;
+    if (!unsent) return;
+    const left = chat.id;
+    send(unsent.resend.route, (chatId, fresh) => {
+      if (!fresh) return sendWaiting(chatId, unsent, wording, reviewed);
+      history.reword(left, { unsent: null, stop: null });
+      sendWaiting(chatId, asNewChat(unsent), wording);
+    });
+  };
+
+  /**
+   * Send in the message box. In a chat that rewords, the message is reworded on this PC first and never
+   * goes as written: with Review on it then waits for its own Send, else it goes once reworded (`Chat.submit`).
+   */
+  const sendTurn = async (allowScrubAndSend: boolean) => {
+    if (boxHeld) return;
+    const back = { text: prompt.trim(), files: draftFiles };
+    const draft = await draftTurn(allowScrubAndSend);
+    if (!draft) return;
+    if (!rewordsHere) {
+      send(route, askDraft(draft));
+    } else if (reviewsRewrites) {
+      emptyComposer();
+      void rewordNew(chat.id, draft, back, false);
+    } else {
+      send(route, (chatId, fresh) => {
+        emptyComposer();
+        void rewordNew(chatId, fresh ? asNewChat(draft) : draft, back, true);
+      });
+    }
+  };
+
+  /** What `resend` would send, worked out on this PC with nothing sent; a blocked one shows why. */
+  const reviewOf = async (resend: ChatResend): Promise<ReadyReview | null> => {
     const result = await cloakIpc.reviewChatTurn(
-      turnRequest(chat.id, draft.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
+      turnRequest(chat.id, resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
     );
     if (result.state === "ready") return result;
     setError({ chat: chat.id, text: result.reason });
     return null;
   };
 
-  /** Opens, or refreshes, the review of the message box (`Chat.swift:1904`). */
-  const openReview = async () => {
+  /** The request `of` names, the message box or the waiting message as reworded, and how it is sent once reviewed. */
+  const toReview = async (of: ReviewOf): Promise<{ resend: ChatResend; send: (fingerprint: string) => void } | null> => {
+    if (of === "unsent") {
+      const unsent = chat.unsent;
+      if (!unsent) return null;
+      const wording: TurnWording = { kind: "reworded", text: unsent.reworded };
+      return { resend: { ...unsent.resend, wording }, send: (fingerprint) => sendUnsent(wording, fingerprint) };
+    }
+    const draft = await draftTurn(false);
+    return draft && { resend: draft.resend, send: (fingerprint) => send(draft.resend.route, askDraft(draft, fingerprint)) };
+  };
+
+  /** Opens, or refreshes, the review of the message box or of the waiting message (`Chat.swift:1904`). */
+  const openReview = async (of: ReviewOf) => {
     setReviewBusy(true);
     try {
-      const draft = await draftTurn(false);
-      const ready = draft && (await reviewOf(draft));
-      setReview(ready ? { ready, stale: false } : null);
+      const turn = await toReview(of);
+      const ready = turn && (await reviewOf(turn.resend));
+      setReview(ready ? { of, ready, stale: false } : null);
     } catch (err) {
       setReview(null);
       setError({ chat: chat.id, text: String(err) });
@@ -1831,15 +2201,15 @@ export function ChatView({
     if (!review) return;
     setReviewBusy(true);
     try {
-      const draft = await draftTurn(false);
-      const fresh = draft && (await reviewOf(draft));
-      if (!draft || !fresh) {
+      const turn = await toReview(review.of);
+      const fresh = turn && (await reviewOf(turn.resend));
+      if (!turn || !fresh) {
         setReview(null);
       } else if (fresh.fingerprint !== review.ready.fingerprint) {
-        setReview({ ready: fresh, stale: true });
+        setReview({ of: review.of, ready: fresh, stale: true });
       } else {
         setReview(null);
-        void send(draft, fresh.fingerprint);
+        turn.send(fresh.fingerprint);
       }
     } catch (err) {
       setReview(null);
@@ -1876,15 +2246,37 @@ export function ChatView({
     setPrompt(text);
   };
 
+  // A chat that rewords opens no review of the box: its message is reworded first, and reviewed then.
   const onChatOpened = useEffectEvent(() => {
     if (reviewChat.current !== chat.id) return;
     reviewChat.current = null;
-    void openReview();
+    if (!rewordsHere) void openReview("box");
   });
 
   useEffect(() => {
     onChatOpened();
   }, [chat.id]);
+
+  /**
+   * A new message whose rewrite stopped goes back to the box as written once its chat shows, after what
+   * the box holds, so nothing in it is lost (`Chat.giveBack`). Its files join the box's as attached files do.
+   */
+  const giveBack = useEffectEvent(() => {
+    // Read as it is now, so a second run of this effect finds the message already given back.
+    const stop = history.current(chat.id)?.stop;
+    const back = stop?.back;
+    if (!stop || !back) return;
+    history.reword(chat.id, { stop: { ...stop, back: null } });
+    if (back.text !== "") setPrompt((draft) => (draft.trim() === "" ? back.text : `${draft}\n\n${back.text}`));
+    setDrafts((d) => ({
+      ...d,
+      files: [...d.files.filter((f) => !back.files.some((file) => file.name === f.name)), ...back.files],
+    }));
+  });
+
+  useEffect(() => {
+    giveBack();
+  }, [chat.id, chat.stop]);
 
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
@@ -2117,7 +2509,7 @@ export function ChatView({
                   }
                 />
               )}
-              {messages.length === 0 ? (
+              {!chatStarted ? (
                 <div
                   className={`flex flex-col items-center justify-center py-8 text-center space-y-4 ${chat.continuedFrom ? "" : "h-full"}`}
                 >
@@ -2285,12 +2677,12 @@ export function ChatView({
                         )}
                       </div>
 
-                      {msg.role === "user" ? (
-                        <p className="whitespace-pre-wrap text-[13px] leading-relaxed">
-                          {msg.text}
-                        </p>
-                      ) : (
+                      {msg.role === "assistant" ? (
                         <AnswerText text={msg.text} />
+                      ) : msg.reworded !== undefined ? (
+                        <WordingPanes original={msg.text} rewritten={<MessageText text={msg.reworded} />} />
+                      ) : (
+                        <MessageText text={msg.text} />
                       )}
 
                       {msg.attachments && msg.attachments.length > 0 && (
@@ -2437,6 +2829,139 @@ export function ChatView({
                       onShowSent={() => setSentFor(chat.pending?.turnId ?? null)}
                     />
                   )}
+                  {/* A new message while it is reworded on this PC (`PendingCard`, `ChatView.swift:2053`). */}
+                  {chat.rewording && !chat.rewording.again && (
+                    <article
+                      aria-label="Your message"
+                      aria-busy="true"
+                      className="ml-10 rounded-[9px] p-3.5 space-y-2"
+                      style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-strong)" }}
+                    >
+                      <div className="text-[11.5px] font-semibold">You</div>
+                      <Pane title="Original">
+                        <MessageText text={chat.rewording.original} />
+                      </Pane>
+                      <RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} />
+                    </article>
+                  )}
+                  {/* The message reworded and waiting for its own Send, the rewritten text editable until then (`TurnCard`, `ChatView.swift:1306`). */}
+                  {chat.unsent && (
+                    <article
+                      aria-label="Your message, not sent"
+                      className="ml-10 rounded-[9px] p-3.5 space-y-3"
+                      style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-strong)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="font-semibold">You</span>
+                        <div className="flex items-center gap-1.5">
+                          <StatusPill tone="amber" icon={<PencilLine aria-hidden="true" className="h-3 w-3" />}>
+                            Not sent
+                          </StatusPill>
+                          <button
+                            type="button"
+                            aria-label="Discard"
+                            title="Discard"
+                            disabled={chat.rewording !== null}
+                            onClick={() => history.reword(chat.id, { unsent: null, stop: null })}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-[6px] cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-active)] disabled:cursor-not-allowed disabled:opacity-45"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            <X aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <WordingPanes
+                        original={chat.unsent.question.text}
+                        rewritten={
+                          <textarea
+                            aria-label="Rewritten"
+                            rows={4}
+                            value={chat.unsent.reworded}
+                            readOnly={chat.rewording !== null || sending}
+                            onChange={(e) => {
+                              const unsent = chat.unsent;
+                              if (unsent) history.reword(chat.id, { unsent: { ...unsent, reworded: e.target.value } });
+                            }}
+                            className="cloak-input w-full resize-y text-[13px] leading-relaxed"
+                          />
+                        }
+                      />
+                      {chat.unsent.question.attachments && chat.unsent.question.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {chat.unsent.question.attachments.map((file) => (
+                            <AttachmentChip
+                              key={file.id}
+                              name={file.name}
+                              truncated={file.truncated}
+                              kind={file.kind}
+                              detail={file.detail}
+                              file={heldAttachment(file.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {chat.stop?.again && (
+                        <RewordNotice stop={chat.stop} onDismiss={() => history.reword(chat.id, { stop: null })} />
+                      )}
+                      {chat.rewording?.again ? (
+                        <RewritingRow started={chat.rewording.started} onCancel={() => cancelRewrite(chat.rewording?.id)} />
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            aria-label="Rewrite"
+                            title="Rewrite"
+                            disabled={rewordingChat !== undefined || !canReword || sending || history.busy}
+                            onClick={() => {
+                              const unsent = chat.unsent;
+                              if (unsent) void rewordAgain(chat.id, unsent);
+                            }}
+                            className="cloak-btn-secondary inline-flex items-center justify-center px-2"
+                          >
+                            <PencilLine aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Review cloud request"
+                            title="Review cloud request"
+                            disabled={sending || history.busy || reviewBusy}
+                            onClick={() => void openReview("unsent")}
+                            className="cloak-btn-secondary inline-flex items-center justify-center px-2"
+                          >
+                            <Eye aria-hidden="true" className="h-3.5 w-3.5" />
+                          </button>
+                          {(rewordLocked || chat.unsent.reworded.trim() === "") && (
+                            <span className="ml-auto text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                              {rewordLocked ? lockWords : "Reword it to send."}
+                            </span>
+                          )}
+                          <div className={`flex items-stretch ${rewordLocked || chat.unsent.reworded.trim() === "" ? "" : "ml-auto"}`}>
+                            <button
+                              type="button"
+                              disabled={chat.unsent.reworded.trim() === "" || sending || history.busy}
+                              onClick={() => {
+                                const unsent = chat.unsent;
+                                if (unsent) sendUnsent({ kind: "reworded", text: unsent.reworded });
+                              }}
+                              className="cloak-btn-primary inline-flex items-center gap-1.5"
+                              style={rewordLocked ? undefined : { borderTopRightRadius: 0, borderBottomRightRadius: 0 }}
+                            >
+                              <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                              Send
+                            </button>
+                            {!rewordLocked && (
+                              <SendOptions
+                                blocked={sending || history.busy}
+                                neverReword={neverReword}
+                                onSendOriginal={() => sendUnsent({ kind: "original" })}
+                                onNeverReword={(on) => void onUpdateRule({ rewriteMode: on ? "off" : "automatic" })}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  )}
                   <div ref={endRef} />
                 </>
               )}
@@ -2528,6 +3053,45 @@ export function ChatView({
                   className="cloak-btn-primary shrink-0"
                 >
                   {modelFixTitle(modelStop.fix, downloading.has(modelStop.modelId))}
+                </button>
+              </div>
+            )}
+
+            {/* A new message whose rewrite stopped, now back in the box (`ChatView.swift:2223`). */}
+            {chat.stop && !chat.stop.again && (
+              <RewordNotice stop={chat.stop} onDismiss={() => history.reword(chat.id, { stop: null })} />
+            )}
+
+            {/* One model on this PC rewords one message at a time (`RewordingElsewhere`, `ChatView.swift:4477`). */}
+            {rewordsElsewhere && (
+              <div
+                className="flex items-center gap-2 rounded-[8px] px-3 py-2 text-[12.5px]"
+                style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+              >
+                <PencilLine aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--text-secondary)" }} />
+                <p className="min-w-0 flex-1">Another chat is rewriting a prompt.</p>
+                <button
+                  type="button"
+                  title="Cancel the other chat's prompt rewrite"
+                  onClick={() => cancelRewrite(rewordingChat?.rewording?.id)}
+                  className="cloak-btn-secondary shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            {/* Rewording is on and the model can't reword here: nothing goes as written, and Local Models is the fix. */}
+            {rewordNeed !== null && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-[8px] px-3 py-2 text-[12.5px]"
+                style={{ background: "var(--status-amber-bg)", border: "1px solid var(--status-amber-border)" }}
+              >
+                <TriangleAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--status-amber)" }} />
+                <p className="min-w-0 flex-1">{rewordNeed}</p>
+                <button type="button" onClick={onOpenLocalModels} className="cloak-btn-primary shrink-0">
+                  Local Models…
                 </button>
               </div>
             )}
@@ -2816,13 +3380,19 @@ export function ChatView({
                       {runBlock}
                     </span>
                   )}
-                  {!agentChat && route !== "local" && prompt.trim() !== "" && (
+                  {!agentChat && chat.unsent !== null && (
+                    <span className="whitespace-nowrap text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      Send or discard the message above.
+                    </span>
+                  )}
+                  {/* In a chat that rewords, the reworded message is reviewed, on its card. */}
+                  {!agentChat && route !== "local" && !rewordsHere && prompt.trim() !== "" && (
                     <button
                       type="button"
                       aria-label="Review cloud request"
                       title="Review cloud request"
                       disabled={sending || history.busy || reviewBusy}
-                      onClick={() => void openReview()}
+                      onClick={() => void openReview("box")}
                       className="cloak-btn-secondary inline-flex items-center justify-center px-2"
                     >
                       <Eye aria-hidden="true" className="h-3.5 w-3.5" />
@@ -2831,7 +3401,7 @@ export function ChatView({
                   {!agentChat && hasCloudSecrets && (
                     <button
                       type="button"
-                      disabled={sending || history.busy}
+                      disabled={sending || history.busy || boxHeld}
                       onClick={() => void sendTurn(true)}
                       className="cloak-btn-secondary inline-flex items-center gap-1.5"
                     >
@@ -2861,11 +3431,23 @@ export function ChatView({
                   ) : (
                     <button
                       type="submit"
-                      disabled={sending || history.busy || visionBlocked || (!prompt.trim() && draftFiles.length === 0)}
+                      disabled={
+                        sending || history.busy || boxHeld || visionBlocked || (!prompt.trim() && draftFiles.length === 0)
+                      }
                       className="cloak-btn-primary inline-flex items-center gap-1.5"
                     >
-                      <Send aria-hidden="true" className="h-3.5 w-3.5" />
-                      {sending ? "Sending…" : hasCloudSecrets ? "Test Block" : "Send"}
+                      {rewordsHere && reviewsRewrites ? (
+                        <PencilLine aria-hidden="true" className="h-3.5 w-3.5" />
+                      ) : (
+                        <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                      )}
+                      {sending
+                        ? "Sending…"
+                        : rewordsHere && reviewsRewrites
+                          ? "Rewrite"
+                          : hasCloudSecrets
+                            ? "Test Block"
+                            : "Send"}
                     </button>
                   )}
                 </div>
@@ -3067,7 +3649,7 @@ export function ChatView({
         review={review?.ready ?? null}
         stale={review?.stale ?? false}
         busy={reviewBusy}
-        onRefresh={() => void openReview()}
+        onRefresh={() => void openReview(review?.of ?? "box")}
         onSend={() => void sendReviewed()}
         onClose={closeReview}
       />

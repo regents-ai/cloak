@@ -286,9 +286,20 @@ export interface ChatAttachment {
 export interface ChatHistoryMessage {
   role: "user" | "assistant";
   content: string;
+  /** On a message of yours reworded on this PC, the text sent in its place. */
+  reworded: string | null;
   /** The files attached to it whose text Cloak still holds. */
   attachments: ChatAttachment[];
 }
+
+/** Which wording of its new message a turn sends (plan row 19); the back end checks it before anything leaves. */
+export type TurnWording =
+  /** As written, to a route that never rewords or with Never reword on. */
+  | { kind: "asWritten" }
+  /** As written, because the person pressed Send Original Text for this turn. */
+  | { kind: "original" }
+  /** Reworded on this PC; this text is sent in place of the prompt. */
+  | { kind: "reworded"; text: string };
 
 export interface ChatTurnRequest {
   /** Made here; the turn's one id, on its outgoing event and its response. */
@@ -297,7 +308,9 @@ export interface ChatTurnRequest {
   chatId: string;
   route: DoorRoute;
   model: string;
+  /** The new message as you wrote it. */
   prompt: string;
+  wording: TurnWording;
   history: ChatHistoryMessage[];
   /** Files attached to this message. */
   attachments: ChatAttachment[];
@@ -417,6 +430,8 @@ export interface SentRequest {
   viaTor: boolean;
   /** The new message exactly as the provider receives it. */
   message: string;
+  /** The message was reworded on this PC before it was sent. */
+  rewrittenLocally: boolean;
   maskedCount: number;
   maskedKinds: string[];
   secretsScrubbed: number;
@@ -1344,6 +1359,16 @@ export function routeAllowedInProfile(
   if (route === "local") return true;
   if (route === "zkapi") return profile === "anonCloud" || profile === "privateCloud";
   return profile === "privateCloud";
+}
+
+/** Whether a chat message to `route` is reworded on this PC before it leaves: zkAPI, Venice and Boundless (`DoorRoute::rewords`). */
+export function routeRewords(route: DoorRoute): boolean {
+  return route === "zkapi" || route === "venice" || route === "tempo";
+}
+
+/** Prompt rewriting can't be turned off, nor a message sent as written: the zkAPI only profile (`enforcesPromptRewriting`). */
+export function enforcesPromptRewriting(profile: SecurityProfile): boolean {
+  return profile === "anonCloud";
 }
 
 export function formatMicroUsd(microUsd: number): string {
