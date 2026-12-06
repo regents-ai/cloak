@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CircleStop,
   Cloud,
+  CodeXml,
   Cpu,
   Download,
   Eraser,
@@ -54,6 +55,8 @@ import {
   type RagFolderDto,
   type ResponseEffort,
   type ScrubPreviewResult,
+  type SmartPrivatePreset,
+  type SmartPrivateSuggestionDto,
   type TokenCounts,
 } from "../types/cloak";
 import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
@@ -195,6 +198,26 @@ const STARTER_PROMPTS = [
     prompt: "Review C:\\Users\\dev\\repos\\vault\\config.ts for 0x71C7656EC7ab88b098defB751B7401B5f6d8976F before shipping.",
   },
 ];
+
+/** Venice and Boundless, the Mac's Token Inference providers, are the only two a started chat switches between (`Chat.swift:1046`). */
+function switchesInPlace(from: DoorRoute, to: DoorRoute): boolean {
+  return from !== to && (from === "venice" || from === "tempo") && (to === "venice" || to === "tempo");
+}
+
+/** The Smart Private Cloud presets in the Mac's order under Suggestions (`ChatView.swift:3648`). */
+const PRESETS: ReadonlyArray<{ preset: SmartPrivatePreset; label: string; Icon: typeof Zap }> = [
+  { preset: "coding", label: "Coding", Icon: CodeXml },
+  { preset: "reasoning", label: "Reasoning", Icon: Brain },
+  { preset: "fast", label: "Quick", Icon: Zap },
+];
+
+/** A suggested provider and what it gives, as the Mac's suggestions name it (`SmartPrivateRouter.swift:62`). */
+const SUGGESTED_PROVIDER: Record<CloudRoute, string> = {
+  near: "NEAR TEE · Hardware-attested TEE",
+  venice: "Venice · Zero-retention · Venice API key",
+  tempo: "Boundless · Tempo USDC.e",
+  zkapi: "zkAPI · Unlinkable ZK proofs · Tor",
+};
 
 /** A turn ready to send: the question shown in the chat and its request. */
 interface DraftTurn {
@@ -511,13 +534,27 @@ export function ChatView({
   const sending = chat.pending !== null || readingModels;
   /** Stop ends the open chat's turn while it is answered, as on the Mac. A Boundless Tempo payment runs to its end. */
   const stoppable = chat.pending !== null && chat.pending.route !== "tempo";
-  // A chat keeps the provider it started with, also after saved history loads.
+  /** Venice or Boundless picked in place for a started chat, as the Mac's Token Inference chats switch (`Chat.swift:1023`). */
+  const [providerSwitch, setProviderSwitch] = useState<{ chat: string; route: DoorRoute } | null>(null);
+  // A chat keeps the provider it last sent to, also after saved history loads.
   // The picker only chooses the provider for an empty chat; in a started chat
-  // another provider or cloud model opens the empty chat instead.
+  // another provider or cloud model opens the empty chat instead, except that
+  // Venice and Boundless switch in place.
   const chatStarted = messages.length > 0;
-  const route = messages[0]?.route ?? pickedRoute;
-  // A cloud chat also keeps its model. Local AI can change model mid-chat.
-  const chatModel = route === "local" ? undefined : messages[0]?.model;
+  const route =
+    (providerSwitch?.chat === chat.id ? providerSwitch.route : undefined) ?? messages.at(-1)?.route ?? pickedRoute;
+  // A cloud chat also keeps its model on each provider. Local AI can change model mid-chat.
+  const chatModel = route === "local" ? undefined : messages.filter((m) => m.route === route).at(-1)?.model;
+  /** A send held until the person chooses where it goes: the chat's earlier turns went to another provider. */
+  const [switching, setSwitching] = useState<{
+    draft: DraftTurn;
+    reviewed?: string;
+    from: DoorRoute;
+    turns: number;
+  } | null>(null);
+  /** Suggestions is open; its rows once read, as the Mac lists them in its model picker. */
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestions, setSuggestions] = useState<SmartPrivateSuggestionDto[] | null>(null);
 
   const [lists, setLists] = useState<ModelLists>({ near: null, venice: null, tempo: null, zkapi: null });
   const [nearFailed, setNearFailed] = useState(false);
@@ -921,6 +958,30 @@ export function ChatView({
     if (history.busy) return;
     history.newChat();
     setPickedRoute(nextRoute);
+  };
+
+  /** Moves to `target` as its button does: an empty chat takes it, a started chat switches between Venice and Boundless in place, and another provider opens a new chat. */
+  const chooseRoute = (target: DoorRoute) => {
+    if (target === route) return;
+    if (!chatStarted) setPickedRoute(target);
+    else if (switchesInPlace(route, target)) setProviderSwitch({ chat: chat.id, route: target });
+    else openNewChat(target);
+  };
+
+  const openSuggestions = () => {
+    setSuggesting(true);
+    setSuggestions(null);
+    cloakIpc.smartPrivateSuggestions().then(setSuggestions, (err: unknown) => {
+      setSuggesting(false);
+      setError({ chat: chat.id, text: String(err) });
+    });
+  };
+
+  /** A suggestion moves to its provider and saves its preset, which connected apps fail over in (`applySmartPrivate`, `Chat.swift:951`). */
+  const applySuggestion = (suggestion: SmartPrivateSuggestionDto) => {
+    setSuggesting(false);
+    chooseRoute(suggestion.route);
+    cloakIpc.setSmartPrivatePreset(suggestion.preset).catch((err: unknown) => setError({ chat: chat.id, text: String(err) }));
   };
 
   /** New Chat moves focus to the model list, so the person can pick provider and model. */
@@ -1376,18 +1437,19 @@ export function ChatView({
     ];
   }, [route, state, localServers, ragFolders.length, useRag, activeProject]);
 
-  /** The request for `resend`, with the transcript `before` the model may see again. */
+  /** The request for `resend`, with the transcript `before` the model may see again, in a chat `continued` from a local one or not. */
   const turnRequest = (
     resend: ChatResend,
     before: ChatMessage[],
     turnId: string,
+    continued: boolean,
     reviewed?: string,
   ): ChatTurnRequest => ({
     ...resend,
     turnId,
     history: earlierMessages(before, activeSupportsVision),
     useRag: ragFolders.length > 0 ? useRag : false,
-    continued: chat.continuedFrom !== null,
+    continued,
     reviewed,
   });
 
@@ -1401,6 +1463,7 @@ export function ChatView({
     question: ChatMessage,
     before: ChatMessage[],
     fresh: boolean,
+    continued: boolean,
     reviewed?: string,
   ) => {
     const turnId = crypto.randomUUID();
@@ -1410,7 +1473,7 @@ export function ChatView({
 
     try {
       const resp: ChatTurnResponse = await cloakIpc.sendChatTurn(
-        turnRequest(resend, before, turnId, reviewed),
+        turnRequest(resend, before, turnId, continued, reviewed),
         turn.write,
       );
 
@@ -1534,13 +1597,50 @@ export function ChatView({
     };
   };
 
-  /** Sends `draft` and empties the message box. */
-  const send = async (draft: DraftTurn, reviewed?: string) => {
+  /** Empties the message box once its message goes. */
+  const emptyComposer = () => {
     setPrompt("");
     setPreview(null);
     setSentCount((n) => n + 1);
-    await ask(chat.id, draft.resend, draft.question, messages, true, reviewed);
   };
+
+  /** Sends `draft` in the open chat, after its whole transcript. */
+  const deliver = async (draft: DraftTurn, reviewed?: string) => {
+    emptyComposer();
+    await ask(chat.id, draft.resend, draft.question, messages, true, chat.continuedFrom !== null, reviewed);
+  };
+
+  /** Sends `draft`, first asking where it goes when the chat's answered turns went to another provider (`Chat.swift:1046`). */
+  const send = async (draft: DraftTurn, reviewed?: string) => {
+    const from = messages.at(-1)?.route;
+    // Each answered turn is a question and its reply.
+    const turns = earlierMessages(messages, false).length / 2;
+    if (from !== undefined && from !== draft.resend.route && turns > 0) setSwitching({ draft, reviewed, from, turns });
+    else await deliver(draft, reviewed);
+  };
+
+  /** Start New Thread: the message goes alone to a new chat on the new provider (`Chat.swift:1082`). */
+  const startThread = () => {
+    const held = switching;
+    setSwitching(null);
+    if (!held) return;
+    const opened = history.newChat();
+    if (opened === null) return;
+    setPickedRoute(held.draft.resend.route);
+    emptyComposer();
+    void ask(opened, held.draft.resend, held.draft.question, [], true, false);
+  };
+
+  /** Send All Thread Context: the whole chat goes to the new provider, through the Privacy Shield like every turn (`Chat.swift:1067`). */
+  const shareThread = () => {
+    const held = switching;
+    setSwitching(null);
+    if (held) void deliver(held.draft, held.reviewed);
+  };
+
+  const closeSwitch = useCallback(() => setSwitching(null), []);
+  const switchTo = switching ? DOOR_ROUTE_META[switching.draft.resend.route].shortLabel : "";
+  const switchFrom = switching ? DOOR_ROUTE_META[switching.from].shortLabel : "";
 
   const sendTurn = async (allowScrubAndSend: boolean) => {
     const draft = await draftTurn(allowScrubAndSend);
@@ -1549,7 +1649,9 @@ export function ChatView({
 
   /** What `draft` would send, worked out on this PC with nothing sent; a blocked one shows why. */
   const reviewOf = async (draft: DraftTurn): Promise<ReadyReview | null> => {
-    const result = await cloakIpc.reviewChatTurn(turnRequest(draft.resend, messages, crypto.randomUUID()));
+    const result = await cloakIpc.reviewChatTurn(
+      turnRequest(draft.resend, messages, crypto.randomUUID(), chat.continuedFrom !== null),
+    );
     if (result.state === "ready") return result;
     setError({ chat: chat.id, text: result.reason });
     return null;
@@ -1632,7 +1734,14 @@ export function ChatView({
   /** Asks a failed question again in place: the notice goes, the question stays once. */
   const retry = async (failedId: string, failure: ChatFailure) => {
     history.dismiss(chat.id, failedId);
-    await ask(chat.id, failure.resend, failure.question, messages.filter((m) => m.id !== failedId), false);
+    await ask(
+      chat.id,
+      failure.resend,
+      failure.question,
+      messages.filter((m) => m.id !== failedId),
+      false,
+      chat.continuedFrom !== null,
+    );
   };
 
   const hasCloudSecrets =
@@ -1684,7 +1793,7 @@ export function ChatView({
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat execution route">
               {chatModes.map((m) => {
                 const selected = route === m.route;
-                const opensChat = chatStarted && !selected;
+                const opensChat = chatStarted && !selected && !switchesInPlace(route, m.route);
                 return (
                   <button
                     key={m.route}
@@ -1692,10 +1801,7 @@ export function ChatView({
                     disabled={!m.enabled}
                     aria-pressed={selected}
                     title={m.enabled && opensChat ? "Opens a new chat" : m.tooltip}
-                    onClick={() => {
-                      if (opensChat) openNewChat(m.route);
-                      else if (!chatStarted) setPickedRoute(m.route);
-                    }}
+                    onClick={() => chooseRoute(m.route)}
                     className="inline-flex items-center gap-1.5 rounded-[7px] px-3 py-1.5 text-[12.5px] font-medium cursor-pointer transition-colors duration-150 disabled:opacity-45 disabled:cursor-not-allowed"
                     style={
                       selected
@@ -1803,18 +1909,32 @@ export function ChatView({
               </button>
             </div>
           </div>
-          {/* One line kept for the model's price or the hint, so the transcript never moves. */}
-          <p
-            id="chat-model-hint"
-            className="mt-1 h-4 truncate text-right text-[11.5px] leading-4"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {starting !== null
-              ? `Starting ${starting}…`
-              : chatModel !== undefined
-                ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`
-                : activeChoice?.detail}
-          </p>
+          {/* One line kept for Suggestions and the model's price or the hint, so the transcript never moves. */}
+          <div className="mt-1 flex h-4 items-center gap-3">
+            {state.securityProfile === "privateCloud" && (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={openSuggestions}
+                className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium leading-4 cursor-pointer hover:underline"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Sparkles aria-hidden="true" className="h-3 w-3" />
+                Suggestions
+              </button>
+            )}
+            <p
+              id="chat-model-hint"
+              className="min-w-0 flex-1 truncate text-right text-[11.5px] leading-4"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {starting !== null
+                ? `Starting ${starting}…`
+                : chatModel !== undefined
+                  ? `Choosing a different model starts a new chat with ${DOOR_ROUTE_META[route].label}.`
+                  : activeChoice?.detail}
+            </p>
+          </div>
         </header>
 
         {/* Main Split: Transcript + Active Guarantees Rail. Narrow, the rail sits below and the area scrolls. */}
@@ -2591,6 +2711,74 @@ export function ChatView({
           <button type="button" className="cloak-btn-danger" onClick={() => void deleteChat()}>
             Delete
           </button>
+        </div>
+      </Modal>
+
+      {/* The Mac's provider switch alert, in its words (`ChatView.swift:107`). */}
+      <Modal open={switching !== null} title={`Switch provider to ${switchTo}?`} onClose={closeSwitch}>
+        <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          This thread has {switching?.turns === 1 ? "1 earlier message" : `${switching?.turns} earlier messages`} from{" "}
+          {switchFrom}. Sending here shares the full conversation context with {switchTo}, or you can start a new
+          thread on {switchTo} with only this message.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <button type="button" className="cloak-btn-secondary" onClick={closeSwitch}>
+            Cancel
+          </button>
+          <button type="button" className="cloak-btn-secondary" onClick={shareThread}>
+            Send All Thread Context
+          </button>
+          <button type="button" data-autofocus className="cloak-btn-primary" onClick={startThread}>
+            Start New Thread
+          </button>
+        </div>
+      </Modal>
+
+      {/* The Mac's Suggestions in its model picker, shown only for Private Cloud (`ChatView.swift:3640`). */}
+      <Modal
+        open={suggesting && state.securityProfile === "privateCloud"}
+        title="Suggestions"
+        onClose={() => setSuggesting(false)}
+        maxWidth="max-w-xl"
+      >
+        <div className="space-y-1.5">
+          {PRESETS.map(({ preset, label, Icon }) => {
+            const suggestion = suggestions?.find((s) => s.preset === preset);
+            const line =
+              suggestion === undefined
+                ? "Checking…"
+                : suggestion.ready
+                  ? SUGGESTED_PROVIDER[suggestion.route]
+                  : `Add funds or a NEAR API key to use ${label.toLowerCase()} cloud routing.`;
+            return (
+              <button
+                key={preset}
+                type="button"
+                disabled={suggestion === undefined}
+                onClick={() => suggestion && applySuggestion(suggestion)}
+                className="flex w-full items-center gap-3 rounded-[10px] bg-[var(--bg-card)] px-3 py-2.5 text-left cursor-pointer transition-colors duration-150 hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:hover:bg-[var(--bg-card)]"
+                style={{ border: "1px solid var(--border-hairline)" }}
+              >
+                <span
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
+                  style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                >
+                  <Icon aria-hidden="true" className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-medium">{label}</span>
+                  {/* One fixed line, so the row keeps its height while the providers are checked. */}
+                  <span
+                    className="block h-[18px] truncate text-[12px] leading-[18px]"
+                    style={{ color: "var(--text-secondary)" }}
+                    title={line}
+                  >
+                    {line}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </Modal>
 

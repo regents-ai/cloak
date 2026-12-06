@@ -342,10 +342,11 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await fs.writeFile(files.binary, Buffer.from([0x4d, 0x5a, 0, 0, 1, 2, 3]));
     const attach = file => invoke("read_chat_attachment", { path: file });
     const attachOutcome = file => attach(file).then(() => "read", error => String(error));
-    assert.deepEqual(await attach(files.long), { name: "notes.txt", text: longText.slice(0, 12000), truncated: true },
+    const plainText = { kind: "text", detail: null, imageDataBase64: null, imageMimeType: null };
+    assert.deepEqual(await attach(files.long), { name: "notes.txt", text: longText.slice(0, 12000), truncated: true, ...plainText },
       "A long text file was not read as its first 12,000 characters.");
     const wide = await attach(files.wide);
-    assert.deepEqual(wide, { name: "wide.txt", text: "Grüße aus Köln", truncated: false },
+    assert.deepEqual(wide, { name: "wide.txt", text: "Grüße aus Köln", truncated: false, ...plainText },
       "A UTF-16 text file was not read.");
     assert.notEqual(await attachOutcome(files.scan), "read", "A PDF was read as text.");
     assert.notEqual(await attachOutcome(files.binary), "read", "A binary file was read as text.");

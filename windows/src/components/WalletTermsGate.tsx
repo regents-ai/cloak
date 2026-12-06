@@ -3,6 +3,7 @@ import { ShieldCheck } from "lucide-react";
 import type { AppStateSnapshot } from "../types/cloak";
 import { cloakIpc } from "../lib/ipc";
 import { Modal } from "./Controls";
+import { fundsErrorText } from "./FundsModals";
 
 interface WalletTermsBodyProps {
   readOnly?: boolean;
@@ -35,20 +36,20 @@ function WalletTermsBody({
         }}
       >
         <p className="font-semibold" style={{ color: "var(--text-primary)" }}>
-          Self-custodial wallets &amp; cloud funds
+          Self-custody
         </p>
         <ul className="list-disc space-y-1.5 pl-4">
           <li>
             Your wallet keys are created and encrypted strictly on this PC. Regents cannot access, recover, or reverse any on-chain transfer.
           </li>
           <li>
-            Keep small beta balances ($5–$20) and export an encrypted <code className="font-mono-cloak">.cloakvault</code> backup before funding.
+            Keep balances small ($5 to $20) and export an encrypted wallet backup before adding funds.
           </li>
           <li>
-            Public blockchain networks (Ethereum, Base, Tempo, and Arc) record transaction metadata publicly on-chain; zkAPI uses unlinkable proofs over Tor.
+            Ethereum, Base, Tempo and Arc record every transfer publicly. zkAPI pays with unlinkable proofs over Tor.
           </li>
           <li>
-            Reading balances or funding sends RPC requests only to the networks allowed by your security profile and Spend Policy.
+            Reading balances or adding funds contacts only the networks your Allowed connections setting permits.
           </li>
         </ul>
       </div>
@@ -56,8 +57,8 @@ function WalletTermsBody({
       {readOnly ? (
         <p className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
           {acceptedAt
-            ? `Accepted locally on ${new Date(acceptedAt).toLocaleString()}. Signed locally on this PC only — never sent anywhere.`
-            : "Signed locally on this PC only — never sent anywhere."}
+            ? `Signed on this PC on ${new Date(acceptedAt).toLocaleString()}. Never sent anywhere.`
+            : "Signed on this PC only. Never sent anywhere."}
         </p>
       ) : (
         <div className="space-y-2.5">
@@ -80,16 +81,14 @@ function WalletTermsBody({
             <span>I accept the Wallet Privacy Policy and understand public chain visibility.</span>
           </label>
           <p className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-            Signed locally on this PC only — never sent anywhere.
+            Signed on this PC only. Never sent anywhere.
           </p>
         </div>
       )}
 
-      {error && (
-        <p role="alert" className="text-[12px]" style={{ color: "var(--status-red)" }}>
-          {error}
-        </p>
-      )}
+      <p role="alert" className="min-h-[18px] text-[12px]" style={{ color: "var(--status-red)" }}>
+        {error}
+      </p>
 
       <div className="flex justify-end gap-2 pt-1">
         {readOnly ? (
@@ -137,7 +136,7 @@ export function WalletTermsGateCard({
       onAccepted(next);
       onAnnounce("Wallet terms saved locally");
     } catch (err) {
-      setError(String(err));
+      setError(fundsErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -148,7 +147,7 @@ export function WalletTermsGateCard({
       <div className="flex items-center gap-2">
         <ShieldCheck aria-hidden="true" className="h-4 w-4" style={{ color: "var(--status-green)" }} />
         <h2 id="wallet-terms-heading" className="text-[15px] font-semibold tracking-tight">
-          Before using cloud wallets
+          Wallet Terms
         </h2>
       </div>
       <WalletTermsBody busy={busy} error={error} onAccept={() => void handleAccept()} />
@@ -170,7 +169,7 @@ export function WalletTermsModal({
     <Modal
       open={open}
       title="Terms & Privacy"
-      subtitle="Self-custodial wallet terms stored locally on this PC."
+      subtitle="Self-custody wallet terms, kept on this PC."
       onClose={onClose}
       maxWidth="max-w-lg"
     >

@@ -295,6 +295,10 @@ pub struct CloakConfig {
     pub default_route: DoorRoute,
     pub default_model: String,
     pub smart_auto_failover: bool,
+    /// The Smart Private Cloud preset last picked in Chat, whose order connected apps
+    /// fail over in (the Mac's `smartPrivatePreset`).
+    #[serde(default)]
+    pub smart_private_preset: SmartPrivatePreset,
     pub private_words: String,
     pub spend_policy: SpendPolicy,
     #[serde(default)]
@@ -359,9 +363,6 @@ pub struct CloakConfig {
     /// RFC 3339 timestamp when local wallet terms were signed (plan row 69).
     #[serde(default)]
     pub wallet_terms_accepted_at: Option<String>,
-    /// Opt-in auto-withdraw reminder/guard 3 days before zkAPI expiry (plan row 72).
-    #[serde(default)]
-    pub zkapi_auto_withdraw: bool,
     /// The scale picked for each offline dataset, by its id (the Mac's
     /// `OfflineDataManager.selectedLevel`, plan row 62).
     #[serde(default)]
@@ -388,6 +389,18 @@ impl ProofFreshness {
             Self::OneHour => 3600,
         }
     }
+}
+
+/// A Smart Private Cloud preset, which picks a cloud provider by its own order (the Mac's
+/// `SmartPrivatePreset`, `CloakChat/SmartPrivateRouter.swift:7`). Coding when none was
+/// picked, as the Mac's door reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SmartPrivatePreset {
+    Fast,
+    #[default]
+    Coding,
+    Reasoning,
 }
 
 fn default_quick_bar_shortcut() -> Option<String> {
@@ -436,6 +449,7 @@ impl Default for CloakConfig {
             default_route: DoorRoute::Local,
             default_model: "cloak-local".to_string(),
             smart_auto_failover: false,
+            smart_private_preset: SmartPrivatePreset::Coding,
             private_words: String::new(),
             spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None,
@@ -458,7 +472,6 @@ impl Default for CloakConfig {
             local_share_machine_info: false,
             wallet_terms_version: 0,
             wallet_terms_accepted_at: None,
-            zkapi_auto_withdraw: false,
             offline_data_levels: BTreeMap::new(),
         }
     }

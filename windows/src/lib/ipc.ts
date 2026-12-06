@@ -18,7 +18,6 @@ import type {
   ChatTurnResponse,
   ChatTurnReview,
   CircleGatewayDepositReceipt,
-  CircleGatewayEstimate,
   CircleGatewayStatus,
   CircleGatewayTransferReceipt,
   ClipboardScrubResultDto,
@@ -39,6 +38,7 @@ import type {
   FirewallRulePatch,
   FirewallSettingsSnapshot,
   FreeMemory,
+  GatewayBridgeQuote,
   GgufCatalogSnapshotDto,
   GgufModelStatusDto,
   LocalMemorySnapshotDto,
@@ -65,6 +65,8 @@ import type {
   ScrubPreviewResult,
   SecurityProfile,
   SentRequest,
+  SmartPrivatePreset,
+  SmartPrivateSuggestionDto,
   SpendPolicyPatch,
   TripwireDecision,
   TripwirePromptEvent,
@@ -78,9 +80,16 @@ import type {
   VerifyReceiptBundleResultDto,
   VeniceConnectionCheckDto,
   VeniceCreditBalanceDto,
-  VeniceTopUpReceipt,
+  VeniceTopUpOutcome,
+  VoiceNoteDto,
+  VoiceNoteInputDto,
   WireOutcome,
+  ZkApiApproveOutcome,
+  ZkApiQuote,
+  ZkApiRoute,
+  ZkApiWallet,
   ZkApiWalletStatusDto,
+  ZkApiWithdrawalFee,
 } from "../types/cloak";
 import { DOOR_ROUTE_META, routeAllowedInProfile } from "../types/cloak";
 import type { ChatLink, ChatMessage, SavedChat, SavedChats } from "./chatHistory";
@@ -648,6 +657,33 @@ class BrowserMockBackend {
   // Saved chats live in this page's memory only.
   private chatSaving = false;
   private savedChats = new Map<string, SavedChat>();
+  private voiceNotes: VoiceNoteDto[] = [
+    {
+      id: "5b0f3c1e-6a3d-4c52-9a51-1f7d0c2e8a41",
+      title: "Voice Note · Dec 4, 09:30",
+      created: new Date(2026, 11, 4, 9, 30).toISOString(),
+      durationSeconds: 94,
+      source: "liveMic",
+      transcript:
+        "Notes for launch week. We agreed to put the pricing page live on Tuesday. Send the press list to Dana by Friday. Book the room for the retro.",
+      localSummary: null,
+      actionItems: [],
+      modelUsed: null,
+    },
+    {
+      id: "c2a7e9d4-1b8f-4e0a-8d33-6f5b2a9c7e10",
+      title: "Northwind call",
+      created: new Date(2026, 11, 3, 16, 5).toISOString(),
+      durationSeconds: 1846,
+      source: "importedAudio",
+      transcript:
+        "Northwind wants to start with two offices in January. They asked for a revised quote with the yearly discount. We will follow up next Thursday.",
+      localSummary:
+        "Northwind plans to start with two offices in January and asked for a revised quote that includes the yearly discount.",
+      actionItems: ["Send the revised quote", "Follow up next Thursday"],
+      modelUsed: "Inkling 2 Mini (2.6 bpw GGUF)",
+    },
+  ];
 
   constructor() {
     const now = Date.now();
@@ -700,7 +736,6 @@ class BrowserMockBackend {
       localShareMachineInfo: false,
       walletTermsAccepted: false,
       walletTermsAcceptedAt: null,
-      zkapiAutoWithdraw: false,
       spendPolicy: {
         enabled: true,
         dailyLimitMicroUsd: 5_000_000,
@@ -1463,6 +1498,39 @@ class BrowserMockBackend {
     if (trimmed === "") throw new Error("Pick a model for a cloud provider.");
     this.state.chatModels = { ...this.state.chatModels, [route]: trimmed };
     return this.recompute();
+  }
+
+  /**
+   * As the back end does, with every provider healthy: NEAR and Venice with their keys, the
+   * funded Tempo wallet once Wallet Terms are accepted, and zkAPI with a deposit ready or settling.
+   */
+  smartPrivateSuggestions(): SmartPrivateSuggestionDto[] {
+    const profile = this.state.securityProfile;
+    const ready: Record<CloudRoute, boolean> = {
+      near: this.credentialsStatus.hasNearKey,
+      venice: this.credentialsStatus.hasVeniceKey,
+      tempo:
+        this.state.walletTermsAccepted &&
+        this.credentialsStatus.senderSidecarAvailable &&
+        this.vaultWallets.some((w) => w.kind === "tempo"),
+      zkapi:
+        this.state.walletTermsAccepted &&
+        this.phase3Status.vmState === "running" &&
+        ["ready", "settling"].includes(this.zkapiWallet().state.kind),
+    };
+    const order: Record<SmartPrivatePreset, CloudRoute[]> = {
+      fast: ["near", "venice", "tempo", "zkapi"],
+      coding: ["near", "tempo", "venice", "zkapi"],
+      reasoning: ["zkapi", "near", "tempo", "venice"],
+    };
+    return (["coding", "reasoning", "fast"] as const).map((preset) => {
+      const first = order[preset].find((route) => ready[route] && routeAllowedInProfile(route, profile));
+      return {
+        preset,
+        route: first ?? (profile === "anonCloud" ? "zkapi" : preset === "reasoning" ? "near" : "venice"),
+        ready: first !== undefined,
+      };
+    });
   }
 
   detectCodingTools(): DetectedCodingTool[] {
@@ -3057,7 +3125,11 @@ class BrowserMockBackend {
   }
 
   revealWalletPrivateKey(walletId: string): RevealedPrivateKeyDto {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    // Stands in for the Windows Hello prompt.
+    if (!window.confirm("Windows Hello\n\nConfirm it's you to show this wallet's private key.")) {
+      throw new Error("Windows Hello was cancelled, so the key stays hidden.");
+    }
     const wallet = this.vaultWallets.find((w) => w.id === walletId);
     if (!wallet) throw new Error("Wallet not found.");
     return {
@@ -3067,29 +3139,74 @@ class BrowserMockBackend {
     };
   }
 
-  setZkapiAutoWithdraw(enabled: boolean): AppStateSnapshot {
-    this.state.zkapiAutoWithdraw = enabled;
-    return this.recompute();
+  /** The stand-in zkAPI deposit: none, or held. */
+  private zkapiHeld = false;
+
+  private zkapiWallet(): ZkApiWalletStatusDto {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    if (this.phase3Status.vmState !== "running") throw new Error("Start Tor and the Sealed VM first.");
+    const held = this.zkapiHeld;
+    const expiryTs = Math.floor(Date.now() / 1000) + 18 * 86_400;
+    const address = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    const wallet: ZkApiWallet = {
+      view: {
+        wallet: { hasNote: held, pendingRequest: false, note: held ? { noteId: 42, expiryTs } : null },
+        chain: {
+          block: 21_000_000,
+          time: Math.floor(Date.now() / 1000),
+          paused: false,
+          balanceWei: "15000000000000000",
+          note: held ? { status: "active", expiryTs } : null,
+        },
+      },
+      funding: {
+        address,
+        chainId: 1,
+        ethBalance: "15000000000000000",
+        amount: null,
+        phase: held ? "active" : "ready",
+        depositStage: null,
+        transactionHash: null,
+      },
+      withdrawal: {
+        ethBalance: "15000000000000000",
+        privateBalance: held ? 3_100_000 : 0,
+        destination: null,
+        noteId: held ? 42 : null,
+        phase: held ? "ready" : "no_note",
+        transactionHash: null,
+      },
+      returning: { ethBalance: "15000000000000000", phase: "ready", destination: null, transactionHash: null },
+    };
+    return { wallet, state: held ? { kind: "ready" } : { kind: "none" }, stop: null };
   }
 
   getZkapiWalletStatus(): ZkApiWalletStatusDto {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    const running = this.phase3Status.vmState === "running";
+    return this.zkapiWallet();
+  }
+
+  zkapiQuote(kind: ZkApiRoute, principalWei: string, inputMicroUsd: number | null, destination: string | null): ZkApiQuote {
+    this.zkapiWallet();
     return {
-      vmRunning: running,
-      hasNote: running,
-      noteId: running ? 42 : null,
-      noteStatus: running ? "active" : null,
-      expiryTs: running ? Math.floor(Date.now() / 1000) + 18 * 86400 : null,
-      expiryBand: running ? "far" : "none",
-      daysUntilExpiry: running ? 18 : null,
-      chainPaused: false,
-      pendingRequest: false,
-      fundingBalanceWei: running ? "15000000000000000" : null,
-      autoWithdraw: this.state.zkapiAutoWithdraw,
-      activeReminders: running ? ["10d", "5d", "2d", "24h"] : [],
-      rawView: null,
+      inputMicroUsd,
+      id: `q-${kind}-${Date.now()}`,
+      kind,
+      amount: Number(BigInt(principalWei) / 1_000_000_000n),
+      destination,
+      noteId: kind === "withdrawal" ? 42 : null,
+      principalWei,
+      requiredFeeWei: "420000000000000",
+      requiredTotalWei: (BigInt(principalWei) + 420_000_000_000_000n).toString(),
+      shortfallWei: "0",
+      expiresAt: Date.now() + 30_000,
     };
+  }
+
+  approveZkapiQuote(route: ZkApiRoute): ZkApiApproveOutcome {
+    this.zkapiWallet();
+    if (route === "funding") this.zkapiHeld = true;
+    if (route === "withdrawal") this.zkapiHeld = false;
+    return { outcome: "sent", transaction: "0x9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" };
   }
 
   getVeniceCreditBalance(): VeniceCreditBalanceDto {
@@ -3100,48 +3217,125 @@ class BrowserMockBackend {
       apiKeyCanSpend: this.credentialsStatus.hasVeniceKey ? true : null,
       walletCreditUsd: this.veniceCreditUsd,
       walletCanConsume: true,
+      walletCreditStop: null,
       walletBaseUsdcMicro: 12_500_000,
+      topUpLeastMicroUsd: 5_000_000,
       viaTor: this.state.firewallSnapshot.tokenTor,
     };
   }
 
-  topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    this.veniceCreditUsd = Number((this.veniceCreditUsd + amountMicroUsd / 1_000_000).toFixed(2));
-    return { amountMicroUsd, newBalanceUsd: this.veniceCreditUsd };
+  topUpVeniceCredit(amountMicroUsd: number): VeniceTopUpOutcome {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    const credited = amountMicroUsd / 1_000_000;
+    this.veniceCreditUsd = Number((this.veniceCreditUsd + credited).toFixed(2));
+    return { outcome: "added", credited, balance: this.veniceCreditUsd };
   }
 
   withdrawBoundlessChannel(): BoundlessWithdrawReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockboundlesswithdraw0001", amountMicroUsd: 3_400_000 };
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return { step: "requested", transaction: `0x${"b".repeat(64)}` };
   }
 
   sendArcUsdc(to: string, amountMicroUsd: number): ArcTransferReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockarctransfer0001", to, amountMicroUsd };
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return {
+      txHash: `0x${"a".repeat(64)}`,
+      blockNumber: 1_234_567,
+      from: `0x${"1".repeat(40)}`,
+      to: to.trim(),
+      amount: String(amountMicroUsd),
+    };
   }
 
-  circleGatewayDeposit(sourceDomain: number, amountMicroUsd: number): CircleGatewayDepositReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { txHash: "0xmockgwdeposit0001", sourceDomain, amountMicroUsd };
+  circleGatewayDeposit(amountMicroUsd: number): CircleGatewayDepositReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return { depositTxHash: `0x${"c".repeat(64)}`, sourceDomain: 26, amount: String(amountMicroUsd) };
   }
 
-  circleGatewayEstimate(amountMicroUsd: number): CircleGatewayEstimate {
-    return { feeMicroUsd: 50_000, totalMicroUsd: amountMicroUsd + 50_000, raw: {} };
+  circleGatewayEstimate(): GatewayBridgeQuote {
+    return {
+      baseFeeUSDC: "0.01",
+      forwardingFeeUSDC: "0.02",
+      totalFeeUSDC: "0.03",
+      totalFeeMicros: 30_000,
+      maxBlockHeight: "99999999",
+      maxFeeMicros: 250_000,
+    };
   }
 
-  circleGatewayTransfer(): CircleGatewayTransferReceipt {
-    if (!this.state.walletTermsAccepted) throw new Error("Accept Wallet Terms first.");
-    return { transferId: "gw-preview-001", mintTxHash: "0xmockgwmint0001", status: "complete", raw: {} };
+  circleGatewayTransfer(amountMicroUsd: number): CircleGatewayTransferReceipt {
+    if (!this.state.walletTermsAccepted) throw new Error("Accept the wallet terms in Private Cloud first.");
+    return {
+      transferId: "4f6a2c1e-preview",
+      attestation: null,
+      operatorSignature: null,
+      totalFeeUSDC: "0.03",
+      mintTxHash: null,
+      sourceDomain: 26,
+      destinationDomain: 6,
+      amount: String(amountMicroUsd),
+    };
   }
 
   circleGatewayStatus(transferId: string): CircleGatewayStatus {
-    return { transferId, status: "complete", raw: {} };
+    return { transferId: transferId.trim(), status: "complete", mintTxHash: `0x${"d".repeat(64)}`, hasAttestation: true };
   }
 
   async transcribeVoiceWav(): Promise<string> {
     await new Promise((r) => setTimeout(r, 350));
     return "Dictated on this PC.";
+  }
+
+  listVoiceNotes(): VoiceNoteDto[] {
+    return structuredClone(this.voiceNotes);
+  }
+
+  saveVoiceTranscript(input: VoiceNoteInputDto): VoiceNoteDto {
+    const title = input.title.trim();
+    if (!title || [...title].length > 256) {
+      throw new Error("Give the voice note a title under 256 characters.");
+    }
+    if (!Number.isFinite(input.durationSeconds) || input.durationSeconds < 0) {
+      throw new Error("The recording length is unreadable.");
+    }
+    if (!input.transcript.trim() || new TextEncoder().encode(input.transcript).length > 128_000) {
+      throw new Error("The transcript is empty or over 128 KB.");
+    }
+    const note: VoiceNoteDto = {
+      ...input,
+      title,
+      created: new Date().toISOString(),
+      localSummary: null,
+      actionItems: [],
+      modelUsed: null,
+    };
+    this.voiceNotes.unshift(note);
+    return structuredClone(note);
+  }
+
+  /** Answers from the model Chat's Local AI would use, as the Windows app does. */
+  async summarizeVoiceNote(id: string): Promise<VoiceNoteDto> {
+    const model = this.managedLlama.running
+      ? this.managedLlama.modelName
+      : this.credentialsStatus.activeLocalServerUrl !== null
+        ? this.state.defaultModel
+        : null;
+    if (!model) {
+      throw new Error("Download or start a local model in Local Models to summarize offline.");
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    const note = this.voiceNotes.find((n) => n.id === id);
+    if (!note) throw new Error("This voice note is unavailable.");
+    // A stand-in answer: the opening sentences as the summary, the rest as action items.
+    const sentences = note.transcript.split(/(?<=[.!?])\s+/).filter(Boolean);
+    note.localSummary = sentences.slice(0, 2).join(" ");
+    note.actionItems = sentences.slice(2, 5);
+    note.modelUsed = model;
+    return structuredClone(note);
+  }
+
+  deleteVoiceNote(id: string): void {
+    this.voiceNotes = this.voiceNotes.filter((n) => n.id !== id);
   }
 }
 
@@ -3278,6 +3472,16 @@ export const cloakIpc = {
     isTauriRuntime()
       ? invoke("set_chat_model", { route, model })
       : Promise.resolve(mock.setChatModel(route, model)),
+
+  /** Each Smart Private Cloud preset's cloud provider for Chat, in the order Coding, Reasoning, Quick. */
+  smartPrivateSuggestions: (): Promise<SmartPrivateSuggestionDto[]> =>
+    isTauriRuntime()
+      ? invoke("smart_private_suggestions")
+      : Promise.resolve(mock.smartPrivateSuggestions()),
+
+  /** Saves the preset picked in Chat; connected apps fail over in its order, which the stand-in does not run. */
+  setSmartPrivatePreset: (preset: SmartPrivatePreset): Promise<void> =>
+    isTauriRuntime() ? invoke("set_smart_private_preset", { preset }) : Promise.resolve(),
 
   detectCodingTools: (): Promise<DetectedCodingTool[]> =>
     isTauriRuntime()
@@ -3792,9 +3996,9 @@ export const cloakIpc = {
       if (!routeAllowedInProfile("zkapi", state.securityProfile)) return { state: "off" };
       if (!runtime.zkapiReady) return { state: "notRunning" };
       try {
-        const wallet = mock.getZkapiWalletStatus();
-        return wallet.hasNote && wallet.expiryTs !== null
-          ? { state: "deposit", expiresAt: new Date(wallet.expiryTs * 1000).toISOString() }
+        const note = mock.getZkapiWalletStatus().wallet.view.wallet.note;
+        return note
+          ? { state: "deposit", expiresAt: new Date(note.expiryTs * 1000).toISOString() }
           : { state: "noDeposit" };
       } catch (err) {
         return { state: "unreadable", reason: err instanceof Error ? err.message : String(err) };
@@ -3869,8 +4073,22 @@ export const cloakIpc = {
   transcribeVoiceWav: (wavBytes: Uint8Array): Promise<string> =>
     isTauriRuntime() ? invoke("transcribe_voice_wav", wavBytes) : mock.transcribeVoiceWav(),
 
-  deleteVoiceNote: (id: string): Promise<boolean> =>
-    isTauriRuntime() ? invoke("delete_voice_note", { id }) : Promise.resolve(true),
+  listVoiceNotes: (): Promise<VoiceNoteDto[]> =>
+    isTauriRuntime() ? invoke("list_voice_notes") : Promise.resolve(mock.listVoiceNotes()),
+
+  saveVoiceTranscript: (input: VoiceNoteInputDto): Promise<VoiceNoteDto> =>
+    isTauriRuntime()
+      ? invoke("save_voice_transcript", { ...input })
+      : Promise.resolve(mock.saveVoiceTranscript(input)),
+
+  /** Summary and action items from Chat's Local AI only. */
+  summarizeVoiceNote: (id: string): Promise<VoiceNoteDto> =>
+    isTauriRuntime() ? invoke("summarize_voice_note", { id }) : mock.summarizeVoiceNote(id),
+
+  deleteVoiceNote: (id: string): Promise<void> =>
+    isTauriRuntime()
+      ? invoke("delete_voice_note", { id })
+      : Promise.resolve(mock.deleteVoiceNote(id)),
 
   upsertProjectProfile: (input: ProjectProfileInputDto): Promise<AppStateSnapshot> =>
     isTauriRuntime()
@@ -3978,75 +4196,65 @@ export const cloakIpc = {
       ? invoke("reveal_wallet_private_key", { walletId })
       : Promise.resolve(mock.revealWalletPrivateKey(walletId)),
 
-  setZkapiAutoWithdraw: (enabled: boolean): Promise<AppStateSnapshot> =>
+  getZkapiWalletStatus: (retry = false): Promise<ZkApiWalletStatusDto> =>
     isTauriRuntime()
-      ? invoke("set_zkapi_auto_withdraw", { enabled })
-      : Promise.resolve(mock.setZkapiAutoWithdraw(enabled)),
+      ? invoke("get_zkapi_wallet_status", { retry })
+      : Promise.resolve().then(() => mock.getZkapiWalletStatus()),
 
-  getZkapiWalletStatus: (): Promise<ZkApiWalletStatusDto> =>
-    isTauriRuntime()
-      ? invoke("get_zkapi_wallet_status")
-      : Promise.resolve(mock.getZkapiWalletStatus()),
-
-  quoteZkapiDeposit: (microUsd: number): Promise<Record<string, unknown>> =>
+  quoteZkapiDeposit: (microUsd: number): Promise<ZkApiQuote> =>
     isTauriRuntime()
       ? invoke("quote_zkapi_deposit", { microUsd })
-      : Promise.resolve({
-          quote_id: "q-dep-preview",
-          micro_usd: microUsd,
-          amount_eth: ((microUsd / 1_000_000) / 3000).toFixed(5),
-          fee_eth: "0.00020",
-          expires_in_sec: 30,
-        }),
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("funding", ((BigInt(microUsd) * 10n ** 18n) / 3_000_000_000n).toString(), microUsd, null)
+        ),
 
-  approveZkapiDeposit: (quoteId: string): Promise<Record<string, unknown>> =>
-    isTauriRuntime()
-      ? invoke("approve_zkapi_deposit", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
-
-  estimateZkapiWithdrawalFee: (): Promise<Record<string, unknown>> =>
+  estimateZkapiWithdrawalFee: (): Promise<ZkApiWithdrawalFee> =>
     isTauriRuntime()
       ? invoke("estimate_zkapi_withdrawal_fee")
-      : Promise.resolve({ fee_wei: "500000000000000", fee_eth: "0.00050" }),
+      : Promise.resolve({
+          balanceWei: "15000000000000000",
+          gasLimit: 180_000,
+          expectedFeeWei: "300000000000000",
+          requiredFeeWei: "420000000000000",
+          feeReserveWei: "500000000000000",
+          shortfallWei: "0",
+        }),
 
-  quoteZkapiWithdrawal: (destination: string, noteId: number): Promise<Record<string, unknown>> =>
+  quoteZkapiWithdrawal: (): Promise<ZkApiQuote> =>
     isTauriRuntime()
-      ? invoke("quote_zkapi_withdrawal", { destination, noteId })
-      : Promise.resolve({ quote_id: "q-wd-preview", destination, note_id: noteId, fee_eth: "0.00050" }),
+      ? invoke("quote_zkapi_withdrawal")
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("withdrawal", "3100000000000000", null, "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")
+        ),
 
-  approveZkapiWithdrawal: (quoteId: string): Promise<Record<string, unknown>> =>
-    isTauriRuntime()
-      ? invoke("approve_zkapi_withdrawal", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
-
-  quoteZkapiSendEth: (destination: string, amountWei: string): Promise<Record<string, unknown>> =>
+  quoteZkapiSendEth: (destination: string, amountWei: string): Promise<ZkApiQuote> =>
     isTauriRuntime()
       ? invoke("quote_zkapi_send_eth", { destination, amountWei })
-      : Promise.resolve({ quote_id: "q-eth-preview", destination, amount_wei: amountWei, fee_eth: "0.00015" }),
+      : Promise.resolve().then(() =>
+          mock.zkapiQuote("return", amountWei || "14580000000000000", null, destination)
+        ),
 
-  approveZkapiSendEth: (quoteId: string): Promise<Record<string, unknown>> =>
+  approveZkapiQuote: (route: ZkApiRoute, quoteId: string): Promise<ZkApiApproveOutcome> =>
     isTauriRuntime()
-      ? invoke("approve_zkapi_send_eth", { quoteId })
-      : Promise.resolve({ ok: true, quote_id: quoteId, status: "submitted" }),
+      ? invoke("approve_zkapi_quote", { route, quoteId })
+      : Promise.resolve().then(() => mock.approveZkapiQuote(route)),
 
   getVeniceCreditBalance: (): Promise<VeniceCreditBalanceDto> =>
     isTauriRuntime()
       ? invoke("get_venice_credit_balance")
       : Promise.resolve(mock.getVeniceCreditBalance()),
 
-  topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpReceipt> =>
+  topUpVeniceCredit: (amountMicroUsd: number): Promise<VeniceTopUpOutcome> =>
     isTauriRuntime()
       ? invoke("top_up_venice_credit", { amountMicroUsd })
       : Promise.resolve(mock.topUpVeniceCredit(amountMicroUsd)),
 
-  closeBoundlessChannel: (deposit: Record<string, unknown>, model: string): Promise<void> =>
-    isTauriRuntime()
-      ? invoke("close_boundless_channel", { deposit, model })
-      : Promise.resolve(),
+  closeBoundlessChannel: (model: string): Promise<void> =>
+    isTauriRuntime() ? invoke("close_boundless_channel", { model }) : Promise.resolve(),
 
-  withdrawBoundlessChannel: (deposit: Record<string, unknown>): Promise<BoundlessWithdrawReceipt> =>
+  withdrawBoundlessChannel: (): Promise<BoundlessWithdrawReceipt> =>
     isTauriRuntime()
-      ? invoke("withdraw_boundless_channel", { deposit })
+      ? invoke("withdraw_boundless_channel")
       : Promise.resolve(mock.withdrawBoundlessChannel()),
 
   sendArcUsdc: (to: string, amountMicroUsd: number): Promise<ArcTransferReceipt> =>
@@ -4054,38 +4262,24 @@ export const cloakIpc = {
       ? invoke("send_arc_usdc", { to, amountMicroUsd })
       : Promise.resolve(mock.sendArcUsdc(to, amountMicroUsd)),
 
-  circleGatewayDeposit: (
-    sourceDomain: number,
-    amountMicroUsd: number
-  ): Promise<CircleGatewayDepositReceipt> =>
+  circleGatewayDeposit: (amountMicroUsd: number): Promise<CircleGatewayDepositReceipt> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_deposit", { sourceDomain, amountMicroUsd })
-      : Promise.resolve(mock.circleGatewayDeposit(sourceDomain, amountMicroUsd)),
+      ? invoke("circle_gateway_deposit", { amountMicroUsd })
+      : Promise.resolve(mock.circleGatewayDeposit(amountMicroUsd)),
 
-  circleGatewayEstimate: (params: {
-    sourceDomain: number;
-    destinationDomain: number;
-    recipient: string;
-    amountMicroUsd: number;
-    maxFeeMicroUsd: number;
-    enableForwarder: boolean;
-  }): Promise<CircleGatewayEstimate> =>
+  circleGatewayEstimate: (recipient: string, amountMicroUsd: number): Promise<GatewayBridgeQuote> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_estimate", params)
-      : Promise.resolve(mock.circleGatewayEstimate(params.amountMicroUsd)),
+      ? invoke("circle_gateway_estimate", { recipient, amountMicroUsd })
+      : Promise.resolve(mock.circleGatewayEstimate()),
 
-  circleGatewayTransfer: (params: {
-    sourceDomain: number;
-    destinationDomain: number;
-    recipient: string;
-    amountMicroUsd: number;
-    maxFeeMicroUsd: number;
-    enableForwarder: boolean;
-    executeMint: boolean;
-  }): Promise<CircleGatewayTransferReceipt> =>
+  circleGatewayTransfer: (
+    recipient: string,
+    amountMicroUsd: number,
+    maxFeeMicroUsd: number
+  ): Promise<CircleGatewayTransferReceipt> =>
     isTauriRuntime()
-      ? invoke("circle_gateway_transfer", params)
-      : Promise.resolve(mock.circleGatewayTransfer()),
+      ? invoke("circle_gateway_transfer", { recipient, amountMicroUsd, maxFeeMicroUsd })
+      : Promise.resolve(mock.circleGatewayTransfer(amountMicroUsd)),
 
   circleGatewayStatus: (transferId: string): Promise<CircleGatewayStatus> =>
     isTauriRuntime()

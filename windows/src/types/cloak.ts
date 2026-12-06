@@ -152,8 +152,6 @@ export interface AppStateSnapshot {
   /** Local Wallet Terms of Service acceptance (`WalletTermsGate.swift`, row 69). */
   walletTermsAccepted: boolean;
   walletTermsAcceptedAt: string | null;
-  /** zkAPI auto-withdraw preference (`zkAPI`, row 74). */
-  zkapiAutoWithdraw: boolean;
   spendSnapshot: SpendSnapshot;
   spendPolicy: SpendPolicyDto;
   platform: "windows" | "macos" | "linux";
@@ -454,6 +452,17 @@ export interface ProviderCredentialsStatusDto {
   activeLocalServerUrl: string | null;
 }
 
+/** A Smart Private Cloud preset, which picks a cloud provider by its own order (the Mac's `SmartPrivatePreset`). */
+export type SmartPrivatePreset = "fast" | "coding" | "reasoning";
+
+/** One preset's cloud provider for Chat (the Mac's `SmartPrivateDecision`). */
+export interface SmartPrivateSuggestionDto {
+  preset: SmartPrivatePreset;
+  route: Exclude<DoorRoute, "local">;
+  /** The provider can answer now; otherwise it is the one to add funds or a key for. */
+  ready: boolean;
+}
+
 export interface NearAttestationResultDto {
   ok: boolean;
   model: string;
@@ -507,12 +516,12 @@ export interface VaultImportResultDto {
 
 export const VAULT_WALLET_KIND_META: Record<
   VaultWalletKind,
-  { label: string; rail: string }
+  { label: string; asset: string }
 > = {
-  tempo: { label: "Tempo", rail: "Boundless Tempo USDC.e" },
-  venice: { label: "Venice", rail: "Base USDC (x402 gasless)" },
-  arc: { label: "Arc", rail: "Arc Mainnet USDC bridge" },
-  zkapi: { label: "zkAPI", rail: "Ethereum Mainnet ETH (ZK)" },
+  tempo: { label: "Tempo", asset: "USDC.e on Tempo" },
+  venice: { label: "Venice", asset: "USDC on Base" },
+  arc: { label: "Arc", asset: "USDC on Arc Mainnet" },
+  zkapi: { label: "zkAPI", asset: "ETH on Ethereum Mainnet" },
 };
 
 // ---------------------------------------------------------------------------
@@ -748,6 +757,31 @@ export interface TripwirePromptEvent {
 // Parity DTOs (NEAR Traces, Clipboard Guard, Local Memory, Diagnostics, Funds)
 // ---------------------------------------------------------------------------
 
+/** Where a voice note came from (the Mac's `VoiceNote.Source`). */
+export type VoiceNoteSource = "liveMic" | "importedAudio";
+
+/** One saved voice note (`workspace_voice::VoiceNote`, the Mac's `VoiceNote`). */
+export interface VoiceNoteDto {
+  id: string;
+  title: string;
+  /** RFC 3339. */
+  created: string;
+  durationSeconds: number;
+  source: VoiceNoteSource;
+  transcript: string;
+  localSummary: string | null;
+  actionItems: string[];
+  modelUsed: string | null;
+}
+
+export interface VoiceNoteInputDto {
+  id: string;
+  title: string;
+  durationSeconds: number;
+  source: VoiceNoteSource;
+  transcript: string;
+}
+
 export interface NearTraceTurnInput {
   sent: string;
   answer: string;
@@ -857,23 +891,97 @@ export interface RevealedPrivateKeyDto {
   privateKeyHex: string;
 }
 
-export type ZkApiExpiryBand = "none" | "far" | "near" | "due";
+/** The deposit as the payer's wallet and the chain at the latest block show it (`DepositView`). */
+export interface ZkApiDepositView {
+  wallet: {
+    hasNote: boolean;
+    pendingRequest: boolean;
+    note: { noteId: number; expiryTs: number } | null;
+  };
+  chain: {
+    block: number;
+    time: number;
+    paused: boolean;
+    balanceWei: string;
+    note: { status: string; expiryTs: number } | null;
+  } | null;
+}
+
+/** One full read of the zkAPI wallet. Wei amounts are decimal strings; gwei amounts are numbers. */
+export interface ZkApiWallet {
+  view: ZkApiDepositView;
+  funding: {
+    address: string;
+    chainId: number;
+    ethBalance: string;
+    amount: number | null;
+    phase: string;
+    depositStage: string | null;
+    transactionHash: string | null;
+  };
+  withdrawal: {
+    ethBalance: string;
+    privateBalance: number;
+    destination: string | null;
+    noteId: number | null;
+    phase: string;
+    transactionHash: string | null;
+  };
+  returning: {
+    ethBalance: string;
+    phase: string;
+    destination: string | null;
+    transactionHash: string | null;
+  };
+}
+
+/** Where the deposit is (`Payer.State`). */
+export type ZkApiState =
+  | { kind: "none" }
+  | { kind: "depositing"; stage: string }
+  | { kind: "ready" }
+  | { kind: "settling" }
+  | { kind: "withdrawing"; phase: string }
+  | { kind: "taken" }
+  | { kind: "failed"; phase: string };
 
 export interface ZkApiWalletStatusDto {
-  vmRunning: boolean;
-  hasNote: boolean;
-  noteId: number | null;
-  noteStatus: string | null;
-  expiryTs: number | null;
-  expiryBand: ZkApiExpiryBand;
-  daysUntilExpiry: number | null;
-  chainPaused: boolean;
-  pendingRequest: boolean;
-  fundingBalanceWei: string | null;
-  autoWithdraw: boolean;
-  activeReminders: string[];
-  rawView: Record<string, unknown> | null;
+  wallet: ZkApiWallet;
+  state: ZkApiState;
+  /** Why the follow calls after the read stopped. */
+  stop: string | null;
 }
+
+/** The gas a withdrawal needs, read without reserving anything (`WithdrawalFeeEstimate`). */
+export interface ZkApiWithdrawalFee {
+  balanceWei: string;
+  gasLimit: number;
+  expectedFeeWei: string;
+  requiredFeeWei: string;
+  feeReserveWei: string;
+  shortfallWei: string;
+}
+
+/** What the payer would sign if approved before `expiresAt`, in ms (`PayQuote`). `amount` is in gwei. */
+export interface ZkApiQuote {
+  inputMicroUsd: number | null;
+  id: string;
+  kind: string;
+  amount: number;
+  destination: string | null;
+  noteId: number | null;
+  principalWei: string;
+  requiredFeeWei: string;
+  requiredTotalWei: string;
+  shortfallWei: string;
+  expiresAt: number;
+}
+
+export type ZkApiRoute = "funding" | "withdrawal" | "return";
+
+export type ZkApiApproveOutcome =
+  | { outcome: "sent"; transaction: string | null }
+  | { outcome: "stopped"; message: string; stale: boolean };
 
 export interface VeniceCreditBalanceDto {
   apiKeyUsd: number | null;
@@ -881,49 +989,65 @@ export interface VeniceCreditBalanceDto {
   apiKeyCanSpend: boolean | null;
   walletCreditUsd: number | null;
   walletCanConsume: boolean | null;
+  /** One or two words for why the wallet's credit did not read. */
+  walletCreditStop: string | null;
   walletBaseUsdcMicro: number | null;
+  /** The least Venice takes for a top-up, in USDC millionths, when its terms read. */
+  topUpLeastMicroUsd: number | null;
   viaTor: boolean;
 }
 
-export interface VeniceTopUpReceipt {
-  amountMicroUsd: number;
-  newBalanceUsd: number | null;
-}
+/** How one press of Top Up ended. `uncertain` when the payment may still settle on Base. */
+export type VeniceTopUpOutcome =
+  | { outcome: "added"; credited: number; balance: number }
+  | { outcome: "stopped"; message: string; uncertain: boolean };
 
+/** One press of Boundless's Withdraw: `requested` asks the network to close the deposit, `withdrawn` takes it back. */
 export interface BoundlessWithdrawReceipt {
-  txHash: string | null;
-  amountMicroUsd: number | null;
+  step: "requested" | "withdrawn";
+  transaction: string;
 }
 
 export interface ArcTransferReceipt {
   txHash: string;
+  blockNumber: number | null;
+  from: string;
   to: string;
-  amountMicroUsd: number;
+  amount: string;
 }
 
 export interface CircleGatewayDepositReceipt {
-  txHash: string;
+  depositTxHash: string;
   sourceDomain: number;
-  amountMicroUsd: number;
+  amount: string;
 }
 
-export interface CircleGatewayEstimate {
-  feeMicroUsd: number | null;
-  totalMicroUsd: number | null;
-  raw: Record<string, unknown>;
+/** Circle Gateway's quote for a bridge from Arc to Base, with the fee cap the bridge will sign. */
+export interface GatewayBridgeQuote {
+  baseFeeUSDC: string;
+  forwardingFeeUSDC: string | null;
+  totalFeeUSDC: string;
+  totalFeeMicros: number;
+  maxBlockHeight: string;
+  maxFeeMicros: number;
 }
 
 export interface CircleGatewayTransferReceipt {
   transferId: string | null;
+  attestation: string | null;
+  operatorSignature: string | null;
+  totalFeeUSDC: string | null;
   mintTxHash: string | null;
-  status: string;
-  raw: Record<string, unknown>;
+  sourceDomain: number;
+  destinationDomain: number;
+  amount: string;
 }
 
 export interface CircleGatewayStatus {
   transferId: string;
   status: string;
-  raw: Record<string, unknown>;
+  mintTxHash: string | null;
+  hasAttestation: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1068,13 +1192,123 @@ export function formatMicroUsd(microUsd: number): string {
   return `$${dollars.toFixed(2)}`;
 }
 
+/** Whole dollars and up to six decimals as USDC millionths, in whole-number math. */
+function microsFromDigits(whole: string, fraction: string): number | null {
+  if (!/^\d+$/.test(whole) || !/^\d{0,6}$/.test(fraction)) return null;
+  const micros = BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+  return micros <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(micros) : null;
+}
+
 export function parseUsdToMicro(raw: string): number | null {
-  const cleaned = raw.trim().replace(/^\$/, "");
-  if (!cleaned) return null;
-  if (!/^\d+(\.\d{1,6})?$/.test(cleaned)) return null;
-  const val = Number(cleaned);
-  if (!Number.isFinite(val) || val < 0) return null;
-  return Math.round(val * 1_000_000);
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw.trim().replace(/^\$/, ""));
+  return match ? microsFromDigits(match[1], match[2] ?? "") : null;
+}
+
+/** An Arc or Circle Gateway amount as the Mac reads one (`ArcUSDC.parseUSD`): "$1,250.5" and ".5" read; zero reads too. */
+export function parseArcUsd(raw: string): number | null {
+  let text = raw.trim();
+  if (text.startsWith("$")) text = text.slice(1);
+  text = text.replaceAll(",", "");
+  const parts = text.split(".");
+  if (!text || parts.length > 2) return null;
+  return microsFromDigits(parts[0] || "0", parts[1] ?? "");
+}
+
+/** A Venice top-up as the Mac reads one (`Amount(dollars:)`): whole dollars first, above zero. */
+export function parseTopUpUsd(raw: string): number | null {
+  let text = raw.trim();
+  if (text.startsWith("$")) text = text.slice(1);
+  const parts = text.split(".");
+  if (parts.length > 2) return null;
+  const micros = microsFromDigits(parts[0], parts[1] ?? "");
+  return micros !== null && micros > 0 ? micros : null;
+}
+
+/** USDC millionths as the Mac writes Arc amounts (`ArcUSDC.formattedUSD`): every digit, at least two decimals. */
+export function exactUsd(micros: number): string {
+  const fraction = String(micros % 1_000_000).padStart(6, "0").replace(/0{1,4}$/, "");
+  return `$${Math.floor(micros / 1_000_000)}.${fraction}`;
+}
+
+/** Dollars to the cent, as the Mac writes Venice amounts (`.currency(code: "USD")`). */
+export function dollarsToCents(dollars: number): string {
+  return dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+
+const WEI_PER_ETH = 10n ** 18n;
+
+/** Wei as ETH to six decimals, rounded half to even, or up for an amount still needed (`Ether.text`). */
+export function ethText(wei: string, up = false): string | null {
+  if (!/^\d+$/.test(wei)) return null;
+  const unit = 10n ** 12n;
+  const value = BigInt(wei);
+  let micro = value / unit;
+  const rest = value % unit;
+  if (up ? rest > 0n : rest * 2n > unit || (rest * 2n === unit && micro % 2n === 1n)) micro += 1n;
+  const whole = (micro / 1_000_000n).toLocaleString("en-US");
+  const fraction = (micro % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return `${whole}${fraction ? `.${fraction}` : ""} ETH`;
+}
+
+export function ethTextGwei(gwei: number): string {
+  return ethText((BigInt(gwei) * 1_000_000_000n).toString()) as string;
+}
+
+/** Wei in full as ETH, as an amount box takes it (`Ether.exact`). */
+export function ethExact(wei: string): string | null {
+  if (!/^\d+$/.test(wei)) return null;
+  const value = BigInt(wei);
+  const fraction = (value % WEI_PER_ETH).toString().padStart(18, "0").replace(/0+$/, "");
+  return `${value / WEI_PER_ETH}${fraction ? `.${fraction}` : ""}`;
+}
+
+/** ETH as typed, "0.01" or ".5", as wei; null unless above zero with at most 18 decimals (`Ether.wei`). */
+export function weiFromEth(typed: string): string | null {
+  const match = /^(\d*)(?:\.(\d{0,18}))?$/.exec(typed.trim());
+  if (!match) return null;
+  const digits = `${match[1]}${(match[2] ?? "").padEnd(18, "0")}`.replace(/^0+/, "");
+  return digits || null;
+}
+
+/** A zkAPI deposit as the Mac reads one (`Amount.dollars`), in millionths of a dollar: above zero, at most $1,000,000. */
+export function parseDepositDollars(text: string): { micros: number | null; over50: boolean } {
+  const match = /^(\d+)(?:\.(\d{0,6}))?$/.exec(text.trim().replaceAll("$", ""));
+  const micros = match ? microsFromDigits(match[1], match[2] ?? "") : null;
+  return {
+    micros: micros !== null && micros > 0 && micros <= 1_000_000_000_000 ? micros : null,
+    over50: match !== null && (micros === null || micros > 50_000_000),
+  };
+}
+
+/** How near the deposit's expiry is, by the wall clock (`Payer.band`): due once past, near within ten days. */
+export function zkapiBand(expiryTs: number, nowMs: number): "far" | "near" | "due" {
+  const left = expiryTs * 1000 - nowMs;
+  if (left <= 0) return "due";
+  return left <= 10 * 24 * 3600 * 1000 ? "near" : "far";
+}
+
+/** Why a zkAPI quote's button is certain to fail now, from the chain at the latest block read (`Payer.confirmBlock`). */
+export function zkapiConfirmBlock(status: ZkApiWalletStatusDto, route: ZkApiRoute, quote: ZkApiQuote): string | null {
+  const chain = status.wallet.view.chain;
+  if (!chain || !/^\d+$/.test(chain.balanceWei)) return null;
+  const balance = BigInt(chain.balanceWei);
+  if (route !== "return" && chain.paused) return "Paused by operator";
+  if (route === "withdrawal") {
+    return /^\d+$/.test(quote.requiredFeeWei) && balance < BigInt(quote.requiredFeeWei)
+      ? "Not enough ETH for the fee"
+      : null;
+  }
+  if (!/^\d+$/.test(quote.requiredTotalWei)) return null;
+  const total = BigInt(quote.requiredTotalWei);
+  return balance < total ? `Not enough ETH: ${ethText((total - balance).toString(), true)} more needed` : null;
+}
+
+/** What `wei` comes to in dollars at a deposit quote's own rate (`PayQuote.dollars`). */
+export function zkapiQuoteDollars(quote: ZkApiQuote, wei: string): number | null {
+  if (quote.inputMicroUsd === null || !/^\d+$/.test(quote.principalWei) || !/^\d+$/.test(wei)) return null;
+  const principal = BigInt(quote.principalWei);
+  if (principal === 0n) return null;
+  return Number((BigInt(quote.inputMicroUsd) * BigInt(wei) * 1_000n) / principal) / 1e9;
 }
 
 export function formatMicroUsdInput(microUsd: number): string {

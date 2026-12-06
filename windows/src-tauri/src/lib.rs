@@ -75,11 +75,11 @@ use crate::contract::{
     DetectedCodingTool, DiscoveredLocalServerDto, DoorConnectionCheck, DoorRoute, FirewallLevel,
     FirewallPreset, FirewallRewriteMode, FirewallRulePatch, FreeMemory, GgufCatalogSnapshotDto,
     GgufModelStatusDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
-    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto,
-    ProjectProfileDto, ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto,
-    RagCitationDto, RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto,
-    ScrubPreviewResult, SecurityProfile, SentRequestDto, SpendPolicyDto, SpendPolicyPatch,
-    SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
+    NearAttestationResultDto, NearSignatureDto, Phase3RuntimeStatusDto, ProjectProfileDto,
+    ProjectProfileInputDto, ProofFreshness, ProviderCredentialsStatusDto, RagCitationDto,
+    RagFolderDto, RagHitDto, RagIndexSize, ResponseEffort, ReviewMessageDto, ScrubPreviewResult,
+    SecurityProfile, SentRequestDto, SmartPrivatePreset, SmartPrivateSuggestionDto, SpendPolicyDto,
+    SpendPolicyPatch, SpendSnapshot, TripwireDecision, TripwirePromptEvent, UnfilteredAdapterDto,
     VaultExportResultDto, VaultImportResultDto, VaultInspectResultDto, VaultWalletDto,
     VaultWalletKind, VeniceConnectionCheckDto, WireOutcome, normalize_bridge_status,
     parse_network_id, takes_response_effort,
@@ -390,9 +390,20 @@ impl CloakRuntime {
         self.data_dir.join("wallet").join("tempo-deposit.json")
     }
 
+    /// The Boundless deposit as the sender last reported it; its `null` means
+    /// there is none.
     fn load_tempo_deposit(&self) -> Option<Value> {
         let bytes = fs::read(self.tempo_deposit_path()).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        serde_json::from_slice(&bytes).ok().filter(|deposit: &Value| !deposit.is_null())
+    }
+
+    /// Forgets the Boundless deposit once the network shows it closed, only
+    /// if it is still `previous`, so a deposit a chat has just opened stays
+    /// (`DepositStore.forgetIfUnchanged`).
+    fn forget_tempo_deposit_if_unchanged(&self, previous: &Value) {
+        if self.load_tempo_deposit().as_ref() == Some(previous) {
+            let _ = storage::write_owner_only_atomically(&self.tempo_deposit_path(), b"null");
+        }
     }
 
     fn active_tor_socks(&self) -> Option<SocketAddr> {
@@ -611,7 +622,6 @@ impl CloakRuntime {
             local_share_machine_info: cfg.local_share_machine_info,
             wallet_terms_accepted: cfg.wallet_terms_accepted(),
             wallet_terms_accepted_at: cfg.wallet_terms_accepted_at.clone(),
-            zkapi_auto_withdraw: cfg.zkapi_auto_withdraw,
             spend_snapshot: SpendSnapshot::from(&core_spend),
             spend_policy: SpendPolicyDto::from(&cfg.spend_policy),
             platform: platform.to_string(),
@@ -675,6 +685,90 @@ impl CloakRuntime {
             tor_socks_addr: tor_addr.map(|a| a.to_string()),
             active_local_server_url: active_local,
         })
+    }
+
+    /// The cloud providers that can answer now, as the Mac's
+    /// `privateCloudAvailability` (`Chat.swift:920`): NEAR and Venice with
+    /// their keys saved, Boundless once a read of its wallet shows a deposit
+    /// to pay from or enough for a new one, zkAPI once a read of its payer
+    /// shows a deposit ready or settling. The wallets are read only where
+    /// Wallet Balances reads them.
+    async fn ready_cloud_providers(&self) -> Result<Vec<cloak_core::DoorRoute>, AppError> {
+        let cfg = self.door_state.config();
+        let (has_near_key, has_venice_key, tempo_address) = {
+            let guard = self.credentials.lock().map_err(|_| AppError::StateLock)?;
+            (
+                guard.has_near_key(),
+                guard.has_venice_key(),
+                guard
+                    .wallet_address_for_kind(WalletKind::Tempo)
+                    .map(str::to_string),
+            )
+        };
+        let mut ready = Vec::new();
+        if has_near_key {
+            ready.push(cloak_core::DoorRoute::Near);
+        }
+        if has_venice_key {
+            ready.push(cloak_core::DoorRoute::Venice);
+        }
+        if let Some(address) = tempo_address
+            && cfg.security_profile().allows_token_inference()
+            && cfg.wallet_terms_accepted()
+            && let Ok(sender) = self.ensure_sender_client().await
+            && let Ok(wallet) = sender
+                .read_tempo_balance(&address, self.load_tempo_deposit())
+                .await
+            && (wallet.deposit_remaining_micro_usd > 0
+                || wallet.balance_micro_usd >= wallet.least_deposit_micro_usd)
+        {
+            ready.push(cloak_core::DoorRoute::Tempo);
+        }
+        if cfg.security_profile().allows_zkapi()
+            && cfg.wallet_terms_accepted()
+            && let Some(zkapi) = self.current_zkapi_client()
+            && let Ok(wallet) = zkapi.read_wallet().await
+            && matches!(
+                wallet.state(),
+                cloak_door::ZkApiState::Ready | cloak_door::ZkApiState::Settling
+            )
+        {
+            ready.push(cloak_core::DoorRoute::Zkapi);
+        }
+        Ok(ready)
+    }
+
+    /// Each preset's cloud provider for Chat, in the Mac's order Coding,
+    /// Reasoning, Quick (`SmartPrivateRouter.resolve`, `ChatView.swift:3648`):
+    /// the first of its plan, or when none can answer, zkAPI under zkAPI only,
+    /// else NEAR for Reasoning and Venice for the others.
+    async fn smart_private_suggestions(&self) -> Result<Vec<SmartPrivateSuggestionDto>, AppError> {
+        let ready = self.ready_cloud_providers().await?;
+        let profile = self.door_state.config().security_profile();
+        Ok([
+            SmartPrivatePreset::Coding,
+            SmartPrivatePreset::Reasoning,
+            SmartPrivatePreset::Fast,
+        ]
+        .into_iter()
+        .map(|preset| {
+            let first = self
+                .door_state
+                .smart_private_plan(preset, |route| ready.contains(&route))
+                .first()
+                .copied();
+            let suggested = match (profile, preset) {
+                (cloak_core::SecurityProfile::AnonCloud, _) => cloak_core::DoorRoute::Zkapi,
+                (_, SmartPrivatePreset::Reasoning) => cloak_core::DoorRoute::Near,
+                _ => cloak_core::DoorRoute::Venice,
+            };
+            SmartPrivateSuggestionDto {
+                preset,
+                route: first.unwrap_or(suggested).into(),
+                ready: first.is_some(),
+            }
+        })
+        .collect())
     }
 
     pub fn list_rag_folders_internal(&self) -> Result<Vec<RagFolderDto>, AppError> {
@@ -1129,9 +1223,14 @@ impl CloakRuntime {
         {
             if let Some(ref tempo_addr) = addresses.tempo {
                 let deposit = self.load_tempo_deposit();
-                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit).await {
+                if let Ok(snap) = sender.read_tempo_balance(tempo_addr, deposit.clone()).await {
                     inputs.boundless_wallet_micro_usd = snap.balance_micro_usd;
                     inputs.boundless_deposit_micro_usd = snap.deposit_remaining_micro_usd;
+                    if snap.deposit_gone
+                        && let Some(previous) = &deposit
+                    {
+                        self.forget_tempo_deposit_if_unchanged(previous);
+                    }
                 }
             }
             if let Some(ref base_addr) = addresses.base
@@ -1146,26 +1245,17 @@ impl CloakRuntime {
             }
         }
 
-        // Sealed zkAPI Ethereum balance over AF_HYPERV when the MicroVM is running.
+        // The zkAPI deposit and its funding address, read from the payer while
+        // the Sealed VM runs (`Payer.refresh`).
         if profile.allows_zkapi()
             && let Some(zkapi) = self.current_zkapi_client()
-            && let Ok(view) = zkapi.view_deposit(true).await
+            && let Ok(wallet) = zkapi.read_wallet().await
+            && let Ok(funding_wei) = wallet.funding.eth_balance.parse::<u128>()
         {
-            inputs.zkapi_private_gwei = extract_json_u64(
-                &view,
-                &["privateGwei", "private_gwei", "privateBalanceGwei"],
-            );
-            inputs.zkapi_funding_wei = extract_json_u128(
-                &view,
-                &["fundingWei", "funding_wei", "walletWei", "balanceWei"],
-            );
-            if let Some(eth_addr) = view
-                .get("address")
-                .or_else(|| view.get("fundingAddress"))
-                .and_then(Value::as_str)
-                .filter(|a| is_valid_evm_address(a))
-            {
-                addresses.ethereum = Some(eth_addr.to_string());
+            inputs.zkapi_private_gwei = wallet.withdrawal.private_balance;
+            inputs.zkapi_funding_wei = funding_wei;
+            if is_valid_evm_address(&wallet.funding.address) {
+                addresses.ethereum = Some(wallet.funding.address);
             }
         }
 
@@ -1768,44 +1858,6 @@ fn wipe_secret_string(secret: &mut String) {
         }
     }
     secret.clear();
-}
-
-fn extract_json_u64(val: &Value, keys: &[&str]) -> u64 {
-    for k in keys {
-        match val.get(*k) {
-            Some(Value::Number(n)) => {
-                if let Some(v) = n.as_u64() {
-                    return v;
-                }
-            }
-            Some(Value::String(s)) => {
-                if let Ok(v) = s.trim().parse::<u64>() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    0
-}
-
-fn extract_json_u128(val: &Value, keys: &[&str]) -> u128 {
-    for k in keys {
-        match val.get(*k) {
-            Some(Value::Number(n)) => {
-                if let Some(v) = n.as_u64() {
-                    return u128::from(v);
-                }
-            }
-            Some(Value::String(s)) => {
-                if let Ok(v) = s.trim().parse::<u128>() {
-                    return v;
-                }
-            }
-            _ => {}
-        }
-    }
-    0
 }
 
 /// Deterministic privacy-safe key fingerprint derived exclusively from the stored SHA-256 hash.
@@ -2482,6 +2534,28 @@ async fn mark_welcomed(
     let snapshot = runtime.snapshot();
     sync_tray_and_emit(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Each Smart Private Cloud preset's cloud provider for Chat, in the Mac's
+/// order Coding, Reasoning, Quick.
+#[tauri::command]
+async fn smart_private_suggestions(
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<Vec<SmartPrivateSuggestionDto>, AppError> {
+    runtime.smart_private_suggestions().await
+}
+
+/// Saves the Smart Private Cloud preset picked in Chat, whose order connected
+/// apps fail over in (the Mac's `applySmartPrivate`).
+#[tauri::command]
+async fn set_smart_private_preset(
+    preset: SmartPrivatePreset,
+    runtime: State<'_, Arc<CloakRuntime>>,
+) -> Result<(), AppError> {
+    let updated_cfg = runtime
+        .door_state
+        .update_config(|cfg| cfg.smart_private_preset = preset);
+    runtime.save_config_and_sync(&updated_cfg)
 }
 
 /// Saves the model picked in Chat for one cloud provider, so new chats start on it.
@@ -6115,7 +6189,7 @@ pub fn run() {
             set_local_server,
             workspace_voice::list_voice_notes,
             workspace_voice::save_voice_transcript,
-            workspace_voice::review_voice_suggestion,
+            workspace_voice::summarize_voice_note,
             workspace_voice::transcribe_voice_wav,
             workspace_voice::delete_voice_note,
             upsert_project_profile,
@@ -6149,15 +6223,12 @@ pub fn run() {
             diagnostics::read_license_notices,
             funds::accept_wallet_terms,
             funds::reveal_wallet_private_key,
-            funds::set_zkapi_auto_withdraw,
             funds::get_zkapi_wallet_status,
             funds::quote_zkapi_deposit,
-            funds::approve_zkapi_deposit,
             funds::estimate_zkapi_withdrawal_fee,
             funds::quote_zkapi_withdrawal,
-            funds::approve_zkapi_withdrawal,
             funds::quote_zkapi_send_eth,
-            funds::approve_zkapi_send_eth,
+            funds::approve_zkapi_quote,
             funds::get_venice_credit_balance,
             funds::top_up_venice_credit,
             funds::close_boundless_channel,
@@ -6234,6 +6305,8 @@ pub fn run() {
             trust_proofs::export_trust_receipt_bundle,
             trust_proofs::verify_trust_receipt_file,
             trust_proofs::send_expiry_test_alert,
+            smart_private_suggestions,
+            set_smart_private_preset,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Regents Cloak")
@@ -6863,6 +6936,29 @@ mod tests {
         let mut over_tor = cfg.clone();
         over_tor.firewall_snapshot.near_tor = !cfg.firewall_snapshot.near_tor;
         assert!(!matches_review(&reviewed, &prepare(&reviewed, &over_tor).await));
+
+        // A thread carried from Venice to Boundless is shielded like any turn:
+        // its earlier messages are masked again for Boundless, and a review
+        // made for Venice never sends it to Boundless.
+        let mut on_venice = ChatTurnRequest {
+            route: DoorRoute::Venice,
+            ..request.clone()
+        };
+        on_venice.history[1].content = "Deployed. I told dev@acme.example.".to_string();
+        let venice_review = prepare(&on_venice, &cfg).await;
+        let carried = ChatTurnRequest {
+            route: DoorRoute::Tempo,
+            reviewed: Some(venice_review.fingerprint.clone()),
+            ..on_venice
+        };
+        let to_boundless = prepare(&carried, &cfg).await;
+        let earlier = protected_earlier(&to_boundless.body).expect("earlier messages");
+        assert_eq!(earlier.len(), 2);
+        assert!(earlier.iter().all(|message| {
+            !message.content.contains(LEAKED_SECRET)
+                && !message.content.contains("dev@acme.example")
+        }));
+        assert!(!matches_review(&carried, &to_boundless));
     }
 
     #[tokio::test]

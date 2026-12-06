@@ -147,6 +147,24 @@ function penaltyScore(grid: Int8Array, size: number): number {
       if (dark(r, c + 1) === v && dark(r + 1, c) === v && dark(r + 1, c + 1) === v) score += 3;
     }
   }
+  // Rule 3: 1:1:3:1:1 finder-like runs with four light modules on either side;
+  // modules past the edge are the light quiet zone.
+  const finderLike = [true, false, true, true, true, false, true];
+  const lightRun = (line: (k: number) => boolean, from: number, to: number) => {
+    for (let k = Math.max(from, 0); k < Math.min(to, size); k++) if (line(k)) return false;
+    return true;
+  };
+  for (let i = 0; i < size; i++) {
+    const row = (k: number) => dark(i, k);
+    const col = (k: number) => dark(k, i);
+    for (const line of [row, col]) {
+      for (let k = 0; k + 6 < size; k++) {
+        if (finderLike.every((d, n) => line(k + n) === d) && (lightRun(line, k - 4, k) || lightRun(line, k + 7, k + 11))) {
+          score += 40;
+        }
+      }
+    }
+  }
   // Rule 4: dark ratio balance
   let totalDark = 0;
   for (let i = 0; i < grid.length; i++) if (grid[i] > 0) totalDark++;

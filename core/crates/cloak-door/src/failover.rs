@@ -1,23 +1,41 @@
-//! Smart Private Cloud failover for connected apps, as the Mac's
-//! `SmartPrivateRouter.plan` (`CloakChat/SmartPrivateRouter.swift:304`) and
+//! Smart Private Cloud's order of cloud providers, as the Mac's
+//! `SmartPrivateRouter.plan` (`CloakChat/SmartPrivateRouter.swift:285`) and
 //! the door's `autoFailoverRoutes` and `onRailOutcome`
-//! (`RegentsCloak/RegentsCloakApp.swift:779`, `:801`): after an app's own
-//! routes, the other cloud providers the security profile allows, in the
-//! Coding order, those resting after a recent failure last.
+//! (`RegentsCloak/RegentsCloakApp.swift:779`, `:801`): the cloud providers
+//! the security profile allows, in the preset's order, those resting after a
+//! recent failure last. Chat suggests the first that can answer; connected
+//! apps fail over to them after their own routes.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use cloak_core::{DoorRoute, SecurityProfile};
+use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
 
-/// The Mac door's order when no preset is picked, Coding: NEAR, Boundless,
-/// Venice, zkAPI (`preferredOrder`).
-const CODING_ORDER: [DoorRoute; 4] = [
-    DoorRoute::Near,
-    DoorRoute::Tempo,
-    DoorRoute::Venice,
-    DoorRoute::Zkapi,
-];
+/// Each preset's order (`preferredOrder`): Quick NEAR, Venice, Boundless,
+/// zkAPI; Coding NEAR, Boundless, Venice, zkAPI; Reasoning zkAPI, NEAR,
+/// Boundless, Venice.
+const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
+    match preset {
+        SmartPrivatePreset::Fast => [
+            DoorRoute::Near,
+            DoorRoute::Venice,
+            DoorRoute::Tempo,
+            DoorRoute::Zkapi,
+        ],
+        SmartPrivatePreset::Coding => [
+            DoorRoute::Near,
+            DoorRoute::Tempo,
+            DoorRoute::Venice,
+            DoorRoute::Zkapi,
+        ],
+        SmartPrivatePreset::Reasoning => [
+            DoorRoute::Zkapi,
+            DoorRoute::Near,
+            DoorRoute::Tempo,
+            DoorRoute::Venice,
+        ],
+    }
+}
 
 /// How long a provider rests after a failure to send, as the Mac rests it
 /// for the code its door gives the same failure (`onRailOutcome`,
@@ -93,31 +111,41 @@ impl ProviderHealth {
         }
     }
 
+    /// The cloud providers `preset` sends to, in its order: those `profile`
+    /// allows and `ready` takes, healthy ones before resting ones.
+    pub fn plan(
+        &self,
+        preset: SmartPrivatePreset,
+        profile: SecurityProfile,
+        ready: impl Fn(DoorRoute) -> bool,
+        now: Instant,
+    ) -> Vec<DoorRoute> {
+        let (healthy, resting): (Vec<_>, Vec<_>) = preferred_order(preset)
+            .into_iter()
+            .filter(|&route| profile.allows_route(route) && ready(route))
+            .partition(|route| {
+                self.resting_until
+                    .get(route)
+                    .is_none_or(|&until| until <= now)
+            });
+        healthy.into_iter().chain(resting).collect()
+    }
+
     /// The cloud providers to try after `primary`: none unless `primary` is a
-    /// cloud provider, then those `profile` allows, ready ones before resting
-    /// ones, each in the Coding order.
+    /// cloud provider, then `preset`'s plan, every provider taken as ready.
     pub fn failover(
         &self,
         primary: DoorRoute,
+        preset: SmartPrivatePreset,
         profile: SecurityProfile,
         now: Instant,
     ) -> Vec<DoorRoute> {
         if !primary.is_cloud() {
             return Vec::new();
         }
-        let (ready, resting): (Vec<_>, Vec<_>) = CODING_ORDER
-            .into_iter()
-            .filter(|&route| profile.allows_route(route))
-            .partition(|route| {
-                self.resting_until
-                    .get(route)
-                    .is_none_or(|&until| until <= now)
-            });
-        ready
-            .into_iter()
-            .chain(resting)
-            .filter(|&route| route != primary)
-            .collect()
+        let mut routes = self.plan(preset, profile, |_| true, now);
+        routes.retain(|&route| route != primary);
+        routes
     }
 }
 
@@ -130,43 +158,48 @@ mod tests {
         let mut health = ProviderHealth::default();
         let now = Instant::now();
         let private = SecurityProfile::PrivateCloud;
+        let coding = SmartPrivatePreset::Coding;
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, now),
+            health.failover(DoorRoute::Venice, coding, private, now),
             [DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Zkapi]
         );
         assert_eq!(
-            health.failover(DoorRoute::Venice, SecurityProfile::AnonCloud, now),
+            health.failover(DoorRoute::Venice, coding, SecurityProfile::AnonCloud, now),
             [DoorRoute::Zkapi]
         );
-        assert!(health.failover(DoorRoute::Local, private, now).is_empty());
         assert!(
             health
-                .failover(DoorRoute::Venice, SecurityProfile::LocalOnly, now)
+                .failover(DoorRoute::Local, coding, private, now)
+                .is_empty()
+        );
+        assert!(
+            health
+                .failover(DoorRoute::Venice, coding, SecurityProfile::LocalOnly, now)
                 .is_empty()
         );
 
         health.record(DoorRoute::Near, Some("near_unauthorized"), now);
         health.record(DoorRoute::Tempo, Some("insufficient_funds"), now);
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, now),
+            health.failover(DoorRoute::Venice, coding, private, now),
             [DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo]
         );
         let outage_over = now + Duration::from_secs(120);
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, outage_over),
+            health.failover(DoorRoute::Venice, coding, private, outage_over),
             [DoorRoute::Near, DoorRoute::Zkapi, DoorRoute::Tempo]
         );
         let funds_over = now + Duration::from_secs(300);
         health.record(DoorRoute::Tempo, Some("model_unavailable"), funds_over);
         health.record(DoorRoute::Zkapi, Some("zkapi_unreachable"), funds_over);
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, funds_over),
+            health.failover(DoorRoute::Venice, coding, private, funds_over),
             [DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Zkapi]
         );
         health.record(DoorRoute::Near, Some("near_timed_out"), now);
         health.record(DoorRoute::Near, None, now);
         assert_eq!(
-            health.failover(DoorRoute::Venice, private, now)[0],
+            health.failover(DoorRoute::Venice, coding, private, now)[0],
             DoorRoute::Near
         );
     }
