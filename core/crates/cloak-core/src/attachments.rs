@@ -16,8 +16,63 @@ const MAX_DECOMPRESSED_XML_BYTES: u64 = 32 * 1024 * 1024;
 /// picture, so Cloak refuses one before the chat window has to draw it.
 const MAX_VISION_IMAGE_PIXELS: u64 = 100_000_000;
 
-/// Extracted text and page count from a PDF document using `lopdf`.
-pub fn extract_pdf_text(bytes: &[u8], max_chars: usize) -> Result<(String, usize), String> {
+/// The most pages of one PDF read as pictures (`LocalContext.swift:527`).
+const MAX_PDF_PAGES_READ: usize = 12;
+/// A page with less text of its own than this is read as a picture too (`LocalContext.swift:536`).
+const SPARSE_PAGE_CHARS: usize = 80;
+/// Pages stop being joined once the text passes the character cap by this much (`LocalContext.swift:553`).
+const PDF_OVERRUN_CHARS: usize = 400;
+
+/// A PDF's pages, read with `lopdf`: each page's own text, trimmed, in order, as far as the
+/// page where that text alone passes the cap, and how many pages the PDF has.
+pub struct PdfPages {
+    pub texts: Vec<String>,
+    pub total: usize,
+}
+
+impl PdfPages {
+    /// The pages, counted from 0, the Mac reads as pictures (`LocalContext.swift:536`): those
+    /// with under 80 characters of their own text, the first 12 of them.
+    pub fn to_read(&self) -> Vec<usize> {
+        self.texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| text.chars().count() < SPARSE_PAGE_CHARS)
+            .map(|(index, _)| index)
+            .take(MAX_PDF_PAGES_READ)
+            .collect()
+    }
+
+    /// The pages joined as the Mac joins them (`LocalContext.swift:529`–`:557`), each under
+    /// `--- Page n of total ---`. `read` pairs pages `to_read` named with the text read from
+    /// their pictures; a page keeps that text when it is longer than its own. Joining stops
+    /// once the text passes `max_chars` by 400 characters.
+    pub fn join(&self, read: &[(usize, String)], max_chars: usize) -> String {
+        let stop_after = max_chars.saturating_add(PDF_OVERRUN_CHARS);
+        let mut parts = Vec::new();
+        let mut total_chars = 0usize;
+        for (index, own) in self.texts.iter().enumerate() {
+            let body = match read.iter().find(|(page, _)| *page == index) {
+                Some((_, seen)) if seen.chars().count() > own.chars().count() => seen,
+                _ => own,
+            };
+            if !body.is_empty() {
+                let block = format!("--- Page {} of {} ---\n{body}", index + 1, self.total);
+                total_chars += block.chars().count();
+                parts.push(block);
+                if total_chars >= stop_after {
+                    break;
+                }
+            }
+        }
+        parts.join("\n\n")
+    }
+}
+
+/// Each page's own text from a PDF, read as far as the page where that text alone passes
+/// `max_chars` by 400 characters: text read from pictures only adds to it, so the Mac never
+/// joins a later page (`LocalContext.swift:553`).
+pub fn read_pdf_pages(bytes: &[u8], max_chars: usize) -> Result<PdfPages, String> {
     let doc = lopdf::Document::load_mem(bytes).map_err(|err| {
         let lower = err.to_string().to_ascii_lowercase();
         if lower.contains("encrypt") || lower.contains("password") {
@@ -32,31 +87,26 @@ pub fn extract_pdf_text(bytes: &[u8], max_chars: usize) -> Result<(String, usize
         return Err("password-protected PDF".to_string());
     }
     let pages = doc.get_pages();
-    let total_pages = pages.len();
-    if total_pages == 0 {
-        return Err("no text".to_string());
-    }
-    let mut parts = Vec::new();
+    let total = pages.len();
+    let stop_after = max_chars.saturating_add(PDF_OVERRUN_CHARS);
+    let mut texts = Vec::new();
     let mut total_chars = 0usize;
-    let stop_after = max_chars.saturating_add(400);
     for (page_num, _) in pages {
-        if let Ok(raw) = doc.extract_text(&[page_num]) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let block = format!("--- Page {page_num} of {total_pages} ---\n{trimmed}");
-                total_chars += block.chars().count();
-                parts.push(block);
-                if total_chars >= stop_after {
-                    break;
-                }
-            }
+        let text = doc
+            .extract_text(&[page_num])
+            .map(|raw| raw.trim().to_string())
+            .unwrap_or_default();
+        if !text.is_empty() {
+            total_chars += format!("--- Page {page_num} of {total} ---\n{text}")
+                .chars()
+                .count();
+        }
+        texts.push(text);
+        if total_chars >= stop_after {
+            break;
         }
     }
-    let joined = parts.join("\n\n");
-    if joined.trim().is_empty() {
-        return Err("no text".to_string());
-    }
-    Ok((joined, total_pages))
+    Ok(PdfPages { texts, total })
 }
 
 /// Extracts plain text from an RTF document, skipping header/destination groups.
@@ -667,7 +717,7 @@ mod tests {
 
     #[test]
     fn bare_pdf_header_is_rejected() {
-        assert!(extract_pdf_text(b"%PDF-1.7\n", 12_000).is_err());
+        assert!(read_pdf_pages(b"%PDF-1.7\n", 12_000).is_err());
     }
 
     #[test]

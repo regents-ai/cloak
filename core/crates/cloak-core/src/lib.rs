@@ -55,8 +55,8 @@ pub use agents::{
     WireOutcome, WiringMode,
 };
 pub use attachments::{
-    extract_docx_text, extract_odt_text, extract_pdf_text, extract_rtf_text,
-    inspect_image_attachment,
+    PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,
+    read_pdf_pages,
 };
 pub use bridge::{
     ArcBridgeJournal, ArcBridgeSnapshot, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind,

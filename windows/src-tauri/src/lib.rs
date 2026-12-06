@@ -22,6 +22,7 @@ mod workspace_media;
 mod read_aloud;
 mod attachments;
 pub mod contract;
+mod picture_text;
 mod trust_proofs;
 mod websites;
 #[cfg(windows)]
@@ -4320,13 +4321,13 @@ fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), App
     Ok(())
 }
 
-/// A message with its attached text/PDF/document files before it, as the Mac hands them to a
-/// local model (`LocalContext.attachmentsBlock` and `inject`). Images are passed separately as
-/// OpenAI `image_url` parts.
+/// A message with the text of its attached files before it, the text read from a photo
+/// included, as the Mac hands them to a local model (`LocalContext.attachmentsBlock` and
+/// `inject`, `LocalContext.swift:1550`). Images are passed separately as OpenAI `image_url` parts.
 fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
     let text_files: Vec<&ChatAttachment> = attachments
         .iter()
-        .filter(|file| file.kind != ChatAttachmentKind::Image && !file.text.is_empty())
+        .filter(|file| !file.text.is_empty())
         .collect();
     if text_files.is_empty() {
         return content.to_string();
