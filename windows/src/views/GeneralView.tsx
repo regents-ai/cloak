@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useState } from "react";
 import WindowsUpdates from "../components/WindowsUpdates";
+import CoverLog from "../components/CoverLog";
 import StartedCommands from "../components/StartedCommands";
 import { Feedback } from "../components/Feedback";
 import {
@@ -674,6 +675,8 @@ export function GeneralView({
       </section>
 
       <Feedback onAnnounce={onAnnounce} />
+
+      <CoverLog onAnnounce={onAnnounce} />
 
       <StartedCommands onAnnounce={onAnnounce} />
 

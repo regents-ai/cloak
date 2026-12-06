@@ -4,6 +4,7 @@ pub mod anthropic;
 mod asked;
 pub mod chat_stream;
 pub mod cloud;
+pub mod cover;
 pub mod error;
 mod failover;
 mod hold;
@@ -21,6 +22,10 @@ pub use cloud::{
     NearSidecarClient, NearSignatureBlock, NearSigner, VeniceClient, VeniceKeyCreditBalance,
     VeniceModelsResult, locate_near_sidecar, locate_sender_sidecar, parse_near_ask_answer,
     parse_near_check_answer, parse_near_models_answer, probe_local_tor_socks,
+};
+pub use cover::{
+    CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,
+    pick_cover_page, pick_cover_pages,
 };
 pub use error::DoorFailure;
 pub use llama_runtime::{

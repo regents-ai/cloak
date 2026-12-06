@@ -1,5 +1,6 @@
 mod chat_history;
 mod clipboard_guard;
+mod cover_traffic;
 mod diagnostics;
 mod funds;
 mod library;
@@ -5916,6 +5917,8 @@ pub fn run() {
                 Arc::clone(&runtime),
                 Arc::clone(&clipboard_guard),
             );
+            // Start cover traffic on the PC (runs only while Tor is up and its switch is on).
+            cover_traffic::spawn_cover_traffic(app.handle().clone(), Arc::clone(&runtime));
 
             // Start the real localhost-only (127.0.0.1:<port>) CloakDoor gateway.
             let rt_bg = Arc::clone(&runtime);
@@ -6001,6 +6004,8 @@ pub fn run() {
             near_traces::open_near_traces_folder,
             clipboard_guard::scrub_clipboard_secrets,
             clipboard_guard::clear_clipboard,
+            cover_traffic::get_cover_log,
+            cover_traffic::clear_cover_log,
             local_memory::read_local_memory,
             local_memory::save_local_memory,
             local_memory::import_hermes_memory,

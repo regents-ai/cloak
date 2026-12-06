@@ -23,6 +23,7 @@ import type {
   CircleGatewayTransferReceipt,
   ClipboardScrubResultDto,
   ClipboardSecretAlertDto,
+  CoverEntry,
   ConnectedAppDto,
   CrashNoticeDto,
   CreatedAppResponse,
@@ -91,6 +92,7 @@ export const EVENT_CHAT_COMPOSE = "cloak://chat-compose";
 export const EVENT_OPEN_SCREEN = "cloak://open-screen";
 export const EVENT_TOR_CHANGED = "cloak://tor-changed";
 export const EVENT_QUICKBAR_HIDDEN = "cloak://quickbar-hidden";
+export const EVENT_COVER_LOG_CHANGED = "cloak://cover-log-changed";
 export const EVENT_CLIPBOARD_SECRET = "cloak://clipboard-secret-detected";
 
 /** Where a tray item takes the main window. */
@@ -505,6 +507,7 @@ class BrowserMockBackend {
   private phase3Status: Phase3RuntimeStatusDto;
   /** The program and arguments of the stand-in's last Tor and model server starts. */
   private torCommand: string[] | null = null;
+  private coverLog: CoverEntry[] = [];
   private llamaCommand: string[] | null = null;
   private stateListeners = new Set<(snap: AppStateSnapshot) => void>();
   private tripwireListeners = new Set<(prompt: TripwirePromptEvent) => void>();
@@ -2555,6 +2558,29 @@ class BrowserMockBackend {
     return [this.torCommand, this.llamaCommand].filter((command) => command !== null);
   }
 
+  /** The stand-in logs one more fetch each time the log is read while its Tor runs with cover traffic on. */
+  getCoverLog(): CoverEntry[] {
+    if (this.phase3Status.torState === "running" && this.state.firewallSnapshot.cover) {
+      const pages = ["https://lobste.rs/", "https://arxiv.org/list/cs.CR/new", "https://text.npr.org/"];
+      const count = this.coverLog.length;
+      this.coverLog.push({
+        id: crypto.randomUUID(),
+        timestamp: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+        url: pages[count % pages.length],
+        ...(count % 4 === 3
+          ? { bytes: 0, durationMs: 25_004, error: "timed out" }
+          : { status: 200, bytes: 18_240 + count * 911, durationMs: 840 + count * 37 }),
+      });
+    }
+    return structuredClone(this.coverLog);
+  }
+
+  clearCoverLog(which: "lastHour" | "all"): CoverEntry[] {
+    const cutoff = Date.now() - 3_600_000;
+    this.coverLog = which === "all" ? [] : this.coverLog.filter((entry) => Date.parse(entry.timestamp) < cutoff);
+    return structuredClone(this.coverLog);
+  }
+
   startTorDaemon(): Phase3RuntimeStatusDto {
     const data = "C:\\Users\\you\\AppData\\Local\\Regents\\Cloak\\tor";
     this.torCommand = [
@@ -3411,6 +3437,18 @@ export const cloakIpc = {
   /** Tor started or stopped, from Private Cloud or the tray. */
   onTorChanged: async (handler: () => void): Promise<UnlistenFn> =>
     isTauriRuntime() ? listen(EVENT_TOR_CHANGED, handler) : () => {},
+
+  /** The cover fetches kept on this PC, oldest first. */
+  getCoverLog: (): Promise<CoverEntry[]> =>
+    isTauriRuntime() ? invoke("get_cover_log") : Promise.resolve(mock.getCoverLog()),
+
+  /** Removes the last hour's cover fetches, or all of them, and returns what is left. */
+  clearCoverLog: (which: "lastHour" | "all"): Promise<CoverEntry[]> =>
+    isTauriRuntime() ? invoke("clear_cover_log", { which }) : Promise.resolve(mock.clearCoverLog(which)),
+
+  /** A cover fetch finished and was logged. */
+  onCoverLogChanged: async (handler: () => void): Promise<UnlistenFn> =>
+    isTauriRuntime() ? listen(EVENT_COVER_LOG_CHANGED, handler) : () => {},
 
   /** Alt+Space or the tray hid the Quick Bar. The stand-in closes its bar by removing it. */
   onQuickBarHidden: async (handler: () => void): Promise<UnlistenFn> =>

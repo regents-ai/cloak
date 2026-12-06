@@ -764,6 +764,19 @@ export interface NearTracesSnapshotDto {
   exported: NearTraceFileDto[];
 }
 
+/** One finished cover fetch (`cloak-door::CoverEntry`, the Mac's `CoverEntry`). */
+export interface CoverEntry {
+  id: string;
+  /** When the fetch finished, UTC to the second. */
+  timestamp: string;
+  url: string;
+  /** The page's answer; absent when Tor or the network failed. */
+  status?: number;
+  bytes: number;
+  durationMs: number;
+  error?: string;
+}
+
 export interface ClipboardSecretAlertDto {
   kinds: string[];
 }
