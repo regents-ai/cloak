@@ -1138,6 +1138,52 @@ export interface CircleGatewayStatus {
   hasAttestation: boolean;
 }
 
+/** A CCTP V2 burn sent on Arc for a mint on Base. */
+export interface CircleCctpBurnReceipt {
+  burnTxHash: string;
+  sourceDomain: number;
+  destinationDomain: number;
+  recipient: string;
+  amount: string;
+}
+
+export interface CircleCctpMintReceipt {
+  mintTxHash: string;
+  destinationDomain: number;
+}
+
+/** Where a kept burn has got to with Circle; ready once it can mint on Base. */
+export interface CctpBurnCheck {
+  status: string;
+  ready: boolean;
+}
+
+/** A CCTP V2 burn Cloak keeps until it is minted or cleared; 0 when resumed by its transaction. */
+export interface KeptCctpBurn {
+  burnTxHash: string;
+  recipient: string;
+  amountMicroUnits: number;
+  createdAt: string;
+  ready: boolean;
+}
+
+/** A Circle Gateway bridge Cloak keeps, so Check Status works after Cloak reopens. */
+export interface KeptGatewayTransfer {
+  transferId: string;
+  recipient: string;
+  amountMicroUnits: number;
+  feeUsdc: string | null;
+  status: string;
+  mintTxHash: string | null;
+  createdAt: string;
+}
+
+/** The Arc bridges Cloak keeps across restarts, newest first. */
+export interface ArcBridges {
+  cctpBurns: KeptCctpBurn[];
+  gatewayTransfers: KeptGatewayTransfer[];
+}
+
 // ---------------------------------------------------------------------------
 // Canonical copy & formatting helpers (1:1 with Cloak v0.6.3 Windows baseline)
 // ---------------------------------------------------------------------------

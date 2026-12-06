@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use cloak_core::{
-    AgentAutoWirer, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind, BridgeTransferJournal,
+    AgentAutoWirer, ArcBridgeJournal, BAD_QUOTE_WORDS, BridgeAsset, BridgeExecutionKind,
+    BridgeTransferJournal,
     BridgeTransferRecord, ChainBalanceInputs, ChainBalanceSummary, CloakConfig, ConnectedAppPolicy,
     ConnectedAppRecord, CoverTrafficPolicy, CrossRailBridgePolicy, CrossRailBridgeViolation,
     DEFAULT_DOOR_PORT, EncryptedCredentialStore,
@@ -51,7 +52,8 @@ use cloak_core::{
 };
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, DoorServer, DoorState,
-    LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig, ManagedLlamaRuntime,
+    CircleCctpAttestation, LocalLoopbackClient, LoopbackUpstreamAdapter, ManagedLlamaConfig,
+    ManagedLlamaRuntime,
     NEAR_KEY_WORDS, NearSidecarClient, SenderSidecarClient, StreamedReply, Tokens,
     VENICE_KEY_WORDS, VENICE_WALLET_WORDS, ValidatedBridgeExecution, VeniceClient,
     VeniceStopKind, ZkApiClient, discover_loopback_servers, fresh_64_hex_identity,
@@ -214,6 +216,12 @@ pub struct CloakRuntime {
     bridge_journal: Mutex<BridgeTransferJournal>,
     cached_bridge_quotes: Mutex<HashMap<String, CachedBridgeQuote>>,
     bridge_fee_cache: Mutex<HashMap<String, String>>,
+    /// Arc bridges kept across restarts: Gateway transfers and CCTP V2 burns
+    /// waiting for their mint (the Mac's `ArcBridgeJournal`).
+    arc_bridge_journal: Mutex<ArcBridgeJournal>,
+    /// Circle's last attestation of each kept burn, by lowercase burn hash
+    /// (the Mac's `PendingCCTPBurn.attestation`, in memory only).
+    cctp_attestations: Mutex<HashMap<String, CircleCctpAttestation>>,
     managed_llama: Arc<ManagedLlamaRuntime>,
     tor_manager: Arc<TorManager>,
     hyperv_supervisor: Arc<HyperVGuestSupervisor>,
@@ -369,6 +377,7 @@ impl CloakRuntime {
         };
 
         let bridge_journal = BridgeTransferJournal::in_data_dir(&data_dir);
+        let arc_bridge_journal = ArcBridgeJournal::in_data_dir(&data_dir);
         let managed_llama = Arc::new(ManagedLlamaRuntime::new());
         let tor_manager = Arc::new(TorManager::new(&data_dir));
         let hyperv_supervisor = Arc::new(HyperVGuestSupervisor::new(&data_dir));
@@ -385,6 +394,8 @@ impl CloakRuntime {
             bridge_journal: Mutex::new(bridge_journal),
             cached_bridge_quotes: Mutex::new(HashMap::new()),
             bridge_fee_cache: Mutex::new(HashMap::new()),
+            arc_bridge_journal: Mutex::new(arc_bridge_journal),
+            cctp_attestations: Mutex::new(HashMap::new()),
             managed_llama,
             tor_manager,
             hyperv_supervisor,
@@ -6463,6 +6474,11 @@ pub fn run() {
             funds::circle_gateway_estimate,
             funds::circle_gateway_transfer,
             funds::circle_gateway_status,
+            funds::list_arc_bridges,
+            funds::circle_cctp_burn,
+            funds::check_cctp_burn,
+            funds::circle_cctp_mint,
+            funds::clear_cctp_burn,
             workspace_translation::translate_workspace_text,
             workspace_media::choose_windows_media_pack,
             workspace_media::search_windows_media,

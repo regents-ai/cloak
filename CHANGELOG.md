@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- On Windows, the Arc wallet can now bridge USDC to Base through Circle's **CCTP V2** as well as Gateway, and your bridges stay listed with **Check Status** after Cloak closes, as on the Mac. A burn you sent earlier can be picked up again with **Resume**.
 - On Windows, the words you dictate in Chat and the Quick Bar now appear in the message box every couple of seconds while you speak, and anything you type in the box meanwhile stays, with later words after it.
 - On Windows, each Venice and Boundless chat now reaches the provider over its own Tor path, so two of your chats can't be tied together by the way they arrive, as on the Mac.
 - On Windows, apps connected to Cloak now pay Venice the way **Pay with** says: with your Base USDC wallet, without ever sending your saved Venice key, or with the key.

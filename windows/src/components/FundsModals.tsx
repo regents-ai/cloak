@@ -15,6 +15,7 @@ import {
   zkapiConfirmBlock,
   zkapiQuoteDollars,
   type AppStateSnapshot,
+  type ArcBridges,
   type Stop,
   type VaultWalletDto,
   type VeniceCreditBalanceDto,
@@ -1109,7 +1110,7 @@ function NoteLine({ note, lines }: { note: Note | null; lines: 2 | 3 }) {
     <p
       role="status"
       aria-live="polite"
-      className={`text-[12px] leading-4 ${lines === 3 ? "min-h-12" : "min-h-8"}`}
+      className={`text-[12px] leading-4 [overflow-wrap:anywhere] ${lines === 3 ? "min-h-12" : "min-h-8"}`}
       style={{ color: note ? NOTE_COLOR[note.tone] : undefined }}
     >
       {note?.text}
@@ -1329,12 +1330,12 @@ function shortHash(hash: string): string {
   return hash.length > 14 ? `${hash.slice(0, 10)}…${hash.slice(-4)}` : hash;
 }
 
-/** A Circle Gateway bridge started in this session (the Mac keeps its last ten across restarts). */
-interface GatewayBridge {
-  transferId: string;
-  amountMicroUsd: number;
-  status: string;
-  mintTxHash: string | null;
+/** The colour of a Gateway bridge's status word as Circle writes it. */
+function gatewayTone(status: string): "green" | "amber" | "red" {
+  const word = status.toLowerCase();
+  if (word === "complete" || word === "completed") return "green";
+  if (word === "failed" || word === "expired") return "red";
+  return "amber";
 }
 
 const BAD_AMOUNT = "Enter an amount above $0.00.";
@@ -1354,12 +1355,14 @@ export function ArcTransfersModal({
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<"send" | "bridge">("send");
+  const [route, setRoute] = useState<"gateway" | "cctp">("gateway");
   const [sendRecipient, setSendRecipient] = useState("");
   const [sendAmount, setSendAmount] = useState("1");
   const [depositAmount, setDepositAmount] = useState("5");
   const [bridgeRecipient, setBridgeRecipient] = useState("");
   const [bridgeAmount, setBridgeAmount] = useState("5");
-  const [bridges, setBridges] = useState<GatewayBridge[]>([]);
+  const [resumeHash, setResumeHash] = useState("");
+  const [kept, setKept] = useState<ArcBridges>({ cctpBurns: [], gatewayTransfers: [] });
   const [note, setNote] = useState<Note | null>(null);
   const [confirming, setConfirming] = useState<Confirmation | null>(null);
 
@@ -1367,7 +1370,20 @@ export function ArcTransfersModal({
     if (open && veniceAddress && bridgeRecipient === "") setBridgeRecipient(veniceAddress);
   }, [open, veniceAddress, bridgeRecipient]);
 
-  /** Runs one wallet action, says how it ended, and reads balances again after it lands. */
+  /** Reads the bridges Cloak keeps, which last after it closes. */
+  const loadKept = async () => {
+    try {
+      setKept(await cloakIpc.listArcBridges());
+    } catch (err) {
+      setNote({ tone: "error", text: fundsErrorText(err) });
+    }
+  };
+
+  useEffect(() => {
+    if (open) void loadKept();
+  }, [open]);
+
+  /** Runs one wallet action, says how it ended, and reads balances and kept bridges again. */
   const run = async (working: string, action: () => Promise<string>) => {
     setNote({ tone: "muted", text: working });
     try {
@@ -1378,6 +1394,7 @@ export function ArcTransfersModal({
     } catch (err) {
       setNote({ tone: "error", text: fundsErrorText(err) });
     }
+    await loadKept();
   };
 
   const prepareSend = () => {
@@ -1419,12 +1436,7 @@ export function ArcTransfersModal({
   const bridge = async (recipient: string, micros: number, maxFeeMicros: number) => {
     const amount = exactUsd(micros);
     await run("Signing…", async () => {
-      const receipt = await cloakIpc.circleGatewayTransfer(recipient, micros, maxFeeMicros);
-      const { transferId, mintTxHash, totalFeeUSDC } = receipt;
-      if (transferId) {
-        const record = { transferId, amountMicroUsd: micros, status: mintTxHash ? "completed" : "forwarding", mintTxHash };
-        setBridges((prev) => [record, ...prev.filter((b) => b.transferId !== transferId)].slice(0, 10));
-      }
+      const { transferId, mintTxHash, totalFeeUSDC } = await cloakIpc.circleGatewayTransfer(recipient, micros, maxFeeMicros);
       const ref = mintTxHash ? `Base transaction ${shortHash(mintTxHash)}` : transferId ? `transfer ${shortHash(transferId)}` : "signed";
       const fee = totalFeeUSDC ? `, fee ${totalFeeUSDC} USDC` : "";
       return `Circle Gateway is sending ${amount} USDC from Arc to Base (${ref}${fee}).`;
@@ -1436,6 +1448,7 @@ export function ArcTransfersModal({
     if (!micros) return setNote({ tone: "error", text: BAD_AMOUNT });
     const recipient = bridgeRecipient.trim();
     if (!isArcAddress(recipient)) return setNote({ tone: "error", text: BAD_ADDRESS });
+    if (route === "cctp") return prepareBurn(recipient, micros);
     setNote({ tone: "muted", text: "Getting Circle's fee…" });
     try {
       const quote = await cloakIpc.circleGatewayEstimate(recipient, micros);
@@ -1455,14 +1468,47 @@ export function ArcTransfersModal({
   const checkStatus = (transferId: string) =>
     void run("Checking…", async () => {
       const live = await cloakIpc.circleGatewayStatus(transferId);
-      setBridges((prev) =>
-        prev.map((b) =>
-          b.transferId === transferId ? { ...b, status: live.status, mintTxHash: live.mintTxHash ?? b.mintTxHash } : b
-        )
-      );
       const mint = live.mintTxHash ? `. Base transaction ${shortHash(live.mintTxHash)}` : "";
       return `Circle Gateway transfer ${shortHash(transferId)}: ${live.status}${mint}.`;
     });
+
+  const prepareBurn = (recipient: string, micros: number) => {
+    const amount = exactUsd(micros);
+    setNote(null);
+    setConfirming({
+      title: "Burn",
+      message: `Burn ${amount} USDC on Arc for ${recipient} on Base?\n\nCircle can keep up to $0.10 of it for a fast transfer. When Circle is ready, press Mint to receive it on Base. Minting pays a small fee in ETH on Base from this wallet.\n\nCloak keeps the burn after it closes, so you can mint later.`,
+      confirmLabel: "Confirm & Sign",
+      onConfirm: () =>
+        void run("Signing…", async () => {
+          const receipt = await cloakIpc.circleCctpBurn(recipient, micros);
+          return `Burned ${amount} USDC on Arc. Transaction ${shortHash(receipt.burnTxHash)}. Press Check Status, then Mint.`;
+        }),
+    });
+  };
+
+  const checkBurn = (burnTxHash: string) =>
+    void run("Checking…", async () => {
+      const check = await cloakIpc.checkCctpBurn(burnTxHash);
+      return check.ready
+        ? `Circle is ready. Press Mint to receive it on Base.`
+        : `Circle hasn't finished burn ${shortHash(burnTxHash.trim())} yet. Check again in a few seconds.`;
+    });
+
+  const mintBurn = (burnTxHash: string, amountMicroUnits: number) =>
+    void run("Signing…", async () => {
+      const receipt = await cloakIpc.circleCctpMint(burnTxHash);
+      const amount = amountMicroUnits > 0 ? `${exactUsd(amountMicroUnits)} ` : "";
+      return `Minted ${amount}USDC on Base. Transaction ${shortHash(receipt.mintTxHash)}.`;
+    });
+
+  const clearBurn = (burnTxHash: string) =>
+    void run("Clearing…", async () => {
+      await cloakIpc.clearCctpBurn(burnTxHash);
+      return `Cleared. To finish it later, use Resume with ${burnTxHash}.`;
+    });
+
+  const burn = kept.cctpBurns[0];
 
   const amountField = (id: string, label: string, value: string, onChange: (next: string) => void) => (
     <div className="flex items-center gap-2">
@@ -1508,7 +1554,7 @@ export function ArcTransfersModal({
           />
 
           {/* Both panels share one cell, so switching never changes the height. */}
-          <div className="grid">
+          <div className="grid grid-cols-1">
             <div className={`space-y-3 [grid-area:1/1] ${tab === "send" ? "" : "invisible"}`} inert={tab !== "send"}>
               <div className="flex items-center gap-2">
                 <label htmlFor="arc-recipient" className="text-[12.5px] font-medium w-[72px] shrink-0">
@@ -1534,11 +1580,51 @@ export function ArcTransfersModal({
               </div>
             </div>
             <div className={`space-y-3 [grid-area:1/1] ${tab === "bridge" ? "" : "invisible"}`} inert={tab !== "bridge"}>
-              <div className="flex items-center justify-between gap-2">
-                {amountField("gw-deposit", "Deposit", depositAmount, setDepositAmount)}
-                <button type="button" onClick={prepareDeposit} className="cloak-btn-secondary">
-                  Deposit
-                </button>
+              <SegmentedControl<"gateway" | "cctp">
+                ariaLabel="Bridge route"
+                value={route}
+                onChange={(next) => {
+                  setRoute(next);
+                  setNote(null);
+                }}
+                options={[
+                  { value: "gateway", label: "Gateway" },
+                  { value: "cctp", label: "CCTP V2" },
+                ]}
+              />
+              {/* Deposit and Resume share one cell, so switching routes never changes the height. */}
+              <div className="grid grid-cols-1">
+                <div
+                  className={`flex items-center justify-between gap-2 [grid-area:1/1] ${route === "gateway" ? "" : "invisible"}`}
+                  inert={route !== "gateway"}
+                >
+                  {amountField("gw-deposit", "Deposit", depositAmount, setDepositAmount)}
+                  <button type="button" onClick={prepareDeposit} className="cloak-btn-secondary">
+                    Deposit
+                  </button>
+                </div>
+                <div
+                  className={`flex items-center gap-2 [grid-area:1/1] ${route === "cctp" ? "" : "invisible"}`}
+                  inert={route !== "cctp"}
+                >
+                  <label htmlFor="cctp-resume" className="text-[12.5px] font-medium w-[72px] shrink-0">
+                    Resume
+                  </label>
+                  <input
+                    id="cctp-resume"
+                    type="text"
+                    value={resumeHash}
+                    onChange={(e) => {
+                      setResumeHash(e.target.value);
+                      setNote(null);
+                    }}
+                    placeholder="0x… burn transaction"
+                    className="cloak-input font-mono-cloak min-w-0 flex-1"
+                  />
+                  <button type="button" onClick={() => checkBurn(resumeHash)} className="cloak-btn-secondary shrink-0">
+                    Check
+                  </button>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <label htmlFor="gw-recipient" className="text-[12.5px] font-medium w-[72px] shrink-0">
@@ -1562,16 +1648,48 @@ export function ArcTransfersModal({
                 )}
               </div>
               <div className="flex items-center justify-between gap-2">
-                {amountField("gw-amount", "Bridge", bridgeAmount, setBridgeAmount)}
+                {amountField("gw-amount", route === "gateway" ? "Bridge" : "Burn", bridgeAmount, setBridgeAmount)}
                 <button type="button" onClick={() => void prepareBridge()} className="cloak-btn-primary">
-                  Bridge
+                  {route === "gateway" ? "Bridge" : "Burn"}
                 </button>
               </div>
-              {bridges.slice(0, 3).map((record) => (
+              {burn && (
+                <div className="space-y-1 text-[12px]">
+                  <p className="flex items-center gap-2 font-medium tabular-nums">
+                    {burn.amountMicroUnits > 0 ? `Burn ${exactUsd(burn.amountMicroUnits)} USDC to Base` : "Burn to Base"}
+                    {burn.ready ? <StatusPill tone="green">Ready</StatusPill> : <StatusPill tone="amber">Waiting</StatusPill>}
+                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-mono-cloak min-w-0 truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {burn.burnTxHash}
+                    </p>
+                    <div className="flex shrink-0 gap-2">
+                      <button type="button" onClick={() => checkBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                        Check Status
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!burn.ready}
+                        onClick={() => mintBurn(burn.burnTxHash, burn.amountMicroUnits)}
+                        className="cloak-btn-primary"
+                      >
+                        Mint
+                      </button>
+                      <button type="button" onClick={() => clearBurn(burn.burnTxHash)} className="cloak-btn-secondary">
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {kept.gatewayTransfers.slice(0, 3).map((record) => (
                 <div key={record.transferId} className="flex items-center justify-between gap-2 text-[12px]">
                   <div className="min-w-0">
-                    <p className="font-medium tabular-nums">
-                      Gateway {exactUsd(record.amountMicroUsd)} USDC to Base · {record.status}
+                    <p className="flex items-center gap-2 font-medium tabular-nums">
+                      Gateway {exactUsd(record.amountMicroUnits)} USDC to Base
+                      <StatusPill tone={gatewayTone(record.status)}>
+                        {record.status.charAt(0).toUpperCase() + record.status.slice(1)}
+                      </StatusPill>
                     </p>
                     <p className="font-mono-cloak truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {record.mintTxHash ?? record.transferId}
