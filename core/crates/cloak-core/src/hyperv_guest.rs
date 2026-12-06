@@ -142,6 +142,9 @@ pub enum HyperVError {
     Socket(String),
     #[error("{}", Reason::CheckFailed)]
     CheckFailed(String),
+    /// The check before the start refused the kernel or initrd found.
+    #[error("{0}")]
+    Refused(Reason, String),
 }
 
 /// Said when Virtual Machine Platform is off or can't run.
@@ -532,8 +535,13 @@ impl HyperVGuestSupervisor {
     }
 
     /// Boots the sealed NIC-less Hyper-V MicroVM after running full preflight checks.
-    /// Fails closed on unsupported platforms or missing HCS/guest artifacts.
-    pub fn start(&self) -> Result<VmStatus, HyperVError> {
+    /// Fails closed on unsupported platforms or missing HCS/guest artifacts. `check` sees
+    /// the kernel and initrd found before anything else; files it refuses never boot, and
+    /// the guest keeps why until it starts again.
+    pub fn start(
+        &self,
+        check: impl FnOnce(&HyperVGuestConfig) -> Result<(), (Reason, String)>,
+    ) -> Result<VmStatus, HyperVError> {
         #[cfg(windows)]
         let _lifecycle = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
@@ -551,6 +559,13 @@ impl HyperVGuestSupervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .stop_reason = None;
+        let config = HyperVGuestConfig::for_data_dir(&self.data_dir);
+        if let Err((reason, detail)) = check(&config) {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.last_error = Some(detail.clone());
+            guard.stop_reason = Some(reason);
+            return Err(HyperVError::Refused(reason, detail));
+        }
         let preflight = self.preflight();
         #[cfg(not(windows))]
         {
@@ -580,7 +595,6 @@ impl HyperVGuestSupervisor {
                 guard.last_error = None;
             }
 
-            let config = HyperVGuestConfig::for_data_dir(&self.data_dir);
             match windows_hcs::boot_guest(config) {
                 Ok((active, runtime_id, pay_listening)) => {
                     let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1226,6 +1240,15 @@ mod tests {
         let sup = HyperVGuestSupervisor::new(dir.path());
         assert_eq!(sup.status().state, VmState::Unavailable);
         assert!(!sup.status().zkapi_ready);
-        assert!(sup.start().is_err());
+
+        // Files the check refuses never boot, and the guest says why until it starts again.
+        let refused = sup.start(|_| Err((Reason::PartChanged, "kernel: changed".to_string())));
+        assert!(matches!(refused, Err(HyperVError::Refused(Reason::PartChanged, _))));
+        assert_eq!(sup.status().vm_id, None);
+        assert_eq!(sup.status().stop_reason, Some(Reason::PartChanged));
+        assert_eq!(sup.stop().stop_reason, Some(Reason::PartChanged));
+
+        assert!(sup.start(|_| Ok(())).is_err());
+        assert_eq!(sup.status().stop_reason, None);
     }
 }

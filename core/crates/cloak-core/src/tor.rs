@@ -34,6 +34,9 @@ pub enum TorError {
     ExitedEarly(String),
     #[error("{}", Reason::TorUnavailable)]
     BootstrapTimeout(u64),
+    /// The check before the start refused the program found.
+    #[error("{0}")]
+    Refused(Reason, String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -286,7 +289,8 @@ impl TorManager {
         self
     }
 
-    fn resolve_binary(&self) -> Option<PathBuf> {
+    /// The Tor program a start runs: the override, or the one `locate_tor_binary` finds.
+    pub fn resolve_binary(&self) -> Option<PathBuf> {
         self.binary_override
             .clone()
             .filter(|p| p.is_file())
@@ -295,7 +299,12 @@ impl TorManager {
 
     /// Starts the managed Tor daemon and waits up to `bootstrap_timeout` (default 90s) for
     /// `[notice] Bootstrapped 100%`. Fails closed and stops the child on timeout or early exit.
-    pub fn start(&self) -> Result<TorStatus, TorError> {
+    /// `check` sees the program found before it runs; a program it refuses never runs, and
+    /// Tor keeps why until it starts again.
+    pub fn start(
+        &self,
+        check: impl FnOnce(&Path) -> Result<(), (Reason, String)>,
+    ) -> Result<TorStatus, TorError> {
         let current = self.status();
         if current.state == TorState::Bootstrapped {
             return Ok(current);
@@ -304,6 +313,13 @@ impl TorManager {
         let _ = self.reset();
 
         let binary = self.resolve_binary().ok_or(TorError::BinaryNotFound)?;
+        if let Err((reason, detail)) = check(&binary) {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.state = TorState::Failed;
+            guard.last_error = Some(detail.clone());
+            guard.failure = reason;
+            return Err(TorError::Refused(reason, detail));
+        }
         // Every start that ends short of 100% is the Mac's `torUnavailable`.
         self.launch(binary).inspect_err(|err| {
             self.terminate_child_locked();
@@ -567,6 +583,8 @@ impl TorManager {
             TorState::Bootstrapped => "Connected to Tor.".to_string(),
             TorState::Starting => format!("Connecting to Tor, {percent}% done."),
             TorState::Stopped => "Tor is stopped.".to_string(),
+            // A program the check refused: starting again won't get past it.
+            TorState::Failed if !guard.failure.starts_again() => guard.failure.to_string(),
             TorState::Failed => "Tor couldn't connect. Press Start Tor to try again.".to_string(),
             TorState::Unavailable => "Tor isn't on this PC. Reinstall Cloak to add it.".to_string(),
         };
@@ -801,9 +819,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("mock-tor");
+        let ran = dir.path().join("ran");
         fs::write(
             &script,
             "#!/bin/sh\n\
+             : > \"$(dirname \"$0\")/ran\"\n\
              echo 'Dec 02 10:00:00 [notice] Bootstrapped 25% (loading_status): Loading'\n\
              echo 'Dec 02 10:00:01 [notice] Bootstrapped 100% (done): Done'\n\
              sleep 30\n",
@@ -812,9 +832,26 @@ mod tests {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
 
         let mgr = TorManager::new(dir.path())
-            .with_binary_override(Some(script))
+            .with_binary_override(Some(script.clone()))
             .with_bootstrap_timeout(Duration::from_secs(5));
-        let started = mgr.start().expect("mock tor should bootstrap");
+
+        // A program the check refuses never runs, and Tor says why until it starts again.
+        let mut checked = None;
+        let refused = mgr.start(|binary| {
+            checked = Some(binary.to_path_buf());
+            Err((Reason::PartChanged, "tor: changed".to_string()))
+        });
+        assert!(matches!(refused, Err(TorError::Refused(Reason::PartChanged, _))));
+        assert_eq!(checked, Some(script));
+        assert!(!ran.exists());
+        assert_eq!(mgr.pid(), None);
+        let status = mgr.status();
+        assert_eq!(status.state, TorState::Failed);
+        assert_eq!(status.stop_reason, Some(Reason::PartChanged));
+        assert_eq!(mgr.stop().stop_reason, Some(Reason::PartChanged));
+
+        let started = mgr.start(|_| Ok(())).expect("mock tor should bootstrap");
+        assert!(ran.exists());
         assert_eq!(started.state, TorState::Bootstrapped);
         assert_eq!(started.bootstrap_percent, 100);
         assert!(mgr.socks_addr().is_some());

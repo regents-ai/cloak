@@ -170,6 +170,8 @@ pub enum Status {
 pub enum Reason {
     UnsupportedHardware,
     PartMissing,
+    /// A part no longer matches the fingerprint this build was made with.
+    PartChanged,
     TorUnavailable,
     TorStopped,
     GuestFailed,
@@ -183,6 +185,7 @@ impl Reason {
         match self {
             Self::UnsupportedHardware => "This PC isn't supported.",
             Self::PartMissing => "Part of Cloak is missing.",
+            Self::PartChanged => "Part of Cloak has changed.",
             Self::TorUnavailable => "Couldn't connect to Tor.",
             Self::TorStopped => "Tor stopped.",
             Self::GuestFailed => "The Sealed VM stopped.",
@@ -199,6 +202,9 @@ impl Reason {
             Self::PartMissing => {
                 "A file Cloak needs may have been moved or deleted. Reinstall Cloak."
             }
+            Self::PartChanged => {
+                "A file Cloak needs may have been edited or replaced. Reinstall Cloak."
+            }
             Self::TorUnavailable => {
                 "The internet may be down, or this network may block Tor. Check your connection, then start again."
             }
@@ -214,10 +220,13 @@ impl Reason {
         }
     }
 
-    /// Whether starting again can fix it (the Mac's `Fix.start`): not a missing file or an
-    /// unsupported PC.
+    /// Whether starting again can fix it (the Mac's `Fix.start`): not a missing or changed
+    /// file, or an unsupported PC.
     pub fn starts_again(self) -> bool {
-        !matches!(self, Self::UnsupportedHardware | Self::PartMissing)
+        !matches!(
+            self,
+            Self::UnsupportedHardware | Self::PartMissing | Self::PartChanged
+        )
     }
 }
 

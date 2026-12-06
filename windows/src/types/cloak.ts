@@ -861,7 +861,7 @@ export interface Phase3RuntimeStatusDto {
 /**
  * Why Tor or the Sealed VM stopped, in the words `cloak status` prints (the Mac's `Reason`,
  * `CloakControl/Status.swift`). `startAgain` is the Mac's `Fix.start` (`Fix.swift`): a missing
- * part has no fix.
+ * or changed part has no fix.
  */
 export interface Stop {
   title: string;

@@ -4,21 +4,22 @@
 //! and each command answered once the phase has settled. The channel itself is
 //! `cloak_core::control`.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::SubsecRound;
+use cloak_core::HyperVGuestConfig;
 use cloak_core::control::{
     Check, Command, Finding, NextAction, Reason, Refusal, Response, State, Status, StatusDocument,
 };
-use cloak_core::{HyperVGuestConfig, locate_tor_binary};
+use cloak_door::{locate_llama_server, locate_near_sidecar, locate_sender_sidecar};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{RwLock, watch};
 
 use crate::contract::Phase3RuntimeStatusDto;
+use crate::pins::{self, Failure};
 use crate::{AppError, CloakRuntime, run_tor, run_vm, session_log, stop_managed_llama};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,9 +196,6 @@ pub enum Part {
     SealedVm,
 }
 
-/// A check that failed: why, and the technical detail.
-type Failure = (Reason, String);
-
 /// Serves `cloak` for as long as the app runs. Without its control channel
 /// Cloak can't open, as on the Mac.
 pub fn start(app: &AppHandle, runtime: Arc<CloakRuntime>) {
@@ -231,7 +229,8 @@ impl Control {
         let event = match command {
             Command::Status => return Response::new(None, self.status(), None),
             Command::Doctor => {
-                let findings = checks(&self.runtime)
+                let findings = checked(&self.runtime)
+                    .await
                     .into_iter()
                     .map(|(finding, _)| finding);
                 return Response::new(None, self.status(), Some(findings.collect()));
@@ -325,7 +324,8 @@ impl Control {
         if !self.preparing() {
             return;
         }
-        if let Some((reason, detail)) = checks(&self.runtime)
+        if let Some((reason, detail)) = checked(&self.runtime)
+            .await
             .into_iter()
             .find_map(|(_, failure)| failure)
         {
@@ -534,8 +534,27 @@ impl Control {
     }
 }
 
+/// `checks` on a thread of its own, since each part is read whole. Checks that
+/// can't finish fail, so nothing starts.
+async fn checked(runtime: &Arc<CloakRuntime>) -> Vec<(Finding, Option<Failure>)> {
+    let runtime = Arc::clone(runtime);
+    tokio::task::spawn_blocking(move || checks(&runtime))
+        .await
+        .unwrap_or_else(|error| {
+            let detail = format!("the checks didn't finish: {error}");
+            let finding = Finding {
+                detail: detail.clone(),
+                name: "parts".to_string(),
+                passed: false,
+            };
+            vec![(finding, Some((Reason::PartMissing, detail)))]
+        })
+}
+
 /// The checks made before anything starts, in order: this PC, then each part
-/// a start needs, each with the failure it gives. `cloak doctor` shows them all.
+/// Cloak starts against its pin, as the Mac's `Checks.run` checks every pinned
+/// part (`Checks.swift:58`), each with the failure it gives. `cloak doctor`
+/// shows them all.
 fn checks(runtime: &CloakRuntime) -> Vec<(Finding, Option<Failure>)> {
     let preflight = runtime.hyperv_supervisor.preflight();
     let pc_passed = preflight.supported_os && preflight.vm_platform_enabled;
@@ -549,46 +568,28 @@ fn checks(runtime: &CloakRuntime) -> Vec<(Finding, Option<Failure>)> {
     } else {
         format!("{}: Virtual Machine Platform is on", preflight.os_version)
     };
+    let pc = (
+        Finding {
+            detail: pc_detail.clone(),
+            name: "PC".to_string(),
+            passed: pc_passed,
+        },
+        (!pc_passed).then_some((Reason::UnsupportedHardware, pc_detail)),
+    );
+    // Each where the start that runs it finds it.
     let guest = HyperVGuestConfig::for_data_dir(&runtime.data_dir);
-    vec![
-        (
-            Finding {
-                detail: pc_detail.clone(),
-                name: "PC".to_string(),
-                passed: pc_passed,
-            },
-            (!pc_passed).then_some((Reason::UnsupportedHardware, pc_detail)),
-        ),
-        part(
-            "tor",
-            locate_tor_binary().ok_or_else(|| "tor.exe is missing".to_string()),
-        ),
-        part("kernel", file(guest.kernel_path)),
-        part("initrd", file(guest.initrd_path)),
-    ]
-}
-
-fn file(path: PathBuf) -> Result<PathBuf, String> {
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(format!("{} is missing", path.display()))
-    }
-}
-
-/// A part found where it is looked for, or what is missing.
-fn part(name: &str, found: Result<PathBuf, String>) -> (Finding, Option<Failure>) {
-    let (passed, detail) = match found {
-        Ok(path) => (true, path.display().to_string()),
-        Err(missing) => (false, missing),
-    };
-    let failure = (!passed).then(|| (Reason::PartMissing, format!("{name}: {detail}")));
-    let finding = Finding {
-        detail,
-        name: name.to_string(),
-        passed,
-    };
-    (finding, failure)
+    let parts = [
+        (pins::TOR, runtime.tor_manager.resolve_binary()),
+        (pins::KERNEL, Some(guest.kernel_path)),
+        (pins::INITRD, Some(guest.initrd_path)),
+        (pins::NEAR, locate_near_sidecar()),
+        (pins::SENDER, locate_sender_sidecar()),
+        (pins::WORKER, locate_llama_server()),
+    ];
+    let parts = parts
+        .into_iter()
+        .map(|(part, program)| pins::finding(pins::PINS, part, program.as_deref()));
+    std::iter::once(pc).chain(parts).collect()
 }
 
 #[cfg(test)]
