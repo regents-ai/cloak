@@ -1,74 +1,88 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { RagFolderDto } from "../types/cloak";
+import { AudioWaveform, CircleCheck, Mic } from "lucide-react";
+import type { RagFolderDto, VoiceNoteDto, VoiceNoteSource } from "../types/cloak";
+import { StatusPill } from "../components/Controls";
 import { decodeAudioFileToWav, recordVoice } from "../lib/voiceCapture";
 import { cloakIpc, isTauriRuntime } from "../lib/ipc";
 import WindowsMediaSearch from "./WindowsMediaSearch";
 
-type Suggestion = { quote: string; text: string; state: "pending" | "saved" | "dismissed" };
-type Note = { id: string; transcript: string; created: string; summary: string; suggestions: Suggestion[] };
 const languages = ["English", "French", "Spanish", "German", "Italian", "Portuguese"];
+const NO_LOCAL_MODEL = "Download or start a local model in Local Models to summarize offline.";
 
-function buildPreviewVoiceNote(id: string, transcript: string): Note {
-  const sentences = transcript
-    .split(/(?<=[.!?\n])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const summary = sentences.slice(0, 2).join(" ") || transcript.slice(0, 140);
-  const suggestions: Suggestion[] = sentences
-    .filter((s) => /\b(will|please|need to|remember to|action item|follow up|todo)\b/i.test(s))
-    .map((s) => ({ quote: s, text: s, state: "pending" }));
-  return { id, transcript, created: new Date().toISOString(), summary, suggestions };
+/** The Mac's `VoiceNote.formattedDuration`. */
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(total % 60)}`
+    : `${minutes}:${pad(total % 60)}`;
 }
 
-function formatNoteMarkdown(note: Note): string {
-  const lines = [
-    `## Voice Note (${new Date(note.created).toLocaleString()})`,
-    "",
-    note.summary ? `### Highlights\n${note.summary}\n` : "",
-    `### Transcript\n${note.transcript}`,
-  ].filter(Boolean);
-  const kept = note.suggestions.filter((s) => s.state !== "dismissed");
-  if (kept.length > 0) {
-    lines.push("", "### Tasks", ...kept.map((s) => `- [${s.state === "saved" ? "x" : " "}] ${s.text}`));
+const shortDate = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+/** How long the 16 kHz recording plays, from its 44-byte header. */
+function wavSeconds(wav: Uint8Array): number {
+  const byteRate = new DataView(wav.buffer, wav.byteOffset, wav.byteLength).getUint32(28, true);
+  return Math.max(0, wav.byteLength - 44) / byteRate;
+}
+
+/** The Mac's `copyNote`. */
+function formatNoteMarkdown(note: VoiceNoteDto): string {
+  const sections = [`# ${note.title}`];
+  if (note.localSummary) sections.push(`## Summary\n${note.localSummary}`);
+  if (note.actionItems.length > 0) {
+    sections.push(`## Action Items\n${note.actionItems.map((item) => `- ${item}`).join("\n")}`);
   }
-  return lines.join("\n");
+  sections.push(`## Transcript\n${note.transcript}`);
+  return sections.join("\n\n");
 }
 
 function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void }) {
-  const [notes, setNotes] = useState<Note[]>([]);
+  const [notes, setNotes] = useState<VoiceNoteDto[]>([]);
   const [search, setSearch] = useState("");
-  const [transcript, setTranscript] = useState("");
   const [selected, select] = useState("");
-  const [edits, edit] = useState<Record<string, string>>({});
-  const [original, showOriginal] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [summarizing, setSummarizing] = useState<ReadonlySet<string>>(new Set());
+  const [ready, setReady] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const stop = useRef<((keep: boolean) => void) | null>(null);
   const alive = useRef(true);
-  const draftID = useRef(crypto.randomUUID());
   const input = useRef<HTMLInputElement>(null);
+
+  const fail = (e: unknown) => {
+    if (alive.current) setError(e instanceof Error ? e.message : String(e));
+  };
+  const begin = () => {
+    setError("");
+    setStatus("");
+  };
+  // Summaries come from the model Chat's Local AI would answer with.
+  const checkReady = () =>
+    cloakIpc.getProviderCredentialsStatus().then((s) => {
+      if (alive.current) setReady(s.activeLocalServerUrl !== null);
+    }, fail);
 
   useEffect(() => {
     alive.current = true;
-    if (!isTauriRuntime()) {
-      return () => {
-        alive.current = false;
-        stop.current?.(false);
-      };
-    }
-    invoke<Note[]>("list_voice_notes")
-      .then((rows) => {
-        if (alive.current) {
-          setNotes(rows);
-          select(rows[0]?.id ?? "");
-        }
-      })
-      .catch((e) => {
-        if (alive.current) setError(String(e));
-      });
+    cloakIpc.listVoiceNotes().then((rows) => {
+      if (alive.current) {
+        setNotes(rows);
+        select(rows[0]?.id ?? "");
+      }
+    }, fail);
+    void checkReady();
     return () => {
       alive.current = false;
       stop.current?.(false);
@@ -79,33 +93,111 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
     const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (terms.length === 0) return notes;
     return notes.filter((n) => {
-      const hay = `${n.summary} ${n.transcript}`.toLowerCase();
+      const hay = [n.title, n.transcript, n.localSummary ?? "", ...n.actionItems]
+        .join("\n")
+        .toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
   }, [notes, search]);
 
   const active = filteredNotes.find((n) => n.id === selected) ?? filteredNotes[0];
+  const activeSummarizing = active ? summarizing.has(active.id) : false;
 
-  async function run(action: () => Promise<void>) {
-    setBusy(true);
-    setError("");
+  /** Transcribes on this PC and saves the note at once, as the Mac does. */
+  async function saveNote(
+    audio: () => Promise<Uint8Array>,
+    title: string,
+    source: VoiceNoteSource,
+    saved: string
+  ) {
+    begin();
+    setTranscribing(true);
     try {
-      await action();
+      const wav = await audio();
+      const transcript = await cloakIpc.transcribeVoiceWav(wav);
+      const note = await cloakIpc.saveVoiceTranscript({
+        id: crypto.randomUUID(),
+        title,
+        durationSeconds: wavSeconds(wav),
+        source,
+        transcript,
+      });
+      if (!alive.current) return;
+      setNotes((previous) => [note, ...previous]);
+      select(note.id);
+      setSearch("");
+      setStatus(saved);
     } catch (e) {
-      if (alive.current) setError(String(e));
+      fail(e);
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current) setTranscribing(false);
     }
   }
 
-  function transcribe(bytes: Uint8Array) {
-    if (!alive.current) return;
-    setRecording(false);
-    stop.current = null;
-    void run(async () => {
-      const result = await cloakIpc.transcribeVoiceWav(bytes);
-      if (alive.current) setTranscript(result);
-    });
+  async function toggleRecording() {
+    if (recording) {
+      stop.current?.(true);
+      return;
+    }
+    begin();
+    try {
+      const stopper = await recordVoice(
+        (wav) => {
+          stop.current = null;
+          if (!alive.current) return;
+          setRecording(false);
+          const when = new Date().toLocaleString(undefined, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+            hourCycle: "h23",
+          });
+          void saveNote(
+            async () => wav,
+            `Voice Note · ${when}`,
+            "liveMic",
+            "Saved offline voice note locally."
+          );
+        },
+        (e) => {
+          stop.current = null;
+          if (!alive.current) return;
+          setRecording(false);
+          if (e) setError(e);
+        }
+      );
+      if (!alive.current) {
+        stopper(false);
+        return;
+      }
+      stop.current = stopper;
+      setRecording(true);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  async function summarize(id: string) {
+    begin();
+    setSummarizing((previous) => new Set(previous).add(id));
+    try {
+      const note = await cloakIpc.summarizeVoiceNote(id);
+      if (!alive.current) return;
+      setNotes((previous) => previous.map((n) => (n.id === note.id ? note : n)));
+      setStatus(`Summarized locally with ${note.modelUsed}.`);
+    } catch (e) {
+      fail(e);
+    } finally {
+      if (alive.current) {
+        setSummarizing((previous) => {
+          const next = new Set(previous);
+          next.delete(id);
+          return next;
+        });
+        void checkReady();
+      }
+    }
   }
 
   const handleCopyMarkdown = async () => {
@@ -115,22 +207,20 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch (e) {
-      setError(String(e));
+      fail(e);
     }
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!active) return;
     const id = active.id;
-    void run(async () => {
+    begin();
+    try {
       await cloakIpc.deleteVoiceNote(id);
-      setNotes((prev) => {
-        const next = prev.filter((n) => n.id !== id);
-        select(next[0]?.id ?? "");
-        return next;
-      });
-      showOriginal(false);
-    });
+      if (alive.current) setNotes((previous) => previous.filter((n) => n.id !== id));
+    } catch (e) {
+      fail(e);
+    }
   };
 
   return (
@@ -138,34 +228,15 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       <h2 className="text-xl font-semibold">Voice Inbox</h2>
       <div className="flex flex-wrap gap-2">
         <button
-          className="cloak-btn-secondary"
-          disabled={busy || Boolean(transcript.trim())}
-          onClick={() => {
-            if (recording) {
-              stop.current?.(true);
-              return;
-            }
-            void run(async () => {
-              const stopper = await recordVoice(transcribe, (e) => {
-                if (alive.current) {
-                  setRecording(false);
-                  if (e) setError(e);
-                }
-              });
-              if (!alive.current) {
-                stopper(false);
-                return;
-              }
-              stop.current = stopper;
-              setRecording(true);
-            });
-          }}
+          className={recording ? "cloak-btn-danger" : "cloak-btn-secondary"}
+          disabled={transcribing}
+          onClick={() => void toggleRecording()}
         >
-          {recording ? "Finish recording" : "Record voice note"}
+          {recording ? "Stop & Save Note" : "Record Offline Voice Note"}
         </button>
         <button
           className="cloak-btn-secondary"
-          disabled={busy || recording || Boolean(transcript.trim())}
+          disabled={recording || transcribing}
           onClick={() => input.current?.click()}
         >
           Import Audio / Video
@@ -176,7 +247,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
           accept=".wav,.mp3,.m4a,.ogg,.webm,.mp4,.mov,audio/*,video/*"
           hidden
           aria-label="Audio or video recording"
-          onChange={async (e) => {
+          onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
             if (!file) return;
@@ -184,46 +255,24 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
               setError("Choose an audio or video file under 64 MB.");
               return;
             }
-            void run(async () => {
-              const wav = await decodeAudioFileToWav(file);
-              const result = await cloakIpc.transcribeVoiceWav(wav);
-              if (alive.current) setTranscript(result);
-            });
+            const dot = file.name.lastIndexOf(".");
+            const title = dot > 0 ? file.name.slice(0, dot) : file.name;
+            void saveNote(
+              () => decodeAudioFileToWav(file),
+              title,
+              "importedAudio",
+              `Transcribed "${title}" offline on this PC.`
+            );
           }}
         />
       </div>
-      <label className="block space-y-1">
-        <span>Transcript</span>
-        <textarea
-          className="cloak-input block w-full"
-          rows={4}
-          value={transcript}
-          placeholder="Record, import audio/video, or paste a transcript"
-          disabled={busy || recording}
-          onChange={(e) => setTranscript(e.target.value)}
-        />
-      </label>
-      <button
-        className="cloak-btn-primary"
-        disabled={busy || recording || !transcript.trim()}
-        onClick={() =>
-          run(async () => {
-            const note = isTauriRuntime()
-              ? await invoke<Note>("save_voice_transcript", {
-                  id: draftID.current,
-                  transcript,
-                })
-              : buildPreviewVoiceNote(draftID.current, transcript);
-            setNotes((previous) => [note, ...previous.filter((n) => n.id !== note.id)]);
-            select(note.id);
-            showOriginal(false);
-            setTranscript("");
-            draftID.current = crypto.randomUUID();
-          })
-        }
+      <p
+        role={error ? "alert" : "status"}
+        className="h-10 overflow-y-auto text-[12.5px]"
+        style={{ color: error ? "var(--status-amber)" : "var(--text-secondary)" }}
       >
-        Save transcript
-      </button>
+        {error || (transcribing ? "Transcribing offline on this PC…" : status)}
+      </p>
 
       {notes.length > 0 && (
         <div className="space-y-2">
@@ -234,7 +283,7 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
               className="cloak-input w-full"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter voice notes by keywords…"
+              placeholder="Search transcripts, summaries, and action items…"
             />
           </label>
           {filteredNotes.length === 0 ? (
@@ -247,14 +296,11 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
               <select
                 className="cloak-input w-full"
                 value={active?.id ?? ""}
-                onChange={(e) => {
-                  select(e.target.value);
-                  showOriginal(false);
-                }}
+                onChange={(e) => select(e.target.value)}
               >
                 {filteredNotes.map((n) => (
                   <option value={n.id} key={n.id}>
-                    {new Date(n.created).toLocaleString()} · {n.transcript.slice(0, 48)}
+                    {n.title} · {shortDate(n.created)}
                   </option>
                 ))}
               </select>
@@ -264,111 +310,137 @@ function VoiceInbox({ onOpenInChat }: { onOpenInChat?: (text: string) => void })
       )}
 
       {active && (
-        <article className="space-y-3">
+        <article aria-label={active.title} className="cloak-card space-y-3 p-5">
+          <header className="flex items-center gap-3">
+            {active.source === "liveMic" ? (
+              <Mic
+                size={18}
+                aria-hidden
+                className="shrink-0"
+                style={{ color: "var(--text-secondary)" }}
+              />
+            ) : (
+              <AudioWaveform
+                size={18}
+                aria-hidden
+                className="shrink-0"
+                style={{ color: "var(--text-secondary)" }}
+              />
+            )}
+            <div className="min-w-0">
+              <h3 className="truncate font-semibold">{active.title}</h3>
+              <p className="truncate text-[12px] tabular-nums" style={{ color: "var(--text-secondary)" }}>
+                {[
+                  shortDate(active.created),
+                  active.source === "liveMic" ? "Live Mic" : "Imported Audio",
+                  active.durationSeconds > 0 ? formatDuration(active.durationSeconds) : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+          </header>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="cloak-btn-primary min-w-[164px]"
+              disabled={activeSummarizing || ready === false}
+              title={
+                ready === false
+                  ? NO_LOCAL_MODEL
+                  : "Generate a summary and action items 100% locally on this PC."
+              }
+              onClick={() => void summarize(active.id)}
+            >
+              {activeSummarizing
+                ? "Summarizing…"
+                : active.localSummary === null
+                  ? "Summarize Locally"
+                  : "Re-summarize"}
+            </button>
             {onOpenInChat && (
               <button
                 type="button"
-                className="cloak-btn-primary"
-                onClick={() => onOpenInChat(formatNoteMarkdown(active))}
+                className="cloak-btn-secondary"
+                onClick={() =>
+                  onOpenInChat(
+                    `Here is my offline voice note transcript ("${active.title}"):\n\n${active.transcript}\n\n`
+                  )
+                }
               >
                 Open in Chat
               </button>
             )}
             <button
               type="button"
-              className="cloak-btn-secondary"
+              className="cloak-btn-secondary min-w-[140px]"
               onClick={() => void handleCopyMarkdown()}
             >
               {copied ? "Copied" : "Copy Markdown"}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="cloak-btn-secondary"
-              onClick={handleDelete}
-            >
+            <button type="button" className="cloak-btn-danger" onClick={() => void handleDelete()}>
               Delete
             </button>
           </div>
-          <h3 className="font-semibold">Transcript highlights</h3>
-          <p className="whitespace-pre-wrap">{active.summary}</p>
-          <h3 className="font-semibold">Suggested tasks</h3>
-          {!active.suggestions.length && <p>No action items identified.</p>}
-          {active.suggestions.map((item, i) => {
-            const key = active.id + "/" + i;
-            const review = (state: Suggestion["state"]) =>
-              run(async () => {
-                const updatedText = edits[key] ?? item.text;
-                const note = isTauriRuntime()
-                  ? await invoke<Note>("review_voice_suggestion", {
-                      id: active.id,
-                      index: i,
-                      state,
-                      text: updatedText,
-                    })
-                  : {
-                      ...active,
-                      suggestions: active.suggestions.map((s, idx) =>
-                        idx === i ? { ...s, state, text: updatedText } : s
-                      ),
-                    };
-                setNotes((previous) => previous.map((n) => (n.id === note.id ? note : n)));
-              });
-            return (
-              <div className="space-y-2 rounded border p-3" key={key}>
-                {item.state === "pending" ? (
+          <p className="h-5 truncate text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
+            {activeSummarizing
+              ? "Summarizing locally on this PC…"
+              : ready === false
+                ? NO_LOCAL_MODEL
+                : ""}
+          </p>
+          <section
+            aria-label="Local Summary"
+            className="h-48 space-y-2 overflow-y-auto rounded-lg border p-3"
+            style={{ borderColor: "var(--border-hairline)", background: "var(--bg-card-subtle)" }}
+          >
+            {active.localSummary ? (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <StatusPill tone="green">Local Summary</StatusPill>
+                  {active.modelUsed && (
+                    <span className="truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+                      · {active.modelUsed}
+                    </span>
+                  )}
+                </div>
+                <p className="whitespace-pre-wrap break-words text-sm">{active.localSummary}</p>
+                {active.actionItems.length > 0 && (
                   <>
-                    <label className="block">
-                      <span>Suggested task</span>
-                      <input
-                        className="cloak-input w-full"
-                        value={edits[key] ?? item.text}
-                        onChange={(e) =>
-                          edit((previous) => ({ ...previous, [key]: e.target.value }))
-                        }
-                      />
-                    </label>
-                    <div className="flex gap-2">
-                      <button
-                        className="cloak-btn-primary"
-                        disabled={busy || !(edits[key] ?? item.text).trim()}
-                        onClick={() => review("saved")}
-                      >
-                        Save task
-                      </button>
-                      <button
-                        className="cloak-btn-secondary"
-                        disabled={busy}
-                        onClick={() => review("dismissed")}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
+                    <h4 className="pt-1 text-[12.5px] font-semibold">Action Items</h4>
+                    <ul className="space-y-1">
+                      {active.actionItems.map((item, i) => (
+                        <li key={i} className="flex items-start gap-2 text-[13px]">
+                          <CircleCheck
+                            size={14}
+                            aria-hidden
+                            className="mt-0.5 shrink-0"
+                            style={{ color: "var(--text-secondary)" }}
+                          />
+                          <span className="break-words">{item}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </>
-                ) : (
-                  <p>
-                    <strong>{item.state === "saved" ? "Saved" : "Dismissed"}</strong> · {item.text}
-                  </p>
                 )}
-              </div>
-            );
-          })}
-          <button className="cloak-btn-secondary" onClick={() => showOriginal((v) => !v)}>
-            {original ? "Hide original transcript" : "Open original transcript"}
-          </button>
-          {original && (
-            <section
-              aria-label="Original transcript"
-              className="whitespace-pre-wrap rounded border p-3"
+              </>
+            ) : (
+              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                No summary yet.
+              </p>
+            )}
+          </section>
+          <section aria-label="Transcript" className="space-y-1">
+            <h4 className="text-[12.5px] font-semibold">Transcript</h4>
+            <p
+              className="h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border p-3 text-[13px]"
+              style={{ borderColor: "var(--border-hairline)" }}
             >
               {active.transcript}
-            </section>
-          )}
+            </p>
+          </section>
         </article>
       )}
-      {busy && <p role="status">Working on this device…</p>}
-      {error && <p role="alert">{error}</p>}
     </section>
   );
 }

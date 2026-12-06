@@ -746,6 +746,31 @@ export interface TripwirePromptEvent {
 // Parity DTOs (NEAR Traces, Clipboard Guard, Local Memory, Diagnostics, Funds)
 // ---------------------------------------------------------------------------
 
+/** Where a voice note came from (the Mac's `VoiceNote.Source`). */
+export type VoiceNoteSource = "liveMic" | "importedAudio";
+
+/** One saved voice note (`workspace_voice::VoiceNote`, the Mac's `VoiceNote`). */
+export interface VoiceNoteDto {
+  id: string;
+  title: string;
+  /** RFC 3339. */
+  created: string;
+  durationSeconds: number;
+  source: VoiceNoteSource;
+  transcript: string;
+  localSummary: string | null;
+  actionItems: string[];
+  modelUsed: string | null;
+}
+
+export interface VoiceNoteInputDto {
+  id: string;
+  title: string;
+  durationSeconds: number;
+  source: VoiceNoteSource;
+  transcript: string;
+}
+
 export interface NearTraceTurnInput {
   sent: string;
   answer: string;

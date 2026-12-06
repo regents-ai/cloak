@@ -6,6 +6,7 @@ All notable changes to Cloak are documented in this file.
 
 - Windows **General → About → Trust & Proofs** shows only what Cloak checked on this PC: the last NEAR hardware check, this copy's fingerprint and Windows signature, what the formal checks cover, the zkAPI deposit date with a **Test Alert**, and receipts for sent cloud messages. Saved receipts match the Mac app's files exactly, and **Verify** refuses a file that changed.
 - Windows chat says in plain words when the NEAR helper is missing and how to put it back.
+- Windows **Voice Inbox**: each note shows its title, length and whether it was recorded or imported, and **Summarize Locally** turns it into a short summary and action items with your local model, without anything leaving this PC.
 
 - NEAR chats use E2EE v4. Cloak encrypts the whole request and accepts only the authenticated reply.
 

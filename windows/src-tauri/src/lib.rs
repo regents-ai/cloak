@@ -5974,7 +5974,7 @@ pub fn run() {
             set_local_server,
             workspace_voice::list_voice_notes,
             workspace_voice::save_voice_transcript,
-            workspace_voice::review_voice_suggestion,
+            workspace_voice::summarize_voice_note,
             workspace_voice::transcribe_voice_wav,
             workspace_voice::delete_voice_note,
             upsert_project_profile,

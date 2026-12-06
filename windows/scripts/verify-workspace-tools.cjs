@@ -26,38 +26,16 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     }
     await fs.writeFile(path.join(proofDir,'workspace-tools.json'),JSON.stringify(result,null,2));
   }
-  const original='We reviewed the west office. Please send the Thursday agenda. Remember to call the printer.';
-  const edited='Send the final Thursday agenda to Hannah.';
-  await check('Voice suggestion edited, saved once, dismissed, and reopened in the original transcript after reload',async()=>{
-    await tools();await button('Voice Inbox').click();
-    await page.getByLabel('Transcript',{exact:true}).fill(original);
-    await button('Save transcript').click();
-    await page.getByLabel('Suggested task',{exact:true}).first().fill(edited);
-    await button('Save task').first().click();
-    await page.getByText(edited,{exact:false}).waitFor();
-    const remaining=page.getByLabel('Suggested task',{exact:true});
-    assert.equal(await remaining.inputValue(),'Remember to call the printer.');
-    await button('Dismiss').click();
-    await page.getByText(/Dismissed.*Remember to call the printer/).waitFor();
-    await page.reload();await tools();await button('Voice Inbox').click();
-    await page.getByText(edited,{exact:false}).waitFor();
-    await page.getByText(/Dismissed.*Remember to call the printer/).waitFor();
-    assert.equal(await button('Save task').count(),0);
-    assert.equal(await page.getByText(edited,{exact:false}).count(),1);
-    await button('Open original transcript').click();
-    assert.equal(await page.getByRole('region',{name:'Original transcript'}).innerText(),original);
-    const storage=await fs.readFile(path.join(process.env.LOCALAPPDATA,'Regents','Cloak','voice-inbox.sqlite3'));
-    assert.equal(storage.subarray(0,15).toString(),'SQLite format 3');
-    for(const encoding of ['utf8','utf16le']) {
-      assert.ok(!storage.includes(Buffer.from(original,encoding)));assert.ok(!storage.includes(Buffer.from(edited,encoding)));
-    }
-    return {original,edited,storedAsPlaintext:false};
-  });
-  await check('Windows transcribed a synthetic local English speech WAV',async()=>{
-    const wav=path.join(proofDir,'synthetic-voice-input.wav');
+  const inbox=()=>page.getByRole('region',{name:'Voice Inbox',exact:true});
+  const noteTitle='synthetic-voice-input';
+  const note=()=>inbox().getByRole('article',{name:noteTitle,exact:true});
+  const openInbox=async()=>{await tools();await button('Voice Inbox').click();};
+  await check('Windows transcribed a synthetic local English speech WAV into a sealed voice note that survived a reload',async()=>{
+    await openInbox();
+    const wav=path.join(proofDir,noteTitle+'.wav');
     const ps="$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;$s.SetOutputToWaveFile($env:CLOAK_TEST_WAV);$s.Speak('The blue bicycle is outside the library.');$s.Dispose()";
     await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{env:{...process.env,CLOAK_TEST_WAV:wav},timeout:45000});
-    await page.getByLabel('Voice recording',{exact:true}).setInputFiles(wav);
+    await page.getByLabel('Audio or video recording',{exact:true}).setInputFiles(wav);
     const environment = await runProcess('powershell.exe',['-NoProfile','-NonInteractive','-Command',[
       "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Speech;",
       "$langs=@([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | ForEach-Object {$_.Culture.Name});",
@@ -76,13 +54,17 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
       job.on('close',code=>{clearTimeout(watchdog);resolve({exit:code,transcript:returned.trim()});});
     });
     await fs.writeFile(path.join(proofDir,'speech-engine-reference.json'),JSON.stringify(reference,null,2));
-    const field=page.getByRole('region',{name:'Voice Inbox',exact:true}).getByPlaceholder('Record, import audio, or paste a transcript',{exact:true});
-    await page.waitForFunction(()=>Boolean(document.querySelector('section[aria-label="Voice Inbox"] textarea')?.value.trim() ||
-      document.querySelector('section[aria-label="Voice Inbox"] [role="alert"]')?.textContent.trim()),{},{timeout:240000});
-    const error=page.getByRole('region',{name:'Voice Inbox',exact:true}).getByRole('alert');
-    if(await error.isVisible()) throw Error(await error.innerText());
-    const heard=await field.inputValue();assert.ok(['blue','bicycle','outside','library'].filter(word=>heard.toLowerCase().includes(word)).length>=2,'Recognizer returned: '+heard);
-    return {heard};
+    await expectResult(note(),'Voice Inbox',240000);
+    const transcript=()=>note().getByRole('region',{name:'Transcript',exact:true}).locator('p').innerText();
+    const heard=(await transcript()).trim();
+    assert.ok(['blue','bicycle','outside','library'].filter(word=>heard.toLowerCase().includes(word)).length>=2,'Recognizer returned: '+heard);
+    await note().getByText(/Imported Audio/).waitFor();
+    const storage=await fs.readFile(path.join(process.env.LOCALAPPDATA,'Regents','Cloak','voice-inbox.sqlite3'));
+    assert.equal(storage.subarray(0,15).toString(),'SQLite format 3');
+    for(const encoding of ['utf8','utf16le']) assert.ok(!storage.includes(Buffer.from(heard,encoding)));
+    await page.reload();await openInbox();
+    assert.equal((await transcript()).trim(),heard);
+    return {heard,storedAsPlaintext:false};
   });
   await check('Installed model translated an English request into French on the managed loopback runtime',async()=>{
     await button('Local Models').click();
@@ -98,6 +80,20 @@ async function runTools({page, app, proofDir, record, chooseNative, assets = __d
     const out=page.getByRole('region',{name:'Translation',exact:true});await expectResult(out,'Offline translation',180000);
     const translated=await out.innerText();assert.match(translated,/bonjour|bon matin/i);assert.match(translated,/merci/i);
     return {from:'English',to:'French',model:name,translated};
+  });
+  await check('Installed model summarized the voice note on the managed loopback runtime and the summary survived a reload',async()=>{
+    await openInbox();
+    await note().waitFor({timeout:15000});
+    await note().getByRole('button',{name:'Summarize Locally',exact:true}).click();
+    const again=()=>note().getByRole('button',{name:'Re-summarize',exact:true});
+    await expectResult(again(),'Voice Inbox',180000);
+    const summary=()=>note().getByRole('region',{name:'Local Summary',exact:true}).locator('p').first().innerText();
+    const summarized=(await summary()).trim();
+    assert.ok(summarized.length>0);
+    await page.reload();await openInbox();
+    await again().waitFor({timeout:15000});
+    assert.equal((await summary()).trim(),summarized);
+    return {model:'SmolLM2 360M Instruct',summarized};
   });
   await check('QVAC ranked a screenshot and a recording from an approved collection and reopened both original files',async()=>{
     await button('Library').click();
