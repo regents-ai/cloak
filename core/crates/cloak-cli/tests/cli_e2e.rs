@@ -1,0 +1,251 @@
+use std::fs;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+#[test]
+fn binary_scrub_check_exits_2_without_echoing_secret_and_print_config_emits_json() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+    let leaked_file = dir.path().join("leaked.env");
+    let aws = "AKIAIOSFODNN7EXAMPLE";
+    fs::write(&leaked_file, format!("AWS_ACCESS_KEY_ID={aws}\n")).unwrap();
+
+    let check_out = Command::new(bin)
+        .args(["scrub", "--check", "--json", leaked_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(check_out.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&check_out.stdout);
+    let stderr = String::from_utf8_lossy(&check_out.stderr);
+    assert!(!stdout.contains(aws), "Raw secret leaked to stdout!");
+    assert!(!stderr.contains(aws), "Raw secret leaked to stderr!");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["clean"], false);
+    assert_eq!(parsed["hitCount"], 1);
+
+    // Pipe scrub mode scrubs both secret and entity
+    let mut child = Command::new(bin)
+        .args(["scrub", "--mask-entities", "--private-term", "SecretCo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("SecretCo key={aws} mail=dev@acme.org").as_bytes())
+        .unwrap();
+    let pipe_out = child.wait_with_output().unwrap();
+    assert!(pipe_out.status.success());
+    let cleaned = String::from_utf8_lossy(&pipe_out.stdout);
+    assert!(!cleaned.contains(aws));
+    assert!(!cleaned.contains("SecretCo"));
+    assert!(!cleaned.contains("dev@acme.org"));
+    assert!(cleaned.contains("[REDACTED_SECRET]"));
+
+    // mcp-proxy --print-config outputs valid JSON config
+    let cfg_out = Command::new(bin)
+        .args([
+            "mcp-proxy",
+            "--read-only",
+            "--print-config",
+            "--server-name",
+            "fs",
+            "--",
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            ".",
+        ])
+        .output()
+        .unwrap();
+    assert!(cfg_out.status.success());
+    let cfg_json: serde_json::Value = serde_json::from_slice(&cfg_out.stdout).unwrap();
+    assert_eq!(cfg_json["mcpServers"]["fs"]["args"][0], "mcp-proxy");
+    assert_eq!(cfg_json["mcpServers"]["fs"]["args"][1], "--read-only");
+}
+
+#[test]
+fn binary_rag_index_search_and_vault_export_inspect_work_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).unwrap();
+    fs::write(
+        notes_dir.join("privacy.md"),
+        "---\ntitle: Local RAG Spec\ntags: [rag, sqlite]\n---\n\nSee [[ZeroKnowledge]] for #fts5 notes.\n",
+    )
+    .unwrap();
+    // Ensure secret files are ignored by CLI RAG too.
+    fs::write(notes_dir.join(".env"), "SECRET_KEY=AKIAIOSFODNN7EXAMPLE\n").unwrap();
+
+    let db_path = dir.path().join("rag.sqlite3");
+
+    let idx_out = Command::new(bin)
+        .args([
+            "rag",
+            "index",
+            notes_dir.to_str().unwrap(),
+            "--db",
+            db_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        idx_out.status.success(),
+        "rag index failed: {}",
+        String::from_utf8_lossy(&idx_out.stderr)
+    );
+    let idx_json: serde_json::Value = serde_json::from_slice(&idx_out.stdout).unwrap();
+    assert_eq!(idx_json["fileCount"], 1);
+    assert_eq!(idx_json["wikilinkCount"], 1);
+
+    let search_out = Command::new(bin)
+        .args([
+            "rag",
+            "search",
+            "ZeroKnowledge fts5",
+            "--limit",
+            "3",
+            "--db",
+            db_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(search_out.status.success());
+    let hits: serde_json::Value = serde_json::from_slice(&search_out.stdout).unwrap();
+    assert_eq!(hits.as_array().unwrap().len(), 1);
+    assert_eq!(hits[0]["relativePath"], "privacy.md");
+
+    // Seed an encrypted credential store with one wallet, export & inspect via CLI `--passphrase-env`.
+    let cred_dir = dir.path().join("creds");
+    let cred_path = cred_dir.join("credentials.enc");
+    let mut store =
+        cloak_core::EncryptedCredentialStore::open(&cred_path, cloak_core::SecretStore::new(&cred_dir))
+            .unwrap();
+    let wallet = store
+        .create_wallet(cloak_core::WalletKind::Tempo, "CLI Tempo")
+        .unwrap();
+
+    let vault_path = dir.path().join("cli-backup.cloakvault");
+    let export_out = Command::new(bin)
+        .env("CLOAK_TEST_VAULT_PASS", "cli-vault-passphrase-2026")
+        .args([
+            "vault",
+            "export",
+            vault_path.to_str().unwrap(),
+            "--passphrase-env",
+            "CLOAK_TEST_VAULT_PASS",
+            "--credentials",
+            cred_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        export_out.status.success(),
+        "vault export failed: {}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+    let export_json: serde_json::Value = serde_json::from_slice(&export_out.stdout).unwrap();
+    assert_eq!(export_json["entryCount"], 1);
+
+    let inspect_out = Command::new(bin)
+        .env("CLOAK_TEST_VAULT_PASS", "cli-vault-passphrase-2026")
+        .args([
+            "vault",
+            "inspect",
+            vault_path.to_str().unwrap(),
+            "--passphrase-env",
+            "CLOAK_TEST_VAULT_PASS",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inspect_out.status.success(),
+        "vault inspect failed: {}",
+        String::from_utf8_lossy(&inspect_out.stderr)
+    );
+    let inspect_str = String::from_utf8(inspect_out.stdout).unwrap();
+    assert!(!inspect_str.contains("privateKey"));
+    let inspect_json: serde_json::Value = serde_json::from_str(&inspect_str).unwrap();
+    assert_eq!(inspect_json["version"], 1);
+    assert_eq!(inspect_json["entries"][0]["address"], wallet.address);
+}
+
+#[test]
+fn binary_models_bridge_tor_and_hyperv_commands_output_valid_json() {
+    let bin = env!("CARGO_BIN_EXE_cloak");
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `cloak models list --json`
+    let models_out = Command::new(bin)
+        .args([
+            "models",
+            "list",
+            "--models-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(models_out.status.success());
+    let models_json: serde_json::Value = serde_json::from_slice(&models_out.stdout).unwrap();
+    assert_eq!(models_json["models"].as_array().unwrap().len(), 8);
+
+    // 2. `cloak bridge quote --json`
+    let bridge_out = Command::new(bin)
+        .args([
+            "bridge",
+            "quote",
+            "--origin",
+            "arcUSDC",
+            "--destination",
+            "baseUSDC",
+            "--amount",
+            "$5.25",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(bridge_out.status.success());
+    let bridge_json: serde_json::Value = serde_json::from_slice(&bridge_out.stdout).unwrap();
+    assert_eq!(bridge_json["origin"], "arcUSDC");
+    assert_eq!(bridge_json["destination"], "baseUSDC");
+    assert_eq!(bridge_json["amountAtomic"], "5250000000000000000");
+
+    // 3. `cloak tor status --json`
+    let tor_out = Command::new(bin)
+        .args([
+            "tor",
+            "status",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(tor_out.status.success());
+    let tor_json: serde_json::Value = serde_json::from_slice(&tor_out.stdout).unwrap();
+    assert_eq!(tor_json["coverTrafficLockedOnForZkapi"], true);
+    assert!(tor_json["coverTargetCount"].as_u64().unwrap() >= 50);
+
+    // 4. `cloak hyperv check --json`
+    let hv_out = Command::new(bin)
+        .args([
+            "hyperv",
+            "check",
+            "--data-dir",
+            dir.path().to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(hv_out.status.success());
+    let hv_json: serde_json::Value = serde_json::from_slice(&hv_out.stdout).unwrap();
+    assert_eq!(hv_json["readyToBoot"], false);
+}

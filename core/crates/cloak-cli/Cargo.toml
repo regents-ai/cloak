@@ -1,0 +1,25 @@
+[package]
+name = "cloak-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Regents Cloak cross-platform CLI (status, serve, scrub, mcp-proxy, agents)"
+
+[[bin]]
+name = "cloak"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+cloak-core = { path = "../cloak-core" }
+cloak-door = { path = "../cloak-door" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

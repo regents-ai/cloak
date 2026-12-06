@@ -1,0 +1,47 @@
+name: Public screenshot and recording qualification
+on:
+  push:
+    branches: [windows/hyperv-boot]
+    paths:
+      - 'media-worker/qualification/**'
+      - '.github/workflows/public-media-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  corpus:
+    runs-on: macos-26
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare and verify public sources and Mac CPU software
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          work="$RUNNER_TEMP/public-media"
+          deps="$RUNNER_TEMP/media-npm"
+          mkdir -p "$deps" "$work"
+          python3 media-worker/qualification/public-corpus.py fetch "$work"
+          cp media-worker/package*.json "$deps/"
+          (cd "$deps" && npm ci --ignore-scripts --no-audit --no-fund)
+          for name in embeddinggemma-2-Q8_0.gguf mmproj-embeddinggemma-2-Q8_0.gguf; do
+            curl -fLsS --retry 3 "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/$name" -o "$deps/$name"
+          done
+          node media-worker/stage.mjs "$deps" "$deps" "$RUNNER_TEMP/verified-pack"
+      - name: Rank all predeclared queries under the Cloak worker sandbox
+        run: python3 media-worker/qualification/public-corpus.py run "$RUNNER_TEMP/public-media" "$RUNNER_TEMP/verified-pack"
+      - name: Compare the installed offline text tools
+        if: always()
+        run: bash media-worker/qualification/text-baseline.sh "$RUNNER_TEMP/public-media"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-media-rankings
+          path: |
+            ${{ runner.temp }}/public-media/*.json

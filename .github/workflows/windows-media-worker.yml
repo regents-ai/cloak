@@ -1,0 +1,42 @@
+name: Windows isolated QVAC media worker
+on:
+  push:
+    branches: [windows/hyperv-boot]
+    paths:
+      - 'windows/src-tauri/src/media-appcontainer.ps1'
+      - 'windows/scripts/media-worker-diagnostics.cjs'
+      - 'windows/scripts/media-file-access.rs'
+      - 'windows/scripts/qualify-media-account.ps1'
+      - '.github/workflows/windows-media-worker.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Stage the public pack and run as a new regular user
+        shell: pwsh
+        run: |
+          $work='C:/CloakMediaQA'
+          & ./windows/scripts/prepare-workspace-tools.ps1 -Destination $work
+          if(Test-Path "$work/media-staging-error.json"){throw 'Public pack stage failed.'}
+          rustc --edition 2021 windows/scripts/media-file-access.rs -o "$work/media-file-access.exe"
+          if($LASTEXITCODE -ne 0){throw 'Could not build the public file-access probe.'}
+          & ./windows/scripts/qualify-media-account.ps1 -Work $work
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: media-worker-${{ matrix.os }}
+          path: C:/CloakMediaQA/proof

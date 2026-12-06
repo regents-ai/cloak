@@ -1,0 +1,3 @@
+# Built into Cloak and pinned by its SHA-256 in reference/models.json: every checkout keeps
+# these bytes, Windows included.
+reference/rewrite-reply.gbnf -text

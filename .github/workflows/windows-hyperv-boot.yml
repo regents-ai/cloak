@@ -1,0 +1,288 @@
+name: Windows Hyper-V guest boot
+
+on:
+  workflow_dispatch:
+    inputs:
+      guest_run_id:
+        description: Build new installers using the x86-64 guest from this run
+        type: string
+      installer_run_id:
+        description: Existing run whose installers should be tested again (leave empty for a new build)
+        type: string
+      verify_workspace:
+        description: Retest an existing installer on Windows 11 for Library, recipes, and archives
+        type: boolean
+        default: false
+      verify_websites:
+        description: Also check saved websites when retesting a recent installer
+        type: boolean
+        default: false
+  push:
+    branches: [windows/hyperv-boot]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    outputs:
+      kernel: ${{ steps.hashes.outputs.kernel }}
+      initrd: ${{ steps.hashes.outputs.initrd }}
+    steps:
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: guest/adapter/go.mod
+          cache: false
+      - if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
+        uses: astral-sh/setup-uv@v6
+      - name: Fetch pinned sources and build the x86-64 guest
+        if: ${{ !inputs.installer_run_id && !inputs.guest_run_id }}
+        run: |
+          uv run scripts/fetch_sources.py
+          guest/build.sh amd64
+      - name: Fetch the original guest
+        if: inputs.installer_run_id || inputs.guest_run_id
+        uses: actions/download-artifact@v4
+        with:
+          name: cloak-linux-x86-64
+          path: guest/build/amd64
+          run-id: ${{ inputs.installer_run_id || inputs.guest_run_id }}
+          github-token: ${{ github.token }}
+      - name: Record guest checksums
+        id: hashes
+        working-directory: guest/build/amd64
+        run: |
+          sha256sum Image initrd.gz > boot.sha256
+          echo "kernel=$(awk '$2 == "Image" { print $1 }' boot.sha256)" >> "$GITHUB_OUTPUT"
+          echo "initrd=$(awk '$2 == "initrd.gz" { print $1 }' boot.sha256)" >> "$GITHUB_OUTPUT"
+      - if: ${{ !inputs.installer_run_id }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloak-linux-x86-64
+          path: |
+            guest/build/amd64/Image
+            guest/build/amd64/initrd.gz
+            guest/build/amd64/boot.sha256
+            guest/build/amd64/guest-manifest.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  package:
+    if: ${{ !inputs.installer_run_id }}
+    needs: guest
+    runs-on: windows-2025
+    timeout-minutes: 90
+    outputs:
+      setup_sha256: ${{ steps.setup_digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloak-linux-x86-64
+          path: guest/build/amd64
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: windows/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri -> target
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.7
+      - name: Build the Windows installers
+        working-directory: windows
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm tauri build --bundles nsis,msi -- --locked
+      - name: Identify the exact setup tested by the Windows 11 job
+        id: setup_digest
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem windows/src-tauri/target/release/bundle/nsis/*-setup.exe -File)
+          if ($setup.Count -ne 1) { throw "Expected one freshly built setup." }
+          "sha256=$((Get-FileHash $setup[0].FullName).Hash)" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloak-windows-x64-setup
+          path: windows/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloak-windows-x64-msi
+          path: windows/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Build isolated signed-update test fixture
+        working-directory: windows
+        shell: pwsh
+        run: ./scripts/build-updater-fixture.ps1 -OutputDirectory "$env:RUNNER_TEMP/updates-qa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cloak-windows-update-qa
+          path: ${{ runner.temp }}/updates-qa/
+          if-no-files-found: error
+          retention-days: 30
+
+  workspace-windows11:
+    needs: package
+    if: >-
+      ${{ !cancelled() && (needs.package.result == 'success' ||
+          (inputs.verify_workspace && inputs.installer_run_id && needs.package.result == 'skipped')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-11-arm
+            scenario: desktop
+          - os: windows-2025
+            scenario: native-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            windows/scripts
+            windows/src-tauri/src
+            media-worker
+      - name: Reuse the standard-account installer qualification
+        uses: actions/checkout@v4
+        with:
+          ref: f9bd9493941ddfb67461fa2a6350a1d63da1d376
+          path: account-harness
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /windows/scripts/verify-win11-friend.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloak-windows-x64-setup
+          path: installer
+          run-id: ${{ inputs.installer_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install and exercise the Library as a new Windows 11 user
+        shell: pwsh
+        env:
+          SETUP_SHA256: ${{ needs.package.outputs.setup_sha256 }}
+        run: |
+          $setup = @(Get-ChildItem installer -Filter '*.exe' -File -Recurse)
+          if ($setup.Count -ne 1) { throw "Expected exactly one setup artifact." }
+          $account = Resolve-Path account-harness/windows/scripts
+          # The account harness runs this scenario driver after verifying the per-user installation.
+          Copy-Item windows/scripts/verify-windows-workspace.cjs "$account/verify-win11-reader.cjs"
+          $work = New-Item -ItemType Directory -Force C:/CloakBetaTest
+          & ./windows/scripts/prepare-workspace-tools.ps1 -Destination $work.FullName
+          Copy-Item windows/scripts/workspace-dialog.ps1 $work
+          Copy-Item windows/scripts/fixtures/mac-collection.cloaklibrary,windows/scripts/fixtures/mac-collection.expected.json $work
+          $digest = $env:SETUP_SHA256
+          if (!$digest) { $digest = (Get-FileHash $setup[0].FullName).Hash }
+          & "$account/verify-win11-friend.ps1" -Installer $setup[0].FullName -Sha256 $digest -Scenario ${{ matrix.scenario }}
+          $result = Get-Content -Raw -LiteralPath C:/CloakBetaTest/proof/workspace-results.json | ConvertFrom-Json
+          if (!$result.passed) { throw "Windows Library acceptance flow did not complete." }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloak-workspace-${{ matrix.os }}
+          path: C:/CloakBetaTest/proof
+          if-no-files-found: warn
+          retention-days: 30
+
+  installed:
+    needs: [guest, package]
+    if: >-
+      ${{ !cancelled() && needs.guest.result == 'success' &&
+          !(inputs.installer_run_id && inputs.verify_workspace && !inputs.verify_websites) &&
+          (needs.package.result == 'success' || (inputs.installer_run_id && needs.package.result == 'skipped')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        format: [setup, msi]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out verification scripts only
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /windows/scripts/verify-clean-install.ps1
+            /windows/scripts/verify-installed-guest.py
+            /windows/scripts/verify-installed-run.ps1
+            /windows/scripts/verify-installed-websites.py
+            /windows/scripts/verify-uninstall.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          name: cloak-windows-x64-${{ matrix.format }}
+          path: installer
+          run-id: ${{ inputs.installer_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Cloak and click Start Sealed VM
+        id: verify
+        shell: pwsh
+        env:
+          CLOAK_BUILD_RUN: ${{ inputs.installer_run_id || github.run_id }}
+          KERNEL_SHA256: ${{ needs.guest.outputs.kernel }}
+          INITRD_SHA256: ${{ needs.guest.outputs.initrd }}
+        run: |
+          Get-ComputerInfo -Property WindowsProductName,OsBuildNumber,HyperVisorPresent
+          $installers = @(Get-ChildItem installer -File)
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer.' }
+          ./windows/scripts/verify-clean-install.ps1 -Installer $installers[0].FullName -KernelSha256 $env:KERNEL_SHA256 -InitrdSha256 $env:INITRD_SHA256 -ProofDirectory proof
+      - name: Import websites, capture an interactive page and read both offline
+        if: ${{ (!inputs.installer_run_id || inputs.verify_websites) && matrix.os == 'windows-2025' && matrix.format == 'setup' }}
+        shell: pwsh
+        run: |
+          $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
+          uv run windows/scripts/verify-installed-websites.py --exe $install.installedExecutable --proof proof/websites
+      - name: Start Tor and the Sealed VM together with the cloak command
+        shell: pwsh
+        run: |
+          $install = Get-Content proof/installation.json -Raw | ConvertFrom-Json
+          ./windows/scripts/verify-installed-run.ps1 -InstalledExecutable $install.installedExecutable -ProofDirectory proof/run
+      - name: Uninstall Cloak and check its PATH entry went with it
+        shell: pwsh
+        run: ./windows/scripts/verify-uninstall.ps1 -Installation proof/installation.json -ProofDirectory proof/uninstall
+      - name: Show Hyper-V errors from this runner
+        if: failure() && steps.verify.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $since = (Get-Date).AddMinutes(-15)
+          $logs = Get-WinEvent -ListLog '*Hyper-V-Compute*','*Hyper-V-Worker*','*Hyper-V-VMMS*' -ErrorAction SilentlyContinue
+          foreach ($log in $logs | Where-Object IsEnabled) {
+            Get-WinEvent -FilterHashtable @{ LogName = $log.LogName; StartTime = $since; Level = 1,2,3 } -MaxEvents 8 -ErrorAction SilentlyContinue |
+              Format-List TimeCreated,ProviderName,Id,Message
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloak-installed-${{ matrix.format }}-${{ matrix.os }}
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 30

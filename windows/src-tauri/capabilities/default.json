@@ -1,0 +1,40 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege desktop permissions for Regents Cloak windows (main, quickbar, traypanel, tripwire).",
+  "windows": ["main", "quickbar", "traypanel", "tripwire"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-center",
+    "core:window:allow-start-dragging",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://regents.sh/patchbay/cloak" },
+        { "url": "https://regents.sh/docs/cloak/wallets" },
+        { "url": "https://regents.sh/cloak" },
+        { "url": "https://x.com/regents_sh" },
+        { "url": "https://github.com/regents-ai/cloak" },
+        { "url": "https://github.com/regents-ai/cloak/releases" },
+        { "url": "https://github.com/regents-ai/cloak/issues/new" },
+        { "url": "https://huggingface.co/*" },
+        { "url": "https://github.com/tudor-city-ventures/tinfoil-kit" },
+        { "url": "https://library.kiwix.org/" },
+        { "url": "https://devdocs.io/" },
+        { "url": "https://www.courtlistener.com/help/api/bulk/" },
+        { "url": "https://registry.opendata.aws/ncbi-pmc/" },
+        { "url": "mailto:build@regents.sh?subject=*" }
+      ]
+    },
+    "global-shortcut:allow-is-registered"
+  ]
+}

@@ -1,0 +1,12 @@
+[
+  {"question":"Which passage gives the location of the picnic in Cedar Park?","sources":["The pottery class meets on Saturday.","The picnic starts at noon in Cedar Park."],"expected":[2]},
+  {"question":"What time does the repair counter close?","sources":["The repair counter closes at five in the evening.","The shuttle takes passengers to East Pier."],"expected":[1]},
+  {"question":"What is the membership fee?","sources":["The handbook is available as a PDF.","Board meetings take place on Thursdays."],"expected":[]},
+  {"question":"How often does the Riverside shuttle run?","sources":["Riverside shuttle tickets are available at the kiosk.","The Riverside shuttle departs every thirty minutes."],"expected":[2]},
+  {"question":"How often does the Riverside shuttle run?","sources":["The Riverside shuttle departs every thirty minutes.","Riverside shuttle tickets are available at the kiosk."],"expected":[1]},
+  {"question":"Where should I return a borrowed telescope?","sources":["The observatory will lend a telescope to any member.","Take borrowed telescopes back to the science desk."],"expected":[2]},
+  {"question":"What does it cost to visit the museum on Friday?","sources":["The museum opens at noon on Fridays.","Museum tickets are sold beside the Friday entrance."],"expected":[]},
+  {"question":"Which sources give the morning and evening departure times?","sources":["The morning crossing departs at 08:10.","The evening crossing leaves at 19:45."],"expected":[1,2]},
+  {"question":"Which bus goes to the airport?","sources":["Bus 12 goes to the marina.","Airport passengers should board bus 48."],"expected":[2]},
+  {"question":"Who photographed the harbor exhibit?","sources":["The harbor photographs are on the upper floor.","A public reception for the harbor exhibit begins Saturday."],"expected":[]}
+]

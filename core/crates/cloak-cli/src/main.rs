@@ -1,0 +1,1749 @@
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Parser, Subcommand};
+use cloak_core::{
+    AgentAutoWirer, BridgeAsset, CloakConfig, CoverTrafficPolicy, CrossRailBridgePolicy,
+    DEFAULT_DOOR_PORT, DetectedCodingTool, DoorRoute, EncryptedCredentialStore, GpuBackend,
+    InstalledModelStatus, LocalFolderRagIndex, LocalToolDetector, MCPAuditLogger,
+    MCPFirewallDecision, MCPFirewallEngine, MCPFirewallPolicy, PrivacyShieldPolicy, ScrubEngine,
+    ScrubSecretHit, SecretStore, SecurityProfile, SpendLedger, SpendPolicy, check_hyperv_preflight,
+    control, default_models_dir, detect_gpu_backend, generate_app_api_key, is_valid_evm_address,
+    locate_tor_binary, scan_installed_models, storage,
+};
+use cloak_door::{
+    CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
+    SenderSidecarClient, UpstreamAdapter, locate_llama_server, locate_sender_sidecar,
+    probe_local_tor_socks,
+};
+use serde::Serialize;
+
+/// Regents Cloak cross-platform CLI.
+/// Structurally never logs or echoes raw secrets on check/audit paths.
+#[derive(Debug, Parser)]
+#[command(
+    name = "cloak",
+    version,
+    about = "Regents Cloak — local-first AI privacy gateway, MCP firewall, and secret scrubber."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Show the state and what to do next.
+    Status(ControlArgs),
+    /// Start, opening Cloak if it isn't open, and wait until it runs.
+    Start(ControlArgs),
+    /// Stop everything and stay paused until started again.
+    Pause(ControlArgs),
+    /// Start again from paused, checking everything first.
+    Resume(ControlArgs),
+    /// Stop everything and be ready to start again.
+    Stop(ControlArgs),
+    /// Run the startup check, then stop again.
+    Verify(ControlArgs),
+    /// Check this PC and every installed part.
+    Doctor(ControlArgs),
+    /// Run the localhost-only (127.0.0.1) CloakDoor OpenAI + Anthropic gateway.
+    Serve(ServeArgs),
+    /// Scrub secrets/PII from stdin or check files and staged Git diffs for leaked credentials.
+    Scrub(ScrubArgs),
+    /// Wrap a stdio MCP server behind Cloak's local Privacy Shield and tool policy firewall.
+    McpProxy(McpProxyArgs),
+    /// Detect, wire, or unwire local coding agents (Claude Code, Codex, OpenCode, Goose, etc.).
+    Agents(AgentsArgs),
+    /// Index and search local folders with SQLite FTS5 + Obsidian metadata (100% on-device).
+    Rag(RagArgs),
+    /// Export or inspect portable password-encrypted `.cloakvault` wallet backups.
+    Vault(VaultArgs),
+    /// Inspect curated local GGUF models, disk installation status, and detected GPU backend.
+    Models(ModelsArgs),
+    /// Validate or fetch Relay.link cross-rail bridge quotes across Arc, Base, Tempo, and Ethereum.
+    Bridge(BridgeArgs),
+    /// Inspect managed Tor Expert Bundle discovery, loopback SOCKS5 reachability, and cover traffic policy.
+    Tor(TorArgs),
+    /// Run Windows HCS / Hyper-V sealed NIC-less Linux MicroVM preflight diagnostics.
+    Hyperv(HypervArgs),
+}
+
+#[derive(Debug, Args)]
+struct ControlArgs {
+    /// Print versioned JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct ServeArgs {
+    /// Localhost TCP port to bind on 127.0.0.1 (default: 8742).
+    #[arg(long, default_value_t = DEFAULT_DOOR_PORT)]
+    port: u16,
+    /// Optional loopback local AI server URL (e.g. http://127.0.0.1:11434). Non-loopback URLs are rejected.
+    #[arg(long)]
+    local_url: Option<String>,
+    /// Override default route (local, near, venice, tempo, zkapi).
+    #[arg(long)]
+    route: Option<String>,
+    /// Override SecurityProfile (localOnly, anonCloud, privateCloud).
+    #[arg(long)]
+    profile: Option<String>,
+    /// Print the generated one-time bearer key to stderr for local development wiring.
+    #[arg(long)]
+    print_key: bool,
+}
+
+#[derive(Debug, Args)]
+struct ScrubArgs {
+    /// Check mode: report file, line, and secret class without printing raw secrets. Exits 2 on any hit.
+    #[arg(long)]
+    check: bool,
+    /// Scan staged Git diff additions (`git diff --cached -U0`). Exits 2 if any secret is staged.
+    #[arg(long)]
+    staged: bool,
+    /// Install a reversible `cloak scrub --staged` pre-commit hook in the current Git repository.
+    #[arg(long)]
+    install_hook: bool,
+    /// Also mask private entities (emails, ETH addresses, ENS names, home paths, IPs, private terms).
+    #[arg(long)]
+    mask_entities: bool,
+    /// Custom private terms to mask when `--mask-entities` is set.
+    #[arg(long = "private-term")]
+    private_terms: Vec<String>,
+    /// Print machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+    /// Optional file paths to inspect (reads stdin when omitted).
+    files: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct McpProxyArgs {
+    /// Block mutating/destructive MCP tool calls unless allowlisted.
+    #[arg(long)]
+    read_only: bool,
+    /// Disable blocking outbound MCP requests containing detected secrets.
+    #[arg(long)]
+    no_block_secrets: bool,
+    /// Disable scrubbing detected secrets from MCP server responses.
+    #[arg(long)]
+    no_scrub_responses: bool,
+    /// Mask private entities in outbound `tools/call` arguments.
+    #[arg(long)]
+    mask_entities: bool,
+    /// Comma-separated or repeated strict tool allowlist.
+    #[arg(long = "allow-tools")]
+    allow_tools: Vec<String>,
+    /// Comma-separated or repeated tool denylist (always wins).
+    #[arg(long = "deny-tools")]
+    deny_tools: Vec<String>,
+    /// Custom private terms to mask when `--mask-entities` is set.
+    #[arg(long = "private-term")]
+    private_terms: Vec<String>,
+    /// Custom path for redacted owner-only JSONL audit log.
+    #[arg(long)]
+    audit_log: Option<PathBuf>,
+    /// Disable writing redacted MCP audit logs.
+    #[arg(long)]
+    no_audit_log: bool,
+    /// Print a drop-in MCP JSON config snippet instead of executing the wrapped server.
+    #[arg(long)]
+    print_config: bool,
+    /// Server name key used with `--print-config` (defaults to wrapped executable basename).
+    #[arg(long)]
+    server_name: Option<String>,
+    /// Wrapped stdio MCP server command and arguments (pass after `--`).
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+struct AgentsArgs {
+    #[command(subcommand)]
+    action: AgentsAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentsAction {
+    /// Detect installed coding agents and check whether each is wired to Cloak.
+    Detect {
+        #[arg(long, default_value_t = DEFAULT_DOOR_PORT)]
+        port: u16,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Safely wire a coding agent to Cloak's localhost gateway with a reversible backup.
+    Wire {
+        /// Tool ID (e.g. claude-code, codex, opencode, goose, prime-agent, fx, aider, cline, continue, zed, hermes, grok-build).
+        tool_id: String,
+        #[arg(long, default_value_t = DEFAULT_DOOR_PORT)]
+        port: u16,
+        /// Optional Cloak bearer API key (generates a fresh key if omitted).
+        #[arg(long)]
+        api_key: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reverse Cloak's wiring for a coding agent and restore backed-up settings.
+    Unwire {
+        tool_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct RagArgs {
+    #[command(subcommand)]
+    action: RagAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum RagAction {
+    /// Add and index a local folder into Cloak's on-device SQLite FTS5 index.
+    Index {
+        /// Folder path to index.
+        path: PathBuf,
+        /// Optional custom SQLite database path.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search indexed local folders using BM25 + Obsidian metadata.
+    Search {
+        /// Search query string.
+        query: String,
+        /// Maximum number of line-cited hits to return.
+        #[arg(long, default_value_t = 6)]
+        limit: usize,
+        /// Optional custom SQLite database path.
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct VaultArgs {
+    #[command(subcommand)]
+    action: VaultAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum VaultAction {
+    /// Export encrypted wallets from Cloak's credential store into a portable `.cloakvault` file.
+    Export {
+        /// Destination `.cloakvault` file path.
+        dest: PathBuf,
+        /// Name of environment variable holding the recovery passphrase (reads from stdin if omitted).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        /// Optional custom encrypted credential store path (`credentials.enc`).
+        #[arg(long)]
+        credentials: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify and inspect a `.cloakvault` backup file read-only without importing keys.
+    Inspect {
+        /// Path to the `.cloakvault` file to verify and inspect.
+        file: PathBuf,
+        /// Name of environment variable holding the recovery passphrase (reads from stdin if omitted).
+        #[arg(long)]
+        passphrase_env: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct ModelsArgs {
+    #[command(subcommand)]
+    action: ModelsAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsAction {
+    /// List curated local models from `reference/models.json` and check on-disk install status.
+    List {
+        /// Optional custom local models directory (defaults to `<data_dir>/models`).
+        #[arg(long)]
+        models_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct BridgeArgs {
+    #[command(subcommand)]
+    action: BridgeAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum BridgeAction {
+    /// Validate a cross-chain bridge route and optionally query a live Relay.link quote via `cloak-sender`.
+    Quote {
+        /// Origin asset (`arcUSDC`, `baseUSDC`, `tempoUSDCe`, `ethereumETH`).
+        #[arg(long)]
+        origin: String,
+        /// Destination asset (`arcUSDC`, `baseUSDC`, `tempoUSDCe`, `ethereumETH`).
+        #[arg(long)]
+        destination: String,
+        /// Human-readable transfer amount (e.g. `5`, `$10.50`, `0.01`).
+        #[arg(long)]
+        amount: String,
+        /// Origin 0x EVM address (required when fetching a live quote).
+        #[arg(long)]
+        user: Option<String>,
+        /// Destination 0x EVM address (defaults to `--user`).
+        #[arg(long)]
+        recipient: Option<String>,
+        /// Optional loopback TCP address of a running `cloak-sender` (`127.0.0.1:<port>`).
+        #[arg(long)]
+        sender_tcp: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct TorArgs {
+    #[command(subcommand)]
+    action: TorAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum TorAction {
+    /// Inspect Tor Expert Bundle binary discovery, active SOCKS5 proxy, and zkAPI cover traffic lock.
+    Status {
+        /// Optional custom Cloak data directory.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct HypervArgs {
+    #[command(subcommand)]
+    action: HypervAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum HypervAction {
+    /// Run Windows HCS / Hyper-V (`AF_HYPERV`) sealed NIC-less MicroVM preflight checks.
+    Check {
+        /// Optional custom Cloak data directory holding `guest/Image`, `guest/initrd.gz`, and `guest/payment-disk.vhdx`.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Status(args) => run_control(control::Command::Status, args),
+        Commands::Start(args) => run_control(control::Command::Start, args),
+        Commands::Pause(args) => run_control(control::Command::Pause, args),
+        Commands::Resume(args) => run_control(control::Command::Resume, args),
+        Commands::Stop(args) => run_control(control::Command::Stop, args),
+        Commands::Verify(args) => run_control(control::Command::Verify, args),
+        Commands::Doctor(args) => run_control(control::Command::Doctor, args),
+        Commands::Serve(args) => run_serve(args),
+        Commands::Scrub(args) => run_scrub(args),
+        Commands::McpProxy(args) => run_mcp_proxy(args),
+        Commands::Agents(args) => run_agents(args),
+        Commands::Rag(args) => run_rag(args),
+        Commands::Vault(args) => run_vault(args),
+        Commands::Models(args) => run_models(args),
+        Commands::Bridge(args) => run_bridge(args),
+        Commands::Tor(args) => run_tor(args),
+        Commands::Hyperv(args) => run_hyperv(args),
+    }
+}
+
+/// Sends `command` to the running app and prints its answer; `start` opens
+/// Cloak first when it isn't open. Exits 1 when the command was refused, the
+/// app cannot be reached, or Cloak needs attention.
+fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
+    let answer = match control::send(command) {
+        Err(control::ControlError::NotRunning) if command == control::Command::Start => {
+            open_and_send(command)
+        }
+        answer => answer,
+    };
+    let (text, failed) = control_output(answer, args.json);
+    println!("{text}");
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// How long `cloak start` waits for the Cloak it opens to answer, as on the Mac.
+const OPEN_LIMIT: Duration = Duration::from_secs(30);
+
+/// Opens the Cloak this `cloak` was installed with, in the tray, and sends
+/// `command` once it answers. Windows gives no notice when the app makes its
+/// channel, so the channel is tried every 200 milliseconds until then.
+fn open_and_send(command: control::Command) -> Result<control::Response, control::ControlError> {
+    // `cloak.exe` sits in `cli`, beside the app.
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("regents-cloak.exe")))
+        .filter(|app| app.is_file())
+        .ok_or(control::ControlError::NotRunning)?;
+    control::open_app(&app).map_err(|error| {
+        control::ControlError::Failed(format!("cannot open {}: {error}", app.display()))
+    })?;
+    let deadline = Instant::now() + OPEN_LIMIT;
+    loop {
+        match control::send(command) {
+            Err(control::ControlError::NotRunning) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(200));
+            }
+            Err(control::ControlError::NotRunning) => {
+                let limit = OPEN_LIMIT.as_secs();
+                return Err(control::ControlError::Failed(format!(
+                    "Cloak did not open within {limit} seconds"
+                )));
+            }
+            answer => return answer,
+        }
+    }
+}
+
+/// What `cloak` prints for an answer from the app, and whether it exits 1.
+fn control_output(
+    answer: Result<control::Response, control::ControlError>,
+    json: bool,
+) -> (String, bool) {
+    match answer {
+        Ok(response) => {
+            let failed = response.refusal.is_some()
+                || response.status.state == control::State::NeedsAttention;
+            let text = if json {
+                serde_json::to_string(&response).unwrap_or_default()
+            } else {
+                control_text(&response)
+            };
+            (text, failed)
+        }
+        Err(error) => {
+            let text = if json {
+                serde_json::to_string(&ControlErrorDocument::new(&error)).unwrap_or_default()
+            } else if error == control::ControlError::NotRunning {
+                format!("{error}\nRun cloak start to open it.")
+            } else {
+                error.to_string()
+            };
+            (text, true)
+        }
+    }
+}
+
+fn control_text(response: &control::Response) -> String {
+    let status = &response.status;
+    let mut lines = Vec::new();
+    if let Some(refusal) = response.refusal {
+        lines.push(refusal.title().to_string());
+    }
+    lines.push(status.state.title().to_string());
+    if let Some(reason) = status.reason {
+        lines.push(reason.title().to_string());
+        lines.push(reason.remedy().to_string());
+    }
+    lines.push(format!("Release: {}", status.release));
+    if let Some(check) = &status.check {
+        let at = check.at.with_timezone(&chrono::Local);
+        lines.push(format!(
+            "Last check: {} at {}",
+            if check.passed { "passed" } else { "failed" },
+            at.format("%-I:%M:%S %p")
+        ));
+    }
+    for finding in response.findings.iter().flatten() {
+        lines.push(format!(
+            "{} {}: {}",
+            if finding.passed { "ok    " } else { "failed" },
+            finding.name,
+            finding.detail
+        ));
+    }
+    lines.join("\n")
+}
+
+/// What `--json` prints when there is no answer from the app.
+#[derive(Serialize)]
+struct ControlErrorDocument {
+    error: &'static str,
+    next_action: control::NextAction,
+    version: u32,
+}
+
+impl ControlErrorDocument {
+    fn new(error: &control::ControlError) -> Self {
+        let (error, next_action) = match error {
+            control::ControlError::NotRunning => ("not_running", control::NextAction::Start),
+            control::ControlError::Refused => ("refused", control::NextAction::None),
+            control::ControlError::Failed(_) => ("failed", control::NextAction::None),
+        };
+        Self {
+            error,
+            next_action,
+            version: control::VERSION,
+        }
+    }
+}
+
+fn run_serve(args: ServeArgs) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("cloak serve: failed to start async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
+    cfg.door_port = args.port;
+
+    if let Some(ref route_str) = args.route {
+        match parse_route(route_str) {
+            Some(route) => cfg.default_route = route,
+            None => {
+                eprintln!(
+                    "cloak serve: invalid --route '{route_str}' (expected local|near|venice|tempo|zkapi)"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    if let Some(ref prof_str) = args.profile {
+        match parse_profile(prof_str) {
+            Some(profile) => cfg.set_security_profile(profile),
+            None => {
+                eprintln!(
+                    "cloak serve: invalid --profile '{prof_str}' (expected localOnly|anonCloud|privateCloud)"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let local_url = args.local_url.or_else(|| cfg.local_server_url.clone());
+    let local_adapter = match LoopbackUpstreamAdapter::new(local_url) {
+        Ok(adapter) => Arc::new(adapter),
+        Err(err) => {
+            eprintln!("cloak serve: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let upstream: Arc<dyn UpstreamAdapter> = match EncryptedCredentialStore::open_default() {
+        Ok(creds) => Arc::new(CompositeUpstreamAdapter::new(
+            local_adapter,
+            Arc::new(Mutex::new(creds)),
+            Arc::new(Mutex::new(CloudRouteSettings::from_config(&cfg))),
+        )),
+        Err(_) => local_adapter,
+    };
+
+    let ledger_path = storage::default_data_dir().join("spend-ledger.json");
+    let ledger = SpendLedger::open(Some(ledger_path), 200);
+    let state = DoorState::new(cfg, ledger, upstream);
+    let created = state.create_app("Cloak CLI Session");
+
+    rt.block_on(async move {
+        let server = match DoorServer::bind(state, args.port).await {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("cloak serve: failed to bind 127.0.0.1:{}: {err}", args.port);
+                return ExitCode::FAILURE;
+            }
+        };
+        eprintln!(
+            "CloakDoor listening strictly on {} (OpenAI: {})",
+            server.base_url(),
+            server.openai_base_url()
+        );
+        if args.print_key {
+            eprintln!("One-time session API key: {}", created.one_time_api_key);
+        }
+        eprintln!("Press Ctrl+C to stop.");
+        let _ = tokio::signal::ctrl_c().await;
+        eprintln!("\nShutting down CloakDoor...");
+        server.shutdown().await;
+        ExitCode::SUCCESS
+    })
+}
+
+fn run_scrub(args: ScrubArgs) -> ExitCode {
+    if args.install_hook {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let repo_root = find_git_root(&cwd).unwrap_or(cwd);
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "cloak".to_string());
+        match ScrubEngine::install_git_pre_commit_hook(&repo_root, &exe) {
+            Ok(result) => {
+                if args.json {
+                    let status = if result.already_installed {
+                        "already_installed"
+                    } else if result.appended_to_existing {
+                        "appended"
+                    } else {
+                        "created"
+                    };
+                    let doc = serde_json::json!({
+                        "hookPath": result.hook_path.to_string_lossy(),
+                        "status": status,
+                    });
+                    if let Ok(s) = serde_json::to_string_pretty(&doc) {
+                        println!("{s}");
+                    }
+                } else if result.already_installed {
+                    println!(
+                        "Cloak pre-commit secret check is already installed at {}.",
+                        result.hook_path.display()
+                    );
+                } else {
+                    let action = if result.appended_to_existing {
+                        "Appended Cloak secret check to"
+                    } else {
+                        "Installed Cloak pre-commit hook at"
+                    };
+                    println!("{action} {}.", result.hook_path.display());
+                }
+                return ExitCode::SUCCESS;
+            }
+            Err(err) => {
+                eprintln!("cloak scrub --install-hook: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if args.staged {
+        let output = Command::new("git")
+            .args(["diff", "--cached", "-U0", "--no-color"])
+            .output();
+        let diff = match output {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+            Ok(out) => {
+                eprintln!(
+                    "cloak scrub --staged: git diff failed (exit {:?}). Run inside a Git repository.",
+                    out.status.code()
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(err) => {
+                eprintln!("cloak scrub --staged: failed to invoke git: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let hits = ScrubEngine::scan_unified_diff(&diff);
+        return emit_check_hits(&hits, args.json);
+    }
+
+    if args.check {
+        let mut all_hits = Vec::new();
+        if args.files.is_empty() {
+            let mut buf = Vec::new();
+            if let Err(err) = io::stdin().read_to_end(&mut buf) {
+                eprintln!("cloak scrub --check: failed reading stdin: {err}");
+                return ExitCode::FAILURE;
+            }
+            let text = String::from_utf8_lossy(&buf);
+            all_hits.extend(ScrubEngine::scan_lines(&text, "<stdin>"));
+        } else {
+            for path in &args.files {
+                let Ok(data) = fs::read(path) else {
+                    eprintln!("cloak scrub: cannot read {path}");
+                    return ExitCode::FAILURE;
+                };
+                // Skip binary files containing NUL in first 8 KiB.
+                if data.iter().take(8192).any(|&b| b == 0) {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&data);
+                all_hits.extend(ScrubEngine::scan_lines(&text, path));
+            }
+        }
+        return emit_check_hits(&all_hits, args.json);
+    }
+
+    // Default pipe/filter mode.
+    let terms: Vec<String> = args
+        .private_terms
+        .iter()
+        .flat_map(|raw| PrivacyShieldPolicy::parse_private_terms(raw))
+        .collect();
+    let input_text = if args.files.is_empty() {
+        let mut buf = Vec::new();
+        if let Err(err) = io::stdin().read_to_end(&mut buf) {
+            eprintln!("cloak scrub: failed reading stdin: {err}");
+            return ExitCode::FAILURE;
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    } else {
+        let mut parts = Vec::new();
+        for path in &args.files {
+            match fs::read(path) {
+                Ok(data) => parts.push(String::from_utf8_lossy(&data).into_owned()),
+                Err(err) => {
+                    eprintln!("cloak scrub: cannot read {path}: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        parts.join("\n")
+    };
+
+    let result = ScrubEngine::scrub_text(&input_text, args.mask_entities, &terms);
+    if args.json {
+        if let Ok(s) = serde_json::to_string_pretty(&result) {
+            println!("{s}");
+        }
+    } else {
+        let _ = io::stdout().write_all(result.scrubbed.as_bytes());
+    }
+    ExitCode::SUCCESS
+}
+
+fn emit_check_hits(hits: &[ScrubSecretHit], json_mode: bool) -> ExitCode {
+    if json_mode {
+        let report = serde_json::json!({
+            "clean": hits.is_empty(),
+            "hitCount": hits.len(),
+            "hits": hits,
+        });
+        if let Ok(s) = serde_json::to_string_pretty(&report) {
+            println!("{s}");
+        }
+    } else if hits.is_empty() {
+        println!("Clean: no secrets detected.");
+    } else {
+        let blocked = match hits.len() {
+            1 => "1 secret hit".to_string(),
+            n => format!("{n} secret hits"),
+        };
+        eprintln!("Cloak Privacy Shield blocked {blocked} (raw values omitted):");
+        for hit in hits {
+            eprintln!("  {}:{} — {}", hit.file, hit.line, hit.kinds.join(", "));
+        }
+    }
+    if hits.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+fn run_mcp_proxy(args: McpProxyArgs) -> ExitCode {
+    let wrapped = args.command;
+    let Some((executable, child_args)) = wrapped.split_first() else {
+        eprintln!(
+            "cloak mcp-proxy: pass the wrapped MCP server command after `--`, e.g.:\n  cloak mcp-proxy --read-only -- npx -y @modelcontextprotocol/server-filesystem ."
+        );
+        return ExitCode::FAILURE;
+    };
+
+    let resolved_server_name = args.server_name.clone().unwrap_or_else(|| {
+        Path::new(executable)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("mcp-server")
+            .to_string()
+    });
+
+    if args.print_config {
+        let mut flags = Vec::new();
+        if args.read_only {
+            flags.push("--read-only".to_string());
+        }
+        if args.no_block_secrets {
+            flags.push("--no-block-secrets".to_string());
+        }
+        if args.no_scrub_responses {
+            flags.push("--no-scrub-responses".to_string());
+        }
+        if args.mask_entities {
+            flags.push("--mask-entities".to_string());
+        }
+        for t in parse_csv_list(&args.allow_tools) {
+            flags.push("--allow-tools".to_string());
+            flags.push(t);
+        }
+        for t in parse_csv_list(&args.deny_tools) {
+            flags.push("--deny-tools".to_string());
+            flags.push(t);
+        }
+        for term in &args.private_terms {
+            flags.push("--private-term".to_string());
+            flags.push(term.clone());
+        }
+        if let Some(ref path) = args.audit_log {
+            flags.push("--audit-log".to_string());
+            flags.push(path.to_string_lossy().to_string());
+        }
+        if args.no_audit_log {
+            flags.push("--no-audit-log".to_string());
+        }
+
+        let exe_path = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "cloak".to_string());
+        println!(
+            "{}",
+            MCPFirewallEngine::config_snippet(&exe_path, &resolved_server_name, &wrapped, &flags)
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    let policy = MCPFirewallPolicy {
+        block_secrets_in_requests: !args.no_block_secrets,
+        scrub_secrets_in_responses: !args.no_scrub_responses,
+        mask_entities_in_requests: args.mask_entities,
+        read_only_mode: args.read_only,
+        private_terms: args
+            .private_terms
+            .iter()
+            .flat_map(|t| PrivacyShieldPolicy::parse_private_terms(t))
+            .collect(),
+        ..Default::default()
+    }
+    .with_tool_lists(
+        parse_csv_list(&args.allow_tools),
+        parse_csv_list(&args.deny_tools),
+    );
+
+    let max_bytes = policy.max_message_bytes;
+    let engine = Arc::new(MCPFirewallEngine::new(policy, &resolved_server_name));
+    let logger: Option<Arc<MCPAuditLogger>> = if args.no_audit_log {
+        None
+    } else {
+        Some(Arc::new(MCPAuditLogger::new(
+            args.audit_log
+                .unwrap_or_else(MCPAuditLogger::default_log_path),
+        )))
+    };
+
+    let mut child = match Command::new(executable)
+        .args(child_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            eprintln!("cloak mcp-proxy: failed to launch '{executable}': {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut child_stdin = child.stdin.take().unwrap();
+    let child_stdout = child.stdout.take().unwrap();
+    let stdout_lock = Arc::new(Mutex::new(()));
+
+    // Pump 1: Agent stdin -> MCPFirewallEngine -> Child stdin (or synthetic JSON-RPC error -> stdout)
+    let eng_in = Arc::clone(&engine);
+    let log_in = logger.clone();
+    let out_lock_in = Arc::clone(&stdout_lock);
+    let t_in = thread::spawn(move || {
+        let mut reader = BufReader::new(io::stdin());
+        let mut line = Vec::new();
+        while read_bounded_line(&mut reader, &mut line, max_bytes) {
+            if line.is_empty() {
+                continue;
+            }
+            match eng_in.inspect_client_message(&line) {
+                MCPFirewallDecision::Forward { payload, audit } => {
+                    if let (Some(l), Some(a)) = (&log_in, &audit) {
+                        let _ = l.append(a);
+                    }
+                    if child_stdin.write_all(&payload).is_err()
+                        || child_stdin.write_all(b"\n").is_err()
+                        || child_stdin.flush().is_err()
+                    {
+                        break;
+                    }
+                }
+                MCPFirewallDecision::BlockWithResponse { response, audit } => {
+                    if let Some(l) = &log_in {
+                        let _ = l.append(&audit);
+                    }
+                    eprintln!(
+                        "cloak mcp-proxy: blocked {} on {}",
+                        audit.verdict,
+                        audit.tool_name.as_deref().unwrap_or(&audit.method)
+                    );
+                    let _g = out_lock_in.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(&response);
+                    let _ = out.write_all(b"\n");
+                    let _ = out.flush();
+                }
+                MCPFirewallDecision::Drop { audit } => {
+                    if let Some(l) = &log_in {
+                        let _ = l.append(&audit);
+                    }
+                    eprintln!(
+                        "cloak mcp-proxy: dropped {} on {}",
+                        audit.verdict,
+                        audit.tool_name.as_deref().unwrap_or(&audit.method)
+                    );
+                }
+            }
+        }
+        drop(child_stdin);
+    });
+
+    // Pump 2: Child stdout -> MCPFirewallEngine -> Agent stdout
+    let eng_out = Arc::clone(&engine);
+    let log_out = logger.clone();
+    let out_lock_out = Arc::clone(&stdout_lock);
+    let t_out = thread::spawn(move || {
+        let mut reader = BufReader::new(child_stdout);
+        let mut line = Vec::new();
+        while read_bounded_line(&mut reader, &mut line, max_bytes) {
+            if line.is_empty() {
+                continue;
+            }
+            match eng_out.inspect_server_message(&line) {
+                MCPFirewallDecision::Forward { payload, audit } => {
+                    if let Some(a) = &audit {
+                        if let Some(l) = &log_out {
+                            let _ = l.append(a);
+                        }
+                        eprintln!(
+                            "cloak mcp-proxy: {} ({} redactions)",
+                            a.verdict, a.redaction_count
+                        );
+                    }
+                    let _g = out_lock_out.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(&payload);
+                    let _ = out.write_all(b"\n");
+                    let _ = out.flush();
+                }
+                MCPFirewallDecision::BlockWithResponse { response, audit } => {
+                    if let Some(l) = &log_out {
+                        let _ = l.append(&audit);
+                    }
+                    eprintln!("cloak mcp-proxy: blocked response {}", audit.verdict);
+                    let _g = out_lock_out.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut out = io::stdout().lock();
+                    let _ = out.write_all(&response);
+                    let _ = out.write_all(b"\n");
+                    let _ = out.flush();
+                }
+                MCPFirewallDecision::Drop { audit } => {
+                    if let Some(l) = &log_out {
+                        let _ = l.append(&audit);
+                    }
+                }
+            }
+        }
+    });
+
+    let status = child.wait();
+    let _ = t_in.join();
+    let _ = t_out.join();
+
+    match status {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(1, 255) as u8),
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn run_agents(args: AgentsArgs) -> ExitCode {
+    let home = storage::user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+    match args.action {
+        AgentsAction::Detect { port, json } => {
+            let base_url = format!("http://127.0.0.1:{port}");
+            let openai_url = format!("{base_url}/v1");
+            let mut tools =
+                LocalToolDetector::detect_installed(&home, &base_url, &openai_url, None, true);
+            tools.extend(LocalToolDetector::detect_wsl_tools());
+            if json {
+                if let Ok(s) = serde_json::to_string_pretty(&tools) {
+                    println!("{s}");
+                }
+            } else if tools.is_empty() {
+                println!("No supported coding agents detected.");
+            } else {
+                for t in &tools {
+                    println!(
+                        "{:<14} {:<18} [{}]{}  {}",
+                        t.id,
+                        t.name,
+                        if t.wired { "wired" } else { "unwired" },
+                        if t.wsl { " (WSL2)" } else { "" },
+                        t.path
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        AgentsAction::Wire {
+            tool_id,
+            port,
+            api_key,
+            json,
+        } => {
+            let base_url = format!("http://127.0.0.1:{port}");
+            let openai_url = format!("{base_url}/v1");
+            let spec_name = LocalToolDetector::spec_by_id(&tool_id)
+                .map(|s| s.name.to_string())
+                .unwrap_or_else(|| tool_id.clone());
+            let tool = DetectedCodingTool {
+                id: tool_id.clone(),
+                name: spec_name,
+                path: tool_id.clone(),
+                wired: false,
+                wsl: false,
+            };
+            let key = api_key.unwrap_or_else(generate_app_api_key);
+            match AgentAutoWirer::wire(&tool, &base_url, &openai_url, &key, &home, None) {
+                Ok(outcome) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&outcome) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!("Wired {} ({})", outcome.tool_name, outcome.config_path);
+                        println!("{}", outcome.summary);
+                        if let Some(hint) = outcome.launch_hint {
+                            println!("Next: {hint}");
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak agents wire: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        AgentsAction::Unwire { tool_id, json } => match AgentAutoWirer::unwire(&tool_id, &home, None)
+        {
+            Ok(changed) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "toolId": tool_id, "unwired": changed })
+                    );
+                } else if changed {
+                    println!("Unwired {tool_id} and restored previous configuration.");
+                } else {
+                    println!("No Cloak wiring found for {tool_id}.");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("cloak agents unwire: {err}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn run_rag(args: RagArgs) -> ExitCode {
+    match args.action {
+        RagAction::Index { path, db, json } => {
+            let db_path = db.unwrap_or_else(LocalFolderRagIndex::default_db_path);
+            let mut index = match LocalFolderRagIndex::open(&db_path) {
+                Ok(i) => i,
+                Err(err) => {
+                    eprintln!("cloak rag index: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match index.add_and_index_folder(&path) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!(
+                            "Indexed {} ({}) — {} files, {} chunks, {} tags, {} wikilinks.",
+                            summary.name,
+                            summary.path,
+                            summary.file_count,
+                            summary.chunk_count,
+                            summary.tag_count,
+                            summary.wikilink_count
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak rag index: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        RagAction::Search {
+            query,
+            limit,
+            db,
+            json,
+        } => {
+            let db_path = db.unwrap_or_else(LocalFolderRagIndex::default_db_path);
+            let index = match LocalFolderRagIndex::open(&db_path) {
+                Ok(i) => i,
+                Err(err) => {
+                    eprintln!("cloak rag search: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match index.search(&query, limit) {
+                Ok(hits) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&hits) {
+                            println!("{s}");
+                        }
+                    } else if hits.is_empty() {
+                        println!("No matches.");
+                    } else {
+                        for hit in &hits {
+                            println!(
+                                "{} ({}) [score {:.2}]",
+                                hit.relative_path, hit.citation, hit.score
+                            );
+                            if let Some(ref title) = hit.title {
+                                println!("  title: {title}");
+                            }
+                            println!("  {}\n", hit.snippet.replace('\n', "\n  "));
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak rag search: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+fn read_passphrase(env_var: Option<&str>) -> Result<String, String> {
+    if let Some(var_name) = env_var {
+        let val = std::env::var(var_name)
+            .map_err(|_| format!("environment variable '{var_name}' is not set"))?;
+        if val.trim().is_empty() {
+            return Err(format!("environment variable '{var_name}' is empty"));
+        }
+        return Ok(val);
+    }
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("failed reading passphrase from stdin: {e}"))?;
+    let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+    if trimmed.trim().is_empty() {
+        return Err("passphrase is required via --passphrase-env <ENV_VAR> or stdin".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn run_vault(args: VaultArgs) -> ExitCode {
+    match args.action {
+        VaultAction::Export {
+            dest,
+            passphrase_env,
+            credentials,
+            json,
+        } => {
+            let passphrase = match read_passphrase(passphrase_env.as_deref()) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let store = match credentials {
+                Some(cred_path) => {
+                    let key_dir = cred_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(storage::default_data_dir);
+                    EncryptedCredentialStore::open(cred_path, SecretStore::new(key_dir))
+                }
+                None => EncryptedCredentialStore::open_default(),
+            };
+            let store = match store {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match store.export_cloakvault(&passphrase, &dest) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        println!("{} (sha256: {})", summary.summary, summary.sha256_prefix);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak vault export: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        VaultAction::Inspect {
+            file,
+            passphrase_env,
+            json,
+        } => {
+            let passphrase = match read_passphrase(passphrase_env.as_deref()) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("cloak vault inspect: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match EncryptedCredentialStore::inspect_cloakvault(&file, &passphrase) {
+                Ok(summary) => {
+                    if json {
+                        if let Ok(s) = serde_json::to_string_pretty(&summary) {
+                            println!("{s}");
+                        }
+                    } else {
+                        let wallets = match summary.entries.len() {
+                            1 => "1 wallet".to_string(),
+                            n => format!("{n} wallets"),
+                        };
+                        println!(
+                            "Valid .cloakvault v{} (exported {}) — {wallets}:",
+                            summary.version, summary.exported_at
+                        );
+                        for entry in &summary.entries {
+                            println!("  - {:?}: {}", entry.kind, entry.address);
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("cloak vault inspect: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelsListDocument {
+    gpu_backend: GpuBackend,
+    models_dir: String,
+    llama_server_available: bool,
+    llama_server_path: Option<String>,
+    models: Vec<InstalledModelStatus>,
+}
+
+fn run_models(args: ModelsArgs) -> ExitCode {
+    match args.action {
+        ModelsAction::List { models_dir, json } => {
+            let dir = models_dir
+                .unwrap_or_else(|| default_models_dir(&storage::default_data_dir()));
+            let models = match scan_installed_models(&dir, None) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!("cloak models list: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let gpu_backend = detect_gpu_backend();
+            let llama_path = locate_llama_server();
+            let doc = ModelsListDocument {
+                gpu_backend,
+                models_dir: dir.to_string_lossy().into_owned(),
+                llama_server_available: llama_path.is_some(),
+                llama_server_path: llama_path.map(|p| p.to_string_lossy().into_owned()),
+                models,
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("GPU Backend:  {}", doc.gpu_backend.label());
+                println!("Models Dir:   {}", doc.models_dir);
+                println!(
+                    "llama-server: {}",
+                    doc.llama_server_path
+                        .as_deref()
+                        .unwrap_or("not found (install llama.cpp or connect external server)")
+                );
+                for item in &doc.models {
+                    let gb = (item.spec.total_bytes as f64) / 1_000_000_000.0;
+                    let status = if item.installed {
+                        "installed"
+                    } else {
+                        "not installed"
+                    };
+                    let vision = if item.spec.has_mmproj { " + vision" } else { "" };
+                    println!(
+                        "  [{}] {} ({:.2} GB{vision}, {}, {})",
+                        item.spec.role_title, item.spec.id, gb, item.spec.engine, status
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeQuoteCliDocument {
+    origin: BridgeAsset,
+    destination: BridgeAsset,
+    amount_atomic: String,
+    gasless_origin: bool,
+    gas_summary: &'static str,
+    privacy_notice: String,
+    circle_note: Option<String>,
+    sender_available: bool,
+    live_quote: Option<cloak_core::RelayBridgeQuote>,
+    policy_valid: Option<bool>,
+    policy_error: Option<String>,
+}
+
+fn run_bridge(args: BridgeArgs) -> ExitCode {
+    match args.action {
+        BridgeAction::Quote {
+            origin,
+            destination,
+            amount,
+            user,
+            recipient,
+            sender_tcp,
+            json,
+        } => {
+            let Some(origin_asset) = BridgeAsset::from_id(&origin) else {
+                eprintln!(
+                    "cloak bridge quote: unknown origin '{origin}' (expected arcUSDC, baseUSDC, tempoUSDCe, ethereumETH)"
+                );
+                return ExitCode::from(2);
+            };
+            let Some(dest_asset) = BridgeAsset::from_id(&destination) else {
+                eprintln!(
+                    "cloak bridge quote: unknown destination '{destination}' (expected arcUSDC, baseUSDC, tempoUSDCe, ethereumETH)"
+                );
+                return ExitCode::from(2);
+            };
+            if origin_asset == dest_asset {
+                eprintln!("cloak bridge quote: origin and destination chains must be different");
+                return ExitCode::from(2);
+            }
+            let Some(amount_atomic) = origin_asset.parse_atomic_amount(&amount) else {
+                eprintln!(
+                    "cloak bridge quote: invalid amount '{amount}' for {}",
+                    origin_asset.short_label()
+                );
+                return ExitCode::from(2);
+            };
+
+            let privacy_notice = CrossRailBridgePolicy::privacy_notice(origin_asset, dest_asset);
+            let circle_note =
+                CrossRailBridgePolicy::circle_alternative_note(origin_asset, dest_asset);
+            let sender_path = locate_sender_sidecar();
+
+            let mut live_quote = None;
+            let mut policy_valid = None;
+            let mut policy_error = None;
+
+            if let Some(user_addr) = user.as_deref() {
+                let recip_addr = recipient.as_deref().unwrap_or(user_addr);
+                if !is_valid_evm_address(user_addr) || !is_valid_evm_address(recip_addr) {
+                    eprintln!("cloak bridge quote: --user and --recipient must be valid 0x EVM addresses");
+                    return ExitCode::from(2);
+                }
+
+                let client_res = if let Some(tcp_raw) = sender_tcp.as_deref() {
+                    match tcp_raw.parse::<std::net::SocketAddr>() {
+                        Ok(addr) => SenderSidecarClient::connect_tcp(addr),
+                        Err(e) => {
+                            eprintln!("cloak bridge quote: invalid --sender-tcp address: {e}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                } else if let Some(bin) = sender_path.as_deref() {
+                    SenderSidecarClient::spawn(bin, &storage::default_data_dir())
+                } else {
+                    Err(cloak_door::DoorFailure::invalid(
+                        "cloak-sender binary not found; provide --sender-tcp or build guest/sender",
+                    ))
+                };
+
+                if let Ok(client) = client_res {
+                    let rt = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt,
+                        Err(err) => {
+                            eprintln!("cloak bridge quote: runtime error: {err}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    match rt.block_on(client.relay_quote(
+                        origin_asset,
+                        dest_asset,
+                        user_addr,
+                        recip_addr,
+                        &amount_atomic,
+                    )) {
+                        Ok(q) => {
+                            let cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
+                            match CrossRailBridgePolicy::validate(
+                                cfg.security_profile(),
+                                &SpendPolicy::default(),
+                                origin_asset,
+                                dest_asset,
+                                recip_addr,
+                                &q,
+                            ) {
+                                Ok(()) => policy_valid = Some(true),
+                                Err(v) => {
+                                    policy_valid = Some(false);
+                                    policy_error = Some(v.to_string());
+                                }
+                            }
+                            live_quote = Some(q);
+                        }
+                        Err(err) => {
+                            eprintln!("cloak bridge quote: {}", err.message);
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+            }
+
+            let doc = BridgeQuoteCliDocument {
+                origin: origin_asset,
+                destination: dest_asset,
+                amount_atomic,
+                gasless_origin: origin_asset.is_gasless_origin(),
+                gas_summary: origin_asset.gas_summary(),
+                privacy_notice,
+                circle_note,
+                sender_available: sender_path.is_some() || sender_tcp.is_some(),
+                live_quote,
+                policy_valid,
+                policy_error,
+            };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "Route:        {} → {}",
+                    doc.origin.short_label(),
+                    doc.destination.short_label()
+                );
+                println!("Atomic Input: {}", doc.amount_atomic);
+                println!("Gas:          {}", doc.gas_summary);
+                println!("Privacy:      {}", doc.privacy_notice);
+                if let Some(note) = &doc.circle_note {
+                    println!("Note:         {note}");
+                }
+                if let Some(q) = &doc.live_quote {
+                    println!(
+                        "Live Quote:   {} {} → {} {} (fee ~${:.2}, ETA ~{}s)",
+                        q.amount_in_formatted,
+                        q.amount_in_symbol,
+                        q.amount_out_formatted,
+                        q.amount_out_symbol,
+                        q.total_fee_usd(),
+                        q.time_estimate_seconds
+                    );
+                    if let Some(err) = &doc.policy_error {
+                        println!("Policy:       BLOCKED ({err})");
+                    } else {
+                        println!("Policy:       OK");
+                    }
+                } else {
+                    println!(
+                        "Live Quote:   Pass --user 0x... (with cloak-sender available) to fetch live Relay pricing."
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TorStatusCliDocument {
+    binary_found: bool,
+    binary_path: Option<String>,
+    active_socks_addr: Option<String>,
+    cover_traffic_locked_on_for_zkapi: bool,
+    cover_target_count: usize,
+    data_dir: String,
+}
+
+fn run_tor(args: TorArgs) -> ExitCode {
+    match args.action {
+        TorAction::Status { data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let binary = locate_tor_binary();
+            let active_socks = probe_local_tor_socks(Duration::from_millis(250));
+            let cover = CoverTrafficPolicy::embedded();
+            let doc = TorStatusCliDocument {
+                binary_found: binary.is_some(),
+                binary_path: binary.map(|p| p.to_string_lossy().into_owned()),
+                active_socks_addr: active_socks.map(|a| a.to_string()),
+                cover_traffic_locked_on_for_zkapi: cover.locked_on_for_zkapi(),
+                cover_target_count: cover.target_count(),
+                data_dir: dir.join("tor").to_string_lossy().into_owned(),
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "Tor Binary:    {}",
+                    doc.binary_path.as_deref().unwrap_or("not found")
+                );
+                println!(
+                    "Active SOCKS5: {}",
+                    doc.active_socks_addr
+                        .as_deref()
+                        .unwrap_or("not listening on 127.0.0.1")
+                );
+                println!(
+                    "Cover Traffic: {} ({} targets from reference/cover.json)",
+                    if doc.cover_traffic_locked_on_for_zkapi {
+                        "LOCKED ON for zkAPI"
+                    } else {
+                        "unlocked"
+                    },
+                    doc.cover_target_count
+                );
+                println!("Data Dir:      {}", doc.data_dir);
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run_hyperv(args: HypervArgs) -> ExitCode {
+    match args.action {
+        HypervAction::Check { data_dir, json } => {
+            let dir = data_dir.unwrap_or_else(storage::default_data_dir);
+            let report = check_hyperv_preflight(&dir);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("Platform:      {:?} ({})", report.platform, report.os_version);
+                println!("Ready to Boot: {}", report.ready_to_boot);
+                println!("HCS API:       {}", report.computecore_available);
+                println!("VM Platform:   {}", report.vm_platform_enabled);
+                println!("Guest Kernel:  {}", report.kernel_image_present);
+                println!("Guest Initrd:  {}", report.initrd_present);
+                println!("Payment Disk:  {}", report.payment_disk_present);
+                println!("Tor Binary:    {}", report.tor_binary_present);
+                println!("Summary:       {}", report.summary);
+                for cmd in &report.remediation_commands {
+                    println!("  Remediation: {cmd}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, out: &mut Vec<u8>, max_bytes: usize) -> bool {
+    out.clear();
+    let mut limited = reader.take((max_bytes + 2) as u64);
+    match limited.read_until(b'\n', out) {
+        Ok(0) => false,
+        Ok(_) => {
+            if out.ends_with(b"\n") {
+                out.pop();
+            }
+            if out.ends_with(b"\r") {
+                out.pop();
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn parse_csv_list(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn find_git_root(start: &Path) -> Option<PathBuf> {
+    let mut dir = start.to_path_buf();
+    loop {
+        if dir.join(".git").exists() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn parse_route(raw: &str) -> Option<DoorRoute> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "local" => Some(DoorRoute::Local),
+        "near" => Some(DoorRoute::Near),
+        "venice" => Some(DoorRoute::Venice),
+        "tempo" | "boundless" => Some(DoorRoute::Tempo),
+        "zkapi" => Some(DoorRoute::Zkapi),
+        _ => None,
+    }
+}
+
+fn parse_profile(raw: &str) -> Option<SecurityProfile> {
+    match raw.trim() {
+        "localOnly" => Some(SecurityProfile::LocalOnly),
+        "anonCloud" => Some(SecurityProfile::AnonCloud),
+        "privateCloud" => Some(SecurityProfile::PrivateCloud),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_all_subcommands() {
+        let _ = Cli::try_parse_from(["cloak", "status", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "serve", "--port", "8742"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "scrub",
+            "--check",
+            "--staged",
+            "--mask-entities",
+            "--json",
+        ])
+        .unwrap();
+        let cli = Cli::try_parse_from([
+            "cloak",
+            "mcp-proxy",
+            "--read-only",
+            "--allow-tools",
+            "read_file",
+            "--deny-tools",
+            "exec",
+            "--mask-entities",
+            "--print-config",
+            "--",
+            "npx",
+            "-y",
+            "@modelcontextprotocol/server-filesystem",
+            ".",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::McpProxy(args) => {
+                assert!(args.read_only);
+                assert!(args.mask_entities);
+                assert!(args.print_config);
+                assert_eq!(args.command[0], "npx");
+            }
+            _ => panic!("Expected McpProxy"),
+        }
+        let _ = Cli::try_parse_from(["cloak", "agents", "detect", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "agents", "wire", "claude-code"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "agents", "unwire", "claude-code"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "rag", "index", "/tmp/notes", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak", "rag", "search", "firewall", "--limit", "5", "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "vault",
+            "export",
+            "backup.cloakvault",
+            "--passphrase-env",
+            "CLOAK_VAULT_PASS",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "vault",
+            "inspect",
+            "backup.cloakvault",
+            "--passphrase-env",
+            "CLOAK_VAULT_PASS",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "models", "list", "--json"]).unwrap();
+        let _ = Cli::try_parse_from([
+            "cloak",
+            "bridge",
+            "quote",
+            "--origin",
+            "arcUSDC",
+            "--destination",
+            "tempoUSDCe",
+            "--amount",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        let _ = Cli::try_parse_from(["cloak", "tor", "status", "--json"]).unwrap();
+        let _ = Cli::try_parse_from(["cloak", "hyperv", "check", "--json"]).unwrap();
+    }
+}

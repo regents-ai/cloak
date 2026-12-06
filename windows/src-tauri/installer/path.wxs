@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Puts the folder holding cloak.exe on the PATH of the account that installs
+     Cloak, and takes exactly that entry off again when Cloak is uninstalled, as
+     path.nsh does for the NSIS installer. Windows Installer appends the entry
+     only when it isn't there yet, and tells running programs PATH changed. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="CloakPath" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\Regents\Cloak" Name="PathEntry" Type="string" Value="[INSTALLDIR]cli" KeyPath="yes"/>
+        <Environment Id="CloakPathEntry" Name="PATH" Value="[INSTALLDIR]cli" Action="set" Part="last" Permanent="no" System="no"/>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

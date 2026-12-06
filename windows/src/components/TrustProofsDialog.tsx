@@ -1,0 +1,797 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Bell,
+  CheckCircle2,
+  Cpu,
+  FileCheck2,
+  FileDown,
+  FileSearch,
+  FunctionSquare,
+  LoaderCircle,
+  RefreshCw,
+  ShieldCheck,
+  Signature,
+  TriangleAlert,
+  XCircle,
+} from "lucide-react";
+import { cloakIpc, plural } from "../lib/ipc";
+import {
+  SECURITY_PROFILE_META,
+  formatRelativeTime,
+  type CloudReceipt,
+  type ExpiryTrust,
+  type HardwareTrust,
+  type ProofFreshness,
+  type ReleaseTrust,
+  type SignatureStatus,
+  type TrustProofsSnapshotDto,
+  type VerifyReceiptBundleResultDto,
+} from "../types/cloak";
+import { CopySnippet, Disclosure, Modal, StatusPill } from "./Controls";
+import { OutsideLink } from "./Feedback";
+
+type Tone = "green" | "amber" | "red" | "neutral";
+
+/** A line under an action: what happened, or why the action can't run. */
+interface Note {
+  tone: Tone;
+  text: string;
+}
+
+const RECEIPTS_SHOWN = 5;
+
+const FRESHNESS: Record<ProofFreshness, string> = {
+  everyMessage: "Cloak checks NEAR's hardware before every message.",
+  tenMinutes: "Cloak checks NEAR's hardware before a message when the last check is over 10 minutes old.",
+  oneHour: "Cloak checks NEAR's hardware before a message when the last check is over an hour old.",
+};
+
+const SIGNATURE_PILL: Record<SignatureStatus, { label: string; tone: Tone }> = {
+  signed: { label: "Signed", tone: "green" },
+  unsigned: { label: "Unsigned", tone: "amber" },
+  altered: { label: "Altered", tone: "red" },
+  untrusted: { label: "Untrusted", tone: "red" },
+  unverified: { label: "Unchecked", tone: "neutral" },
+};
+
+const HELPER_MISSING = "The part of Cloak that checks NEAR is missing. Reinstall Cloak.";
+
+/** The checks in Cloak's formal suite, and the app each one is about. */
+const FORMAL_CHECKS: { title: string; covers: string; scope: "Mac app" | "Both apps" }[] = [
+  {
+    title: "Chat mode",
+    covers: "A chat keeps the mode it started in, and files shared with a local chat never go to the cloud.",
+    scope: "Mac app",
+  },
+  {
+    title: "Masking",
+    covers:
+      "Secrets are never sent or paid for, a failed rewrite never sends the original, a failed name check stops the message, and masked names never go back into tool requests.",
+    scope: "Mac app",
+  },
+  {
+    title: "Expiry",
+    covers:
+      "Cloak never starts a withdrawal during a reply or without enough gas to finish it, and nothing stays held once it is withdrawn.",
+    scope: "Mac app",
+  },
+  {
+    title: "Payments",
+    covers:
+      "Boundless payments stay within the deposit, settle once, wait out the 15-minute grace period and stop when the channel closes.",
+    scope: "Both apps",
+  },
+  {
+    title: "History",
+    covers:
+      "Raw secrets never reach the Sealed VM's saved chat history, its tools can't read that history, and spelling a secret out differently doesn't slip it past masking.",
+    scope: "Both apps",
+  },
+  {
+    title: "VM limits",
+    covers:
+      "Six test cases for the Sealed VM's network, process and file limits: the safe case stays within them, three unsafe cases are caught, and the checker can't decide the two about files.",
+    scope: "Both apps",
+  },
+];
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function CardHeader({ icon, title, action }: { icon: ReactNode; title: string; action?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+        {icon}
+        <span>{title}</span>
+      </h3>
+      {action && <div className="flex items-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+function KvRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-1 gap-1 text-[12.5px] sm:grid-cols-[112px_minmax(0,1fr)] sm:items-center sm:gap-3">
+      <span style={{ color: "var(--text-secondary)" }}>{label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
+    </div>
+  );
+}
+
+function Muted({ children }: { children: ReactNode }) {
+  return (
+    <p className="text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+      {children}
+    </p>
+  );
+}
+
+/** Two lines kept free for a note, so a note never moves what is below it. */
+function NoteLine({ note }: { note: Note | null }) {
+  const color =
+    note?.tone === "green"
+      ? "var(--status-green)"
+      : note?.tone === "red"
+        ? "var(--status-red)"
+        : note?.tone === "amber"
+          ? "var(--status-amber)"
+          : "var(--text-secondary)";
+  const Icon = note?.tone === "green" ? CheckCircle2 : note?.tone === "red" ? XCircle : TriangleAlert;
+  return (
+    <p role="status" className="flex h-9 items-start gap-1.5 overflow-hidden text-[12px] leading-[18px]" style={{ color }}>
+      {note && (
+        <>
+          {note.tone !== "neutral" && <Icon aria-hidden="true" className="mt-[2px] h-3.5 w-3.5 shrink-0" />}
+          <span className="line-clamp-2" title={note.text}>
+            {note.text}
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
+
+function ActionButton({
+  busy,
+  disabled = false,
+  primary = false,
+  icon,
+  label,
+  busyLabel,
+  onClick,
+}: {
+  busy: boolean;
+  disabled?: boolean;
+  primary?: boolean;
+  icon?: ReactNode;
+  label: string;
+  busyLabel: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`${primary ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`}
+      disabled={busy || disabled}
+      onClick={onClick}
+    >
+      {busy ? <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" /> : icon}
+      {busy ? busyLabel : label}
+    </button>
+  );
+}
+
+function HardwareCard({
+  hardware,
+  profileTitle,
+  note,
+  checking,
+  startingTor,
+  onCheck,
+  onStartTor,
+}: {
+  hardware: HardwareTrust;
+  profileTitle: string;
+  note: Note | null;
+  checking: boolean;
+  startingTor: boolean;
+  onCheck: () => void;
+  onStartTor: () => void;
+}) {
+  const torStopped = hardware.nearTor && !hardware.torRunning;
+  const check = hardware.check;
+  const hint: Note | null = !hardware.helperInstalled
+    ? { tone: "neutral", text: HELPER_MISSING }
+    : torStopped
+      ? { tone: "neutral", text: "Start Tor to check NEAR's hardware through Tor." }
+      : null;
+
+  return (
+    <section className="cloak-card space-y-2.5 p-4">
+      <CardHeader
+        icon={<Cpu aria-hidden="true" className="h-3.5 w-3.5" />}
+        title="Hardware"
+        action={
+          hardware.allowsNear && (
+            <>
+              {torStopped && (
+                <ActionButton busy={startingTor} label="Start Tor" busyLabel="Starting…" onClick={onStartTor} />
+              )}
+              <ActionButton
+                busy={checking}
+                disabled={!hardware.helperInstalled || torStopped}
+                icon={<RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
+                label="Check"
+                busyLabel="Checking…"
+                onClick={onCheck}
+              />
+            </>
+          )
+        }
+      />
+
+      {!hardware.allowsNear ? (
+        <Muted>{profileTitle} turns off NEAR AI, so Cloak makes no hardware checks.</Muted>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            {check ? (
+              <StatusPill tone="green" icon={<CheckCircle2 aria-hidden="true" className="h-3 w-3" />}>
+                Verified
+              </StatusPill>
+            ) : hardware.helperInstalled ? (
+              <StatusPill tone="neutral">Not checked</StatusPill>
+            ) : (
+              <StatusPill tone="amber">Helper missing</StatusPill>
+            )}
+            <span className="min-w-0 truncate text-[12px]" style={{ color: "var(--text-secondary)" }}>
+              {check
+                ? `${hardware.model} · ${plural(check.modelServers, "server", "servers")}, ${plural(check.gpus, "GPU", "GPUs")} · checked ${formatRelativeTime(check.checkedAt)}`
+                : hardware.model}
+            </span>
+          </div>
+
+          <NoteLine note={note ?? (hardware.checkStop ? { tone: "amber", text: hardware.checkStop } : hint)} />
+
+          <div className="space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+            <KvRow label="Connection">
+              <span>
+                {check
+                  ? `${check.postQuantum ? "Post-quantum" : "Standard"} encryption · ${check.viaTor ? "Tor" : "Direct"}${
+                      check.tlsProtocol
+                        ? ` (${[check.tlsProtocol, check.tlsKeyExchange].filter(Boolean).join(" · ")})`
+                        : ""
+                    }`
+                  : "Not checked yet"}
+              </span>
+            </KvRow>
+            <KvRow label="Cipher">
+              <span className={check?.tlsCipherSuite ? "font-mono-cloak text-[11.5px]" : undefined}>
+                {check ? (check.tlsCipherSuite ?? "Not reported") : "Not checked yet"}
+              </span>
+            </KvRow>
+            <div className="grid grid-cols-1 gap-1 text-[12.5px] sm:grid-cols-[112px_minmax(0,1fr)] sm:gap-3">
+              <span style={{ color: "var(--text-secondary)" }}>Sessions</span>
+              {/* Five lines kept free, so a new session never moves what is below. */}
+              <div className="h-20 min-w-0 text-[12px] leading-4" style={{ color: "var(--text-secondary)" }}>
+                {hardware.sessions.length === 0 ? (
+                  <p>No NEAR session recorded yet</p>
+                ) : (
+                  <>
+                    <p>Recent local sessions ({hardware.sessions.length}, in-memory only)</p>
+                    {hardware.sessions.slice(0, 4).map((session) => (
+                      <p key={session.recordedAt} className="truncate font-mono-cloak text-[11px]">
+                        {new Date(session.recordedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                        {" · "}
+                        {session.viaTor ? "Tor" : "Direct"} · {session.tlsProtocol} · {session.tlsKeyExchange}
+                      </p>
+                    ))}
+                  </>
+                )}
+              </div>
+            </div>
+            <KvRow label="Signatures">
+              <span>
+                {hardware.requireSignature
+                  ? "Cloak blocks replies without a valid signature."
+                  : "Chat warns when a reply has no signature. Cloak blocks invalid signatures."}
+              </span>
+            </KvRow>
+            <Muted>{FRESHNESS[hardware.freshness]}</Muted>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ReleaseCard({ release, onAnnounce }: { release: ReleaseTrust; onAnnounce?: (msg: string) => void }) {
+  const [showCommands, setShowCommands] = useState(false);
+  const pill = SIGNATURE_PILL[release.signature.status];
+
+  return (
+    <section className="cloak-card space-y-2.5 p-4">
+      <CardHeader icon={<Signature aria-hidden="true" className="h-3.5 w-3.5" />} title="Release" />
+      <div className="space-y-2">
+        <KvRow label="Version">
+          {release.version ? (
+            <span className="font-medium">{release.version}</span>
+          ) : (
+            <StatusPill tone="neutral">Unavailable</StatusPill>
+          )}
+        </KvRow>
+        <KvRow label="Fingerprint">
+          {release.binarySha256 ? (
+            <div className="w-full">
+              <CopySnippet value={release.binarySha256} label="app fingerprint" onCopied={onAnnounce} />
+            </div>
+          ) : (
+            <StatusPill tone="neutral">Unavailable</StatusPill>
+          )}
+        </KvRow>
+        <KvRow label="Signature">
+          <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
+          <span className="text-[12px]" style={{ color: "var(--text-secondary)" }}>
+            {release.signature.detail}
+          </span>
+        </KvRow>
+        {release.signature.signer && (
+          <KvRow label="Signer">
+            <span>{release.signature.signer}</span>
+          </KvRow>
+        )}
+        {release.signature.thumbprint && (
+          <KvRow label="Thumbprint">
+            <div className="w-full">
+              <CopySnippet
+                value={release.signature.thumbprint}
+                label="certificate thumbprint"
+                onCopied={onAnnounce}
+              />
+            </div>
+          </KvRow>
+        )}
+        <KvRow label="Update key">
+          {release.updateKeyId ? (
+            <div className="w-full">
+              <CopySnippet value={release.updateKeyId} label="update key" onCopied={onAnnounce} />
+            </div>
+          ) : (
+            <StatusPill tone="neutral">Unavailable</StatusPill>
+          )}
+        </KvRow>
+        <KvRow label="Compare Against">
+          <OutsideLink href="https://github.com/regents-ai/cloak/releases" label="GitHub Releases" />
+          <OutsideLink href="https://regents.sh/cloak" label="regents.sh/cloak" />
+        </KvRow>
+        {release.commands.length > 0 && (
+          <Disclosure
+            title="Commands"
+            subtitle={plural(release.commands.length, "check", "checks")}
+            open={showCommands}
+            onToggle={() => setShowCommands((open) => !open)}
+          >
+            <Muted>
+              An app can&apos;t vouch for itself. Run these in PowerShell and compare the results with the
+              release page.
+            </Muted>
+            <div className="space-y-2">
+              {release.commands.map((cmd) => (
+                <div key={cmd.label} className="space-y-1">
+                  <p className="text-[11.5px] font-semibold" style={{ color: "var(--text-secondary)" }}>
+                    {cmd.label}
+                  </p>
+                  <CopySnippet value={cmd.command} label={cmd.label} onCopied={onAnnounce} />
+                </div>
+              ))}
+            </div>
+          </Disclosure>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function FormalCard() {
+  const [showChecks, setShowChecks] = useState(false);
+
+  return (
+    <section className="cloak-card space-y-2.5 p-4">
+      <CardHeader icon={<FunctionSquare aria-hidden="true" className="h-3.5 w-3.5" />} title="Formal Checks" />
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPill tone="neutral">5 models</StatusPill>
+        <StatusPill tone="neutral">6 VM checks</StatusPill>
+        <StatusPill tone="amber">2 undecided</StatusPill>
+      </div>
+      <Muted>
+        Automatic provers check small models of how Cloak behaves. These checks are run by hand on Cloak&apos;s
+        source code, not on this PC and not on every build. They cover the Mac app and the Sealed VM both apps
+        run, not the Windows app&apos;s own code, and each model is a bounded version of the design rather than
+        every line of code.
+      </Muted>
+      <Disclosure
+        title="Details"
+        open={showChecks}
+        onToggle={() => setShowChecks((open) => !open)}
+      >
+        <ul className="space-y-2">
+          {FORMAL_CHECKS.map((item) => (
+            <li
+              key={item.title}
+              className="space-y-1 rounded-[7px] p-2.5"
+              style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+            >
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <span className="font-semibold">{item.title}</span>
+                <StatusPill tone="neutral">{item.scope}</StatusPill>
+              </div>
+              <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                {item.covers}
+              </p>
+            </li>
+          ))}
+        </ul>
+      </Disclosure>
+    </section>
+  );
+}
+
+function expiryState(expiry: ExpiryTrust, profileTitle: string): { pill: string; tone: Tone; text: string } {
+  switch (expiry.state) {
+    case "off":
+      return { pill: "Off", tone: "neutral", text: `${profileTitle} doesn't use zkAPI.` };
+    case "notRunning":
+      return { pill: "VM stopped", tone: "neutral", text: "Start the Sealed VM to read your deposit." };
+    case "noDeposit":
+      return { pill: "No deposit", tone: "neutral", text: "You have no zkAPI deposit right now." };
+    case "deposit":
+      return {
+        pill: "Active",
+        tone: "neutral",
+        text: `Your deposit expires ${new Date(expiry.expiresAt).toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })}.`,
+      };
+    case "unreadable":
+      return { pill: "Unreadable", tone: "amber", text: expiry.reason };
+  }
+}
+
+function ExpiryCard({
+  expiry,
+  profileTitle,
+  note,
+  testing,
+  onTest,
+}: {
+  expiry: ExpiryTrust;
+  profileTitle: string;
+  note: Note | null;
+  testing: boolean;
+  onTest: () => void;
+}) {
+  const state = expiryState(expiry, profileTitle);
+
+  return (
+    <section className="cloak-card space-y-2.5 p-4">
+      <CardHeader
+        icon={<Bell aria-hidden="true" className="h-3.5 w-3.5" />}
+        title="Expiry"
+        action={<ActionButton busy={testing} label="Test Alert" busyLabel="Testing…" onClick={onTest} />}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusPill tone={state.tone}>{state.pill}</StatusPill>
+        <span className="min-w-0 truncate text-[12px]" style={{ color: "var(--text-secondary)" }} title={state.text}>
+          {state.text}
+        </span>
+      </div>
+      <Muted>
+        Cloak on Windows doesn&apos;t send reminders before a deposit expires yet. Test Alert checks that Windows
+        will show alerts from Cloak.
+      </Muted>
+      <NoteLine note={note} />
+    </section>
+  );
+}
+
+function receiptSignature(receipt: CloudReceipt): { label: string; tone: Tone } | null {
+  switch (receipt.nearSignature?.kind) {
+    case undefined:
+      return null;
+    case "provider_tee":
+      return { label: "Model signed", tone: "green" };
+    case "gateway":
+      return { label: "Gateway signed", tone: "green" };
+    case "unverified":
+      return { label: "Unsigned", tone: "amber" };
+  }
+}
+
+function verifyNote(result: VerifyReceiptBundleResultDto): Note {
+  switch (result.outcome) {
+    case "intact":
+      return {
+        tone: "green",
+        text: `${result.fileName} hasn't changed: ${plural(result.entryCount, "receipt", "receipts")} from Cloak ${result.release}, fingerprint ${result.bundleSha256.slice(0, 12)}…`,
+      };
+    case "altered":
+      return { tone: "red", text: `${result.fileName} changed after it was saved.` };
+    case "unsupported":
+      return { tone: "amber", text: `${result.fileName} comes from a newer version of Cloak.` };
+    case "unreadable":
+      return { tone: "red", text: `${result.fileName} isn't a Cloak receipt, or Cloak couldn't open it.` };
+    case "tooLarge":
+      return { tone: "red", text: `${result.fileName} is too large to be a Cloak receipt.` };
+  }
+}
+
+function ReceiptsCard({
+  receipts,
+  note,
+  exporting,
+  verifying,
+  onExport,
+  onVerify,
+}: {
+  receipts: CloudReceipt[];
+  note: Note | null;
+  exporting: boolean;
+  verifying: boolean;
+  onExport: () => void;
+  onVerify: () => void;
+}) {
+  const hidden = receipts.length - RECEIPTS_SHOWN;
+
+  return (
+    <section className="cloak-card space-y-2.5 p-4">
+      <CardHeader
+        icon={<FileCheck2 aria-hidden="true" className="h-3.5 w-3.5" />}
+        title="Receipts"
+        action={
+          <>
+            <ActionButton
+              busy={verifying}
+              icon={<FileSearch aria-hidden="true" className="h-3.5 w-3.5" />}
+              label="Verify…"
+              busyLabel="Checking…"
+              onClick={onVerify}
+            />
+            <ActionButton
+              busy={exporting}
+              primary
+              icon={<FileDown aria-hidden="true" className="h-3.5 w-3.5" />}
+              label="Export…"
+              busyLabel="Saving…"
+              onClick={onExport}
+            />
+          </>
+        }
+      />
+      <div>
+        <p className="text-[13px] font-medium">
+          {plural(receipts.length, "cloud receipt", "cloud receipts")} since Cloak started
+        </p>
+        <Muted>
+          Each receipt says where a message went and how, with a fingerprint of what was sent. Never the message,
+          secrets or masked details. Receipts are kept until Cloak quits.
+        </Muted>
+      </div>
+
+      {receipts.length > 0 && (
+        <ul className="space-y-1.5 pt-1">
+          {receipts.slice(0, RECEIPTS_SHOWN).map((receipt) => {
+            const signature = receiptSignature(receipt);
+            return (
+              <li
+                key={receipt.receiptID}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[7px] px-2.5 py-2"
+                style={{ background: "var(--bg-card-subtle)", border: "1px solid var(--border-hairline)" }}
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-[12px] font-medium">
+                    {receipt.providerName} · {receipt.modelName}
+                  </p>
+                  <p className="truncate text-[11.5px]" style={{ color: "var(--text-secondary)" }}>
+                    {receipt.destination} · {receipt.transport} · {formatRelativeTime(receipt.sentAt)}
+                    {receipt.rewrittenLocally ? " · Rewritten" : ""}
+                    {receipt.replacementCount > 0 ? ` · ${receipt.replacementCount} masked` : ""}
+                  </p>
+                </div>
+                {signature && <StatusPill tone={signature.tone}>{signature.label}</StatusPill>}
+              </li>
+            );
+          })}
+          {hidden > 0 && (
+            <li className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {plural(hidden, "earlier receipt", "earlier receipts")} also go in the export.
+            </li>
+          )}
+        </ul>
+      )}
+
+      <NoteLine note={note} />
+    </section>
+  );
+}
+
+/** What Cloak on this PC can show about what it runs and what it sends. */
+export default function TrustProofsDialog({
+  onClose,
+  onAnnounce,
+}: {
+  onClose: () => void;
+  onAnnounce?: (msg: string) => void;
+}) {
+  const [snapshot, setSnapshot] = useState<TrustProofsSnapshotDto | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [startingTor, setStartingTor] = useState(false);
+  const [hardwareNote, setHardwareNote] = useState<Note | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [expiryNote, setExpiryNote] = useState<Note | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [receiptsNote, setReceiptsNote] = useState<Note | null>(null);
+  const mounted = useRef(true);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await cloakIpc.getTrustProofsSnapshot();
+      if (!mounted.current) return;
+      setSnapshot(next);
+      setLoadError(null);
+    } catch (err) {
+      if (mounted.current) setLoadError(message(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    void refresh();
+    const unlisten = cloakIpc.onTorChanged(() => void refresh());
+    return () => {
+      mounted.current = false;
+      void unlisten.then((stop) => stop());
+    };
+  }, [refresh]);
+
+  const handleCheck = async () => {
+    if (!snapshot) return;
+    setChecking(true);
+    setHardwareNote(null);
+    try {
+      await cloakIpc.verifyNearTee(snapshot.hardware.model);
+      await refresh();
+    } catch (err) {
+      if (mounted.current) setHardwareNote({ tone: "amber", text: message(err) });
+    } finally {
+      if (mounted.current) setChecking(false);
+    }
+  };
+
+  const handleStartTor = async () => {
+    setStartingTor(true);
+    setHardwareNote(null);
+    try {
+      await cloakIpc.startTorDaemon();
+      await refresh();
+    } catch (err) {
+      if (mounted.current) setHardwareNote({ tone: "amber", text: message(err) });
+    } finally {
+      if (mounted.current) setStartingTor(false);
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setExpiryNote(null);
+    try {
+      const result = await cloakIpc.sendExpiryTestAlert();
+      if (mounted.current) setExpiryNote({ tone: result.ok ? "green" : "amber", text: result.message });
+    } catch (err) {
+      if (mounted.current) setExpiryNote({ tone: "amber", text: message(err) });
+    } finally {
+      if (mounted.current) setTesting(false);
+    }
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    setReceiptsNote(null);
+    try {
+      const saved = await cloakIpc.exportTrustReceiptBundle();
+      if (saved && mounted.current) {
+        setReceiptsNote({
+          tone: "green",
+          text: `Saved ${saved.fileName} with ${plural(saved.entryCount, "receipt", "receipts")}, fingerprint ${saved.bundleSha256.slice(0, 12)}…`,
+        });
+        onAnnounce?.(`Saved ${saved.fileName}`);
+      }
+    } catch (err) {
+      if (mounted.current) setReceiptsNote({ tone: "amber", text: message(err) });
+    } finally {
+      if (mounted.current) setExporting(false);
+    }
+  };
+
+  const handleVerify = async () => {
+    setVerifying(true);
+    setReceiptsNote(null);
+    try {
+      const result = await cloakIpc.verifyTrustReceiptFile();
+      if (result && mounted.current) setReceiptsNote(verifyNote(result));
+    } catch (err) {
+      if (mounted.current) setReceiptsNote({ tone: "amber", text: message(err) });
+    } finally {
+      if (mounted.current) setVerifying(false);
+    }
+  };
+
+  const profileTitle = snapshot ? SECURITY_PROFILE_META[snapshot.profile].title : "";
+
+  return (
+    <Modal open title="Trust & Proofs" subtitle="Proof of what Cloak runs and sends." onClose={onClose} maxWidth="max-w-2xl">
+      {snapshot ? (
+        <div className="space-y-3.5">
+          <div className="flex justify-end">
+            <StatusPill
+              tone={snapshot.profile === "localOnly" ? "green" : "neutral"}
+              icon={<ShieldCheck aria-hidden="true" className="h-3 w-3" />}
+            >
+              {profileTitle}
+            </StatusPill>
+          </div>
+          <HardwareCard
+            hardware={snapshot.hardware}
+            profileTitle={profileTitle}
+            note={hardwareNote}
+            checking={checking}
+            startingTor={startingTor}
+            onCheck={() => void handleCheck()}
+            onStartTor={() => void handleStartTor()}
+          />
+          <ReleaseCard release={snapshot.release} onAnnounce={onAnnounce} />
+          <FormalCard />
+          <ExpiryCard
+            expiry={snapshot.expiry}
+            profileTitle={profileTitle}
+            note={expiryNote}
+            testing={testing}
+            onTest={() => void handleTest()}
+          />
+          <ReceiptsCard
+            receipts={snapshot.receipts}
+            note={receiptsNote}
+            exporting={exporting}
+            verifying={verifying}
+            onExport={() => void handleExport()}
+            onVerify={() => void handleVerify()}
+          />
+        </div>
+      ) : loadError ? (
+        <div className="space-y-3 py-4">
+          <p className="text-[13px]" style={{ color: "var(--status-red)" }}>
+            {loadError}
+          </p>
+          <button type="button" className="cloak-btn-secondary" onClick={() => void refresh()}>
+            Retry
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 py-8 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+          <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
+          <span>Checking…</span>
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center justify-end gap-2 pt-3" style={{ borderTop: "1px solid var(--border-hairline)" }}>
+        <button type="button" className="cloak-btn-primary" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </Modal>
+  );
+}

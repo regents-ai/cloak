@@ -1,0 +1,64 @@
+//! Regents Cloak localhost-only (`127.0.0.1`) dual-protocol OpenAI + Anthropic gateway.
+
+pub mod anthropic;
+mod asked;
+pub mod chat_stream;
+pub mod cloud;
+pub mod cover;
+pub mod error;
+mod failover;
+mod hold;
+pub mod llama_runtime;
+pub mod local_server;
+pub mod rewrite;
+pub mod sender;
+pub mod server;
+pub mod zkapi;
+
+pub use anthropic::{AnthropicBridge, TranslatedAnthropic};
+pub use chat_stream::{ChatStreamError, StreamedReply, Tokens};
+pub use cloud::{
+    CloudRouteSettings, CompositeUpstreamAdapter, DEFAULT_NEAR_MODEL, NEAR_KEY_WORDS, NearAskStop,
+    NearAttestationProof, NearCompletionResult, NearResponseSignature, NearSidecarClient,
+    NearSignatureBlock, NearSigner, VENICE_KEY_WORDS, VENICE_WALLET_WORDS, VeniceClient,
+    VeniceKeyCreditBalance, VeniceModelsResult, cloak_stopped, locate_near_sidecar,
+    locate_sender_sidecar, parse_near_ask_answer, parse_near_check_answer,
+    parse_near_models_answer, probe_local_tor_socks, shutdown_near_helper,
+};
+pub use cover::{
+    CoverEntry, CoverLog, CoverLogClear, cover_fetch_wait, cover_idle_wait, fetch_cover_page,
+    pick_cover_page, pick_cover_pages,
+};
+pub use error::DoorFailure;
+pub use llama_runtime::{
+    ChatTemplate, LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
+    build_llama_server_args, locate_llama_server,
+};
+pub use local_server::{
+    DiscoveredLocalServer, LocalLoopbackClient, LocalServerError, discover_loopback_servers,
+    is_loopback_url,
+};
+pub use rewrite::RewriteStop;
+pub use sender::{
+    ArcBalanceSnapshot, ArcTransferReceipt, BoundlessWithdrawReceipt, CircleCctpAttestation,
+    CircleCctpBurnReceipt, CircleCctpMintReceipt, CircleGatewayDepositReceipt,
+    CircleGatewayEstimate, CircleGatewayStatus, CircleGatewayTransferReceipt,
+    SENDER_FRAME_ANSWER, SENDER_FRAME_HEAD, SENDER_FRAME_KEEP, SENDER_FRAME_KEPT,
+    SENDER_FRAME_PIECE, SENDER_FRAME_REQUEST, SENDER_FRAME_TURN, SENDER_IO_TIMEOUT,
+    SENDER_MAX_FRAME_BYTES, SenderSidecarClient, SenderStreamOpener, TempoWalletSnapshot,
+    ValidatedBridgeExecution, VeniceStop, VeniceStopKind, VeniceTopUp, VeniceWalletBalance,
+    exchange_sender_frames, fresh_64_hex_identity, is_nonzero_evm_address, is_tx_hash,
+    read_wire_frame, recommended_gateway_max_fee, write_wire_frame,
+};
+pub use server::{
+    BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LoopbackUpstreamAdapter,
+    MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, Reworder, UpstreamAdapter, build_router,
+    verify_door_connection,
+};
+pub use zkapi::{
+    PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,
+    PayAsk, PayCallPayload, PayConnection, PayEvent, PayFrameClient, PayHeldEvent, PayPress,
+    PayQuote, PayRequestPayload, PayRoute, PayStream, PayStreamOpener, PayViewPayload,
+    WithdrawalFeeEstimate, ZkApiClient, ZkApiState, ZkApiWallet, press_stop_words,
+    quote_went_stale, read_pay_frame, read_stop_words, write_pay_frame,
+};
