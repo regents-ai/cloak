@@ -44,6 +44,9 @@ pub struct NearTracesSnapshotDto {
     pub exported: Vec<NearTraceFileDto>,
 }
 
+/// The largest trace file read to count its turns.
+const MAX_TRACE_READ_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn traces_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("Traces")
 }
@@ -51,7 +54,7 @@ pub fn traces_dir(data_dir: &Path) -> PathBuf {
 /// Validates that `chat_id` is a canonical UUID so it can never escape `Traces/`.
 fn trace_file_path(data_dir: &Path, chat_id: &str) -> Result<(Uuid, PathBuf), AppError> {
     let parsed = Uuid::parse_str(chat_id.trim())
-        .map_err(|_| AppError::InvalidInput("Invalid NEAR chat id for trace export.".to_string()))?;
+        .map_err(|_| AppError::InvalidInput("This chat can't be exported.".to_string()))?;
     let name = format!("{}.json", parsed.to_string().to_lowercase());
     Ok((parsed, traces_dir(data_dir).join(name)))
 }
@@ -126,17 +129,22 @@ fn scan_traces_dir(dir: &Path) -> Vec<NearTraceFileDto> {
         let Ok(uuid) = Uuid::parse_str(stem) else {
             continue;
         };
-        let Ok(meta) = fs::metadata(&path) else {
+        // Only files Cloak wrote: a link in the folder is not followed.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if !meta.file_type().is_file() {
+            continue;
+        }
         let bytes = meta.len();
         let exported_at = meta
             .modified()
             .ok()
             .map(|t| DateTime::<Utc>::from(t).to_rfc3339_opts(SecondsFormat::Secs, true))
             .unwrap_or_default();
-        let turn_count = fs::read(&path)
-            .ok()
+        let turn_count = (bytes <= MAX_TRACE_READ_BYTES)
+            .then(|| fs::read(&path).ok())
+            .flatten()
             .and_then(|raw| serde_json::from_slice::<Vec<Value>>(&raw).ok())
             .map(|items| {
                 items
@@ -266,7 +274,9 @@ pub fn open_folder_in_os(dir: &Path) -> Result<(), AppError> {
     let status = std::process::Command::new("open").arg(dir).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let status = std::process::Command::new("xdg-open").arg(dir).spawn();
-    status.map(|_| ()).map_err(|e| AppError::Runtime(e.to_string()))
+    status
+        .map(|_| ())
+        .map_err(|_| AppError::InvalidInput("Couldn't open the folder.".to_string()))
 }
 
 #[cfg(test)]
@@ -300,5 +310,38 @@ mod tests {
         assert_eq!(arr[1]["role"], "user");
         assert_eq!(arr[2]["role"], "assistant");
         assert!(arr[1]["timestamp"].as_str().unwrap() < arr[2]["timestamp"].as_str().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trace_list_reads_only_files_cloak_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let traces = traces_dir(dir.path());
+        fs::create_dir_all(&traces).unwrap();
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, r#"[{"role":"assistant","content":"private"}]"#).unwrap();
+        let linked = Uuid::new_v4();
+        std::os::unix::fs::symlink(&outside, traces.join(format!("{linked}.json"))).unwrap();
+        fs::write(traces.join("notes.json"), "[]").unwrap();
+        let (written, path) = trace_file_path(dir.path(), &Uuid::new_v4().to_string()).unwrap();
+        let bytes = encode_letta_trajectory_v1(
+            "",
+            0,
+            &[NearTraceTurnInput {
+                sent: "Hi".into(),
+                answer: "Hello".into(),
+            }],
+        )
+        .unwrap();
+        write_owner_only_atomically(&path, &bytes).unwrap();
+
+        let listed = scan_traces_dir(&traces);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].chat_id, written.to_string());
+        assert_eq!(listed[0].turn_count, 1);
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            r#"[{"role":"assistant","content":"private"}]"#
+        );
     }
 }
