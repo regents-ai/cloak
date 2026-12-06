@@ -295,6 +295,10 @@ pub struct CloakConfig {
     pub default_route: DoorRoute,
     pub default_model: String,
     pub smart_auto_failover: bool,
+    /// The Smart Private Cloud preset last picked in Chat, whose order connected apps
+    /// fail over in (the Mac's `smartPrivatePreset`).
+    #[serde(default)]
+    pub smart_private_preset: SmartPrivatePreset,
     pub private_words: String,
     pub spend_policy: SpendPolicy,
     #[serde(default)]
@@ -387,6 +391,18 @@ impl ProofFreshness {
     }
 }
 
+/// A Smart Private Cloud preset, which picks a cloud provider by its own order (the Mac's
+/// `SmartPrivatePreset`, `CloakChat/SmartPrivateRouter.swift:7`). Coding when none was
+/// picked, as the Mac's door reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SmartPrivatePreset {
+    Fast,
+    #[default]
+    Coding,
+    Reasoning,
+}
+
 fn default_quick_bar_shortcut() -> Option<String> {
     Some("Alt+Space".to_string())
 }
@@ -433,6 +449,7 @@ impl Default for CloakConfig {
             default_route: DoorRoute::Local,
             default_model: "cloak-local".to_string(),
             smart_auto_failover: false,
+            smart_private_preset: SmartPrivatePreset::Coding,
             private_words: String::new(),
             spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None,

@@ -106,8 +106,8 @@ pub use state::{
     ActivityEntryDto, AppStateSnapshot, CURRENT_WALLET_TERMS_VERSION, ChatTurnRequest,
     ChatTurnResponse, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     CreatedAppResponse, DEFAULT_DOOR_PORT, DoorConnectionCheck, FirewallRulePatch, FreeMemory,
-    ProofFreshness, ResponseEffort, ScrubPreviewResult, SpendPolicyDto, SpendPolicyPatch,
-    constant_time_eq, generate_app_api_key, hash_api_key,
+    ProofFreshness, ResponseEffort, ScrubPreviewResult, SmartPrivatePreset, SpendPolicyDto,
+    SpendPolicyPatch, constant_time_eq, generate_app_api_key, hash_api_key,
 };
 pub use storage::{
     ProcessJobObject, SecretStore, StorageError, append_owner_only_line, command_line,

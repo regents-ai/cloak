@@ -6,7 +6,9 @@
 //! `cloak_core` / `cloak_door` — this module is strictly the typed wire-contract
 //! adapter layer for the Tauri v2 frontend.
 
-pub use cloak_core::{BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort};
+pub use cloak_core::{
+    BridgeAsset, FreeMemory, ProofFreshness, RagIndexSize, ResponseEffort, SmartPrivatePreset,
+};
 use cloak_core::{
     AdapterStatus, AppSpendSummary, BridgeExecutionKind, BridgeTransferRecord, ChainBalanceSummary, ChainId,
     ConnectedAppDto as CoreConnectedAppDto, CrossRailBridgePolicy,
@@ -1271,6 +1273,17 @@ pub struct ProviderCredentialsStatusDto {
     pub tor_socks_available: bool,
     pub tor_socks_addr: Option<String>,
     pub active_local_server_url: Option<String>,
+}
+
+/// One Smart Private Cloud preset's cloud provider for Chat (the Mac's
+/// `SmartPrivateDecision`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartPrivateSuggestionDto {
+    pub preset: SmartPrivatePreset,
+    pub route: DoorRoute,
+    /// The provider can answer now; otherwise it is the one to add funds or a key for.
+    pub ready: bool,
 }
 
 /// Live hardware Intel TDX + GPU enclave attestation result from `verify_near_tee`.
