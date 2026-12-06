@@ -66,7 +66,7 @@ import {
   type TokenCounts,
   type VenicePays,
 } from "../types/cloak";
-import { cloakIpc, isTauriRuntime, pickAttachmentFiles } from "../lib/ipc";
+import { cloakIpc, isTauriRuntime, pickAttachmentFiles, plural } from "../lib/ipc";
 import { readAloud, stopReading, toggleReading, useReading } from "../lib/readAloud";
 import { useDictation } from "../lib/voiceCapture";
 import { extractNearTraceTurns } from "../components/NearTracesModal";
@@ -1354,7 +1354,7 @@ export function ChatView({
         { label: "Network", value: "Nothing leaves this PC", ok: true },
         {
           label: "Engine",
-          value: `${activeServer ? activeServer.kind : "llama.cpp"} on this PC`,
+          value: `${activeServer ? activeServer.kind : "Built-in model"} on this PC`,
           ok: true,
         },
         {
@@ -2279,8 +2279,8 @@ export function ChatView({
                     )}
                     <span>
                       {preview.secretCount > 0
-                        ? `Live Privacy Shield: ${preview.secretCount} secret(s) detected (${preview.secretKinds.join(", ")})`
-                        : `Live Privacy Shield: ${preview.entityCount} personal detail(s) will be masked`}
+                        ? `Live Privacy Shield: ${plural(preview.secretCount, "secret", "secrets")} detected (${preview.secretKinds.join(", ")})`
+                        : `Live Privacy Shield: ${plural(preview.entityCount, "personal detail", "personal details")} will be masked`}
                     </span>
                   </div>
                   <button

@@ -35,7 +35,7 @@ import {
   type ResponseEffort,
   type UnfilteredAdapterDto,
 } from "../types/cloak";
-import { cloakIpc, pickFolderDialog } from "../lib/ipc";
+import { cloakIpc, pickFolderDialog, plural } from "../lib/ipc";
 import { MODEL_CANDIDATES, candidateResources } from "../lib/modelCandidates";
 import { Disclosure, Modal, SegmentedControl, StatusPill, Switch } from "../components/Controls";
 
@@ -204,7 +204,7 @@ export function LocalModelsView({
       setLastScannedAt(new Date().toLocaleTimeString());
       onAnnounce(
         found.length > 0
-          ? `Found ${found.length} local AI server(s)`
+          ? `Found ${plural(found.length, "local AI server", "local AI servers")}`
           : "No local AI servers found"
       );
     } catch (err) {

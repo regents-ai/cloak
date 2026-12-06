@@ -20,12 +20,17 @@ pub async fn synthesize_speech(text: String) -> Result<tauri::ipc::Response, App
 
 #[cfg(windows)]
 fn speak(text: &str) -> Result<Vec<u8>, AppError> {
+    use crate::session_log;
     use windows::Media::SpeechSynthesis::SpeechSynthesizer;
     use windows::Storage::Streams::DataReader;
     use windows::core::HSTRING;
 
     let failed = |e: windows::core::Error| {
-        AppError::Runtime(format!("Windows couldn't read this reply aloud: {e}"))
+        session_log::note(
+            "read-aloud",
+            format!("Windows couldn't read a reply aloud: {e:?}"),
+        );
+        AppError::Runtime("Windows couldn't read this reply aloud. Try again.".to_string())
     };
     let synthesizer = SpeechSynthesizer::new().map_err(failed)?;
     synthesizer

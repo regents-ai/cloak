@@ -7,6 +7,20 @@ const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { setTimeout: pause } = require("node:timers/promises");
 
+const listen = () => new Promise((resolve, reject) => {
+  const server = net.createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => resolve(server));
+});
+const close = server => new Promise(resolve => server.close(resolve));
+// A port on this PC that nothing listens on.
+const freePort = async () => {
+  const server = await listen();
+  const { port } = server.address();
+  await close(server);
+  return port;
+};
+
 // Drives Chat in the installed app. It starts and ends with the local model serving.
 async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   const directory = path.join(process.env.LOCALAPPDATA, "Regents", "Cloak");
@@ -50,7 +64,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
   }
 
   async function answered(reply) {
-    await reply.getByText(/Managed llama-server.*loopback/i).waitFor({ timeout: 180000 });
+    await reply.getByText(/Built-in model \(/).waitFor({ timeout: 180000 });
     await idle();
     const answer = await reply.locator(".answer-text").first().innerText();
     assert.ok(answer.trim(), "The bundled model returned an empty answer.");
@@ -229,7 +243,18 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     assert.equal(stored().blobs.length, 2);
     proof.checks.push("Cancel keeps the chat. Confirming deletes that chat only, and a late write for the deleted chat is rejected.");
 
-    // The local model ends with the app, so the restart above left it stopped.
+    // The local model ends with the app, so the restart above left it stopped. Sending starts it,
+    // so the turn that fails goes to a chosen server on this PC that nothing listens on.
+    const modelRunning = () => getPage().evaluate(
+      () => window.__TAURI_INTERNALS__.invoke("get_managed_llama_status").then(status => status.running));
+    const chooseServer = address => getPage().evaluate(
+      baseUrl => window.__TAURI_INTERNALS__.invoke("set_local_server", { baseUrl, model: null }), address);
+    // Local Models offers the built-in model again only while a server is chosen.
+    const useBuiltIn = button("Use Built-in");
+    assert.equal(await modelRunning(), false, "The local model was still running after the restart.");
+    await chooseServer("http://127.0.0.1:" + await freePort());
+    await button("Local Models").click();
+    await useBuiltIn.waitFor();
     const retried = makePrompt();
     await newLocalChat();
     await composer().fill(retried);
@@ -238,15 +263,19 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     await idle();
     assert.equal(await replies().count(), 0);
     assert.equal(stored().blobs.length, 3, "A failed turn should save its question and no reply.");
-    await ensureLocalModel();
+    await chooseServer(null);
+    await button("Local Models").click();
+    await useBuiltIn.waitFor({ state: "hidden" });
+    assert.equal(await modelRunning(), false, "The local model started before anything was asked.");
     await button("Chat").click();
     await failed().getByRole("button", { name: "Ask Again", exact: true }).click();
     await answered(replies().first());
+    assert.equal(await modelRunning(), true, "Asking again did not start the local model.");
     assert.equal(await failed().count(), 0, "The failure notice stayed after the answer arrived.");
     assert.equal(await user().count(), 1, "Asking again repeated the question.");
     assert.equal(stored().blobs.length, 4);
     await getPage().screenshot({ path: path.join(proofDir, "history-retried.png") });
-    proof.checks.push("With the local model stopped, a turn shows as not answered. Asking again after starting the model answers it in place, with the question shown once.");
+    proof.checks.push("With a chosen local server that does not answer, a turn shows as not answered. With the built-in model chosen again and still stopped, asking again started it and answered in place, with the question shown once.");
 
     // A chat keeps the provider it started with, so the cloud turn needs an empty chat.
     await button("General").click();
@@ -433,18 +462,6 @@ async function verifySettings({ getPage, restart, record }) {
   const invoke = (command, args) => getPage().evaluate(
     ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args]);
   const refusal = (command, args) => invoke(command, args).then(() => "done", error => String(error));
-  const listen = () => new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve(server));
-  });
-  const close = server => new Promise(resolve => server.close(resolve));
-  const freePort = async () => {
-    const server = await listen();
-    const { port } = server.address();
-    await close(server);
-    return port;
-  };
   const accepts = port => new Promise(resolve => {
     const socket = net.connect({ port, host: "127.0.0.1" });
     socket.once("connect", () => { socket.destroy(); resolve(true); });

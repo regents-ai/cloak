@@ -148,11 +148,16 @@ pub struct NearAttestationProof {
 impl NearAttestationProof {
     /// Short single-line summary suitable for `ChatTurnResponse.attestationSummary`.
     pub fn summary(&self) -> String {
+        let servers = match self.model_servers {
+            1 => "1 server".to_string(),
+            n => format!("{n} servers"),
+        };
+        let gpus = match self.gpus {
+            1 => "1 GPU".to_string(),
+            n => format!("{n} GPUs"),
+        };
         let pqc = if self.hybrid_pqc { " · PQ-TLS" } else { "" };
-        format!(
-            "NEAR TEE verified ({} server(s), {} GPU(s){pqc})",
-            self.model_servers, self.gpus
-        )
+        format!("NEAR TEE verified ({servers}, {gpus}{pqc})")
     }
 }
 
@@ -372,7 +377,7 @@ impl NearSidecarClient {
             return Err(DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "tor_down",
-                "Tor routing is required for NEAR, but no local Tor SOCKS5 proxy is listening on 127.0.0.1.",
+                "Tor isn't running. Start Tor in Private Cloud.",
             ));
         };
         Ok(json!({
@@ -712,7 +717,7 @@ impl VeniceClient {
                 return Err(DoorFailure::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "tor_unavailable",
-                    "Tor routing is required for Venice, but no local Tor SOCKS5 proxy is listening on 127.0.0.1.",
+                    "Tor isn't running. Start Tor in Private Cloud.",
                 ));
             };
             let proxy_url = format!("socks5h://{addr}");

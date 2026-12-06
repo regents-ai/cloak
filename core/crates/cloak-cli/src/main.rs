@@ -741,10 +741,11 @@ fn emit_check_hits(hits: &[ScrubSecretHit], json_mode: bool) -> ExitCode {
     } else if hits.is_empty() {
         println!("Clean: no secrets detected.");
     } else {
-        eprintln!(
-            "Cloak Privacy Shield blocked {} secret hit(s) (raw values omitted):",
-            hits.len()
-        );
+        let blocked = match hits.len() {
+            1 => "1 secret hit".to_string(),
+            n => format!("{n} secret hits"),
+        };
+        eprintln!("Cloak Privacy Shield blocked {blocked} (raw values omitted):");
         for hit in hits {
             eprintln!("  {}:{} — {}", hit.file, hit.line, hit.kinds.join(", "));
         }
@@ -1239,11 +1240,13 @@ fn run_vault(args: VaultArgs) -> ExitCode {
                             println!("{s}");
                         }
                     } else {
+                        let wallets = match summary.entries.len() {
+                            1 => "1 wallet".to_string(),
+                            n => format!("{n} wallets"),
+                        };
                         println!(
-                            "Valid .cloakvault v{} (exported {}) — {} wallet(s):",
-                            summary.version,
-                            summary.exported_at,
-                            summary.entries.len()
+                            "Valid .cloakvault v{} (exported {}) — {wallets}:",
+                            summary.version, summary.exported_at
                         );
                         for entry in &summary.entries {
                             println!("  - {:?}: {}", entry.kind, entry.address);

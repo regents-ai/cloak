@@ -16,11 +16,20 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-use crate::{AppError, CloakRuntime};
+use crate::{AppError, CloakRuntime, session_log};
 
 pub const EVENT_CLIPBOARD_SECRET: &str = "cloak://clipboard-secret-detected";
 const MIN_CLIPBOARD_BYTES: usize = 12;
 const MAX_CLIPBOARD_BYTES: usize = 262_144;
+
+/// Words for the screen when the clipboard won't `what`. The clipboard's error goes to
+/// this session's log; its text never does.
+fn clipboard_failed<E: std::fmt::Debug>(what: &'static str) -> impl Fn(E) -> AppError {
+    move |error| {
+        session_log::note("clipboard", format!("could not {what}: {error:?}"));
+        AppError::Runtime(format!("Cloak couldn't {what}. Try again."))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +142,7 @@ fn write_key(_app: &AppHandle, key: String) -> Result<(), AppError> {
     use arboard::SetExtWindows;
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set().exclude_from_monitoring().text(key))
-        .map_err(|e| AppError::Runtime(e.to_string()))
+        .map_err(clipboard_failed("copy the key"))
 }
 
 /// Only Windows has the mark.
@@ -141,7 +150,7 @@ fn write_key(_app: &AppHandle, key: String) -> Result<(), AppError> {
 fn write_key(app: &AppHandle, key: String) -> Result<(), AppError> {
     app.clipboard()
         .write_text(key)
-        .map_err(|e| AppError::Runtime(e.to_string()))
+        .map_err(clipboard_failed("copy the key"))
 }
 
 /// Copies a wallet's private key, then clears it after 60 seconds if the
@@ -213,13 +222,13 @@ pub async fn scrub_clipboard_secrets(
     let text = app
         .clipboard()
         .read_text()
-        .map_err(|e| AppError::Runtime(e.to_string()))?;
+        .map_err(clipboard_failed("read the clipboard"))?;
     let (scrubbed, scrubbed_count) = PrivacyShield::scrub_secrets(&text);
     if scrubbed_count > 0 {
         guard_state.mark_seen(&scrubbed);
         app.clipboard()
             .write_text(scrubbed)
-            .map_err(|e| AppError::Runtime(e.to_string()))?;
+            .map_err(clipboard_failed("change the clipboard"))?;
     }
     Ok(ClipboardScrubResultDto { scrubbed_count })
 }
@@ -232,7 +241,7 @@ pub async fn clear_clipboard(
     guard_state.mark_seen("");
     app.clipboard()
         .clear()
-        .map_err(|e| AppError::Runtime(e.to_string()))
+        .map_err(clipboard_failed("clear the clipboard"))
 }
 
 #[cfg(test)]

@@ -177,7 +177,7 @@ pub async fn search_windows_media(
     #[cfg(not(windows))]
     {
         let _ = (runtime, folder_id);
-        Err("The Windows media worker runs on Windows.".into())
+        Err("Media search needs Windows.".into())
     }
     #[cfg(windows)]
     {
@@ -269,22 +269,17 @@ pub async fn search_windows_media(
             .stderr(Stdio::null());
         let status = tokio::select! {
             _=revoked.changed()=>return Err("The selected collection changed.".into()),
-            s=child.status()=>s.map_err(|_|"The isolated Windows worker could not start.")?,
+            s=child.status()=>s.map_err(|_|"Windows couldn't start media search. Try again.")?,
         };
         if !status.success() {
             let message = match status.code() {
-                Some(30) => "Windows could not prepare the isolated media launcher.",
-                Some(31) => "Windows could not create the isolated media profile.",
-                Some(32) => "Windows could not grant the media worker access to its verified pack.",
-                Some(33) => {
-                    "Windows could not grant the media worker access to its temporary files."
-                }
-                Some(34) => "Windows could not start the media worker.",
-                Some(35) => "The media worker stopped before it returned its results.",
                 Some(36) => {
                     "Offline media search stopped on this Windows Server. Open the collection in Cloak on Windows 11, or use Library here to search indexed text."
                 }
-                _ => "The isolated media worker stopped before returning results.",
+                _ => {
+                    super::session_log::note("media", format!("media search stopped: {status}"));
+                    "Windows couldn't finish the media search. Try again."
+                }
             };
             return Err(message.into());
         }
