@@ -4,6 +4,7 @@ import { DOOR_ROUTE_META, type AgentStep } from "../types/cloak";
 import type { ChatMessage, PendingTurn } from "../lib/chatHistory";
 import { AnswerText } from "./AnswerText";
 import { Elapsed } from "./ChatTurnDetails";
+import { MessageText, Pane as WordingPane, WordingPanes } from "./WordingPanes";
 
 type TaskEnd = NonNullable<ChatMessage["end"]>;
 
@@ -91,9 +92,10 @@ function StepList({ steps }: { steps: AgentStep[] }) {
 }
 
 /**
- * One task for the agent, as on the Mac (`ChatView.swift:1448`): as written, the steps the
- * agent took, its answer. While it runs, its newest steps, how long it has run, and Stop. One
- * that ended without an answer says why and, as the newest, can run again.
+ * One task for the agent, as on the Mac (`ChatView.swift:1448`): as written and, once the door
+ * has reworded it, as reworded, side by side as a message is; the steps the agent took; its
+ * answer. While it runs, its newest steps, how long it has run, and Stop. One that ended without
+ * an answer says why and, as the newest, can run again.
  */
 export function TaskCard({
   task,
@@ -101,6 +103,7 @@ export function TaskCard({
   running,
   newest,
   block,
+  busy,
   answerTools,
   onStop,
   onRunAgain,
@@ -113,6 +116,8 @@ export function TaskCard({
   newest: boolean;
   /** Why Run Again is off now; null while it is on. */
   block: string | null;
+  /** Cloak is starting for a task, or the chat is busy: Run Again waits. */
+  busy: boolean;
   /** Beside the answer. */
   answerTools?: ReactNode;
   onStop: () => void;
@@ -120,6 +125,7 @@ export function TaskCard({
 }) {
   const [showingSteps, setShowingSteps] = useState(false);
   const steps = running?.steps ?? reply?.steps ?? [];
+  const reworded = running?.reworded ?? reply?.reworded;
   // A blank answer is no answer: the task did not finish.
   const answer = reply !== null && reply.text.trim() !== "" ? reply.text : null;
   const end = reply?.end;
@@ -138,9 +144,25 @@ export function TaskCard({
         </span>
       </div>
 
-      <Pane title="Original">
-        <p className="whitespace-pre-wrap text-[13px] leading-relaxed">{task.text}</p>
-      </Pane>
+      {reworded !== undefined || running ? (
+        <WordingPanes
+          original={task.text}
+          rewritten={
+            reworded !== undefined ? (
+              <MessageText text={reworded} />
+            ) : (
+              <p className="flex items-center gap-2 text-[13px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                <LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                Rewriting
+              </p>
+            )
+          }
+        />
+      ) : (
+        <WordingPane title="Original">
+          <MessageText text={task.text} />
+        </WordingPane>
+      )}
 
       {steps.length > 0 &&
         (running ? (
@@ -214,7 +236,7 @@ export function TaskCard({
             )}
             <button
               type="button"
-              disabled={block !== null}
+              disabled={block !== null || busy}
               onClick={onRunAgain}
               className="cloak-btn-secondary inline-flex shrink-0 items-center gap-1.5"
             >

@@ -305,7 +305,7 @@ async function verifyHistory({ getPage, restart, proofDir, ensureLocalModel }) {
     const invoke = (command, args) => getPage().evaluate(
       ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args]);
     const gateway = await invoke("get_app_state");
-    assert.equal(gateway.doorRunning, true, "The gateway for connected apps is not running.");
+    assert.equal(gateway.door.state, "open", "The gateway for connected apps is not running.");
     assert.equal(gateway.doorPaused, false, "Connected apps are paused as a whole.");
     const connected = await invoke("create_connected_app", { name: "Cloak QA app" });
     const askGatewayWith = async request => {
@@ -583,7 +583,7 @@ async function verifySettings({ getPage, restart, record }) {
   };
 
   const before = await invoke("get_app_state");
-  assert.equal(before.doorRunning, true, "The gateway for connected apps is not running.");
+  assert.equal(before.door.state, "open", "The gateway for connected apps is not running.");
   const home = before.doorPort;
   const connected = await invoke("create_connected_app", { name: "Cloak QA port app" });
   // A request that names no model is refused by the gateway itself, so it shows which port answers without a model running.

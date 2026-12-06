@@ -103,13 +103,23 @@ export interface ProjectProfileInputDto {
   localNotes: string;
 }
 
+/** Why the door for connected apps could not open (the Mac's `Door.Refusal`). */
+export type DoorRefusal = { kind: "portTaken"; port: number } | { kind: "address" };
+
+/** How the door for connected apps stands (the Mac's `Door.State`). */
+export type DoorState =
+  | { state: "closed" }
+  | { state: "open"; port: number }
+  | { state: "refused"; refusal: DoorRefusal };
+
 export interface AppStateSnapshot {
   securityProfile: SecurityProfile;
   firewallLevel: FirewallLevel;
   firewallSnapshot: FirewallSettingsSnapshot;
   firewallCustomHighlights: string[];
+  /** The port chosen for the door, which it listens on while open. */
   doorPort: number;
-  doorRunning: boolean;
+  door: DoorState;
   doorPaused: boolean;
   defaultRoute: DoorRoute;
   defaultModel: string;
@@ -386,6 +396,9 @@ export interface AgentStep {
   /** The command a shell step ran, or the file a read, edit or write step used. */
   detail: string | null;
 }
+
+/** What the window learns of a task under way, in order: each tool the agent starts using, and once, the task as the door reworded it. */
+export type AgentTaskUpdate = { kind: "step"; step: AgentStep } | { kind: "reworded"; text: string };
 
 /** A task to run in the Sealed VM, its model requests paid as its chat's are. */
 export interface AgentTaskRequest {

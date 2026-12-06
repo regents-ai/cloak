@@ -40,11 +40,8 @@ export function shortcutFor(e: KeyboardEvent): Shortcut | null {
  * Why a provider's chat cannot open, as Chat's own provider list decides; `null` when it can.
  * The Mac greys out the same menu items.
  */
-export function chatBlockedReason(route: ShortcutRoute, profile: SecurityProfile, zkapiReady: boolean): string | null {
-  if (route === "zkapi") {
-    if (!routeAllowedInProfile(route, profile)) return "zkAPI needs zkAPI only or Cloud allowed";
-    return zkapiReady ? null : "Start the Sealed VM to use zkAPI";
-  }
+export function chatBlockedReason(route: ShortcutRoute, profile: SecurityProfile): string | null {
   if (routeAllowedInProfile(route, profile)) return null;
+  if (route === "zkapi") return "zkAPI needs zkAPI only or Cloud allowed";
   return `${route === "near" ? "NEAR TEE" : "Direct Venice"} needs Cloud allowed`;
 }

@@ -18,9 +18,11 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{RwLock, watch};
 
-use crate::contract::Phase3RuntimeStatusDto;
+use crate::contract::{DoorStateDto, Phase3RuntimeStatusDto};
 use crate::pins::{self, Failure};
-use crate::{AppError, CloakRuntime, run_tor, run_vm, session_log, stop_managed_llama};
+use crate::{
+    AppError, CloakRuntime, run_tor, run_vm, session_log, stop_managed_llama, sync_tray_and_emit,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -207,6 +209,7 @@ pub fn start(app: &AppHandle, runtime: Arc<CloakRuntime>) {
         parts: RwLock::default(),
     });
     app.manage(Arc::clone(&control));
+    tauri::async_runtime::spawn(Arc::clone(&control).keep_door());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let error =
@@ -251,6 +254,30 @@ impl Control {
     async fn settled(&self) {
         let mut phase = self.phase.subscribe();
         let _ = phase.wait_for(|phase| phase.is_settled()).await;
+    }
+
+    /// Keeps the door for connected apps open on the chosen port while Cloak runs, or while an
+    /// app can be answered without the Sealed VM, and closed otherwise and while Cloak stops,
+    /// turning it each time the phase moves or the runtime is nudged (`turnDoor`,
+    /// `RegentsCloakApp.swift:945` and `:1297`). The window hears of each change.
+    async fn keep_door(self: Arc<Self>) {
+        let mut phase = self.phase.subscribe();
+        loop {
+            let now = *phase.borrow_and_update();
+            let wanted = !matches!(now, Phase::Stopping(_))
+                && (now == Phase::Running || self.runtime.door_opens_without_vm());
+            if self.runtime.turn_door(wanted).await {
+                sync_tray_and_emit(&self.app, &self.runtime.snapshot());
+            }
+            tokio::select! {
+                moved = phase.changed() => {
+                    if moved.is_err() {
+                        return;
+                    }
+                }
+                () = self.runtime.door_nudge.notified() => {}
+            }
+        }
     }
 
     /// Applies a command, unless the security profile keeps Tor and the Sealed
@@ -511,10 +538,12 @@ impl Control {
         lines.push(format!("tor: {tor}"));
         lines.push(format!("Sealed VM: {}", vm.summary));
         lines.push(format!("local model: {model}"));
-        lines.push(if self.runtime.door_running() {
-            format!("door: listening on 127.0.0.1:{}", self.runtime.door_port())
-        } else {
-            "door: not listening".to_string()
+        lines.push(match self.runtime.door() {
+            DoorStateDto::Open { port } => format!("door: listening on 127.0.0.1:{port}"),
+            DoorStateDto::Closed => "door: not listening".to_string(),
+            DoorStateDto::Refused { .. } => {
+                format!("door: could not listen on 127.0.0.1:{}", self.runtime.door_port())
+            }
         });
         lines.push(format!("release {release}"));
         StatusDocument {

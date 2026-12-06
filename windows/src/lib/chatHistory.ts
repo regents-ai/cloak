@@ -72,7 +72,10 @@ export interface ChatMessage {
   role: "user" | "assistant";
   /** A message of yours as you wrote it. */
   text: string;
-  /** On a message of yours reworded on this PC, the text sent in its place (`Chat.Turn.reworded`). */
+  /**
+   * On a message of yours reworded on this PC, the text sent in its place (`Chat.Turn.reworded`). On
+   * the reply that ends a task, kept with its steps, the task as the door reworded it.
+   */
   reworded?: string;
   route: DoorRoute;
   model: string;
@@ -188,6 +191,8 @@ export interface PendingTurn {
   text: string;
   /** The steps the agent has taken so far; set only on a task. */
   steps?: AgentStep[];
+  /** The task as the door reworded it, once it has. */
+  reworded?: string;
 }
 
 interface Chats {
@@ -362,6 +367,12 @@ export function useChatHistory() {
           c.pending?.turnId === turnId && c.pending.steps
             ? { ...c, pending: { ...c.pending, steps: [...c.pending.steps, step] } }
             : c,
+        );
+      },
+      /** Shows the task as the door reworded it. */
+      reworded(text: string) {
+        updateChat(chatId, c =>
+          c.pending?.turnId === turnId ? { ...c, pending: { ...c.pending, reworded: text } } : c,
         );
       },
       /** Shows the turn's whole result in place of the reply written so far. */
