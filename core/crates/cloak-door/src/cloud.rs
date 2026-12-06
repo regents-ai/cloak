@@ -1498,8 +1498,8 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let s = self.current_settings();
                     self.venice_payer(s.venice_pays)?;
                     let sender = self.venice_sender(s.token_tor)?;
-                    // A Tor identity of its own for each request: the door
-                    // keeps no conversation to give one to.
+                    // A Tor identity of its own: a list belongs to no conversation
+                    // (`veniceModels`, `RegentsCloakApp.swift:679`).
                     let client = VeniceClient::new(sender, fresh_64_hex_identity(), s.token_tor);
                     venice_door_list(&client.fetch_text_models().await?, s.venice_all_tiers)
                 }
@@ -1526,10 +1526,11 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
         &'a self,
         route: DoorRoute,
         openai_body: Vec<u8>,
+        identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
             match route {
-                DoorRoute::Local => self.local.complete(route, openai_body).await,
+                DoorRoute::Local => self.local.complete(route, openai_body, identity).await,
                 DoorRoute::Near => {
                     let s = self.current_settings();
                     let key = self.near_api_key().ok_or_else(|| {
@@ -1563,8 +1564,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                     let openai_body = venice_door_body(&openai_body)?;
                     let payer = self.venice_payer(s.venice_pays)?;
                     let sender = self.venice_sender(s.token_tor)?;
-                    let client =
-                        VeniceClient::new(Arc::clone(&sender), fresh_64_hex_identity(), s.token_tor);
+                    let client = VeniceClient::new(Arc::clone(&sender), identity, s.token_tor);
                     match payer {
                         VenicePayer::Key(key) => client.chat_completions(&key, &openai_body).await,
                         // A sign-in for this one request, signed by the sender
@@ -1598,7 +1598,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                             &key,
                             deposit,
                             &openai_body,
-                            None,
+                            identity,
                             false,
                             move |new_state| {
                                 if let Some(path) = &deposit_path {
@@ -1613,7 +1613,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 DoorRoute::Zkapi => {
                     if let Some(zkapi) = self.current_zkapi_client() {
                         return zkapi
-                            .chat_completion(&openai_body, None, std::future::pending())
+                            .chat_completion(&openai_body, identity, std::future::pending())
                             .await;
                     }
                     Err(DoorFailure::new(
@@ -2035,6 +2035,7 @@ mod tests {
         adapter.set_sender_client(Some(counted(helper_addr, &helper_opened)));
         let opened = || (vm_opened.load(Ordering::SeqCst), helper_opened.load(Ordering::SeqCst));
         let ask = || br#"{"model":"m","messages":[]}"#.to_vec();
+        let identity = fresh_64_hex_identity();
         let from = |reply: Result<Vec<u8>, DoorFailure>, name: &str| {
             String::from_utf8_lossy(&reply.unwrap()).contains(&format!("\"{name}\""))
         };
@@ -2042,7 +2043,7 @@ mod tests {
         // Tor on and Cloak stopped: nothing is sent, and the helper is not used.
         for route in [DoorRoute::Tempo, DoorRoute::Venice] {
             assert_eq!(adapter.list_models(route).await.unwrap_err().code, "cloak_stopped");
-            let err = adapter.complete(route, ask()).await.unwrap_err();
+            let err = adapter.complete(route, ask(), &identity).await.unwrap_err();
             assert_eq!(err.code, "cloak_stopped");
             assert!(crate::hold::nothing_charged(&err));
         }
@@ -2054,7 +2055,7 @@ mod tests {
         adapter.set_vm_sender_client(Some(counted(vm_addr, &vm_opened)));
         assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
         assert!(from(adapter.list_models(DoorRoute::Venice).await, "vm"));
-        assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "vm"));
+        assert!(from(adapter.complete(DoorRoute::Venice, ask(), &identity).await, "vm"));
         assert_eq!(opened(), (3, 0));
 
         // Tor off: Venice goes through the helper, Boundless still through
@@ -2062,19 +2063,20 @@ mod tests {
         settings.lock().unwrap().token_tor = false;
         assert!(from(adapter.list_models(DoorRoute::Tempo).await, "vm"));
         assert!(from(adapter.list_models(DoorRoute::Venice).await, "helper"));
-        assert!(from(adapter.complete(DoorRoute::Venice, ask()).await, "helper"));
+        assert!(from(adapter.complete(DoorRoute::Venice, ask(), &identity).await, "helper"));
         assert_eq!(opened(), (4, 2));
 
         // Tor off and Cloak stopped: Boundless sends nothing rather than use
         // the helper.
         adapter.set_vm_sender_client(None);
         assert_eq!(adapter.list_models(DoorRoute::Tempo).await.unwrap_err().code, "cloak_stopped");
-        let err = adapter.complete(DoorRoute::Tempo, ask()).await.unwrap_err();
+        let err = adapter.complete(DoorRoute::Tempo, ask(), &identity).await.unwrap_err();
         assert_eq!(err.code, "cloak_stopped");
         assert!(crate::hold::nothing_charged(&err));
         assert_eq!(opened(), (4, 2));
 
-        // The door gave each Venice request a Tor identity of its own.
+        // The list went as a Tor identity of its own; the request as the one the door gave it,
+        // its conversation's.
         let identities: Vec<String> = vm_asked
             .lock()
             .unwrap()
@@ -2083,8 +2085,9 @@ mod tests {
             .map(|req| req["identity"].as_str().unwrap().to_string())
             .collect();
         assert_eq!(identities.len(), 2);
-        assert!(identities.iter().all(|identity| identity.len() == 64));
-        assert_ne!(identities[0], identities[1]);
+        assert_eq!(identities[0].len(), 64);
+        assert_ne!(identities[0], identity);
+        assert_eq!(identities[1], identity);
     }
 
     #[tokio::test]
@@ -2119,9 +2122,10 @@ mod tests {
             Arc::clone(&settings),
         );
         let ask = |model: &str| format!(r#"{{"model":"{model}","messages":[]}}"#).into_bytes();
+        let identity = fresh_64_hex_identity();
 
         // No wallet: refused before anything is sent, never paid with the key.
-        let err = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap_err();
+        let err = adapter.complete(DoorRoute::Venice, ask("m"), &identity).await.unwrap_err();
         assert_eq!(err.code, "venice_wallet_required");
         assert!(crate::hold::nothing_charged(&err));
         let err = adapter.list_models(DoorRoute::Venice).await.unwrap_err();
@@ -2133,7 +2137,7 @@ mod tests {
             .unwrap()
             .create_wallet(WalletKind::Venice, "Venice")
             .unwrap();
-        let err = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap_err();
+        let err = adapter.complete(DoorRoute::Venice, ask("m"), &identity).await.unwrap_err();
         assert_eq!(err.code, "sender_sidecar_unavailable");
         assert!(crate::hold::nothing_charged(&err));
         assert!(asked.lock().unwrap().is_empty());
@@ -2142,18 +2146,21 @@ mod tests {
         )));
 
         // Paid from the wallet: the request carries a sign-in and no key.
-        let reply = adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap();
+        let reply = adapter.complete(DoorRoute::Venice, ask("m"), &identity).await.unwrap();
         assert!(String::from_utf8_lossy(&reply).contains("paid"));
         // Venice finds the wallet unfunded: nothing was charged, and the
         // words say what to do without naming Tor, which is off.
-        let err = adapter.complete(DoorRoute::Venice, ask("unfunded")).await.unwrap_err();
+        let err = adapter
+            .complete(DoorRoute::Venice, ask("unfunded"), &identity)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "insufficient_funds");
         assert!(crate::hold::nothing_charged(&err));
         assert_eq!(err.message, VeniceStopKind::NoBalance.words(false));
 
         // Pay with on Key: the key alone.
         settings.lock().unwrap().venice_pays = VenicePays::Key;
-        adapter.complete(DoorRoute::Venice, ask("m")).await.unwrap();
+        adapter.complete(DoorRoute::Venice, ask("m"), &identity).await.unwrap();
 
         let sent = asked.lock().unwrap().clone();
         let ops: Vec<&str> = sent.iter().map(|req| req["op"].as_str().unwrap()).collect();
@@ -2316,6 +2323,7 @@ done
             .complete(
                 DoorRoute::Tempo,
                 br#"{"model":"boundless-qwen","messages":[]}"#.to_vec(),
+                &fresh_64_hex_identity(),
             )
             .await
             .unwrap();
@@ -2328,6 +2336,7 @@ done
             .complete(
                 DoorRoute::Zkapi,
                 br#"{"model":"zk-model","messages":[]}"#.to_vec(),
+                &fresh_64_hex_identity(),
             )
             .await
             .unwrap();

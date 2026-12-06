@@ -5,8 +5,6 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use cloak_core::{VSOCK_PORT_PAY, is_valid_evm_address};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -358,26 +356,20 @@ impl ZkApiClient {
         Ok(Self { opener })
     }
 
-    /// Sends an anonymous zkAPI chat completion (`'R'` frame) over the sealed VM channel.
-    /// When `stop` resolves first, the connection is hung up, so `cloak-pay`
-    /// cancels the request, and the answer is a `request_stopped` failure.
+    /// Sends an anonymous zkAPI chat completion (`'R'` frame) over the sealed VM channel, as
+    /// the Tor identity `identity`. When `stop` resolves first, the connection is hung up, so
+    /// `cloak-pay` cancels the request, and the answer is a `request_stopped` failure.
     pub async fn chat_completion(
         &self,
         openai_body: &[u8],
-        identity: Option<&str>,
+        identity: &str,
         stop: impl Future<Output = ()>,
     ) -> Result<Vec<u8>, DoorFailure> {
         let body_str = std::str::from_utf8(openai_body)
             .map_err(|_| DoorFailure::unreadable_request("the zkAPI chat body is not UTF-8"))?
             .to_string();
-        let tor_identity = match identity {
-            Some(id) if id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                id.to_string()
-            }
-            _ => fresh_64_hex_identity(),
-        };
         let payload = serde_json::to_vec(&PayRequestPayload {
-            identity: tor_identity,
+            identity: identity.to_string(),
             body: body_str,
         })
         .map_err(|_| {
@@ -656,12 +648,6 @@ impl ZkApiClient {
             finished = exchange => finished,
         }
     }
-}
-
-fn fresh_64_hex_identity() -> String {
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
 }
 
 /// The deposit as the payer's wallet and the chain at the latest block show
@@ -1093,10 +1079,12 @@ mod tests {
 
     #[tokio::test]
     async fn pay_client_handles_holds_answers_views_and_error_mapping() {
-        let addr = spawn_mock_pay_server(|kind, payload, stream| match kind {
+        let identity = "c".repeat(64);
+        let sent_as = identity.clone();
+        let addr = spawn_mock_pay_server(move |kind, payload, stream| match kind {
             b'R' => {
                 let req: PayRequestPayload = serde_json::from_slice(&payload).unwrap();
-                assert_eq!(req.identity.len(), 64);
+                assert_eq!(req.identity, sent_as);
                 // Emit hold start + hold end before answering.
                 write_pay_frame(stream, PAY_FRAME_HELD, br#"{"held":true}"#).unwrap();
                 write_pay_frame(stream, PAY_FRAME_HELD, br#"{"held":false}"#).unwrap();
@@ -1131,7 +1119,7 @@ mod tests {
         let completion = client
             .chat_completion(
                 br#"{"model":"zk-model","messages":[]}"#,
-                None,
+                &identity,
                 std::future::pending(),
             )
             .await
@@ -1174,9 +1162,10 @@ mod tests {
         });
 
         let client = ZkApiClient::connect_tcp(addr).unwrap();
+        let identity = "c".repeat(64);
         let stopped = tokio::time::timeout(
             Duration::from_secs(5),
-            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, None, async {
+            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, &identity, async {
                 let _ = asked_rx.await;
             }),
         )
@@ -1218,9 +1207,10 @@ mod tests {
             })
         }));
 
+        let identity = "c".repeat(64);
         let stopped = tokio::time::timeout(
             Duration::from_secs(5),
-            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, None, async {
+            client.chat_completion(br#"{"model":"zk-model","messages":[]}"#, &identity, async {
                 let _ = opening_rx.await;
             }),
         )

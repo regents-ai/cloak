@@ -4018,7 +4018,7 @@ async fn answer_chat_turn(
                                 key,
                                 deposit,
                                 &body,
-                                Some(&identity),
+                                &identity,
                                 attribute,
                                 move |new_state| {
                                     storage::write_owner_only_atomically(&deposit_path, new_state)
@@ -4107,7 +4107,7 @@ async fn answer_chat_turn(
                     // A stop hangs up on cloak-pay, which cancels the request
                     // unspent while it waits, is held, or has not asked for its key.
                     let asked = zkapi
-                        .chat_completion(&body, Some(&identity), stop_pressed(stopped.clone()))
+                        .chat_completion(&body, &identity, stop_pressed(stopped.clone()))
                         .await;
                     // A stop that leaves the Tor path in doubt starts a new one
                     // on the next send (`shouldRotateTorIdentity`); one that
