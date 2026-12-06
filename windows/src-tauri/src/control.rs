@@ -450,8 +450,10 @@ impl Control {
                     return;
                 };
                 if let Some(reason) = vm.stop_reason {
-                    // Its tasks end with it, and its box passes open nothing more.
+                    // Its tasks end with it, its box passes open nothing more, and its Tor
+                    // port closes.
                     control.runtime.agent_tasks.vm_stopped();
+                    control.runtime.guest_tor.vm_stopped();
                     let detail = format!("the Sealed VM ended: {}", vm.summary);
                     return control.fail(reason, detail);
                 }
