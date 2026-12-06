@@ -1336,13 +1336,13 @@ impl CloakRuntime {
         let origin_addr = match request.origin {
             BridgeAsset::EthereumEth => zkapi_eth_addr.clone().ok_or_else(|| {
                 AppError::Bridge(
-                    "Ethereum ETH bridging requires the sealed zkAPI Hyper-V VM funding wallet to be running."
+                    "Bridging from ETH uses your zkAPI funding wallet. Start the Sealed VM in Private Cloud first."
                         .to_string(),
                 )
             })?,
             _ => origin_addr_opt.ok_or_else(|| {
                 AppError::Bridge(format!(
-                    "No {} wallet exists yet. Create or import one in Private Cloud → Encrypted Wallets.",
+                    "Create or open your {} wallet in Private Cloud first.",
                     request.origin.short_label()
                 ))
             })?,
@@ -1353,14 +1353,14 @@ impl CloakRuntime {
         } else if request.destination == BridgeAsset::EthereumEth {
             zkapi_eth_addr.ok_or_else(|| {
                 AppError::Bridge(
-                    "Start the sealed zkAPI VM or supply a custom 0x Ethereum recipient address."
+                    "Start the Sealed VM in Private Cloud, or enter a custom Ethereum address."
                         .to_string(),
                 )
             })?
         } else {
             dest_wallet_addr_opt.ok_or_else(|| {
                 AppError::Bridge(format!(
-                    "No {} destination wallet found. Create one in Encrypted Wallets or enter a custom 0x recipient address.",
+                    "Create or open your {} wallet in Private Cloud first, or enter a custom address.",
                     request.destination.short_label()
                 ))
             })?
@@ -1471,7 +1471,7 @@ impl CloakRuntime {
 
         let origin_wallet_kind = wallet_kind_for_asset(cached.origin).ok_or_else(|| {
             AppError::Bridge(
-                "Ethereum ETH origin deposits execute from the sealed zkAPI Hyper-V funding wallet rather than host cloak-sender."
+                "Bridging from ETH isn't available on Windows yet. Choose another network to send from."
                     .to_string(),
             )
         })?;
@@ -1610,7 +1610,7 @@ impl CloakRuntime {
     ) -> Result<BridgeTransferRecordDto, AppError> {
         let trimmed = request_id.trim();
         if !is_valid_relay_request_id(trimmed) {
-            return Err(AppError::InvalidInput("Invalid Relay requestId.".to_string()));
+            return Err(AppError::InvalidInput("Couldn't find this bridge transfer.".to_string()));
         }
         {
             let journal = self.bridge_journal.lock().map_err(|_| AppError::StateLock)?;
@@ -1727,7 +1727,7 @@ impl CloakRuntime {
         let profile = self.door_state.config().security_profile();
         if profile == cloak_core::SecurityProfile::LocalOnly {
             return Err(AppError::SecurityProfileBlocked(
-                "Tor daemon is disabled under 'Local PC only'. Switch to 'zkAPI only' or 'Cloud allowed' in General."
+                "Tor is off under Local PC only. Switch Allowed connections to zkAPI only or Cloud allowed in General."
                     .to_string(),
             ));
         }
@@ -1746,7 +1746,7 @@ impl CloakRuntime {
         let profile = self.door_state.config().security_profile();
         if !profile.allows_zkapi() {
             return Err(AppError::SecurityProfileBlocked(
-                "zkAPI sealed MicroVM is disabled under 'Local PC only'. Switch to 'zkAPI only' or 'Cloud allowed' in General."
+                "The Sealed VM is off under Local PC only. Switch Allowed connections to zkAPI only or Cloud allowed in General."
                     .to_string(),
             ));
         }
@@ -3536,7 +3536,7 @@ async fn answer_chat_turn(
                 } else {
                     "Direct HTTPS".to_string()
                 },
-                "Tempo USDC.e MPP rail".to_string(),
+                "Pays per prompt in USDC.e on Tempo".to_string(),
             ];
             if masked_count > 0 {
                 g.push(format!("{masked_count} detail(s) alias-masked"));
@@ -3546,23 +3546,16 @@ async fn answer_chat_turn(
             }
 
             let out = match tempo_key.as_deref() {
-                None => {
-                    let sender_status = match locate_sender_sidecar() {
-                        Some(p) => format!("`cloak-sender` detected at {}", p.display()),
-                        None => "`cloak-sender` sidecar not bundled yet".to_string(),
-                    };
-                    CloudReply::failed(
-                        ChatTurnFailure::NotSent,
-                        format!(
-                            "Boundless Tempo MPP requires a funded local Tempo USDC.e wallet ({sender_status}).\n\nCreate or import a Tempo wallet via `.cloakvault` in **Private Cloud → Encrypted Wallets**."
-                        ),
-                        g,
-                        "Boundless Tempo wallet required".to_string(),
-                    )
-                }
+                None => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    "Set up your Boundless Tempo wallet.\n\nCreate a local Tempo wallet in **Private Cloud** and add USDC.e to pay per request through Boundless over Tor."
+                        .to_string(),
+                    g,
+                    "Boundless Tempo wallet required".to_string(),
+                ),
                 Some(_) if fw.token_tor && runtime.active_tor_socks().is_none() => CloudReply::failed(
                     ChatTurnFailure::NotSent,
-                    "Tor routing is required for Boundless Tempo MPP, but no local Tor SOCKS5 daemon is running yet.\n\nStart Tor in **Private Cloud → zkAPI · Tor Daemon** or adjust Tor rules in **Apps & Firewall → Customize rules**."
+                    "Boundless sends over Tor, and Tor isn't running.\n\nPress **Start Tor** in **Private Cloud**, or turn off **Tor for Boundless & Venice**."
                         .to_string(),
                     g,
                     "Tor required for Boundless Tempo".to_string(),
@@ -3615,7 +3608,7 @@ async fn answer_chat_turn(
                             Err(err) => CloudReply::failed(
                                 ChatTurnFailure::MayHaveSent,
                                 format!(
-                                    "Boundless Tempo request failed: {}\n\nCheck your Tempo USDC.e balance or Tor daemon in Private Cloud.",
+                                    "Boundless Tempo request failed: {}\n\nCheck your Tempo USDC.e balance or Tor in Private Cloud.",
                                     err.message
                                 ),
                                 g,
@@ -3623,14 +3616,12 @@ async fn answer_chat_turn(
                             ),
                         }
                     }
-                    Err(err) => CloudReply::failed(
+                    Err(_) => CloudReply::failed(
                         ChatTurnFailure::NotSent,
-                        format!(
-                            "Boundless Tempo sidecar unavailable: {}\n\nStage `cloak-sender.exe` (`windows/scripts/stage-sidecars.ps1`) to enable live Tempo MPP chats.",
-                            err
-                        ),
+                        "Boundless couldn't start on this PC. Restart Cloak, then try again."
+                            .to_string(),
                         g,
-                        "cloak-sender sidecar unavailable".to_string(),
+                        "Boundless couldn't start".to_string(),
                     ),
                 },
             };
@@ -3641,8 +3632,8 @@ async fn answer_chat_turn(
         }
         DoorRoute::Zkapi => {
             let mut g = vec![
-                "Sealed NIC-less Hyper-V MicroVM (AF_HYPERV)".to_string(),
-                "Tor + Cover Traffic locked ON".to_string(),
+                "Runs in the Sealed VM, which has no network card".to_string(),
+                "Tor and Cover Traffic always on".to_string(),
                 "Zero linkable account or wallet".to_string(),
             ];
             if masked_count > 0 {
@@ -3685,7 +3676,7 @@ async fn answer_chat_turn(
                         Err(err) => CloudReply::failed(
                             ChatTurnFailure::MayHaveSent,
                             format!(
-                                "zkAPI sealed MicroVM request failed: {}\n\nVerify Tor is bootstrapped (100%) and your sealed Ethereum zkAPI deposit is funded in **Private Cloud**.",
+                                "zkAPI request failed: {}\n\nCheck that Tor is connected and your zkAPI deposit is funded in **Private Cloud**.",
                                 err.message
                             ),
                             g,
@@ -3693,18 +3684,13 @@ async fn answer_chat_turn(
                         ),
                     }
                 }
-                None => {
-                    let p3 = runtime.phase3_runtime_status();
-                    CloudReply::failed(
-                        ChatTurnFailure::NotSent,
-                        format!(
-                            "zkAPI Anon Inference requires the sealed NIC-less Hyper-V Linux MicroVM to be running.\n\nCurrent status: {}.\n\nOpen **Private Cloud → zkAPI · Phase 3 Runtime** to check Hyper-V preflight, start Tor, and boot the sealed VM.",
-                            p3.vm_summary
-                        ),
-                        g,
-                        "zkAPI sealed VM stopped".to_string(),
-                    )
-                }
+                None => CloudReply::failed(
+                    ChatTurnFailure::NotSent,
+                    "zkAPI Anon Inference needs the Sealed VM. Start it in **Private Cloud**, then try again."
+                        .to_string(),
+                    g,
+                    "zkAPI sealed VM stopped".to_string(),
+                ),
             }
         }
         DoorRoute::Local => unreachable!(),
@@ -4686,7 +4672,7 @@ async fn list_provider_models(
             Some(client) => client.list_models().await,
             None => {
                 return Err(AppError::Runtime(
-                    "zkAPI lists its models once Tor and the zkAPI VM are running.".to_string(),
+                    "zkAPI lists its models once Tor and the Sealed VM are running.".to_string(),
                 ));
             }
         },
@@ -6064,6 +6050,7 @@ pub fn run() {
             near_traces::open_near_traces_folder,
             clipboard_guard::scrub_clipboard_secrets,
             clipboard_guard::clear_clipboard,
+            clipboard_guard::copy_private_key,
             cover_traffic::get_cover_log,
             cover_traffic::clear_cover_log,
             session_log::read_session_log,

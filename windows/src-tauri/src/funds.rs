@@ -169,18 +169,19 @@ pub async fn accept_wallet_terms(
 const HELLO_FAILED: &str = "Windows Hello couldn't confirm it's you, so the key stays hidden. Try again.";
 
 /// What one Windows Hello answer (`UserConsentVerificationResult`) means for
-/// showing a private key: only Verified shows it.
+/// showing a private key: only Verified shows it, and Canceled shows nothing,
+/// as the Mac's `ExportPrivateKeyButton` stays quiet on a cancel.
 #[cfg(any(windows, test))]
-fn hello_answer(code: i32) -> Result<(), AppError> {
+fn hello_answer(code: i32) -> Result<bool, AppError> {
     let words = match code {
-        0 => return Ok(()),
+        0 => return Ok(true),
+        6 => return Ok(false),
         1 | 2 => {
             "Windows Hello isn't set up on this PC. Add a PIN, fingerprint or face in Windows Settings under Accounts, then try again."
         }
         3 => "Windows Hello is turned off on this PC by its administrator, so the key can't be shown.",
         4 => "Windows Hello is busy. Try again in a moment.",
         5 => "Windows Hello couldn't confirm it's you after several tries. Try again later.",
-        6 => "Windows Hello was cancelled, so the key stays hidden.",
         _ => HELLO_FAILED,
     };
     Err(AppError::Vault(words.to_string()))
@@ -188,9 +189,9 @@ fn hello_answer(code: i32) -> Result<(), AppError> {
 
 /// Asks Windows Hello, over Cloak's main window, to confirm the person at
 /// this PC before a private key is read (`LAContext.evaluatePolicy` in the
-/// Mac's `ExportPrivateKeyButton`).
+/// Mac's `ExportPrivateKeyButton`). False when the person cancels.
 #[cfg(windows)]
-async fn confirm_owner(app: &AppHandle) -> Result<(), AppError> {
+async fn confirm_owner(app: &AppHandle) -> Result<bool, AppError> {
     use tauri::Manager;
 
     let failed = || AppError::Vault(HELLO_FAILED.to_string());
@@ -222,20 +223,23 @@ async fn confirm_owner(app: &AppHandle) -> Result<(), AppError> {
 
 /// Only Windows Hello may confirm the person before a key is shown.
 #[cfg(not(windows))]
-async fn confirm_owner(_app: &AppHandle) -> Result<(), AppError> {
+async fn confirm_owner(_app: &AppHandle) -> Result<bool, AppError> {
     Err(AppError::Vault(
         "Showing a private key needs Windows Hello, which only Windows has.".to_string(),
     ))
 }
 
+/// The wallet's key once Windows Hello confirms the person; nothing when they cancel.
 #[tauri::command]
 pub async fn reveal_wallet_private_key(
     wallet_id: Uuid,
     app: AppHandle,
     runtime: State<'_, Arc<CloakRuntime>>,
-) -> Result<RevealedPrivateKeyDto, AppError> {
+) -> Result<Option<RevealedPrivateKeyDto>, AppError> {
     ensure_wallet_terms(&runtime.door_state.config())?;
-    confirm_owner(&app).await?;
+    if !confirm_owner(&app).await? {
+        return Ok(None);
+    }
     let guard = runtime.credentials.lock().map_err(|_| AppError::StateLock)?;
     let Some((address, key_hex)) = guard.wallet_private_key_by_id(wallet_id) else {
         return Err(AppError::NotFound("Wallet not found.".to_string()));
@@ -246,11 +250,11 @@ pub async fn reveal_wallet_private_key(
     } else {
         format!("0x{}", trimmed.to_ascii_lowercase())
     };
-    Ok(RevealedPrivateKeyDto {
+    Ok(Some(RevealedPrivateKeyDto {
         wallet_id,
         address: address.to_string(),
         private_key_hex: formatted,
-    })
+    }))
 }
 
 /// The zkAPI client, once the wallet terms are accepted and the security
@@ -678,8 +682,9 @@ mod tests {
 
     #[test]
     fn only_a_verified_windows_hello_answer_shows_a_key() {
-        assert!(hello_answer(0).is_ok());
-        for refused in [1, 2, 3, 4, 5, 6, 7, -1] {
+        assert!(matches!(hello_answer(0), Ok(true)));
+        assert!(matches!(hello_answer(6), Ok(false)));
+        for refused in [1, 2, 3, 4, 5, 7, -1] {
             assert!(matches!(hello_answer(refused), Err(AppError::Vault(_))));
         }
     }

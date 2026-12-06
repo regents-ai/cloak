@@ -39,6 +39,7 @@ pub const SENDER_FRAME_ANSWER: u8 = b'A';
 pub const SENDER_MAX_FRAME_BYTES: usize = 16 << 20;
 
 const SENDER_IO_TIMEOUT: Duration = Duration::from_secs(180);
+const BAD_QUOTE_WORDS: &str = "This bridge quote can't be used. Get a new quote.";
 
 /// Reads a single `[kind: u8][len: u32 BE][payload]` frame, rejecting lengths `> 16 MiB`.
 pub fn read_wire_frame<R: Read>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
@@ -1295,13 +1296,13 @@ impl SenderSidecarClient {
         recipient: &str,
         amount_atomic: &str,
     ) -> Result<RelayBridgeQuote, DoorFailure> {
-        ensure_valid_address(user, "origin wallet address")?;
+        ensure_valid_address(user, "sending wallet address")?;
         ensure_valid_address(recipient, "recipient wallet address")?;
         if amount_atomic.trim().is_empty()
             || !amount_atomic.bytes().all(|b| b.is_ascii_digit())
             || amount_atomic.bytes().all(|b| b == b'0')
         {
-            return Err(DoorFailure::invalid("Bridge amount must be a positive integer."));
+            return Err(DoorFailure::invalid("Bridge amount must be greater than zero."));
         }
         let ok = self
             .call_op(
@@ -1323,7 +1324,7 @@ impl SenderSidecarClient {
     pub async fn relay_status(&self, request_id: &str) -> Result<RelayIntentStatus, DoorFailure> {
         let trimmed = request_id.trim();
         if !is_valid_relay_request_id(trimmed) {
-            return Err(DoorFailure::invalid("Invalid Relay requestId."));
+            return Err(DoorFailure::invalid("Couldn't find this bridge transfer."));
         }
         let ok = self
             .call_op(
@@ -1345,9 +1346,9 @@ impl SenderSidecarClient {
         amount_micros: u64,
     ) -> Result<RelayDepositReceipt, DoorFailure> {
         let key = normalize_b256_hex(private_key_hex)?;
-        ensure_valid_address(deposit_address, "Relay deposit address")?;
+        ensure_valid_address(deposit_address, "bridge deposit address")?;
         if amount_micros == 0 {
-            return Err(DoorFailure::invalid("Bridge amount must be greater than zero."));
+            return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00."));
         }
         let ok = self
             .call_op(
@@ -1371,9 +1372,9 @@ impl SenderSidecarClient {
         amount_micros: u64,
     ) -> Result<RelayDepositReceipt, DoorFailure> {
         let key = normalize_b256_hex(private_key_hex)?;
-        ensure_valid_address(deposit_address, "Relay deposit address")?;
+        ensure_valid_address(deposit_address, "bridge deposit address")?;
         if amount_micros == 0 {
-            return Err(DoorFailure::invalid("Bridge amount must be greater than zero."));
+            return Err(DoorFailure::invalid("Bridge amount must be greater than $0.00."));
         }
         let ok = self
             .call_op(
@@ -1398,9 +1399,9 @@ impl SenderSidecarClient {
     ) -> Result<RelayPermitReceipt, DoorFailure> {
         let key = normalize_b256_hex(private_key_hex)?;
         if !is_valid_relay_request_id(request_id) {
-            return Err(DoorFailure::invalid("Invalid Relay requestId."));
+            return Err(DoorFailure::invalid(BAD_QUOTE_WORDS));
         }
-        ensure_valid_address(&permit.to, "Relay permit recipient")?;
+        ensure_valid_address(&permit.to, "bridge recipient address")?;
         let ok = self
             .call_op(
                 json!({
@@ -1455,7 +1456,7 @@ impl SenderSidecarClient {
                 let dep = quote
                     .deposit_address
                     .as_deref()
-                    .ok_or_else(|| DoorFailure::invalid("Missing Relay deposit address."))?;
+                    .ok_or_else(|| DoorFailure::invalid(BAD_QUOTE_WORDS))?;
                 let receipt = self
                     .execute_arc_deposit(private_key_hex, dep, amount_micros)
                     .await?;
@@ -1465,7 +1466,7 @@ impl SenderSidecarClient {
                 let dep = quote
                     .deposit_address
                     .as_deref()
-                    .ok_or_else(|| DoorFailure::invalid("Missing Relay deposit address."))?;
+                    .ok_or_else(|| DoorFailure::invalid(BAD_QUOTE_WORDS))?;
                 let receipt = self
                     .execute_tempo_deposit(private_key_hex, dep, amount_micros)
                     .await?;
@@ -1475,7 +1476,7 @@ impl SenderSidecarClient {
                 let permit = quote
                     .base_permit
                     .as_ref()
-                    .ok_or_else(|| DoorFailure::invalid("Missing Relay EIP-3009 permit payload."))?;
+                    .ok_or_else(|| DoorFailure::invalid(BAD_QUOTE_WORDS))?;
                 let receipt = self
                     .execute_base_permit(private_key_hex, &quote.request_id, permit)
                     .await?;
@@ -1484,9 +1485,9 @@ impl SenderSidecarClient {
             (BridgeAsset::EthereumEth, BridgeExecutionKind::DepositAddress) => Err(DoorFailure::new(
                 StatusCode::BAD_REQUEST,
                 "ethereum_origin_uses_zkapi_transfer",
-                "Ethereum ETH origin deposits are sent from the zkAPI sealed funding wallet rather than cloak-sender.",
+                "Bridging from ETH isn't available yet. Choose another network to send from.",
             )),
-            _ => Err(DoorFailure::invalid("Mismatched bridge origin and execution kind.")),
+            _ => Err(DoorFailure::invalid(BAD_QUOTE_WORDS)),
         }
     }
 
@@ -1906,9 +1907,7 @@ fn normalize_b256_hex(raw: &str) -> Result<String, DoorFailure> {
     let trimmed = raw.trim();
     let hex_body = trimmed.strip_prefix("0x").unwrap_or(trimmed);
     if hex_body.len() != 64 || !hex_body.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(DoorFailure::invalid(
-            "Wallet private key must be a 32-byte hex value.",
-        ));
+        return Err(DoorFailure::invalid("Couldn't read wallet key."));
     }
     Ok(format!("0x{}", hex_body.to_ascii_lowercase()))
 }

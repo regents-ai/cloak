@@ -341,7 +341,7 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
         && initrd_present;
 
     let summary = if ready_to_boot {
-        "Hyper-V HCS sealed NIC-less Linux MicroVM is ready to boot.".to_string()
+        "This PC is ready to start the Sealed VM.".to_string()
     } else if !supported_os {
         match platform {
             PlatformKind::Macos => {
@@ -351,14 +351,11 @@ pub fn check_hyperv_preflight(data_dir: &Path) -> HyperVPreflightReport {
                 "Linux host detected — Windows HCS / Hyper-V runs on Windows 10/11.".to_string()
             }
             PlatformKind::Windows => format!(
-                "Windows build {os_version} does not meet HCS v2 minimum (build 19041+)."
+                "The Sealed VM needs Windows 10 build 19041 or later. This PC has {os_version}."
             ),
         }
     } else {
-        format!(
-            "Hyper-V MicroVM preflight incomplete ({} item(s) missing).",
-            missing_items.len()
-        )
+        "This PC isn't ready for the Sealed VM yet.".to_string()
     };
 
     HyperVPreflightReport {
@@ -492,12 +489,9 @@ impl HyperVGuestSupervisor {
 
     fn describe(&self, guard: &SupervisorInner) -> VmStatus {
         let summary = match guard.state {
-            VmState::Running => format!(
-                "Linux guest running (Hyper-V runtime ID {}): cloak-sender returned TURN on port 8020.",
-                guard.vm_id.as_deref().unwrap_or("unknown")
-            ),
-            VmState::Starting => "Booting sealed NIC-less Hyper-V MicroVM…".to_string(),
-            VmState::Stopped => "Hyper-V MicroVM stopped (ready to start)".to_string(),
+            VmState::Running => "The Sealed VM is running.".to_string(),
+            VmState::Starting => "Starting the Sealed VM…".to_string(),
+            VmState::Stopped => "The Sealed VM is stopped.".to_string(),
             VmState::Unavailable => guard
                 .last_error
                 .clone()

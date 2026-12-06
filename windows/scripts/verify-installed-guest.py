@@ -15,13 +15,10 @@ import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import UUID
 
-RUNNING = re.compile(
-    r"^Linux guest running \(Hyper-V runtime ID ([0-9a-fA-F-]{36})\): "
-    r"cloak-sender returned TURN on port 8020\.$"
-)
-STOPPED = "Hyper-V MicroVM stopped (ready to start)"
+# The app shows the running line only once the guest's sender has answered.
+RUNNING = "The Sealed VM is running."
+STOPPED = "The Sealed VM is stopped."
 
 
 def utc_now():
@@ -145,15 +142,13 @@ def verify(executable, output):
         if not receipt["welcomeTourShown"]:
             raise RuntimeError("The welcome tour did not open on the first launch")
         button(window, "Private Cloud").invoke()
-        stopped_pattern = "^" + re.escape(STOPPED) + "$"
+        stopped_pattern = re.escape(STOPPED)
         status_text(window, stopped_pattern, 60)
         start = button(window, "Start Sealed VM")
         receipt["startClickedAtUtc"] = utc_now()
         start.invoke()
-        summary = status_text(window, RUNNING, 240)
+        receipt["bootSummary"] = status_text(window, re.escape(RUNNING), 240)
         receipt["runningAtUtc"] = utc_now()
-        receipt["bootSummary"] = summary
-        receipt["runtimeId"] = str(UUID(RUNNING.fullmatch(summary).group(1)))
         stop = button(window, "Stop VM")
         window.capture_as_image().save(output / "running.png")
         stop.invoke()

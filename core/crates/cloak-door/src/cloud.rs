@@ -331,7 +331,7 @@ impl NearSidecarClient {
             return Err(not_sent(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "near_api_key_missing",
-                "NEAR API key is not configured. Add your NEAR key in Settings → Private Cloud.",
+                "Add your NEAR key in Private Cloud.",
             )));
         }
         let body_val: Value = serde_json::from_slice(openai_body)
@@ -740,7 +740,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                "Add your Venice key in Private Cloud.",
             ));
         }
         let (http, via_tor) = self.build_http_client()?;
@@ -792,7 +792,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Venice API key is not configured. Add your Venice key in Private Cloud.",
+                "Add your Venice key in Private Cloud.",
             ));
         }
         let (http, via_tor) = self.build_http_client()?;
@@ -897,7 +897,7 @@ impl VeniceClient {
             return Err(DoorFailure::new(
                 StatusCode::UNAUTHORIZED,
                 "venice_api_key_missing",
-                "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                "Add your Venice key in Private Cloud.",
             ));
         }
         let (http, _) = self.build_http_client()?;
@@ -1261,7 +1261,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         return Err(DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "venice_api_key_missing",
-                            "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                            "Add your Venice key in Private Cloud.",
                         ));
                     }
                     let s = self.current_settings();
@@ -1306,7 +1306,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "near_api_key_missing",
-                            "NEAR API key is not configured. Add your NEAR key in Settings → Private Cloud.",
+                            "Add your NEAR key in Private Cloud.",
                         )
                     })?;
                     let model = serde_json::from_slice::<Value>(&openai_body)
@@ -1334,7 +1334,7 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                         DoorFailure::new(
                             StatusCode::UNAUTHORIZED,
                             "venice_api_key_missing",
-                            "Venice API key is not configured. Add your Venice key in Settings → Private Cloud.",
+                            "Add your Venice key in Private Cloud.",
                         )
                     })?;
                     let client = self.build_venice_client(s.token_tor);

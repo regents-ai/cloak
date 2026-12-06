@@ -11,8 +11,7 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
 
-const NO_LOCAL_MODEL: &str =
-    "Download or start a local model in Local Models to summarize offline.";
+const NO_LOCAL_MODEL: &str = "Download a local model in Local Models to summarize offline.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

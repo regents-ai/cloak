@@ -111,6 +111,55 @@ fn clipboard_is_concealed() -> bool {
     false
 }
 
+/// The clipboard's change count, which moves with every copy, as
+/// `NSPasteboard.changeCount` does on the Mac.
+#[cfg(windows)]
+fn clipboard_change_count() -> u32 {
+    // SAFETY: reads a counter; it takes nothing and touches no clipboard content.
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
+/// Only Windows keeps the count.
+#[cfg(not(windows))]
+fn clipboard_change_count() -> u32 {
+    0
+}
+
+/// Puts a wallet key on the clipboard marked as not for clipboard history, the cloud
+/// clipboard or clipboard monitors, as the Mac marks its copy concealed, transient and for
+/// this Mac only. Cloak's own Clipboard Secret Guard skips a copy with that mark.
+#[cfg(windows)]
+fn write_key(_app: &AppHandle, key: String) -> Result<(), AppError> {
+    use arboard::SetExtWindows;
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set().exclude_from_monitoring().text(key))
+        .map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+/// Only Windows has the mark.
+#[cfg(not(windows))]
+fn write_key(app: &AppHandle, key: String) -> Result<(), AppError> {
+    app.clipboard()
+        .write_text(key)
+        .map_err(|e| AppError::Runtime(e.to_string()))
+}
+
+/// Copies a wallet's private key, then clears it after 60 seconds if the
+/// clipboard still holds that copy (the Mac's `ExportPrivateKeyButton`). The
+/// wait keeps only the change count, never the key.
+#[tauri::command]
+pub async fn copy_private_key(private_key_hex: String, app: AppHandle) -> Result<(), AppError> {
+    write_key(&app, private_key_hex)?;
+    let copied = clipboard_change_count();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        if clipboard_change_count() == copied {
+            let _ = app.clipboard().clear();
+        }
+    });
+    Ok(())
+}
+
 /// Spawns the background clipboard watcher tied to `CloakRuntime`.
 /// Snapshots the clipboard when first enabled so it never triggers retroactively.
 pub fn spawn_clipboard_secret_guard(

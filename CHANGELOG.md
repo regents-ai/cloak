@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- The wallet terms on Windows now show the full Terms of Service and Privacy Policy, the same as on the Mac.
+- A wallet key copied on Windows stays out of clipboard history and the cloud clipboard, clears after 60 seconds only if you haven't copied something else, and cancelling Windows Hello no longer shows an error.
+- Messages about Tor, the Sealed VM, bridging and missing keys on Windows now say plainly what happened and what to press.
+- **Summarize Locally** on Windows now starts your downloaded model by itself, so you no longer have to start it in Local Models first.
 - Windows **General → About → Trust & Proofs** shows only what Cloak checked on this PC: the last NEAR hardware check, this copy's fingerprint and Windows signature, what the formal checks cover, the zkAPI deposit date with a **Test Alert**, and receipts for sent cloud messages. Saved receipts match the Mac app's files exactly, and **Verify** refuses a file that changed.
 - Windows chat says in plain words when the NEAR helper is missing and how to put it back.
 - The running Windows app now answers `cloak status`, `start`, `pause`, `resume`, `stop`, `verify` and `doctor`, with the same answers and exit codes as on the Mac. The Windows installer puts the `cloak` command in the `binaries` folder beside the app.

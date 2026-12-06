@@ -190,7 +190,6 @@ pub fn build_tor_args(data_dir: &Path, socks_port: u16, owner_pid: u32) -> Vec<S
 
 struct SharedBootstrapState {
     percent: u8,
-    summary: String,
     bootstrapped: bool,
     eof: bool,
     last_notice: Option<String>,
@@ -236,7 +235,6 @@ impl TorManager {
         let bootstrap = Arc::new((
             Mutex::new(SharedBootstrapState {
                 percent: 0,
-                summary: "Tor not started".to_string(),
                 bootstrapped: false,
                 eof: false,
                 last_notice: None,
@@ -325,7 +323,6 @@ impl TorManager {
         let bootstrap = Arc::new((
             Mutex::new(SharedBootstrapState {
                 percent: 0,
-                summary: "Starting Tor daemon…".to_string(),
                 bootstrapped: false,
                 eof: false,
                 last_notice: None,
@@ -367,7 +364,7 @@ impl TorManager {
                             let (lock, cv) = &*reader_state;
                             let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
                             st.percent = progress.percent;
-                            st.summary = format!(
+                            st.last_notice = Some(format!(
                                 "Bootstrapped {}% ({})",
                                 progress.percent,
                                 if progress.tag.is_empty() {
@@ -375,8 +372,7 @@ impl TorManager {
                                 } else {
                                     progress.tag.as_str()
                                 }
-                            );
-                            st.last_notice = Some(st.summary.clone());
+                            ));
                             if progress.percent >= 100 {
                                 st.bootstrapped = true;
                                 cv.notify_all();
@@ -453,7 +449,6 @@ impl TorManager {
             let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
             st.percent = 0;
             st.bootstrapped = false;
-            st.summary = "Tor stopped".to_string();
         }
         drop(guard);
         self.status()
@@ -491,29 +486,17 @@ impl TorManager {
             guard.last_error = Some(format!("Tor daemon exited unexpectedly ({exit})"));
         }
 
-        let (percent, boot_summary) = {
+        let percent = {
             let (lock, _) = &*guard.bootstrap;
-            let st = lock.lock().unwrap_or_else(|e| e.into_inner());
-            (st.percent, st.summary.clone())
+            lock.lock().unwrap_or_else(|e| e.into_inner()).percent
         };
 
         let summary = match guard.state {
-            TorState::Bootstrapped => format!(
-                "Tor ready (100%) on {}",
-                guard
-                    .socks_addr
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| "127.0.0.1".to_string())
-            ),
-            TorState::Starting => boot_summary,
-            TorState::Stopped => "Tor stopped (ready to start on demand)".to_string(),
-            TorState::Failed => guard
-                .last_error
-                .clone()
-                .unwrap_or_else(|| "Tor failed to bootstrap".to_string()),
-            TorState::Unavailable => {
-                "Tor Expert Bundle binary not found (install or bundle tor.exe / tor)".to_string()
-            }
+            TorState::Bootstrapped => "Connected to Tor.".to_string(),
+            TorState::Starting => format!("Connecting to Tor, {percent}% done."),
+            TorState::Stopped => "Tor is stopped.".to_string(),
+            TorState::Failed => "Tor couldn't connect. Press Start Tor to try again.".to_string(),
+            TorState::Unavailable => "Tor isn't on this PC. Reinstall Cloak to add it.".to_string(),
         };
 
         TorStatus {

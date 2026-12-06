@@ -3818,6 +3818,7 @@ dependencies = [
 name = "regents-cloak"
 version = "0.6.4"
 dependencies = [
+ "arboard",
  "chrono",
  "cloak-core",
  "cloak-door",
